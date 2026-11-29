@@ -28,6 +28,9 @@ import type { Gateway } from '../gateway/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
+import type { WorkspaceContext } from '../workspace/context.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { confineToolPath } from '../workspace/permissions.js'
 
 // Single source of truth for JSON values lives in types/index.ts
 export type { JsonValue }
@@ -73,6 +76,9 @@ export interface ToolContext {
   db?: MiraDB
   signal?: AbortSignal
   agent?: string | null
+  workspaceId?: string
+  workspaceContext?: WorkspaceContext
+  workspaceManager?: WorkspaceManager
   /** injected by ToolRegistry — spawns an isolated subagent session */
   subagentRunner?: (opts: {
     prompt: string
@@ -81,6 +87,7 @@ export interface ToolContext {
     model?: string
     title?: string
     cwd?: string
+    workspaceId?: string
     signal?: AbortSignal
     onSessionCreated?: (childSessionID: string) => void | Promise<void>
   }) => Promise<{ sessionID: string; text: string }>
@@ -370,6 +377,20 @@ export class ToolRegistry {
       subagentRunner: ctx.subagentRunner ?? this.subagentRunner,
     }
 
+    // Resolve bound workspace context for this session/call
+    const wsManager = fullCtx.workspaceManager
+    let activeWorkspace = fullCtx.workspaceContext
+    if (!activeWorkspace && wsManager) {
+      activeWorkspace =
+        (fullCtx.workspaceId ? wsManager.getWorkspace(fullCtx.workspaceId) : undefined) ??
+        wsManager.getWorkspaceForSession(ctx.sessionID)
+    }
+    if (activeWorkspace) {
+      fullCtx.workspaceContext = activeWorkspace
+      fullCtx.workspaceId = activeWorkspace.workspaceId
+      fullCtx.cwd = activeWorkspace.workingDirectory
+    }
+
     // Agent allowlist enforcement
     if (fullCtx.agent && isKnownAgent(fullCtx.agent)) {
       const tpl = getAgentTemplates()[fullCtx.agent]
@@ -444,11 +465,57 @@ export class ToolRegistry {
     }
     const parsedArgs: Record<string, JsonValue> = parsed.data as Record<string, JsonValue>
 
-    // Guardrails pre-check — per-project isolation: use session cwd's allowedRoots
+    // Enforce workspace confinement, rolePolicy (readonly/review-snapshot), and status
+    if (activeWorkspace) {
+      if (name === 'read' || name === 'write' || name === 'edit') {
+        const target =
+          typeof parsedArgs.path === 'string'
+            ? parsedArgs.path
+            : typeof parsedArgs.file === 'string'
+              ? parsedArgs.file
+              : ''
+        if (target) {
+          confineToolPath(activeWorkspace, target, name === 'read' ? 'read' : 'write')
+        }
+      } else if (name === 'patch') {
+        if (typeof parsedArgs.cwd === 'string' && parsedArgs.cwd) {
+          confineToolPath(activeWorkspace, parsedArgs.cwd, 'write')
+        } else {
+          confineToolPath(activeWorkspace, '.', 'write')
+        }
+        if (typeof parsedArgs.patch === 'string' && parsedArgs.patch) {
+          const { extractPatchPaths } = await import('../guardrails/index.js')
+          for (const rel of extractPatchPaths(parsedArgs.patch)) {
+            confineToolPath(activeWorkspace, rel, 'write')
+          }
+        }
+      } else if (name === 'glob' || name === 'grep') {
+        const dirArg =
+          typeof parsedArgs.path === 'string'
+            ? parsedArgs.path
+            : typeof parsedArgs.cwd === 'string'
+              ? parsedArgs.cwd
+              : undefined
+        if (dirArg) confineToolPath(activeWorkspace, dirArg, 'read')
+      } else if (name === 'bash') {
+        const workdirArg =
+          typeof parsedArgs.workdir === 'string' && parsedArgs.workdir ? parsedArgs.workdir : '.'
+        confineToolPath(activeWorkspace, workdirArg, 'read')
+        if (activeWorkspace.rolePolicy === 'readonly') {
+          throw toolError(
+            'WORKSPACE_READONLY',
+            `Workspace ${activeWorkspace.workspaceId} is readonly; bash execution is forbidden`,
+          )
+        }
+      }
+    }
+
+    // Guardrails pre-check — per-project isolation: use workspace root when active
     if (this.deps.guardrails) {
       const check = await this.deps.guardrails.check(name, parsedArgs, {
         sessionID: ctx.sessionID,
         cwd: fullCtx.cwd,
+        ...(activeWorkspace ? { workspaceAllowedRoots: [activeWorkspace.workingDirectory] } : {}),
       })
       if (check.decision === 'deny') {
         throw new Error(`Guardrail denied ${name}: ${check.reason ?? 'blocked'}`)
@@ -485,7 +552,7 @@ export class ToolRegistry {
     const targets: string[] = []
     if (MUTATING.has(name)) {
       const rec = parsed.data as Record<string, string>
-      const base = ctx.cwd ?? process.cwd()
+      const base = fullCtx.cwd ?? process.cwd()
       const p = rec?.path ?? rec?.file
       if (typeof p === 'string' && p) {
         const abs = resolve(base, p)
@@ -607,7 +674,7 @@ export class ToolRegistry {
           (parsedArgs as Record<string, string>)?.path ??
           (parsedArgs as Record<string, string>)?.file
         if (typeof p === 'string' && p)
-          this.recordRead(ctx.sessionID, resolve(ctx.cwd ?? process.cwd(), p))
+          this.recordRead(ctx.sessionID, resolve(fullCtx.cwd ?? process.cwd(), p))
       }
       // Result normalization
       if (result !== null && typeof result !== 'object') {
@@ -630,7 +697,7 @@ export class ToolRegistry {
       if (MUTATING.has(name) && targets.length > 0 && this.deps.gateway) {
         const criticTargets = [...new Set(targets)]
         const criticSession = ctx.sessionID
-        const criticCwd = ctx.cwd ?? process.cwd()
+        const criticCwd = fullCtx.cwd ?? process.cwd()
         const gateway = this.deps.gateway
         const criticDb = this.deps.db
         const criticBus = this.deps.bus

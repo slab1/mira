@@ -490,10 +490,29 @@ export class GuardrailsManager {
   }
 
   /** Main check — returns decision (per-project: cwd drives allowedRoots/enforce) */
-  async check(tool: string, args: JsonValue, ctx: { sessionID: string; cwd?: string }) {
+  async check(
+    tool: string,
+    args: JsonValue,
+    ctx: { sessionID: string; cwd?: string; workspaceAllowedRoots?: string[] },
+  ) {
     const decision: AuditEntry = { sessionID: ctx.sessionID, tool, args, decision: 'allow' }
     // Per-project isolation: derive effective roots/enforce from session cwd (cached).
-    const { roots: effectiveRoots, enforce } = this.getEffectiveConfig(ctx.cwd)
+    const cfg = this.getEffectiveConfig(ctx.cwd)
+    const effectiveRoots =
+      ctx.workspaceAllowedRoots && ctx.workspaceAllowedRoots.length > 0
+        ? ctx.workspaceAllowedRoots
+        : cfg.roots
+    const enforce = cfg.enforce
+
+    const checkAllowed = (targetPath: string): boolean => {
+      if (ctx.workspaceAllowedRoots && ctx.workspaceAllowedRoots.length > 0 && ctx.cwd) {
+        const resolvedTarget = targetPath.startsWith('/')
+          ? targetPath
+          : `${ctx.cwd.replace(/\/$/, '')}/${targetPath.replace(/^\.\//, '')}`
+        return this.isPathAllowedCached(resolvedTarget, effectiveRoots)
+      }
+      return this.isPathAllowedCached(targetPath, effectiveRoots)
+    }
 
     try {
       // File tools path checks — now includes patch
@@ -508,7 +527,7 @@ export class GuardrailsManager {
             if (enforce) throw new Error(`Guardrail blocked ${tool}: ${s.reason}`)
             return decision
           }
-          if (!this.isPathAllowedCached(path, effectiveRoots)) {
+          if (!checkAllowed(path)) {
             decision.decision = enforce ? 'deny' : 'warn'
             decision.reason = 'path outside allowed roots'
             await this.logger.log(decision)

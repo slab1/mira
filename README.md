@@ -4,9 +4,9 @@
 
 **A self-hostable AI coding agent with hierarchical memory, eval-gated changes, and a wrong-edit defense stack.**
 
-[![Tests](https://img.shields.io/badge/server%20tests-1847%20passing-brightgreen)](#status)
+[![Tests](https://img.shields.io/badge/server%20tests-1868%20passing-brightgreen)](#status)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#license)
-[![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%201.4.0-black)](https://bun.sh)
+[![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A51.4.0-black)](https://bun.sh)
 [![Status: beta](https://img.shields.io/badge/status-beta-orange)](#status)
 
 [Quickstart](#quickstart) · [Why Mira](#why-mira) · [Architecture](#architecture) · [Contributing](CONTRIBUTING.md) · [Docs](docs/)
@@ -47,8 +47,9 @@ Mira is a solo-maintained project. See [Status](#status) before you depend on it
 
 ## Status
 
-- **1,847** server tests passing as of 2026-11-26
-- Actively developed — last commit 2026-11-26
+- **1,868** server tests passing as of 2026-11-29
+- Isolated multi-agent workspaces, role-based confinement, evaluation hash binding,
+  and startup recovery integrated
 - **Solo-maintained.** Issues triaged weekly. PRs welcome, expect review latency
   (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 - **Beta.** Not yet deployed in production by anyone but the author.
@@ -72,11 +73,11 @@ bun run dev
 
 That starts:
 
-| Service | URL |
-|---|---|
-| Server | http://127.0.0.1:4096 |
-| Web UI | http://127.0.0.1:3000 |
-| TUI | http://127.0.0.1:3001 |
+| Service | URL                   |
+| ------- | --------------------- |
+| Server  | http://127.0.0.1:4096 |
+| Web UI  | http://127.0.0.1:3000 |
+| TUI     | http://127.0.0.1:3001 |
 
 **No API key required to try it.** The gateway serves a stub stream, so the
 full pipeline — tools, permissions, snapshots, SSE, persistence — runs offline.
@@ -123,17 +124,17 @@ Point `$MIRA_API_URL` at your server.
 This is the part of Mira that matters most. Each layer is independent and
 can fail without taking the others down.
 
-| Layer | What it does |
-|---|---|
-| **Ambiguity gate** | Refuses edits whose `oldString` matches more than one location. Never "first match." |
-| **Intent anchors** | Tracks what the agent said it was going to do and flags edits that drift from it. |
-| **Symbol binding** | Warns when an edit touches symbols other than the one under discussion. |
-| **Edit critic** | Optional second-model review of every edit before it lands. |
-| **Blast-radius analysis** | In strict mode, blocks edits affecting more than 10 dependents. |
-| **Snapshot** | Every mutation is snapshotted to SQLite first. |
-| **Verification** | Post-edit checks run automatically (tests, typecheck, configurable). |
-| **Auto-rollback** | Failed verification restores the last good snapshot. |
-| **Agent-callable `revert`** | The agent can undo its own work mid-session. |
+| Layer                       | What it does                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| **Ambiguity gate**          | Refuses edits whose `oldString` matches more than one location. Never "first match." |
+| **Intent anchors**          | Tracks what the agent said it was going to do and flags edits that drift from it.    |
+| **Symbol binding**          | Warns when an edit touches symbols other than the one under discussion.              |
+| **Edit critic**             | Optional second-model review of every edit before it lands.                          |
+| **Blast-radius analysis**   | In strict mode, blocks edits affecting more than 10 dependents.                      |
+| **Snapshot**                | Every mutation is snapshotted to SQLite first.                                       |
+| **Verification**            | Post-edit checks run automatically (tests, typecheck, configurable).                 |
+| **Auto-rollback**           | Failed verification restores the last good snapshot.                                 |
+| **Agent-callable `revert`** | The agent can undo its own work mid-session.                                         |
 
 The full design is documented in [`GUARDRAILS_SUMMARY.md`](GUARDRAILS_SUMMARY.md).
 
@@ -142,6 +143,7 @@ The full design is documented in [`GUARDRAILS_SUMMARY.md`](GUARDRAILS_SUMMARY.md
 ## Features
 
 **Agent loop**
+
 - 42 native tools plus dynamic MCP tools (stdio, Streamable HTTP, legacy HTTP+SSE)
 - Real LSP servers over JSON-RPC 3.17 (e.g. `gopls`) with a 9-layer edit fallback
 - 5-layer permission system, enforced at the tool layer
@@ -150,25 +152,32 @@ The full design is documented in [`GUARDRAILS_SUMMARY.md`](GUARDRAILS_SUMMARY.md
 - Human-in-the-loop questions mid-session
 
 **Memory & learning**
+
 - Hierarchical memory: episodic / semantic / procedural
 - Hybrid retrieval (cosine similarity + tag boost + graph expansion)
 - Per-turn injection of relevant memories
 - Online usage analysis
 
 **Observability**
+
 - Prometheus `/metrics` with bounded cardinality
 - OpenTelemetry spans correlated to access logs via `X-Request-Id`
 - Full audit trail of every mutating tool call (CSV/JSON export)
 
-**Safety & compliance**
+**Safety, isolation & compliance**
+
+- Isolated per-agent & per-session workspaces (`agent_workspaces`) separated from registered projects (`workspace_projects`), backed by Git worktrees or filtered copies
+- Role-based workspace policies (`readonly` for researchers, immutable `review-snapshot` for reviewers, `writable` worktrees for coders) with symlink-safe tool confinement and sensitive-file blocking (`.env`, `.git`, `.pem`, `.sqlite`)
+- Evaluation hash binding (`evaluatedSourceHash`), repository drift checks before promotion, mid-session workspace immutability (`409`), and fail-closed container posture verification for `isolated-experiment` / `production`
 - Bearer token auth, `0o600` storage, query-param tokens rejected
-- Multi-tenancy with RBAC (`viewer` / `operator` / `admin`), owner-scoped resources
+- Multi-tenancy with RBAC (`viewer` / `operator` / `admin`), owner/org-scoped sessions and workspaces
 - Per-socket rate limiting; proxy headers only honored when `MIRA_TRUST_PROXY=1`
 - Secret and PII redaction before persistence
 - Configurable retention sweeps (`MIRA_COMPLIANCE_RETENTION_DAYS`, default 90)
 - Guardrails fail-open in dev, **fail-closed in production** by default
 
 **Interfaces**
+
 - Web UI (SolidJS + Vite, PWA)
 - TUI (SolidJS)
 - CLI (`mira-cli-ts` via `npx`)
@@ -183,51 +192,55 @@ This table reflects my design goals, not independent benchmarks. Where a
 checkmark appears, the linked section explains the mechanism — judge the
 mechanism, not the checkmark.
 
-| Capability | Typical proprietary agent | Mira |
-|---|---|---|
-| Provider choice | Vendor-locked or limited | **25+ via gateway** (OpenRouter, NVIDIA NIM) |
-| Real LSP | Rare | **JSON-RPC 3.17** + 9-layer fallback |
-| Hierarchical memory | Rare | **Episodic/semantic/procedural**, hybrid retrieval |
-| Eval gating in CI | Rare | **3-tier pipeline**, PR tier blocks CI |
-| Tool-layer guardrails | Partial, opaque | **Enforced + auditable log** |
-| Ambiguity-gated edits | Rare | **Refuse, never guess** |
-| Auto-rollback on failed verification | Rare | **Default behavior** |
-| Self-hosted | No | **Yes** — Bun + SQLite |
-| Cost visibility | Vendor dashboard only | **Live spend, per-task caps** |
-| License | Proprietary | **MIT** |
+| Capability                           | Typical proprietary agent | Mira                                               |
+| ------------------------------------ | ------------------------- | -------------------------------------------------- |
+| Provider choice                      | Vendor-locked or limited  | **25+ via gateway** (OpenRouter, NVIDIA NIM)       |
+| Real LSP                             | Rare                      | **JSON-RPC 3.17** + 9-layer fallback               |
+| Hierarchical memory                  | Rare                      | **Episodic/semantic/procedural**, hybrid retrieval |
+| Eval gating in CI                    | Rare                      | **3-tier pipeline**, PR tier blocks CI             |
+| Tool-layer guardrails                | Partial, opaque           | **Enforced + auditable log**                       |
+| Ambiguity-gated edits                | Rare                      | **Refuse, never guess**                            |
+| Auto-rollback on failed verification | Rare                      | **Default behavior**                               |
+| Self-hosted                          | No                        | **Yes** — Bun + SQLite                             |
+| Cost visibility                      | Vendor dashboard only     | **Live spend, per-task caps**                      |
+| License                              | Proprietary               | **MIT**                                            |
 
 ---
 
 ## Architecture
 
-Mira is a Turborepo monorepo: `server`, `web`, `tui`, `cli`, `shared`, `slack`,
+Mira is a Turborepo monorepo: `server`, `web`, `tui`, `cli`, `inference`, `shared`, `slack`,
 `vscode-mira`.
 
 ```
 SessionPrompt.loop
-  → context = system + skills + memory-retrieval + history
-  → LLM.stream → tool-call → permission → guardrail snapshot → execute
+  → context = system + skills + memory-retrieval + workspace + history
+  → LLM.stream → tool-call → permission → confinement & guardrail snapshot → execute
   → doom-loop detect → compaction → usage learning → SSE events
 ```
 
 - **Storage:** SQLite in WAL mode — sessions, messages, parts, todos, snapshots,
-  queue, knowledge.
+  queue, knowledge, jobs, projects, isolated workspaces, provenance, and variants.
+- **Workspaces:** Git worktree and filtered-copy allocation, lifecycle state machine,
+  role-scoped confinement, startup recovery, and worktree pruning.
 - **Protocols:** MCP (stdio / Streamable HTTP / legacy SSE) and LSP 3.17.
 - **Frontends:** SolidJS throughout (web, TUI).
-- **Runtime:** Bun 1.4.0, native SQLite.
+- **Runtime:** Bun (`>=1.4.0`), native SQLite.
 
 Deeper detail: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ### Repository layout
 
-| Path | What lives here |
-|---|---|
-| `packages/server/src/session/` | The agent loop (`SessionPrompt.loop`) |
-| `packages/server/src/tools/` | Tool registry — start here to add a tool |
-| `packages/server/src/guardrails/` | Permissions and audit layer |
-| `packages/web/` | SolidJS web UI |
-| `packages/slack/` | Slack bot |
-| `docs/` | Architecture, guardrails, evolution specs |
+| Path                              | What lives here                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `packages/server/src/session/`    | The agent loop (`SessionPrompt.loop`)                                          |
+| `packages/server/src/workspace/`  | Project registry, isolated agent workspaces, confinement, provenance, recovery |
+| `packages/server/src/tools/`      | Tool registry — start here to add a tool                                       |
+| `packages/server/src/guardrails/` | Permissions, confinement integration, and audit layer                          |
+| `packages/inference/`             | Hybrid local/cloud inference routing and privacy policies                      |
+| `packages/web/`                   | SolidJS web UI                                                                 |
+| `packages/slack/`                 | Slack bot                                                                      |
+| `docs/`                           | Architecture, guardrails, evolution specs                                      |
 
 ---
 
@@ -235,17 +248,27 @@ Deeper detail: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 REST + SSE + WebSocket. Selected routes:
 
-| Route | Auth | Description |
-|---|---|---|
-| `GET /healthz` | None | Liveness probe |
-| `GET /metrics` | See [docs](docs/) | Prometheus scrape |
-| `GET/POST /session` | Bearer | List (owner-scoped) / create |
-| `POST /session/:id/prompt` | Bearer | SSE stream for agent turn |
-| `GET /session/:id/message` | Bearer | History |
-| `GET/POST/DELETE /session/:id/queue` | Bearer | Message queue |
-| `GET /session/:id/snapshots` | Bearer | File snapshots |
-| `POST /session/:id/revert` | Bearer | Rewind to a message |
-| `WS /` | Bearer | Live event bus |
+| Route                                         | Auth              | Description                                                                 |
+| --------------------------------------------- | ----------------- | --------------------------------------------------------------------------- |
+| `GET /healthz`                                | None              | Liveness probe                                                              |
+| `GET /metrics`                                | See [docs](docs/) | Prometheus scrape                                                           |
+| `GET/POST /session`                           | Bearer            | List (owner-scoped) / create (supports `workspaceId` & `allocateWorkspace`) |
+| `PATCH /session/:id`                          | Bearer            | Update metadata (enforces workspace/project immutability)                   |
+| `POST /session/:id/prompt`                    | Bearer            | SSE stream for agent turn                                                   |
+| `GET /session/:id/message`                    | Bearer            | History                                                                     |
+| `GET/POST/DELETE /session/:id/queue`          | Bearer            | Message queue                                                               |
+| `GET /session/:id/snapshots`                  | Bearer            | File snapshots                                                              |
+| `POST /session/:id/revert`                    | Bearer            | Rewind to a message                                                         |
+| `GET/POST/DELETE /workspaces`                 | Bearer            | Register, list, or remove project workspaces                                |
+| `POST /workspaces/allocate`                   | Bearer            | Allocate an isolated agent workspace (`worktree`/`copy`/`shared-readonly`)  |
+| `GET/DELETE /workspaces/agents`               | Bearer            | List or dispose isolated workspaces (`:id`)                                 |
+| `GET /workspaces/agents/:id/diff`             | Bearer            | Unified candidate diff (Git worktrees and copy trees)                       |
+| `POST /workspaces/agents/:id/review-snapshot` | Bearer            | Create an immutable detached review snapshot                                |
+| `POST /workspaces/agents/:id/evaluate`        | Bearer            | Record evaluation bound to `evaluatedSourceHash`                            |
+| `POST /workspaces/agents/:id/promote`         | Bearer            | Promote approved candidate (checks hash & target drift)                     |
+| `POST /workspaces/recover`                    | Bearer            | Sweep expired/missing workspaces and prune dangling worktrees               |
+| `GET /workspace/tree` · `/workspace/file`     | Bearer            | Confined workspace tree & file preview/editor                               |
+| `WS /`                                        | Bearer            | Live event bus                                                              |
 
 Full surface documented in [`docs/`](docs/).
 

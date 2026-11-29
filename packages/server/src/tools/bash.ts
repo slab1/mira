@@ -9,6 +9,25 @@ import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { sanitizeCommand } from '../guardrails/index.js'
 import { createSandbox, SandboxError, type ContainerSandbox } from '../sandbox/isolation.js'
+import { confineToolPath } from '../workspace/permissions.js'
+
+const READONLY_REVIEW_BASH_PREFIXES = [
+  'git status',
+  'git diff',
+  'git log',
+  'git show',
+  'git rev-parse',
+  'ls',
+  'pwd',
+]
+
+function isReadonlyReviewCommand(cmd: string): boolean {
+  const trimmed = cmd.trim()
+  if (/[><;`$|&]/.test(trimmed)) return false
+  return READONLY_REVIEW_BASH_PREFIXES.some(
+    (prefix) => trimmed === prefix || trimmed.startsWith(`${prefix} `),
+  )
+}
 
 const bashSchema = z.object({
   command: z.string().min(1).describe('Shell command to execute'),
@@ -44,18 +63,44 @@ export const bashTool = {
     if (!sanitized.ok) {
       return { stdout: '', stderr: `Command rejected: ${sanitized.reason}`, exitCode: 1, command }
     }
-    const cwd = workdir ?? ctx.cwd ?? process.cwd()
+
+    const ws = ctx.workspaceContext
+    if (ws) {
+      if (ws.rolePolicy === 'readonly') {
+        return {
+          stdout: '',
+          stderr: `Workspace ${ws.workspaceId} is readonly; bash execution is blocked`,
+          exitCode: 1,
+          command,
+        }
+      }
+      if (ws.rolePolicy === 'review-snapshot' && !isReadonlyReviewCommand(command)) {
+        return {
+          stdout: '',
+          stderr: `Workspace ${ws.workspaceId} is a review-snapshot; mutating bash command rejected`,
+          exitCode: 1,
+          command,
+        }
+      }
+    }
+
+    const cwd = ws
+      ? confineToolPath(ws, workdir ?? '.', 'read').resolvedPath
+      : (workdir ?? ctx.cwd ?? process.cwd())
+
     // Clamp caller-provided timeout: never allow more than 2 minutes to prevent
     // indefinite runs from LLM-supplied values (e.g. timeout: 9999999).
     const BASH_TIMEOUT_MAX_MS = 120_000
     const effectiveTimeout = Math.min(timeout, BASH_TIMEOUT_MAX_MS)
 
-    // In production, always enforce a container sandbox dynamically even if
-    // NODE_ENV=production was applied after module load.
+    // In production, or when the workspace requests container isolation, enforce
+    // a container sandbox dynamically (fail-closed if unavailable).
     const effectiveSandbox =
       process.env.NODE_ENV === 'production' && !requiresContainer()
         ? createSandbox({ profile: 'production' })
-        : sandbox
+        : ws && (ws.executionProfile === 'isolated-experiment' || ws.executionProfile === 'production')
+          ? createSandbox({ profile: ws.executionProfile })
+          : sandbox
 
     // Sandboxed path — run inside a container with the session cwd mounted.
     // SandboxError (e.g. no container runtime) fails closed: never silent host run.

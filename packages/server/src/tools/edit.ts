@@ -7,6 +7,8 @@ import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { applyEditWithFallback } from './edit-fallback.js'
 import { isAbsolute, join } from 'node:path'
+import { confineToolPath } from '../workspace/permissions.js'
+import { extractPatchPaths } from '../guardrails/index.js'
 
 const editSchema = z.object({
   path: z.string().describe('File to edit'),
@@ -101,8 +103,12 @@ export const editTool = {
   needsPermission: true,
   schema: editSchema,
   async execute({ path, oldString, newString, replaceAll, near }, ctx) {
-    const cwd = ctx.cwd ?? process.cwd()
-    const abs = isAbsolute(path) ? path : join(cwd, path)
+    const cwd = ctx.workspaceContext?.workingDirectory ?? ctx.cwd ?? process.cwd()
+    const abs = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, path, 'write').resolvedPath
+      : isAbsolute(path)
+        ? path
+        : join(cwd, path)
 
     // Intent-anchor check BEFORE any layer runs (cheap: in-memory scan of the
     // current content). Applies on the exact-match path.
@@ -271,7 +277,17 @@ export const patchTool = {
   needsPermission: true,
   schema: patchSchema,
   async execute({ patch, cwd }, ctx) {
-    const targetDir = cwd ?? ctx.cwd ?? process.cwd()
+    let targetDir = ctx.workspaceContext?.workingDirectory ?? cwd ?? ctx.cwd ?? process.cwd()
+    if (ctx.workspaceContext) {
+      if (cwd) {
+        targetDir = confineToolPath(ctx.workspaceContext, cwd, 'write').resolvedPath
+      } else {
+        confineToolPath(ctx.workspaceContext, '.', 'write')
+      }
+      for (const rel of extractPatchPaths(patch)) {
+        confineToolPath(ctx.workspaceContext, rel, 'write')
+      }
+    }
     const { safeTempFile } = await import('../../../shared/src/utils/paths.js')
     const tmp = safeTempFile(`mira-patch-${Date.now()}.diff`)
     await Bun.write(tmp, patch)

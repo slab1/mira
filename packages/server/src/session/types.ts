@@ -12,6 +12,7 @@ import type { PermissionManager } from '../permission/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
 
 /** One turn-context message fed back into gateway.stream (loop working set). */
 export interface LoopMessage {
@@ -32,6 +33,7 @@ export interface SessionPromptDeps {
   router?: GatewayRouter
   tools: ToolRegistry
   permissions: PermissionManager
+  workspaceManager?: WorkspaceManager
   /** shared hierarchical memory (injected from learning system) */
   knowledge?: {
     retrieve(opts: {

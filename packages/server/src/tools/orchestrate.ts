@@ -39,6 +39,9 @@ import {
   setAmbientMission,
   withAmbientMission,
 } from '../orchestration/mission-budget.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { existsSync } from 'node:fs'
+import * as path from 'node:path'
 
 // Re-export the job board from task.ts so callers have one surface for
 // polling/cancelling orchestrate-spawned jobs. Orchestrate rows live in the
@@ -598,17 +601,50 @@ export const orchestrateTool = {
         timestamp: Date.now(),
       })
 
-      // ── E2a: jobs persistence — one row per task before any spawn ─────
+      // ── E2a: workspace + jobs persistence — one isolated workspace & row per task ──
       const jobIDs = new Map<string, string>()
+      const taskWorkspaces = new Map<string, WorkspaceContext>()
+      const parentWs = ctx.workspaceContext
+      const baseRepo = parentWs?.repositoryPath ?? ctx.cwd
       const now = Date.now()
       for (const t of tasks) {
         const jobID = crypto.randomUUID()
         jobIDs.set(t.id, jobID)
+        const normalizedAgent = normalizeAgent(t.agent) ?? t.agent
+        let nodeWs: WorkspaceContext | undefined
+        if (ctx.workspaceManager && baseRepo && existsSync(baseRepo)) {
+          try {
+            const proj = ctx.workspaceManager.registerProject({
+              id: parentWs?.projectId,
+              name: parentWs?.projectName ?? (path.basename(baseRepo) || 'workspace'),
+              repoPath: baseRepo,
+              ownerId: parentWs?.ownerId ?? null,
+              orgId: parentWs?.orgId ?? null,
+              source: 'system',
+            })
+            nodeWs = ctx.workspaceManager.createWorkspace({
+              projectId: proj.id,
+              projectName: proj.name,
+              repositoryPath: proj.canonicalPath,
+              parentWorkspaceId: parentWs?.workspaceId ?? null,
+              parentSessionId: ctx.sessionID,
+              agentId: normalizedAgent,
+              missionId: mission.missionID,
+              rolePolicy: resolveRolePolicyForAgent(normalizedAgent),
+              ownerId: parentWs?.ownerId ?? null,
+              orgId: parentWs?.orgId ?? null,
+            })
+            taskWorkspaces.set(t.id, nodeWs)
+          } catch (err) {
+            console.warn(`[orchestrate] workspace allocation skipped for ${t.id}: ${String(err)}`)
+          }
+        }
         if (db) {
           try {
             await db.insert(jobs).values({
               id: jobID,
               parentSessionID: ctx.sessionID,
+              workspaceId: nodeWs?.workspaceId ?? null,
               agent: normalizeAgent(t.agent),
               prompt: `[${goal} :: ${t.id}] ${t.prompt}`,
               status: 'running',
@@ -625,6 +661,7 @@ export const orchestrateTool = {
             taskID: t.id,
             agent: normalizeAgent(t.agent),
             title: t.title ?? t.id,
+            workspaceId: nodeWs?.workspaceId ?? null,
           } as JsonValue,
           timestamp: Date.now(),
         })
@@ -720,8 +757,14 @@ export const orchestrateTool = {
                 else ctx.signal.addEventListener('abort', onParentAbort, { once: true })
               }
               let createdChildSessionID: string | undefined
+              const nodeWs = taskWorkspaces.get(t.id)
               const onSessionCreated = async (childID: string) => {
                 createdChildSessionID = childID
+                if (nodeWs && ctx.workspaceManager) {
+                  try {
+                    ctx.workspaceManager.bindSession(nodeWs.workspaceId, childID)
+                  } catch {}
+                }
                 if (db && jobID) {
                   try {
                     await db
@@ -739,6 +782,7 @@ export const orchestrateTool = {
                       taskID: t.id,
                       status: 'running',
                       childSessionID: childID,
+                      workspaceId: nodeWs?.workspaceId ?? null,
                     } as JsonValue,
                     timestamp: Date.now(),
                   })
@@ -751,7 +795,8 @@ export const orchestrateTool = {
                     parentID: sessionID,
                     agent,
                     title,
-                    cwd: ctx.cwd,
+                    cwd: nodeWs?.workingDirectory ?? ctx.cwd,
+                    workspaceId: nodeWs?.workspaceId,
                     signal: ac.signal,
                     onSessionCreated,
                   })
@@ -768,8 +813,10 @@ export const orchestrateTool = {
                 }
               }
               let res: NodeResult
+              let workspaceSettlementSource: NodeResult | undefined
               try {
                 res = await attempt()
+                workspaceSettlementSource = res
                 if (res.status === 'failed' && !ac.signal.aborted) {
                   // Retry once (doom-loop guard: exactly one retry, no replanning here)
                   // Charge retry against mission budget
@@ -784,12 +831,22 @@ export const orchestrateTool = {
                     }
                   }
                   res = await attempt()
+                  workspaceSettlementSource = res
                 }
               } finally {
                 if (!background && ctx.signal) {
                   ctx.signal.removeEventListener('abort', onParentAbort)
                 }
                 if (jobID) orchestrateJobAborts.delete(jobID)
+                if (nodeWs && ctx.workspaceManager) {
+                  try {
+                    const targetStatus =
+                      workspaceSettlementSource?.status === 'completed' ? 'completed' : 'failed'
+                    ctx.workspaceManager.updateStatus(nodeWs.workspaceId, targetStatus, {
+                      reason: workspaceSettlementSource?.error,
+                    })
+                  } catch {}
+                }
               }
               // Stash full text in the job row; parent sees only the 600-char preview.
               // Verification settle (design §5 chokepoint 2 — inline terminal write,

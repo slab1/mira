@@ -42,6 +42,11 @@ export class VariantScope {
     this.byKey.set(key, resolve(variantRoot))
   }
 
+  /** Bind a request/session key directly to an allocated WorkspaceContext. */
+  attachWorkspace(key: string, ws: { workingDirectory: string }): void {
+    this.attach(key, ws.workingDirectory)
+  }
+
   detach(key: string): void {
     this.byKey.delete(key)
   }

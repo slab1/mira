@@ -96,6 +96,7 @@ import { deliveryModeFor, referencedSessionIds } from '../ws-events.js'
 import { mountToolsRoutes } from '../routes/tools-routes.js'
 import { mountVoiceRoutes } from '../routes/voice.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
+import { WorkspaceManager } from '../workspace/manager.js'
 import { mountWorkspacesRoutes } from '../routes/workspaces.js'
 import { mountSymbolRoutes } from '../routes/symbol.js'
 import { mountDashboardRoutes } from '../routes/dashboard.js'
@@ -870,6 +871,13 @@ async function main() {
   mcp.startHealthCheck(30_000)
   log(`tools: ${tools.count()} registered (${mcp.count()} from MCP)`)
 
+  const workspaceManager = new WorkspaceManager({ db, sandbox })
+  try {
+    workspaceManager.recoverOnStartup()
+  } catch (err) {
+    warn('workspace startup recovery failed:', String(err))
+  }
+
   const prompt = new SessionPrompt({
     db,
     bus,
@@ -878,6 +886,7 @@ async function main() {
     router,
     tools,
     permissions,
+    workspaceManager,
     knowledge: learning.knowledge,
     usage: learning.usage as any,
   })
@@ -889,11 +898,17 @@ async function main() {
       model: opts.model,
       title: opts.title,
       cwd: opts.cwd,
+      workspaceId: opts.workspaceId,
       signal: opts.signal,
       onSessionCreated: opts.onSessionCreated,
     }),
   )
-  tools.setDefaultCtx({ db, bus, forkRunner: (opts) => prompt.forkSession(opts) })
+  tools.setDefaultCtx({
+    db,
+    bus,
+    workspaceManager,
+    forkRunner: (opts) => prompt.forkSession(opts),
+  })
 
   // ── HTTP + WebSocket RPC (Hono) ─────────────────────────────────
   const app = new Hono<{ Variables: { requestId: string } }>()
@@ -1012,6 +1027,7 @@ async function main() {
     bearerOf,
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
     sessionOwnerCache,
+    workspaceManager,
   })
 
   mountAdminRoutes(app, {
@@ -1080,7 +1096,15 @@ async function main() {
   })
   // Community distribution (P3.4) — install skills/agents/knowledge modules
   mountCommunityRoutes(app, { knowledge: learning.knowledge })
-  mountWorkspaceRoutes(app, { db })
+  mountWorkspaceRoutes(app, {
+    db,
+    workspaceManager,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
+  })
   mountWorkspacesRoutes(app, {
     db,
     // P3.3 tenancy: file snapshots are scoped to the caller's sessions

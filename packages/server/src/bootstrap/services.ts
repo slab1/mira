@@ -46,7 +46,8 @@ import { PatchEngine } from '../engines/patch.js'
 import { SelfHealingEngine } from '../engines/self-healing.js'
 import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
-import { log } from '../util/logger.js'
+import { WorkspaceManager } from '../workspace/manager.js'
+import { log, warn } from '../util/logger.js'
 
 export interface Services {
   bus: Bus
@@ -62,6 +63,7 @@ export interface Services {
   tools: ToolRegistry
   mcp: MCPManager
   prompt: SessionPrompt
+  workspaceManager: WorkspaceManager
   latencyTracker: LatencyTracker
   engineRegistry: EngineRegistry
   canary: CanaryManager
@@ -108,6 +110,13 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
   const mcp = new MCPManager({ bus, tools, config: config.mcp })
   await mcp.connectAll()
 
+  const workspaceManager = new WorkspaceManager({ db })
+  try {
+    workspaceManager.recoverOnStartup()
+  } catch (err) {
+    warn('workspace startup recovery failed:', String(err))
+  }
+
   const prompt = new SessionPrompt({
     db,
     bus,
@@ -116,6 +125,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     router,
     tools,
     permissions,
+    workspaceManager,
     knowledge: learning.knowledge,
     usage: learning.usage as any,
   })
@@ -127,11 +137,17 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       model: opts.model,
       title: opts.title,
       cwd: opts.cwd,
+      workspaceId: opts.workspaceId,
       signal: opts.signal,
       onSessionCreated: opts.onSessionCreated,
     }),
   )
-  tools.setDefaultCtx({ db, bus, forkRunner: (opts) => prompt.forkSession(opts) })
+  tools.setDefaultCtx({
+    db,
+    bus,
+    workspaceManager,
+    forkRunner: (opts) => prompt.forkSession(opts),
+  })
 
   const ledger = new ImprovementLedger(db, bus)
   const observer = new EvolutionObserver({
@@ -292,6 +308,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     tools,
     mcp,
     prompt,
+    workspaceManager,
     latencyTracker,
     engineRegistry,
     canary,

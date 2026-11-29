@@ -47,6 +47,7 @@ import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { classifyBashArity } from '../permission/index.js'
+import type { WorkspaceContext } from '../workspace/context.js'
 
 // Import types and helpers from split files
 import type { LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
@@ -294,6 +295,8 @@ export class SessionPrompt {
     orgID?: string | null
     cwd?: string
     projectId?: string
+    workspaceId?: string | null
+    allocateWorkspace?: boolean
     /** Publish session.created on the Bus (default true; routes/forkSession set false when they enrich the payload). */
     emitEvent?: boolean
   }) {
@@ -309,8 +312,31 @@ export class SessionPrompt {
     const ownerID = input.ownerID ?? parent?.ownerID ?? null
     const orgID =
       input.orgID ?? (parent as { orgID?: string | null } | undefined)?.orgID ?? null
-    const cwd = input.cwd ?? parent?.cwd ?? null
-    const projectId = input.projectId ?? parent?.projectId ?? null
+    let cwd = input.cwd ?? parent?.cwd ?? null
+    let projectId = input.projectId ?? parent?.projectId ?? null
+    let workspaceId = input.workspaceId ?? null
+
+    let boundWorkspace: WorkspaceContext | undefined
+    if (workspaceId && this.deps.workspaceManager) {
+      boundWorkspace = this.deps.workspaceManager.getWorkspace(workspaceId)
+      if (boundWorkspace) {
+        if (!input.cwd) cwd = boundWorkspace.workingDirectory
+        if (!input.projectId) projectId = boundWorkspace.projectId
+      }
+    } else if (input.allocateWorkspace && this.deps.workspaceManager) {
+      boundWorkspace = this.deps.workspaceManager.allocateForSession({
+        repositoryPath: cwd ?? process.cwd(),
+        sessionId: id,
+        parentSessionId: input.parentID,
+        agentId: input.agent,
+        projectId: projectId ?? undefined,
+        ownerId: ownerID ?? null,
+        orgId: orgID ?? null,
+      })
+      workspaceId = boundWorkspace.workspaceId
+      cwd = boundWorkspace.workingDirectory
+      projectId = boundWorkspace.projectId
+    }
 
     // Kilo K1+K8: explicit > agent.model > parent/session model > config default
     const effectiveModel = resolveEffectiveModel({
@@ -352,8 +378,12 @@ export class SessionPrompt {
       costUsd: null as number | null,
       cwd: cwd as string | null,
       projectId: projectId as string | null,
+      workspaceId: workspaceId as string | null,
     }
     await this.deps.db.insert(this.deps.db.schema.sessions).values(session as never)
+    if (input.workspaceId && this.deps.workspaceManager && boundWorkspace && boundWorkspace.sessionId !== id) {
+      this.deps.workspaceManager.bindSession(boundWorkspace.workspaceId, id)
+    }
     if (input.emitEvent !== false) {
       this.deps.bus.publish({
         type: 'session.created',
@@ -586,6 +616,7 @@ export class SessionPrompt {
     model?: string
     title?: string
     cwd?: string
+    workspaceId?: string
     signal?: AbortSignal
     onSessionCreated?: (childSessionID: string) => void | Promise<void>
     maxDepth?: number
@@ -656,6 +687,7 @@ export class SessionPrompt {
       model: effectiveModel,
       cwd: resolvedCwd,
       projectId: parentProjectId,
+      workspaceId: opts.workspaceId ?? undefined,
       ownerID: directParent?.ownerID ?? null,
       orgID: directParent?.orgID ?? null,
     })
@@ -1001,12 +1033,25 @@ export class SessionPrompt {
     try {
     // Load conversation history
     let messages = await this.loadContext(sessionID, systemPrompt)
-    // Resolve session cwd for tool execution (P0-1: thread cwd through prompt/tools)
+    // Resolve session cwd and isolated workspace context for tool execution
     let sessionCwd: string | undefined
+    let sessionWorkspaceId: string | undefined
+    let sessionWorkspaceContext: WorkspaceContext | undefined
     try {
       const s = await this.getSession(sessionID)
       sessionCwd = s?.cwd ?? undefined
+      sessionWorkspaceId = (s as { workspaceId?: string | null } | undefined)?.workspaceId ?? undefined
     } catch {}
+    if (this.deps.workspaceManager) {
+      sessionWorkspaceContext =
+        (sessionWorkspaceId
+          ? this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+          : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(sessionID)
+      if (sessionWorkspaceContext) {
+        sessionWorkspaceId = sessionWorkspaceContext.workspaceId
+        sessionCwd = sessionWorkspaceContext.workingDirectory
+      }
+    }
 
     // Fetch session base cost for perSession cap (session tokens + current run)
     let sessionBaseCost = 0
@@ -1634,6 +1679,9 @@ export class SessionPrompt {
             signal: loopSignal,
             cwd: sessionCwd ?? process.cwd(),
             agent: opts.agent ?? null,
+            workspaceId: sessionWorkspaceId,
+            workspaceContext: sessionWorkspaceContext,
+            workspaceManager: this.deps.workspaceManager,
           })
           send('tool_result', { toolCallID: tc.id, name: tc.name, result })
         } catch (err) {

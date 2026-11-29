@@ -16,6 +16,9 @@ import { isKnownAgent } from '../agents/templates.js'
 import { jobs } from '../storage/schema.js'
 import { buildVerificationPatch } from '../verification.js'
 import { linkTaskGoal, recordTaskOutcome } from '../agents/layers.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { existsSync } from 'node:fs'
+import * as path from 'node:path'
 
 export type Job = typeof jobs.$inferSelect
 type JobStatus = Job['status']
@@ -265,6 +268,42 @@ export const taskTool = {
           ? subagent_type
           : undefined
 
+    // Allocate isolated workspace for subagent if workspaceManager is wired
+    let childWorkspace: WorkspaceContext | undefined
+    const parentWs = ctx.workspaceContext
+    const repoPath = parentWs
+      ? resolveRolePolicyForAgent(agent) === 'review-snapshot'
+        ? parentWs.workingDirectory
+        : parentWs.repositoryPath
+      : ctx.cwd
+    if (ctx.workspaceManager && repoPath && existsSync(repoPath)) {
+      try {
+        const proj = ctx.workspaceManager.registerProject({
+          id: parentWs?.projectId,
+          name: parentWs?.projectName ?? (path.basename(repoPath) || 'workspace'),
+          repoPath,
+          ownerId: parentWs?.ownerId ?? null,
+          orgId: parentWs?.orgId ?? null,
+          source: 'system',
+        })
+        childWorkspace = ctx.workspaceManager.createWorkspace({
+          projectId: proj.id,
+          projectName: proj.name,
+          repositoryPath: proj.canonicalPath,
+          parentWorkspaceId: parentWs?.workspaceId ?? null,
+          parentSessionId: ctx.sessionID,
+          agentId: agent ?? subagent_type,
+          missionId: parentWs?.missionId ?? undefined,
+          rolePolicy: resolveRolePolicyForAgent(agent ?? subagent_type),
+          ownerId: parentWs?.ownerId ?? null,
+          orgId: parentWs?.orgId ?? null,
+        })
+      } catch (err) {
+        console.warn(`[task] workspace allocation skipped: ${String(err)}`)
+      }
+    }
+    const targetCwd = childWorkspace?.workingDirectory ?? ctx.cwd
+
     // Persist the job BEFORE spawning so it is pollable immediately
     const jobID = crypto.randomUUID()
     const now = Date.now()
@@ -272,6 +311,7 @@ export const taskTool = {
       await db.insert(jobs).values({
         id: jobID,
         parentSessionID: ctx.sessionID,
+        workspaceId: childWorkspace?.workspaceId ?? null,
         agent,
         prompt,
         status: 'running',
@@ -287,6 +327,7 @@ export const taskTool = {
         taskID,
         agent: agent ?? null,
         title: description,
+        workspaceId: childWorkspace?.workspaceId ?? null,
       },
       timestamp: now,
     })
@@ -294,6 +335,11 @@ export const taskTool = {
     let createdChildSessionID: string | undefined
     const onSessionCreated = async (childID: string) => {
       createdChildSessionID = childID
+      if (childWorkspace && ctx.workspaceManager) {
+        try {
+          ctx.workspaceManager.bindSession(childWorkspace.workspaceId, childID)
+        } catch {}
+      }
       if (db) {
         try {
           await db
@@ -310,9 +356,21 @@ export const taskTool = {
           taskID,
           status: 'running',
           childSessionID: childID,
+          workspaceId: childWorkspace?.workspaceId ?? null,
         },
         timestamp: Date.now(),
       })
+    }
+
+    const settleChildWorkspace = (ok: boolean, reason?: string) => {
+      if (!childWorkspace || !ctx.workspaceManager) return
+      try {
+        ctx.workspaceManager.updateStatus(
+          childWorkspace.workspaceId,
+          ok ? 'completed' : 'failed',
+          { reason },
+        )
+      } catch {}
     }
 
     if (background) {
@@ -326,12 +384,14 @@ export const taskTool = {
           parentID: ctx.sessionID,
           agent,
           title: description,
-          cwd: ctx.cwd,
+          cwd: targetCwd,
+          workspaceId: childWorkspace?.workspaceId,
           signal: ac.signal,
           onSessionCreated,
         })
           .then(({ sessionID, text }) => {
             const wasCancelled = ac.signal.aborted
+            settleChildWorkspace(!wasCancelled, wasCancelled ? 'Subagent cancelled' : undefined)
             jobAborts.delete(jobID)
             return finishJob(
               db,
@@ -379,6 +439,7 @@ export const taskTool = {
           })
           .catch((err) => {
             const wasCancelled = ac.signal.aborted
+            settleChildWorkspace(false, String(err))
             jobAborts.delete(jobID)
             return finishJob(
               db,
@@ -448,10 +509,12 @@ export const taskTool = {
         parentID: ctx.sessionID,
         agent,
         title: description,
-        cwd: ctx.cwd,
+        cwd: targetCwd,
+        workspaceId: childWorkspace?.workspaceId,
         signal: ctx.signal,
         onSessionCreated,
       })
+      settleChildWorkspace(true)
       const row = await finishJob(
         db,
         jobID,
@@ -488,6 +551,7 @@ export const taskTool = {
         verification: verificationView(row),
       }
     } catch (err) {
+      settleChildWorkspace(false, String(err))
       await finishJob(
         db,
         jobID,

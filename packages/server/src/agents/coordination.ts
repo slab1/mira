@@ -1860,3 +1860,12 @@ export class CoordinationHub {
     return null
   }
 }
+
+/**
+ * Scope a coordination resource/file key to an explicit workspaceId so agents
+ * operating in isolated workspaces do not falsely collide on relative file paths.
+ */
+export function workspaceScopedPath(workspaceId: string | undefined | null, filePath: string): string {
+  if (!workspaceId) return filePath
+  return `ws:${workspaceId}:${filePath}`
+}

@@ -84,6 +84,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     tools,
     mcp,
     prompt,
+    workspaceManager,
     latencyTracker,
     engineRegistry,
     canary,
@@ -302,6 +303,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     bearerOf,
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
     sessionOwnerCache,
+    workspaceManager,
   })
 
   mountAdminRoutes(app, {
@@ -375,7 +377,15 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     requireAuth,
   })
   mountCommunityRoutes(app, { knowledge: learning.knowledge })
-  mountWorkspaceRoutes(app, { db })
+  mountWorkspaceRoutes(app, {
+    db,
+    workspaceManager,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => apiKeys.size > 0,
+  })
   mountWorkspacesRoutes(app, {
     db,
     resolveOwner,

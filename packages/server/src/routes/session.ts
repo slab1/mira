@@ -11,6 +11,8 @@ import { remapImportedSnapshotPath } from '../storage/snapshot-paths.js'
 import { desc, eq } from 'drizzle-orm'
 import { sessions } from '../storage/schema.js'
 import { sessionVisibleTo as sessionVisibleToRow } from '../auth/session-access.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { WorkspaceAuthorizationError, WorkspaceLifecycleError } from '../workspace/permissions.js'
 
 /** Typed session row — mirrors the Drizzle `sessions` schema. */
 interface SessionRow {
@@ -29,6 +31,7 @@ interface SessionRow {
   costUsd: number | null
   cwd: string | null
   projectId: string | null
+  workspaceId?: string | null
 }
 
 /** Zod schema for POST /session body validation. */
@@ -39,6 +42,8 @@ const createSessionSchema = z.object({
   parentID: z.string().min(1).optional(),
   cwd: z.string().optional(),
   projectId: z.string().optional(),
+  workspaceId: z.string().min(1).optional(),
+  allocateWorkspace: z.boolean().optional(),
 })
 
 const forkSessionSchema = z.object({
@@ -134,6 +139,7 @@ export function mountSessionRoutes(
     bearerOf: (h?: string) => string
     OWNERSHIP_ENABLED: boolean | (() => boolean)
     sessionOwnerCache: Map<string, { owner: string | null; org: string | null; ts: number }>
+    workspaceManager?: WorkspaceManager
   },
 ) {
   const { db, bus, prompt } = deps
@@ -177,14 +183,40 @@ export function mountSessionRoutes(
     const owner = isOwnershipEnabled()
       ? (deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? 'default')
       : null
-    const rawSession = await prompt.createSession({
-      ...body,
-      ownerID: owner,
-      // Stamp the org the creating owner belongs to (P3.3); null when orgless
-      // or when ownership is off (sessions are global then — no org needed).
-      orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
-      emitEvent: false,
-    })
+    const ownerOrg = owner ? (deps.orgOfOwner(owner) ?? null) : null
+    if (body.workspaceId && deps.workspaceManager) {
+      try {
+        const ws = deps.workspaceManager.getWorkspace(
+          body.workspaceId,
+          owner ? { ownerId: owner, orgId: ownerOrg } : undefined,
+        )
+        if (!ws) return c.json({ error: `Workspace not found: ${body.workspaceId}` }, 404)
+      } catch (err) {
+        if (err instanceof WorkspaceAuthorizationError) {
+          return c.json({ error: err.message }, 403)
+        }
+        throw err
+      }
+    }
+    let rawSession: Awaited<ReturnType<SessionPrompt['createSession']>>
+    try {
+      rawSession = await prompt.createSession({
+        ...body,
+        ownerID: owner,
+        // Stamp the org the creating owner belongs to (P3.3); null when orgless
+        // or when ownership is off (sessions are global then — no org needed).
+        orgID: ownerOrg,
+        emitEvent: false,
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceLifecycleError) {
+        return c.json({ error: err.message }, err.status as 400 | 404 | 409)
+      }
+      if (err instanceof WorkspaceAuthorizationError) {
+        return c.json({ error: err.message }, 403)
+      }
+      throw err
+    }
     // Proper type bridge: prompt.createSession returns Session-like object, narrow to SessionRow via runtime check
     const session: SessionRow = {
       id: rawSession.id,
@@ -202,6 +234,7 @@ export function mountSessionRoutes(
       costUsd: (rawSession as Partial<SessionRow>).costUsd ?? null,
       cwd: (rawSession as Partial<SessionRow>).cwd ?? null,
       projectId: (rawSession as Partial<SessionRow>).projectId ?? null,
+      workspaceId: (rawSession as Partial<SessionRow>).workspaceId ?? null,
     }
     deps.sessionOwnerCache.set(session.id, {
       owner: session.ownerID ?? null,
@@ -296,9 +329,42 @@ export function mountSessionRoutes(
       title?: string
       model?: string
       agent?: string
+      cwd?: string
+      projectId?: string
+      workspaceId?: string
     } | null
     if (!body || typeof body !== 'object') {
       return c.json({ error: 'invalid payload' }, 400)
+    }
+    if (
+      body.cwd !== undefined ||
+      body.projectId !== undefined ||
+      body.workspaceId !== undefined
+    ) {
+      if (deps.workspaceManager) {
+        try {
+          deps.workspaceManager.assertSessionWorkspaceImmutable(id, {
+            cwd: body.cwd,
+            projectId: body.projectId,
+            workspaceId: body.workspaceId,
+          })
+        } catch (err) {
+          if (err instanceof WorkspaceLifecycleError) {
+            return c.json({ error: err.message }, 409)
+          }
+          throw err
+        }
+      }
+      if (
+        (body.workspaceId !== undefined && session.workspaceId && body.workspaceId !== session.workspaceId) ||
+        (body.projectId !== undefined && session.projectId && body.projectId !== session.projectId) ||
+        (body.cwd !== undefined && session.cwd && body.cwd !== session.cwd)
+      ) {
+        return c.json(
+          { error: `Session ${id} workspace context is immutable mid-session` },
+          409,
+        )
+      }
     }
     const patch: Record<string, unknown> = { updatedAt: Date.now() }
     if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim()

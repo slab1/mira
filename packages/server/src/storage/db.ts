@@ -249,17 +249,25 @@ export async function migrate(db: MiraDB) {
   addColumn('sessions', 'agent', 'TEXT')
   addColumn('sessions', 'cwd', 'TEXT')
   addColumn('sessions', 'project_id', 'TEXT')
+  addColumn('sessions', 'workspace_id', 'TEXT')
   addColumn('sessions', 'branch_kind', 'TEXT')
   addColumn('sessions', 'forked_from_message_id', 'TEXT')
   addColumn('sessions', 'hypothesis_label', 'TEXT')
   addColumn('sessions', 'merged_into_session_id', 'TEXT')
   addColumn('sessions', 'merged_at', 'INTEGER')
   addColumn('sessions', 'merge_summary', 'TEXT')
+  addColumn('jobs', 'workspace_id', 'TEXT')
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_project_id_idx ON sessions(project_id);`)
   } catch {}
   try {
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_workspace_id_idx ON sessions(workspace_id);`)
+  } catch {}
+  try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_org_idx ON sessions(org_id);`)
+  } catch {}
+  try {
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS jobs_workspace_idx ON jobs(workspace_id);`)
   } catch {}
   try {
     sqlite.exec(`
@@ -329,9 +337,126 @@ export async function migrate(db: MiraDB) {
         fencing_token INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS workspace_projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        repo_path TEXT NOT NULL,
+        canonical_path TEXT NOT NULL,
+        git_remote TEXT,
+        default_branch TEXT NOT NULL DEFAULT 'main',
+        owner_id TEXT,
+        org_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        source TEXT NOT NULL DEFAULT 'user',
+        metadata TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS workspace_projects_canonical_idx ON workspace_projects(canonical_path);
+      CREATE INDEX IF NOT EXISTS workspace_projects_owner_idx ON workspace_projects(owner_id);
+      CREATE INDEX IF NOT EXISTS workspace_projects_org_idx ON workspace_projects(org_id);
+      CREATE INDEX IF NOT EXISTS workspace_projects_status_idx ON workspace_projects(status);
+
+      CREATE TABLE IF NOT EXISTS agent_workspaces (
+        workspace_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        project_name TEXT NOT NULL,
+        parent_workspace_id TEXT,
+        session_id TEXT,
+        parent_session_id TEXT,
+        agent_id TEXT,
+        mission_id TEXT,
+        owner_id TEXT,
+        org_id TEXT,
+        repository_path TEXT NOT NULL,
+        working_directory TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        commit_hash TEXT NOT NULL,
+        source_hash TEXT NOT NULL,
+        evaluated_source_hash TEXT,
+        isolation_mode TEXT NOT NULL,
+        role_policy TEXT NOT NULL,
+        execution_profile TEXT NOT NULL DEFAULT 'trusted-local',
+        sandbox_verified INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'requested',
+        cleanup_status TEXT NOT NULL DEFAULT 'none',
+        cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+        cleanup_error TEXT,
+        expires_at INTEGER,
+        failure_reason TEXT,
+        metadata TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS agent_workspaces_project_idx ON agent_workspaces(project_id);
+      CREATE INDEX IF NOT EXISTS agent_workspaces_session_idx ON agent_workspaces(session_id);
+      CREATE INDEX IF NOT EXISTS agent_workspaces_mission_idx ON agent_workspaces(mission_id);
+      CREATE INDEX IF NOT EXISTS agent_workspaces_status_idx ON agent_workspaces(status);
+      CREATE INDEX IF NOT EXISTS agent_workspaces_owner_idx ON agent_workspaces(owner_id);
+      CREATE INDEX IF NOT EXISTS agent_workspaces_expires_idx ON agent_workspaces(expires_at);
+
+      CREATE TABLE IF NOT EXISTS workspace_provenance (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT,
+        actor_id TEXT,
+        commit_hash TEXT,
+        source_hash TEXT,
+        patch_hash TEXT,
+        evidence TEXT,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_provenance_ws_idx ON workspace_provenance(workspace_id);
+      CREATE INDEX IF NOT EXISTS workspace_provenance_proj_idx ON workspace_provenance(project_id);
+
+      CREATE TABLE IF NOT EXISTS variant_candidates (
+        proposal_id TEXT PRIMARY KEY,
+        workspace_id TEXT,
+        root_dir TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        source_hash TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS variant_candidates_status_idx ON variant_candidates(status);
+      CREATE INDEX IF NOT EXISTS variant_candidates_expires_idx ON variant_candidates(expires_at);
+
+      CREATE TABLE IF NOT EXISTS workspace_items (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT,
+        project_id TEXT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        priority TEXT NOT NULL DEFAULT 'medium',
+        metadata TEXT NOT NULL DEFAULT '{}',
+        provenance TEXT NOT NULL DEFAULT 'system',
+        freshness_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_items_kind_idx ON workspace_items(kind);
+      CREATE INDEX IF NOT EXISTS workspace_items_status_idx ON workspace_items(status);
     `)
+    addColumn('workspace_items', 'workspace_id', 'TEXT')
+    addColumn('workspace_items', 'project_id', 'TEXT')
+    addColumn('workspace_items', 'provenance', "TEXT NOT NULL DEFAULT 'system'")
+    addColumn('workspace_items', 'freshness_at', 'INTEGER')
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS workspace_items_ws_idx ON workspace_items(workspace_id);`)
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS workspace_items_proj_idx ON workspace_items(project_id);`)
   } catch (e) {
-    console.warn('[storage] review/research/coordination table migration failed:', String(e))
+    console.warn('[storage] review/research/coordination/workspace table migration failed:', String(e))
   }
   // P3-1 / Option 1 safe: api_keys hash/prefix for DB-dump protection (hash-only storage)
   // `key` holds hash for new rows; `key_hash` authoritative; legacy rows backfilled on load
