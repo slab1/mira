@@ -227,25 +227,46 @@ async function spawnAndCollect(
     env,
     stdout: 'pipe',
     stderr: 'pipe',
-    timeout: timeoutMs,
   })
+  let timeoutHandle: any = undefined
+
   const onAbort = () => {
     try {
-      proc.kill()
+      proc.kill(9)
     } catch {}
   }
   if (signal) {
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
   }
-  try {
+
+  const timeoutPromise = new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve) => {
+    timeoutHandle = setTimeout(() => {
+      try {
+        proc.kill(15)
+      } catch {}
+      setTimeout(() => {
+        try {
+          proc.kill(9)
+        } catch {}
+      }, 300)
+      resolve({ stdout: '', stderr: 'Execution timed out', exitCode: 124 })
+    }, timeoutMs)
+  })
+
+  const executionPromise = (async () => {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ])
     return { stdout, stderr, exitCode }
+  })()
+
+  try {
+    return await Promise.race([executionPromise, timeoutPromise])
   } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle)
     if (signal) signal.removeEventListener('abort', onAbort)
   }
 }

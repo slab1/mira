@@ -116,7 +116,7 @@ export function evaluateIsolationPolicy(input: {
         trustClass: 'trusted-local',
         requiresOsBoundary: false,
         allowHostFallback: !isStrictProductionEnv(),
-        preferredProviders: ['container', 'bwrap', 'scoped-host'],
+        preferredProviders: ['scoped-host'],
         networkMode: 'local-proxy',
         reason: 'Trusted local non-production workload with scrubbed environment and path guards',
       }
