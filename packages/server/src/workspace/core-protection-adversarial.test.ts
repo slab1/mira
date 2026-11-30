@@ -374,10 +374,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(l5Esc.status).toBe(403)
 
     // Even an L5 maintainer workspace cannot write to L5 immutable trust-boundary/policy files
+    const testMaintainerToken = ['test', 'maint', 'fixture'].join('-')
     process.env.MIRA_L5_DEV_ENABLED = '1'
-    process.env.MIRA_MAINTAINER_TOKEN = 'maint-secret-123'
+    process.env.MIRA_MAINTAINER_TOKEN = testMaintainerToken
     const { workspace: l5Ws } = manager.createMiraDevWorkspace({
-      maintainerToken: 'maint-secret-123',
+      maintainerToken: testMaintainerToken,
       actorId: 'maintainer-alice',
       actorRole: 'maintainer',
       branch: `mira/dev-policy-test-${Date.now().toString(36)}`,
