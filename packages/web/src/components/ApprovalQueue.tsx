@@ -118,7 +118,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
         </div>
         <button
           class="btn btn-ghost"
-          onClick={refresh}
+          onClick={() => void refresh()}
           disabled={loading()}
           style={{ 'font-size': 'var(--fs-xs)' }}
           aria-label="Refresh approval queue"

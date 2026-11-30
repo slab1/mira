@@ -39,7 +39,7 @@ export function WorkspaceRouter(props: {
   store: AppStore;
   viewMode?: string;
   onOpenInChat?: (id: string) => void;
-  renderWork?: JSX.Element | (() => JSX.Element);
+  renderWork?: JSX.Element;
 }) {
   return (
     <Suspense fallback={<PageLoadingFallback />}>
