@@ -400,6 +400,10 @@ export async function migrate(db: MiraDB) {
         evaluated_source_hash TEXT,
         isolation_mode TEXT NOT NULL,
         role_policy TEXT NOT NULL,
+        autonomy_level TEXT DEFAULT 'L2',
+        trust_class TEXT DEFAULT 'trusted-local',
+        is_mira_core_dev INTEGER NOT NULL DEFAULT 0,
+        l5_lease_id TEXT,
         execution_profile TEXT NOT NULL DEFAULT 'trusted-local',
         sandbox_verified INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'requested',
@@ -419,6 +423,12 @@ export async function migrate(db: MiraDB) {
       CREATE INDEX IF NOT EXISTS agent_workspaces_status_idx ON agent_workspaces(status);
       CREATE INDEX IF NOT EXISTS agent_workspaces_owner_idx ON agent_workspaces(owner_id);
       CREATE INDEX IF NOT EXISTS agent_workspaces_expires_idx ON agent_workspaces(expires_at);
+    `)
+    addColumn('agent_workspaces', 'autonomy_level', "TEXT DEFAULT 'L2'")
+    addColumn('agent_workspaces', 'trust_class', "TEXT DEFAULT 'trusted-local'")
+    addColumn('agent_workspaces', 'is_mira_core_dev', 'INTEGER NOT NULL DEFAULT 0')
+    addColumn('agent_workspaces', 'l5_lease_id', 'TEXT')
+    sqlite.exec(`
 
       CREATE TABLE IF NOT EXISTS workspace_provenance (
         id TEXT PRIMARY KEY,

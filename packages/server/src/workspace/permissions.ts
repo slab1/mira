@@ -15,81 +15,28 @@ import {
 } from '../guardrails/index.js'
 import { isWorkspaceWritableStatus, type WorkspaceContext } from './context.js'
 
-const BLOCKED_WORKSPACE_PREFIXES = [
-  '/etc',
-  '/root',
-  '/sys',
-  '/proc',
-  '/dev',
-  '/bin',
-  '/sbin',
-  '/boot',
-  '/lib',
-  '/lib64',
-  '/usr',
-  '/var/run',
-]
+import {
+  isBlockedWorkspaceRoot,
+  isSensitiveRelativePath,
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
+} from './errors.js'
+import {
+  assertNoPrivilegeEscalation,
+  canMutateAtAutonomy,
+  type AutonomyLevel,
+} from './agent-capabilities.js'
+import { verifyL5LeaseActive } from './credential-broker.js'
+import { assertCoreProtectedForWorkspace } from './integrity-monitor.js'
+import { recordIsolationAudit } from './isolation-audit.js'
 
-export function isBlockedWorkspaceRoot(absPath: string): boolean {
-  const norm = resolve(absPath)
-  if (norm === '/' || norm === sep) return true
-  const lower = norm.toLowerCase()
-  if (lower.includes('/.ssh') || lower.includes('/.aws')) return true
-  return BLOCKED_WORKSPACE_PREFIXES.some(
-    (prefix) => norm === prefix || norm.startsWith(prefix + sep),
-  )
-}
-
-export class WorkspaceAuthorizationError extends Error {
-  readonly status = 403
-  readonly code = 'WORKSPACE_FORBIDDEN'
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorkspaceAuthorizationError'
-  }
-}
-
-export class WorkspaceConfinementError extends Error {
-  readonly status = 403
-  readonly code = 'WORKSPACE_CONFINEMENT_VIOLATION'
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorkspaceConfinementError'
-  }
-}
-
-export class WorkspaceLifecycleError extends Error {
-  readonly status: number
-  readonly code = 'WORKSPACE_LIFECYCLE_ERROR'
-  constructor(message: string, status = 409) {
-    super(message)
-    this.name = 'WorkspaceLifecycleError'
-    this.status = status
-  }
-}
-
-const BLOCKED_SEGMENTS = new Set(['.git', '.mira', '.ssh', '.aws', 'node_modules'])
-const ALLOWED_ENV_NAMES = new Set(['.env.example', '.env.sample', '.env.template'])
-const BLOCKED_EXTENSIONS = ['.pem', '.key', '.p12', '.pfx', '.db', '.sqlite', '.sqlite3']
-
-export function isSensitiveRelativePath(relPath: string): string | null {
-  const normalized = relPath.split('\\').join('/')
-  const parts = normalized.split('/').filter(Boolean)
-  for (const seg of parts) {
-    if (BLOCKED_SEGMENTS.has(seg.toLowerCase())) {
-      return `access to ${seg} is blocked`
-    }
-  }
-  const base = (parts[parts.length - 1] ?? '').toLowerCase()
-  if ((base === '.env' || base.startsWith('.env.')) && !ALLOWED_ENV_NAMES.has(base)) {
-    return 'access to .env secret files is blocked'
-  }
-  for (const ext of BLOCKED_EXTENSIONS) {
-    if (base.endsWith(ext)) {
-      return `access to ${ext} files is blocked`
-    }
-  }
-  return null
+export {
+  isBlockedWorkspaceRoot,
+  isSensitiveRelativePath,
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
 }
 
 export function resolveEffectiveAllowedRoots(cwd: string): string[] {
@@ -247,10 +194,19 @@ export function confineToolPath(
     )
   }
 
+  if (ws.isMiraCoreDev || ws.autonomyLevel === 'L5') {
+    verifyL5LeaseActive(ws.l5LeaseId)
+  }
+
   if (mode === 'write') {
     if (ws.rolePolicy === 'readonly' || ws.rolePolicy === 'review-snapshot') {
       throw new WorkspaceConfinementError(
         `Workspace ${ws.workspaceId} has rolePolicy "${ws.rolePolicy}"; write operations are forbidden`,
+      )
+    }
+    if (ws.autonomyLevel && !canMutateAtAutonomy(ws.autonomyLevel)) {
+      throw new WorkspaceConfinementError(
+        `Workspace ${ws.workspaceId} has autonomyLevel "${ws.autonomyLevel}"; write operations are forbidden`,
       )
     }
     if (!isWorkspaceWritableStatus(ws.status)) {
@@ -286,6 +242,9 @@ export function confineToolPath(
     throw new WorkspaceConfinementError(sensitiveReason)
   }
 
+  // Enforce Mira Core protection & L5 policy-file immutability
+  assertCoreProtectedForWorkspace(ws, candidate, mode, ws.workingDirectory)
+
   if (existsSync(candidate)) {
     const realTarget = realpathSync(candidate)
     if (realTarget !== rootReal && !realTarget.startsWith(rootWithSep)) {
@@ -293,6 +252,7 @@ export function confineToolPath(
         `Symlink "${rawPath}" escapes workspace workingDirectory "${ws.workingDirectory}"`,
       )
     }
+    assertCoreProtectedForWorkspace(ws, realTarget, mode, ws.workingDirectory)
     return { resolvedPath: realTarget, relPath }
   }
 
@@ -310,9 +270,43 @@ export function confineToolPath(
         `Parent directory for "${rawPath}" escapes workspace workingDirectory`,
       )
     }
+    assertCoreProtectedForWorkspace(ws, realAncestor, mode, ws.workingDirectory)
   }
 
   return { resolvedPath: candidate, relPath }
+}
+
+/**
+ * Enforce anti-self-escalation rules before elevating a workspace's autonomy level.
+ */
+export function assertCanEscalateWorkspace(
+  ws: WorkspaceContext,
+  requestedLevel: AutonomyLevel,
+  opts?: { initiatedByAgent?: boolean; l5Authorized?: boolean },
+): void {
+  const currentLevel: AutonomyLevel = ws.autonomyLevel ?? (ws.rolePolicy === 'readonly' ? 'L0' : 'L2')
+  try {
+    assertNoPrivilegeEscalation({
+      currentLevel,
+      requestedLevel,
+      initiatedByAgent: opts?.initiatedByAgent,
+      l5Authorized: opts?.l5Authorized,
+    })
+  } catch (err) {
+    recordIsolationAudit({
+      category: 'capability-escalation',
+      action: 'escalation_denied',
+      allowed: false,
+      workspaceId: ws.workspaceId,
+      projectId: ws.projectId,
+      sessionId: ws.sessionId,
+      agentId: ws.agentId,
+      autonomyLevel: currentLevel,
+      reason: err instanceof Error ? err.message : String(err),
+      metadata: { requestedLevel },
+    })
+    throw new WorkspaceAuthorizationError(err instanceof Error ? err.message : String(err))
+  }
 }
 
 export interface WorkspaceActor {

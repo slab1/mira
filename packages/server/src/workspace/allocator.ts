@@ -10,6 +10,12 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import {
+  defaultAutonomyForPolicy,
+  maxAutonomyForRole,
+  minAutonomyLevel,
+  type AutonomyLevel,
+} from './agent-capabilities.js'
+import {
   freezeWorkspaceContext,
   resolveRolePolicyForAgent,
   type WorkspaceAllocationOptions,
@@ -18,6 +24,7 @@ import {
   type WorkspaceIsolationMode,
   type WorkspaceRolePolicy,
 } from './context.js'
+import { verifyL5LeaseActive } from './credential-broker.js'
 import {
   copyFilteredDirectory,
   createGitWorktree,
@@ -28,6 +35,10 @@ import {
   resolveCanonicalPath,
   verifySandboxPosture,
 } from './isolation.js'
+import { recordIsolationAudit } from './isolation-audit.js'
+import { evaluateIsolationPolicy } from './isolation-policy.js'
+import { WorkspaceAuthorizationError } from './permissions.js'
+import { resolveCanonicalProjectIdentity } from './project-identity.js'
 import { computeDirectoryHash } from './provenance.js'
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
@@ -52,7 +63,7 @@ export class WorkspaceAllocator {
   }
 
   /**
-   * Allocate a workspace matching role policy, isolation mode, and execution profile.
+   * Allocate a workspace matching role policy, isolation mode, trust class, and autonomy level.
    */
   public allocate(options: WorkspaceAllocationOptions): WorkspaceContext {
     const workspaceId = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -61,8 +72,42 @@ export class WorkspaceAllocator {
       throw new Error(`Repository path does not exist: ${repoPath}`)
     }
 
+    const identity = resolveCanonicalProjectIdentity({
+      projectId: options.projectId,
+      projectName: options.projectName,
+      repositoryPath: repoPath,
+    })
+
     const rolePolicy: WorkspaceRolePolicy =
       options.rolePolicy ?? resolveRolePolicyForAgent(options.agentId)
+    const isL5Dev = Boolean(options.isMiraCoreDev)
+    const isEvolutionVariant = options.metadata?.kind === 'evolution-variant'
+
+    // Stage 1: Enforce strict Mira Core protection at allocation time.
+    if (identity.isMiraCore && !isL5Dev && !(rolePolicy === 'candidate' && isEvolutionVariant)) {
+      recordIsolationAudit({
+        category: 'core-protection',
+        action: 'allocate_core_denied',
+        allowed: false,
+        sessionId: options.sessionId ?? null,
+        projectId: identity.projectId,
+        agentId: options.agentId ?? null,
+        reason: 'Ordinary user-project sessions cannot allocate workspaces targeting Mira core repository',
+      })
+      throw new WorkspaceAuthorizationError(
+        'Mira core repository is protected; user-project agents cannot allocate workspaces inside Mira core. Use authenticated L5 maintainer mode.',
+      )
+    }
+
+    if (isL5Dev) {
+      verifyL5LeaseActive(options.l5LeaseId)
+      if (!options.branch || options.branch === 'main' || options.branch === 'master' || !options.branch.startsWith('mira/dev-')) {
+        throw new WorkspaceAuthorizationError(
+          `L5 Mira development workspace requires a dedicated "mira/dev-*" feature branch (got "${options.branch ?? 'unset'}")`,
+        )
+      }
+    }
+
     const repoIsGit = isGitRepo(repoPath)
 
     let isolationMode: WorkspaceIsolationMode
@@ -76,6 +121,13 @@ export class WorkspaceAllocator {
       isolationMode = repoIsGit ? 'worktree' : 'copy'
     }
 
+    const policyDecision = evaluateIsolationPolicy({
+      executionProfile: options.executionProfile,
+      repositoryPath: repoPath,
+      trustClass: options.trustClass,
+      isMiraCoreDev: isL5Dev,
+    })
+
     // Verify sandbox posture honestly (fail-closed if sandbox/isolated profile lacks container runtime)
     const executionProfile: WorkspaceExecutionProfile =
       options.executionProfile ??
@@ -86,6 +138,14 @@ export class WorkspaceAllocator {
         : executionProfile,
       this.sandbox,
     )
+
+    const defaultLevel = defaultAutonomyForPolicy(rolePolicy, isL5Dev)
+    const roleCeiling = maxAutonomyForRole(options.agentId, { allowL5: isL5Dev })
+    const requestedOrDefault = options.autonomyLevel ?? defaultLevel
+    const autonomyLevel: AutonomyLevel =
+      rolePolicy === 'candidate'
+        ? (options.autonomyLevel ?? 'L3')
+        : minAutonomyLevel(requestedOrDefault, isL5Dev ? 'L5' : roleCeiling)
 
     const gitMeta = getGitHeadAndBranch(repoPath)
     const currentBranch = options.branch || gitMeta.branch || 'main'
@@ -105,7 +165,7 @@ export class WorkspaceAllocator {
         const wt = createGitWorktree({
           repoPath,
           targetDir: resolvedWorkingDir,
-          branchName: `mira/lane-${workspaceId}`,
+          branchName: isL5Dev && options.branch ? options.branch : `mira/lane-${workspaceId}`,
           commitHash: currentCommit,
           detached: rolePolicy === 'review-snapshot',
         })
@@ -131,8 +191,8 @@ export class WorkspaceAllocator {
 
     return freezeWorkspaceContext({
       workspaceId,
-      projectId: options.projectId,
-      projectName: options.projectName ?? (path.basename(repoPath) || options.projectId || 'workspace'),
+      projectId: identity.projectId,
+      projectName: options.projectName ?? identity.projectName,
       parentWorkspaceId: options.parentWorkspaceId ?? null,
       repositoryPath: repoPath,
       workingDirectory,
@@ -148,6 +208,10 @@ export class WorkspaceAllocator {
       orgId: options.orgId ?? null,
       isolationMode,
       rolePolicy,
+      autonomyLevel,
+      trustClass: policyDecision.trustClass,
+      isMiraCoreDev: isL5Dev,
+      l5LeaseId: options.l5LeaseId ?? null,
       executionProfile,
       sandboxVerified: posture.verified,
       status: 'allocated',

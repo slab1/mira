@@ -9,13 +9,13 @@ export function QueueRail(props: { store: AppStore }) {
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 
-  const load = async () => {
+  const load = async (silent = false) => {
     const id = sessionId()
     if (!id) {
       setItems([])
       return
     }
-    setLoading(true)
+    if (!silent) setLoading(true)
     setError(null)
     try {
       const q = await api.getQueue(id)
@@ -23,19 +23,19 @@ export function QueueRail(props: { store: AppStore }) {
     } catch (e) {
       setError((e as Error).message)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   createEffect(() => {
-    load()
+    load(false)
   })
 
   onMount(() => {
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       if (!sessionId()) return
-      load()
+      load(true)
     }, 3000)
     onCleanup(() => clearInterval(timer))
   })

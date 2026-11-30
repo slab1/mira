@@ -498,6 +498,10 @@ export const agentWorkspaces = sqliteTable(
     rolePolicy: text('role_policy', {
       enum: ['readonly', 'writable', 'review-snapshot', 'candidate'],
     }).notNull(),
+    autonomyLevel: text('autonomy_level').default('L2'),
+    trustClass: text('trust_class').default('trusted-local'),
+    isMiraCoreDev: integer('is_mira_core_dev', { mode: 'boolean' }).notNull().default(false),
+    l5LeaseId: text('l5_lease_id'),
     executionProfile: text('execution_profile').notNull().default('trusted-local'),
     sandboxVerified: integer('sandbox_verified', { mode: 'boolean' }).notNull().default(false),
     status: text('status').notNull().default('requested'),

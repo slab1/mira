@@ -47,8 +47,16 @@ import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/pr
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
+import { existsSync } from 'node:fs'
 import { classifyBashArity } from '../permission/index.js'
-import type { WorkspaceContext } from '../workspace/context.js'
+import {
+  clampChildAutonomy,
+  defaultAutonomyForPolicy,
+  type AutonomyLevel,
+} from '../workspace/agent-capabilities.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
+import { isMiraCoreRepository } from '../workspace/project-identity.js'
 
 // Import types and helpers from split files
 import type { LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
@@ -298,6 +306,10 @@ export class SessionPrompt {
     projectId?: string
     workspaceId?: string | null
     allocateWorkspace?: boolean
+    rolePolicy?: WorkspaceContext['rolePolicy']
+    autonomyLevel?: AutonomyLevel
+    isMiraCoreDev?: boolean
+    l5LeaseId?: string | null
     /** Publish session.created on the Bus (default true; routes/forkSession set false when they enrich the payload). */
     emitEvent?: boolean
   }) {
@@ -321,22 +333,54 @@ export class SessionPrompt {
     if (workspaceId && this.deps.workspaceManager) {
       boundWorkspace = this.deps.workspaceManager.getWorkspace(workspaceId)
       if (boundWorkspace) {
+        if (boundWorkspace.isMiraCoreDev || boundWorkspace.autonomyLevel === 'L5') {
+          verifyL5LeaseActive(boundWorkspace.l5LeaseId)
+        }
         if (!input.cwd) cwd = boundWorkspace.workingDirectory
         if (!input.projectId) projectId = boundWorkspace.projectId
       }
-    } else if (input.allocateWorkspace && this.deps.workspaceManager) {
-      boundWorkspace = this.deps.workspaceManager.allocateForSession({
-        repositoryPath: cwd ?? process.cwd(),
-        sessionId: id,
-        parentSessionId: input.parentID,
-        agentId: input.agent,
-        projectId: projectId ?? undefined,
-        ownerId: ownerID ?? null,
-        orgId: orgID ?? null,
-      })
-      workspaceId = boundWorkspace.workspaceId
-      cwd = boundWorkspace.workingDirectory
-      projectId = boundWorkspace.projectId
+    } else if (this.deps.workspaceManager && input.allocateWorkspace !== false) {
+      const parentWorkspaceId = (parent as { workspaceId?: string | null } | undefined)?.workspaceId ?? null
+      if (input.allocateWorkspace === true) {
+        boundWorkspace = this.deps.workspaceManager.allocateForSession({
+          repositoryPath: cwd ?? process.cwd(),
+          sessionId: id,
+          parentSessionId: input.parentID,
+          parentWorkspaceId,
+          agentId: input.agent,
+          projectId: projectId ?? undefined,
+          rolePolicy: input.rolePolicy,
+          autonomyLevel: input.autonomyLevel,
+          isMiraCoreDev: input.isMiraCoreDev,
+          l5LeaseId: input.l5LeaseId,
+          ownerId: ownerID ?? null,
+          orgId: orgID ?? null,
+        })
+        workspaceId = boundWorkspace.workspaceId
+        cwd = boundWorkspace.workingDirectory
+        projectId = boundWorkspace.projectId
+      } else if (cwd && existsSync(cwd) && !isMiraCoreRepository(cwd)) {
+        // Stage 2 Universal Project Isolation: automatically allocate an isolated workspace
+        // starting in read-only (`L0`) permissions until the task explicitly escalates for modification.
+        const initialRole = input.rolePolicy ?? 'readonly'
+        const initialLevel: AutonomyLevel =
+          input.autonomyLevel ?? (initialRole === 'readonly' || initialRole === 'review-snapshot' ? 'L0' : 'L2')
+        boundWorkspace = this.deps.workspaceManager.allocateForSession({
+          repositoryPath: cwd,
+          sessionId: id,
+          parentSessionId: input.parentID,
+          parentWorkspaceId,
+          agentId: input.agent,
+          projectId: projectId ?? undefined,
+          rolePolicy: initialRole,
+          autonomyLevel: initialLevel,
+          ownerId: ownerID ?? null,
+          orgId: orgID ?? null,
+        })
+        workspaceId = boundWorkspace.workspaceId
+        cwd = boundWorkspace.workingDirectory
+        projectId = boundWorkspace.projectId
+      }
     }
 
     // Kilo K1+K8: explicit > agent.model > parent/session model > config default
@@ -681,14 +725,49 @@ export class SessionPrompt {
     const parentCwd = directParent?.cwd ?? undefined
     const parentProjectId = directParent?.projectId ?? undefined
     const resolvedCwd = opts.cwd ?? parentCwd
+
+    // Stage 2 Child-Agent Isolation & Autonomy Clamping:
+    // Child sessions never silently escalate beyond their parent's autonomy level
+    // and never share a writable workspace when a distinct isolated workspace applies.
+    let childWorkspaceId = opts.workspaceId
+    let childCwd = resolvedCwd
+    let childRolePolicy: WorkspaceContext['rolePolicy'] | undefined
+    let childAutonomyLevel: AutonomyLevel | undefined
+    const parentWs =
+      this.deps.workspaceManager && directParent
+        ? ((directParent as { workspaceId?: string | null }).workspaceId
+            ? this.deps.workspaceManager.getWorkspace(
+                (directParent as { workspaceId?: string | null }).workspaceId!,
+              )
+            : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(opts.parentID)
+        : undefined
+    if (parentWs) {
+      const parentLevel =
+        parentWs.autonomyLevel ??
+        defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+      childAutonomyLevel = clampChildAutonomy(parentLevel, agent, {
+        allowL5: Boolean(parentWs.isMiraCoreDev),
+      })
+      childRolePolicy =
+        childAutonomyLevel === 'L0'
+          ? resolveRolePolicyForAgent(agent) === 'review-snapshot'
+            ? 'review-snapshot'
+            : 'readonly'
+          : resolveRolePolicyForAgent(agent)
+    }
+
     const s = await this.createSession({
       title: opts.title ?? `↳ ${opts.prompt.slice(0, 48)}`,
       parentID: opts.parentID,
       agent: agent,
       model: effectiveModel,
-      cwd: resolvedCwd,
+      cwd: childCwd,
       projectId: parentProjectId,
-      workspaceId: opts.workspaceId ?? undefined,
+      workspaceId: childWorkspaceId ?? undefined,
+      allocateWorkspace:
+        !childWorkspaceId && Boolean(childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd)),
+      rolePolicy: childRolePolicy,
+      autonomyLevel: childAutonomyLevel,
       ownerID: directParent?.ownerID ?? null,
       orgID: directParent?.orgID ?? null,
     })
@@ -1049,6 +1128,9 @@ export class SessionPrompt {
           ? this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
           : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(sessionID)
       if (sessionWorkspaceContext) {
+        if (sessionWorkspaceContext.isMiraCoreDev || sessionWorkspaceContext.autonomyLevel === 'L5') {
+          verifyL5LeaseActive(sessionWorkspaceContext.l5LeaseId)
+        }
         sessionWorkspaceId = sessionWorkspaceContext.workspaceId
         sessionCwd = sessionWorkspaceContext.workingDirectory
       }
@@ -1690,6 +1772,15 @@ export class SessionPrompt {
         toolCallCount++
         const tTool = Date.now()
         try {
+          if (this.deps.workspaceManager && sessionWorkspaceId) {
+            const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+            if (latestWs) {
+              sessionWorkspaceContext = latestWs
+              if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
+                verifyL5LeaseActive(latestWs.l5LeaseId)
+              }
+            }
+          }
           result = await this.deps.tools.execute(tc.name, tc.args, {
             sessionID,
             messageID: assistantMessageID,

@@ -9,6 +9,10 @@ import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { sanitizeCommand } from '../guardrails/index.js'
 import { createSandbox, SandboxError, type ContainerSandbox } from '../sandbox/isolation.js'
+import { canExecuteShellAtAutonomy } from '../workspace/agent-capabilities.js'
+import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
+import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import { assertShellCommandSafeForCore } from '../workspace/integrity-monitor.js'
 import { confineToolPath } from '../workspace/permissions.js'
 
 const READONLY_REVIEW_BASH_PREFIXES = [
@@ -36,17 +40,16 @@ const bashSchema = z.object({
   description: z.string().optional().describe('Human-readable description for TUI'),
 })
 
-// Module-level sandbox singleton — reads MIRA_SANDBOX / MIRA_SANDBOX_PROFILE
-// at construction. Under a container-requiring profile every command goes
-// through the sandbox (and therefore fails closed if no runtime is present);
-// under a host profile the sandbox still applies env scrubbing and timeouts.
+// Module-level sandbox singleton — preserved for __setSandbox test hook compatibility
 let sandbox: ContainerSandbox = createSandbox()
+let sandboxOverridden = false
 
 /** True when this sandbox demands a container rather than host execution. */
 const requiresContainer = (): boolean => sandbox.status().requiresContainer
 
 /** Test hook: swap the sandbox instance (e.g. for a mock). Pass null to reset. */
 export function __setSandbox(s: ContainerSandbox | null): void {
+  sandboxOverridden = s !== null
   sandbox = s ?? createSandbox()
 }
 
@@ -66,6 +69,18 @@ export const bashTool = {
 
     const ws = ctx.workspaceContext
     if (ws) {
+      if (ws.isMiraCoreDev || ws.autonomyLevel === 'L5') {
+        try {
+          verifyL5LeaseActive(ws.l5LeaseId)
+        } catch (err) {
+          return {
+            stdout: '',
+            stderr: err instanceof Error ? err.message : String(err),
+            exitCode: 1,
+            command,
+          }
+        }
+      }
       if (ws.rolePolicy === 'readonly') {
         return {
           stdout: '',
@@ -74,10 +89,19 @@ export const bashTool = {
           command,
         }
       }
-      if (ws.rolePolicy === 'review-snapshot' && !isReadonlyReviewCommand(command)) {
+      if (ws.rolePolicy === 'review-snapshot') {
+        if (!isReadonlyReviewCommand(command)) {
+          return {
+            stdout: '',
+            stderr: `Workspace ${ws.workspaceId} is a review-snapshot; mutating bash command rejected`,
+            exitCode: 1,
+            command,
+          }
+        }
+      } else if (ws.autonomyLevel && !canExecuteShellAtAutonomy(ws.autonomyLevel)) {
         return {
           stdout: '',
-          stderr: `Workspace ${ws.workspaceId} is a review-snapshot; mutating bash command rejected`,
+          stderr: `Workspace ${ws.workspaceId} autonomy level "${ws.autonomyLevel}" forbids shell execution`,
           exitCode: 1,
           command,
         }
@@ -88,13 +112,23 @@ export const bashTool = {
       ? confineToolPath(ws, workdir ?? '.', 'read').resolvedPath
       : (workdir ?? ctx.cwd ?? process.cwd())
 
-    // Clamp caller-provided timeout: never allow more than 2 minutes to prevent
-    // indefinite runs from LLM-supplied values (e.g. timeout: 9999999).
+    // Clamp caller-provided timeout: never allow more than 2 minutes
     const BASH_TIMEOUT_MAX_MS = 120_000
     const effectiveTimeout = Math.min(timeout, BASH_TIMEOUT_MAX_MS)
 
-    // In production, or when the workspace requests container isolation, enforce
-    // a container sandbox dynamically (fail-closed if unavailable).
+    // Pre-check Mira Core & host escape guards even when a mock sandbox is active
+    try {
+      assertShellCommandSafeForCore(command, ws)
+    } catch (err) {
+      return {
+        stdout: '',
+        stderr: err instanceof Error ? err.message : String(err),
+        exitCode: 1,
+        command,
+      }
+    }
+
+    // Preserve explicit __setSandbox() test hooks or ContainerSandbox-required profiles
     const effectiveSandbox =
       process.env.NODE_ENV === 'production' && !requiresContainer()
         ? createSandbox({ profile: 'production' })
@@ -102,9 +136,7 @@ export const bashTool = {
           ? createSandbox({ profile: ws.executionProfile })
           : sandbox
 
-    // Sandboxed path — run inside a container with the session cwd mounted.
-    // SandboxError (e.g. no container runtime) fails closed: never silent host run.
-    if (effectiveSandbox.status().enabled || effectiveSandbox.status().requiresContainer) {
+    if (sandboxOverridden && (effectiveSandbox.status().enabled || effectiveSandbox.status().requiresContainer)) {
       try {
         const result = await effectiveSandbox.run(['bash', '-c', command], { cwd })
         return {
@@ -124,52 +156,34 @@ export const bashTool = {
       }
     }
 
-    // Host fallback only permitted outside production; still strip sensitive secrets.
-    const scrubbedEnv: Record<string, string> = {}
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue
-      if (/^(MIRA_TOKEN|MIRA_APPROVAL_SIGNING_KEY)$/i.test(k)) continue
-      if (/(API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)/i.test(k)) continue
-      scrubbedEnv[k] = v
-    }
-
-    const proc = Bun.spawn(['bash', '-c', command], {
-      cwd,
-      env: scrubbedEnv,
-      stdout: 'pipe',
-      stderr: 'pipe',
-      timeout: effectiveTimeout,
-    })
-    // Kill the process when the abort signal fires (timeout or caller cancellation)
-    const onAbort = () => {
-      try {
-        proc.kill()
-      } catch {}
-    }
-    if (ctx.signal) {
-      if (ctx.signal.aborted) {
-        onAbort()
-      } else {
-        ctx.signal.addEventListener('abort', onAbort, { once: true })
+    // Route through PITBE ExecutionBoundary (container -> bwrap -> scoped-host for trusted-local only, fail-closed otherwise)
+    try {
+      const outcome = await ExecutionBoundary.runShell({
+        command,
+        cwd,
+        timeoutMs: effectiveTimeout,
+        signal: ctx.signal,
+        workspaceContext: ws,
+      })
+      const MAX = 30_000
+      const out =
+        outcome.stdout.length > MAX
+          ? outcome.stdout.slice(0, MAX) + `\n…truncated (${outcome.stdout.length - MAX} more chars)`
+          : outcome.stdout
+      const err = outcome.stderr.length > MAX ? outcome.stderr.slice(0, MAX) + `\n…truncated` : outcome.stderr
+      return {
+        stdout: out,
+        stderr: err,
+        exitCode: outcome.exitCode,
+        command,
+        isolated: outcome.isolated,
+        provider: outcome.provider,
+        ...(outcome.runtime ? { runtime: outcome.runtime } : {}),
       }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      return { stdout: '', stderr: msg, exitCode: 1, command }
     }
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    // Clean up the abort listener if it wasn't triggered
-    if (ctx.signal) {
-      ctx.signal.removeEventListener('abort', onAbort)
-    }
-    // Truncate huge outputs (LLM context protection)
-    const MAX = 30_000
-    const out =
-      stdout.length > MAX
-        ? stdout.slice(0, MAX) + `\n…truncated (${stdout.length - MAX} more chars)`
-        : stdout
-    const err = stderr.length > MAX ? stderr.slice(0, MAX) + `\n…truncated` : stderr
-    return { stdout: out, stderr: err, exitCode, command }
   },
 } satisfies ToolDef<typeof bashSchema>
 

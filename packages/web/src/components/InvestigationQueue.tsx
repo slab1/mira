@@ -33,8 +33,8 @@ export function InvestigationQueue() {
   const [error, setError] = createSignal('')
   const [expanded, setExpanded] = createSignal<string | null>(null)
 
-  async function refresh(): Promise<void> {
-    setLoading(true)
+  async function refresh(silent = false): Promise<void> {
+    if (!silent) setLoading(true)
     setError('')
     try {
       const res = await req<{ ok: boolean; investigations: Investigation[] }>(
@@ -44,14 +44,14 @@ export function InvestigationQueue() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   onMount(() => {
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 60_000)
-    const onFocus = () => void refresh()
+    void refresh(false)
+    const timer = window.setInterval(() => void refresh(true), 60_000)
+    const onFocus = () => void refresh(true)
     window.addEventListener('focus', onFocus)
     onCleanup(() => {
       window.clearInterval(timer)

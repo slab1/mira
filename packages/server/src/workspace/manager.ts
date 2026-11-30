@@ -5,10 +5,13 @@
  * provenance tracking, review snapshots, evaluation binding, promotion, and recovery.
  */
 
+import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import type { MiraDB } from '../storage/db.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import { maxAutonomyForRole, minAutonomyLevel, type AutonomyLevel } from './agent-capabilities.js'
 import { WorkspaceAllocator } from './allocator.js'
 import {
   isValidTransition,
@@ -18,17 +21,33 @@ import {
   type WorkspaceAllocationOptions,
   type WorkspaceContext,
   type WorkspaceDiffResult,
+  type WorkspaceIsolationMode,
   type WorkspaceLifecycleStatus,
+  type WorkspaceRolePolicy,
 } from './context.js'
-import { resolveCanonicalPath } from './isolation.js'
 import {
+  authorizeAndIssueL5Lease,
+  revokeL5Lease,
+  type L5MaintainerLease,
+} from './credential-broker.js'
+import {
+  copyFilteredDirectory,
+  createGitWorktree,
+  isGitRepo,
+  isWithinDirectory,
+  resolveCanonicalPath,
+} from './isolation.js'
+import { isolationAudit, recordIsolationAudit } from './isolation-audit.js'
+import {
+  assertCanEscalateWorkspace,
   assertWorkspaceAccess,
   canAccessWorkspace,
+  WorkspaceAuthorizationError,
   WorkspaceLifecycleError,
   type WorkspaceActor,
 } from './permissions.js'
+import { computeDirectoryHash, WorkspaceProvenanceStore } from './provenance.js'
 import { WorkspaceIntegration, type PromoteOptions, type PromoteResult } from './integration.js'
-import { WorkspaceProvenanceStore } from './provenance.js'
 import { WorkspaceRecoveryService, type RecoveryReport } from './recovery.js'
 import { WorkspaceRegistry } from './registry.js'
 
@@ -74,6 +93,9 @@ export class WorkspaceManager {
       this.provenance,
       opts.db,
     )
+    if (opts.db) {
+      isolationAudit.attach({ db: opts.db })
+    }
   }
 
   // ── Project Registration ────────────────────────────────────────────────
@@ -166,6 +188,12 @@ export class WorkspaceManager {
     projectId?: string
     projectName?: string
     isolationMode?: WorkspaceAllocationOptions['isolationMode']
+    rolePolicy?: WorkspaceRolePolicy
+    autonomyLevel?: AutonomyLevel
+    trustClass?: WorkspaceAllocationOptions['trustClass']
+    isMiraCoreDev?: boolean
+    l5LeaseId?: string | null
+    branch?: string
     executionProfile?: WorkspaceAllocationOptions['executionProfile']
     ownerId?: string | null
     orgId?: string | null
@@ -191,13 +219,224 @@ export class WorkspaceManager {
       agentId: opts.agentId,
       missionId: opts.missionId,
       isolationMode: opts.isolationMode,
-      rolePolicy: resolveRolePolicyForAgent(opts.agentId),
+      rolePolicy: opts.rolePolicy ?? resolveRolePolicyForAgent(opts.agentId),
+      autonomyLevel: opts.autonomyLevel,
+      trustClass: opts.trustClass,
+      isMiraCoreDev: opts.isMiraCoreDev,
+      l5LeaseId: opts.l5LeaseId,
+      branch: opts.branch,
       executionProfile: opts.executionProfile,
       ownerId: opts.ownerId ?? null,
       orgId: opts.orgId ?? null,
       ttlMs: opts.ttlMs,
       metadata: opts.metadata,
     })
+  }
+
+  /**
+   * Stage 2: Escalate a read-only (`L0`) session workspace into an isolated
+   * writable workspace (`L1`–`L2`) when the task explicitly requires modification.
+   * Refuses self-escalation above role ceiling, L5 elevation, or immutable snapshots.
+   */
+  public escalateWorkspaceForWrite(
+    workspaceId: string,
+    opts?: {
+      requestedLevel?: AutonomyLevel
+      reason?: string
+      actor?: WorkspaceActor
+      initiatedByAgent?: boolean
+    },
+  ): WorkspaceContext {
+    const ws = this.getWorkspace(workspaceId, opts?.actor)
+    if (!ws) {
+      throw new WorkspaceLifecycleError(`Workspace not found: ${workspaceId}`, 404)
+    }
+    if (ws.rolePolicy === 'review-snapshot') {
+      throw new WorkspaceAuthorizationError('Pinned review-snapshot workspaces cannot be escalated for writing')
+    }
+
+    const requestedLevel: AutonomyLevel = opts?.requestedLevel ?? 'L2'
+    if (requestedLevel === 'L5') {
+      assertCanEscalateWorkspace(ws, requestedLevel, {
+        initiatedByAgent: opts?.initiatedByAgent,
+        l5Authorized: false,
+      })
+    }
+
+    const roleCeiling = maxAutonomyForRole(ws.agentId, { allowL5: Boolean(ws.isMiraCoreDev) })
+    const currentLevel: AutonomyLevel = ws.autonomyLevel ?? (ws.rolePolicy === 'readonly' ? 'L0' : 'L2')
+    if (opts?.initiatedByAgent) {
+      assertCanEscalateWorkspace(ws, requestedLevel, { initiatedByAgent: true, l5Authorized: false })
+    }
+
+    const effectiveLevel = minAutonomyLevel(requestedLevel, roleCeiling)
+    if (effectiveLevel === 'L0') {
+      throw new WorkspaceAuthorizationError(
+        `Agent role "${ws.agentId ?? 'readonly'}" is restricted to L0 readonly and cannot escalate to writable`,
+      )
+    }
+
+    let workingDirectory = ws.workingDirectory
+    let isolationMode: WorkspaceIsolationMode = ws.isolationMode
+    if (ws.isolationMode === 'shared-readonly' || resolveCanonicalPath(ws.workingDirectory) === resolveCanonicalPath(ws.repositoryPath)) {
+      const targetDir = path.join(this.allocator.baseStorageDir, `${ws.workspaceId}_rw`)
+      const resolvedWorkingDir = path.resolve(targetDir)
+      if (!isWithinDirectory(resolvedWorkingDir, this.allocator.baseStorageDir)) {
+        throw new Error('Security violation: Escalated workspace escapes base storage directory')
+      }
+      if (!fs.existsSync(resolvedWorkingDir)) {
+        const repoIsGit = isGitRepo(ws.repositoryPath)
+        if (repoIsGit) {
+          const wt = createGitWorktree({
+            repoPath: ws.repositoryPath,
+            targetDir: resolvedWorkingDir,
+            branchName: `mira/lane-${ws.workspaceId}`,
+            commitHash: ws.commitHash,
+          })
+          if (wt.ok) {
+            isolationMode = 'worktree'
+          } else {
+            copyFilteredDirectory(ws.repositoryPath, resolvedWorkingDir, resolvedWorkingDir)
+            isolationMode = 'copy'
+          }
+        } else {
+          copyFilteredDirectory(ws.repositoryPath, resolvedWorkingDir, resolvedWorkingDir)
+          isolationMode = 'copy'
+        }
+      }
+      workingDirectory = resolveCanonicalPath(resolvedWorkingDir)
+    }
+
+    const nextSourceHash = computeDirectoryHash(workingDirectory)
+    const updated = this.registry.updateWorkspace(ws.workspaceId, {
+      workingDirectory,
+      isolationMode,
+      rolePolicy: 'writable',
+      autonomyLevel: effectiveLevel,
+      sourceHash: nextSourceHash,
+      metadata: {
+        ...(ws.metadata ?? {}),
+        escalatedFrom: currentLevel,
+        escalationReason: opts?.reason ?? 'explicit task write escalation',
+      },
+    })
+
+    if (updated.sessionId) {
+      this.registry.bindSession(updated.workspaceId, updated.sessionId)
+    }
+
+    this.provenance.record({
+      workspaceId: updated.workspaceId,
+      projectId: updated.projectId,
+      eventType: 'escalated',
+      fromStatus: ws.status,
+      toStatus: updated.status,
+      actorId: opts?.actor?.ownerId ?? updated.ownerId ?? null,
+      sourceHash: nextSourceHash,
+      note: `Escalated ${currentLevel} -> ${effectiveLevel} (${isolationMode}): ${opts?.reason ?? 'task write required'}`,
+    })
+
+    recordIsolationAudit({
+      category: 'capability-escalation',
+      action: 'workspace_escalated_for_write',
+      allowed: true,
+      workspaceId: updated.workspaceId,
+      projectId: updated.projectId,
+      sessionId: updated.sessionId,
+      agentId: updated.agentId,
+      autonomyLevel: effectiveLevel,
+      reason: opts?.reason ?? 'explicit write escalation',
+    })
+
+    return updated
+  }
+
+  /**
+   * L5 Mira Core Development Workspace — requires authenticated maintainer
+   * authorization + explicit opt-in and runs strictly on a dedicated
+   * `mira/dev-*` feature branch (never `main`/`master`).
+   */
+  public createMiraDevWorkspace(opts: {
+    maintainerToken?: string
+    actorId?: string | null
+    actorRole?: string | null
+    branch?: string
+    optIn?: boolean
+    ttlMs?: number
+    sessionId?: string
+  }): { workspace: WorkspaceContext; lease: L5MaintainerLease } {
+    const lease = authorizeAndIssueL5Lease({
+      maintainerToken: opts.maintainerToken,
+      actorId: opts.actorId,
+      actorRole: opts.actorRole,
+      branch: opts.branch,
+      optIn: opts.optIn,
+      ttlMs: opts.ttlMs,
+    })
+
+    const miraRoot = resolveCanonicalPath(resolveMiraRepoRoot())
+    const project = this.registry.registerProject({
+      id: 'proj_mira_core_dev',
+      name: 'Mira Core Development',
+      repoPath: miraRoot,
+      ownerId: lease.actorId,
+      source: 'system',
+    })
+
+    const workspace = this.createWorkspace({
+      projectId: project.id,
+      projectName: project.name,
+      repositoryPath: miraRoot,
+      branch: lease.branch,
+      sessionId: opts.sessionId,
+      agentId: 'mira-maintainer',
+      rolePolicy: 'writable',
+      autonomyLevel: 'L5',
+      trustClass: 'self-improvement',
+      isMiraCoreDev: true,
+      l5LeaseId: lease.leaseId,
+      isolationMode: isGitRepo(miraRoot) ? 'worktree' : 'copy',
+      ownerId: lease.actorId,
+      ttlMs: opts.ttlMs,
+      metadata: {
+        l5LeaseId: lease.leaseId,
+        l5Branch: lease.branch,
+        kind: 'mira-core-dev',
+      },
+    })
+
+    return { workspace, lease }
+  }
+
+  /**
+   * Immediately revoke an active L5 maintainer lease and suspend/fail
+   * any associated Mira Core development workspaces.
+   */
+  public revokeMiraDevWorkspace(workspaceIdOrLeaseId: string, reason = 'revoked by maintainer'): boolean {
+    let revoked = revokeL5Lease(workspaceIdOrLeaseId, reason)
+    const all = this.registry.listWorkspaces({ includeArchived: true })
+    for (const ws of all) {
+      if (ws.workspaceId === workspaceIdOrLeaseId || ws.l5LeaseId === workspaceIdOrLeaseId) {
+        if (ws.l5LeaseId) {
+          revoked = revokeL5Lease(ws.l5LeaseId, reason) || revoked
+        }
+        if (isValidTransition(ws.status, 'failed')) {
+          this.registry.updateWorkspace(ws.workspaceId, {
+            status: 'failed',
+            failureReason: reason,
+          })
+          this.provenance.record({
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            eventType: 'l5_revoked',
+            fromStatus: ws.status,
+            toStatus: 'failed',
+            note: reason,
+          })
+        }
+      }
+    }
+    return revoked
   }
 
   public getWorkspace(workspaceId: string, actor?: WorkspaceActor): WorkspaceContext | undefined {
@@ -387,7 +626,11 @@ export class WorkspaceManager {
     if (!ws) {
       return { ok: false, error: `Workspace not found: ${workspaceId}` }
     }
-    const result = WorkspaceIntegration.promote(ws, opts)
+    const result = WorkspaceIntegration.promote(ws, {
+      actorId: opts?.actorId ?? opts?.actor?.ownerId ?? null,
+      actorRole: opts?.actorRole ?? opts?.actor?.role ?? null,
+      expectedBaseHash: opts?.expectedBaseHash,
+    })
     if (!result.ok) {
       return result
     }

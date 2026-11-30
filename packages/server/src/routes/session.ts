@@ -12,7 +12,11 @@ import { desc, eq } from 'drizzle-orm'
 import { sessions } from '../storage/schema.js'
 import { sessionVisibleTo as sessionVisibleToRow } from '../auth/session-access.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
-import { WorkspaceAuthorizationError, WorkspaceLifecycleError } from '../workspace/permissions.js'
+import {
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
+} from '../workspace/permissions.js'
 
 /** Typed session row — mirrors the Drizzle `sessions` schema. */
 interface SessionRow {
@@ -212,7 +216,7 @@ export function mountSessionRoutes(
       if (err instanceof WorkspaceLifecycleError) {
         return c.json({ error: err.message }, err.status as 400 | 404 | 409)
       }
-      if (err instanceof WorkspaceAuthorizationError) {
+      if (err instanceof WorkspaceAuthorizationError || err instanceof WorkspaceConfinementError) {
         return c.json({ error: err.message }, 403)
       }
       throw err

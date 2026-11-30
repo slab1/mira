@@ -1,5 +1,5 @@
 // WorkspaceRouter.tsx - Clean workspace routing with lazy-loaded pages
-import { Switch, Match, Show, Suspense, lazy, type JSX } from 'solid-js';
+import { Switch, Match, Suspense, lazy, type JSX } from 'solid-js';
 import { type WorkspaceId } from './TopNav';
 import type { AppStore } from '../stores/app';
 
@@ -39,7 +39,7 @@ export function WorkspaceRouter(props: {
   store: AppStore;
   viewMode?: string;
   onOpenInChat?: (id: string) => void;
-  renderWork?: () => JSX.Element;
+  renderWork?: JSX.Element | (() => JSX.Element);
 }) {
   return (
     <Suspense fallback={<PageLoadingFallback />}>
@@ -75,9 +75,7 @@ export function WorkspaceRouter(props: {
         </Match>
 
         <Match when={props.workspace === 'work'}>
-          <Show when={props.renderWork}>
-            {(render) => render()()}
-          </Show>
+          {props.renderWork}
         </Match>
       </Switch>
     </Suspense>

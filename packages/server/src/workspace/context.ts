@@ -5,6 +5,9 @@
  * for Mira agent workspaces.
  */
 
+import type { AutonomyLevel } from './agent-capabilities.js'
+import type { WorkloadTrustClass } from './isolation-policy.js'
+
 export type WorkspaceIsolationMode = 'worktree' | 'copy' | 'shared-readonly' | 'sandbox'
 
 export type WorkspaceRolePolicy = 'readonly' | 'writable' | 'review-snapshot' | 'candidate'
@@ -66,6 +69,10 @@ export interface WorkspaceContext {
   readonly orgId?: string | null
   readonly isolationMode: WorkspaceIsolationMode
   readonly rolePolicy: WorkspaceRolePolicy
+  readonly autonomyLevel?: AutonomyLevel
+  readonly trustClass?: WorkloadTrustClass
+  readonly isMiraCoreDev?: boolean
+  readonly l5LeaseId?: string | null
   readonly executionProfile: WorkspaceExecutionProfile
   readonly sandboxVerified: boolean
   readonly status: WorkspaceLifecycleStatus
@@ -93,6 +100,10 @@ export interface WorkspaceAllocationOptions {
   missionId?: string
   isolationMode?: WorkspaceIsolationMode
   rolePolicy?: WorkspaceRolePolicy
+  autonomyLevel?: AutonomyLevel
+  trustClass?: WorkloadTrustClass
+  isMiraCoreDev?: boolean
+  l5LeaseId?: string | null
   executionProfile?: WorkspaceExecutionProfile
   ownerId?: string | null
   orgId?: string | null
@@ -123,6 +134,8 @@ export interface ProvenanceEvent {
     | 'cleanup_succeeded'
     | 'cleanup_failed'
     | 'recovered'
+    | 'escalated'
+    | 'l5_revoked'
   fromStatus?: WorkspaceLifecycleStatus | null
   toStatus?: WorkspaceLifecycleStatus | null
   actorId?: string | null

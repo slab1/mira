@@ -30,6 +30,8 @@ import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import type { WorkspaceContext } from '../workspace/context.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
+import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
+import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 import { confineToolPath } from '../workspace/permissions.js'
 
 // Single source of truth for JSON values lives in types/index.ts
@@ -465,7 +467,11 @@ export class ToolRegistry {
     }
     const parsedArgs: Record<string, JsonValue> = parsed.data as Record<string, JsonValue>
 
-    // Enforce workspace confinement, rolePolicy (readonly/review-snapshot), and status
+    // Enforce L5 lease validity & workspace confinement, rolePolicy, autonomyLevel, and Mira Core protection
+    if (activeWorkspace && (activeWorkspace.isMiraCoreDev || activeWorkspace.autonomyLevel === 'L5')) {
+      verifyL5LeaseActive(activeWorkspace.l5LeaseId)
+    }
+
     if (activeWorkspace) {
       if (name === 'read' || name === 'write' || name === 'edit') {
         const target =
@@ -508,6 +514,31 @@ export class ToolRegistry {
           )
         }
       }
+    } else if (fullCtx.cwd) {
+      // Even without an attached WorkspaceContext, ordinary sessions running from a user project
+      // directory must NEVER read or modify Mira Core files.
+      if (name === 'read' || name === 'write' || name === 'edit' || name === 'glob' || name === 'grep') {
+        const target =
+          typeof parsedArgs.path === 'string'
+            ? parsedArgs.path
+            : typeof parsedArgs.file === 'string'
+              ? parsedArgs.file
+              : typeof parsedArgs.cwd === 'string'
+                ? parsedArgs.cwd
+                : ''
+        if (target) {
+          assertCoreProtectedForWorkspace(undefined, target, name === 'read' || name === 'glob' || name === 'grep' ? 'read' : 'write', fullCtx.cwd)
+        }
+      } else if (name === 'patch') {
+        const patchBase = typeof parsedArgs.cwd === 'string' && parsedArgs.cwd ? parsedArgs.cwd : fullCtx.cwd
+        assertCoreProtectedForWorkspace(undefined, patchBase, 'write', fullCtx.cwd)
+        if (typeof parsedArgs.patch === 'string' && parsedArgs.patch) {
+          const { extractPatchPaths } = await import('../guardrails/index.js')
+          for (const rel of extractPatchPaths(parsedArgs.patch)) {
+            assertCoreProtectedForWorkspace(undefined, rel, 'write', patchBase)
+          }
+        }
+      }
     }
 
     // Guardrails pre-check — per-project isolation: use workspace root when active
@@ -515,7 +546,17 @@ export class ToolRegistry {
       const check = await this.deps.guardrails.check(name, parsedArgs, {
         sessionID: ctx.sessionID,
         cwd: fullCtx.cwd,
-        ...(activeWorkspace ? { workspaceAllowedRoots: [activeWorkspace.workingDirectory] } : {}),
+        ...(activeWorkspace
+          ? {
+              workspaceAllowedRoots: [activeWorkspace.workingDirectory],
+              workspaceContext: {
+                isMiraCoreDev: activeWorkspace.isMiraCoreDev,
+                executionProfile: activeWorkspace.executionProfile,
+                trustClass: activeWorkspace.trustClass,
+                repositoryPath: activeWorkspace.repositoryPath,
+              },
+            }
+          : {}),
       })
       if (check.decision === 'deny') {
         throw new Error(`Guardrail denied ${name}: ${check.reason ?? 'blocked'}`)

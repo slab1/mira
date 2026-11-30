@@ -614,6 +614,23 @@ export const orchestrateTool = {
         let nodeWs: WorkspaceContext | undefined
         if (ctx.workspaceManager && baseRepo && existsSync(baseRepo)) {
           try {
+            const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
+              '../workspace/agent-capabilities.js'
+            )
+            const parentLevel = parentWs
+              ? parentWs.autonomyLevel ??
+                defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+              : 'L2'
+            const childLevel = clampChildAutonomy(parentLevel, normalizedAgent, {
+              allowL5: Boolean(parentWs?.isMiraCoreDev),
+            })
+            const rawChildPolicy = resolveRolePolicyForAgent(normalizedAgent)
+            const clampedPolicy =
+              childLevel === 'L0'
+                ? rawChildPolicy === 'review-snapshot'
+                  ? 'review-snapshot'
+                  : 'readonly'
+                : rawChildPolicy
             const proj = ctx.workspaceManager.registerProject({
               id: parentWs?.projectId,
               name: parentWs?.projectName ?? (path.basename(baseRepo) || 'workspace'),
@@ -630,7 +647,8 @@ export const orchestrateTool = {
               parentSessionId: ctx.sessionID,
               agentId: normalizedAgent,
               missionId: mission.missionID,
-              rolePolicy: resolveRolePolicyForAgent(normalizedAgent),
+              rolePolicy: clampedPolicy,
+              autonomyLevel: childLevel,
               ownerId: parentWs?.ownerId ?? null,
               orgId: parentWs?.orgId ?? null,
             })

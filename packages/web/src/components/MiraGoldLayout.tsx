@@ -420,33 +420,58 @@ export function MiraGoldLayout(props: {
   ]
 
   // Recent Activity derived exclusively from real backend data (audit logs, proposals, sessions)
+  const recentActivityCache = new Map<string, { id: string; label: string; kind: 'ok' | 'warn' | 'accent'; time: number }>()
   const recentActivityItems = createMemo(() => {
     const items: Array<{ id: string; label: string; kind: 'ok' | 'warn' | 'accent'; time: number }> = []
     for (const log of auditLogs().slice(0, 3)) {
-      items.push({
-        id: `audit-${log.id}`,
-        label: `${log.tool} (${log.decision})`,
-        kind: log.decision === 'allow' ? 'ok' : 'warn',
-        time: typeof log.createdAt === 'number' ? log.createdAt : Date.now(),
-      })
+      const id = `audit-${log.id}`
+      const label = `${log.tool} (${log.decision})`
+      const kind = log.decision === 'allow' ? 'ok' : 'warn'
+      const time = typeof log.createdAt === 'number' ? log.createdAt : (Date.parse(String(log.createdAt || '')) || 0)
+      let it = recentActivityCache.get(id)
+      if (it) {
+        it.label = label
+        it.kind = kind
+        it.time = time
+      } else {
+        it = { id, label, kind, time }
+        recentActivityCache.set(id, it)
+      }
+      items.push(it)
     }
     for (const p of proposals().slice(0, 2)) {
-      items.push({
-        id: `prop-${p.id}`,
-        label: `${p.id}: ${p.state}`,
-        kind: p.state.includes('FAILED') ? 'warn' : 'accent',
-        time: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
-      })
+      const id = `prop-${p.id}`
+      const label = `${p.id}: ${p.state}`
+      const kind = p.state.includes('FAILED') ? 'warn' : 'accent'
+      const time = typeof p.createdAt === 'number' ? p.createdAt : (Date.parse(String(p.createdAt || '')) || 0)
+      let it = recentActivityCache.get(id)
+      if (it) {
+        it.label = label
+        it.kind = kind
+        it.time = time
+      } else {
+        it = { id, label, kind, time }
+        recentActivityCache.set(id, it)
+      }
+      items.push(it)
     }
     if (items.length === 0) {
       for (const s of props.store.state.sessions.slice(0, 3)) {
-        const ts = typeof s.updatedAt === 'number' ? s.updatedAt : Date.parse(String(s.updatedAt || s.createdAt || ''))
-        items.push({
-          id: `sess-${s.id}`,
-          label: s.title || `Session ${s.id.slice(0, 6)}`,
-          kind: 'accent',
-          time: Number.isFinite(ts) ? ts : 0,
-        })
+        const id = `sess-${s.id}`
+        const label = s.title || `Session ${s.id.slice(0, 6)}`
+        const kind = 'accent'
+        const rawTs = typeof s.updatedAt === 'number' ? s.updatedAt : Date.parse(String(s.updatedAt || s.createdAt || ''))
+        const time = Number.isFinite(rawTs) ? rawTs : 0
+        let it = recentActivityCache.get(id)
+        if (it) {
+          it.label = label
+          it.kind = kind
+          it.time = time
+        } else {
+          it = { id, label, kind, time }
+          recentActivityCache.set(id, it)
+        }
+        items.push(it)
       }
     }
     return items.slice(0, 5)
@@ -465,6 +490,370 @@ export function MiraGoldLayout(props: {
   })
 
   const serverLabel = () => resolveServerHost('same-origin')
+
+  const workContent = createMemo(() => (
+    <div
+      style={{
+        flex: '1',
+        background: 'var(--bg-canvas)',
+        display: 'flex',
+        'flex-direction': 'column',
+        overflow: 'hidden',
+        'min-height': '0',
+        height: '100%',
+      }}
+    >
+      {/* UNDERLINE SEGMENTED SUBTAB BAR (Zero Pill Clutter) */}
+      <div
+        role="tablist"
+        aria-label="Work workspace tools"
+        style={{
+          display: 'flex',
+          gap: '4px',
+          padding: '0 12px',
+          'border-bottom': '1px solid var(--border)',
+          background: 'var(--bg-app)',
+          'flex-shrink': '0',
+          'overflow-x': 'auto',
+          'white-space': 'nowrap',
+          'scrollbar-width': 'none',
+        }}
+      >
+        <For each={filteredWorkSubTabs()}>
+          {(tab) => {
+            const active = () => activeSubTab() === tab.id
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active()}
+                onClick={() => setActiveSubTab(tab.id as any)}
+                style={{
+                  padding: '10px 14px',
+                  background: 'transparent',
+                  border: 'none',
+                  'border-bottom': active() ? '2px solid var(--accent)' : '2px solid transparent',
+                  color: active() ? 'var(--accent)' : 'var(--fg-muted)',
+                  'font-weight': active() ? '700' : '500',
+                  'font-size': '12.5px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                  'white-space': 'nowrap',
+                }}
+              >
+                {tab.label}
+              </button>
+            )
+          }}
+        </For>
+      </div>
+      {/* SUBTAB CONTENT */}
+      <div
+        style={{
+          flex: '1',
+          overflow: 'hidden',
+          display: 'flex',
+          'flex-direction': 'column',
+          'min-height': '0',
+        }}
+      >
+        {/* 1. CHAT WORKBENCH (Sessions + ChatView + ActivityPanel) */}
+        <Show when={activeSubTab() === 'chat'}>
+          <div style={{ flex: '1', display: 'flex', overflow: 'hidden', 'min-height': '0', position: 'relative' }}>
+            {/* Desktop Session Sidebar */}
+            <Show when={showSessions() && !isMobileScreen()}>
+              <SessionList store={props.store} open={true} width={264} />
+            </Show>
+            {/* Mobile Session Drawer */}
+            <Show when={showSessions() && isMobileScreen()}>
+              <div
+                role="presentation"
+                class="mira-gold-drawer-sessions"
+                onClick={() => setShowSessions(false)}
+                style={{
+                  position: 'fixed',
+                  inset: '0',
+                  background: 'rgba(0, 0, 0, 0.7)',
+                  'z-index': '980',
+                  display: 'flex',
+                }}
+              >
+                <div
+                  role="presentation"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    height: '100%',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    background: 'var(--bg-app)',
+                    'border-right': '1px solid var(--border)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      padding: '8px 12px',
+                      'border-bottom': '1px solid var(--border)',
+                      background: 'var(--bg-canvas)',
+                    }}
+                  >
+                    <span style={{ 'font-size': '12px', 'font-weight': '700', color: 'var(--accent)' }}>
+                      Sessions
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Close sessions drawer"
+                      onClick={() => setShowSessions(false)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--fg-muted)',
+                        cursor: 'pointer',
+                        width: '32px',
+                        height: '32px',
+                        display: 'grid',
+                        'place-items': 'center',
+                        'font-size': '16px',
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div style={{ flex: '1', 'min-height': '0', display: 'flex' }}>
+                    <SessionList
+                      store={props.store}
+                      open={true}
+                      width={280}
+                      onAfterSelect={() => setShowSessions(false)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </Show>
+            {/* Full Featured ChatView */}
+            <ChatView
+              store={props.store}
+              settings={props.settings}
+              onPaletteOpen={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+              sessionsOpen={showSessions()}
+              onToggleSessions={() => setShowSessions((v) => !v)}
+              activityOpen={showActivity()}
+              onToggleActivity={() => setShowActivity((v) => !v)}
+            />
+            {/* Activity & Governance Panel */}
+            <Show when={showActivity()}>
+              <Show
+                when={!isMobileScreen()}
+                fallback={
+                  <div
+                    role="presentation"
+                    onClick={() => setShowActivity(false)}
+                    style={{
+                      position: 'fixed',
+                      inset: '0',
+                      background: 'rgba(0, 0, 0, 0.7)',
+                      'z-index': '980',
+                      display: 'flex',
+                      'justify-content': 'flex-end',
+                    }}
+                  >
+                    <div role="presentation" onClick={(e) => e.stopPropagation()} style={{ height: '100%', display: 'flex' }}>
+                      <ActivityPanel
+                        store={props.store}
+                        collapsed={false}
+                        onToggle={() => setShowActivity(false)}
+                        width={300}
+                      />
+                    </div>
+                  </div>
+                }
+              >
+                <ActivityPanel
+                  store={props.store}
+                  collapsed={false}
+                  onToggle={() => setShowActivity(false)}
+                  width={320}
+                />
+              </Show>
+            </Show>
+          </div>
+        </Show>
+        {/* 2. BRIO SCORING */}
+        <Show when={activeSubTab() === 'brio'}>
+          <div style={{ flex: '1', overflow: 'auto', display: 'flex', 'flex-direction': 'column' }}>
+            <Suspense fallback={<div style={{ padding: '24px', color: 'var(--fg-muted)' }}>Loading Brio…</div>}>
+              <BrioPage />
+            </Suspense>
+          </div>
+        </Show>
+        {/* 3. TERMINAL */}
+        <Show when={activeSubTab() === 'terminal'}>
+          <div style={{ flex: '1', display: 'flex', 'flex-direction': 'column', padding: isMobileScreen() ? '8px' : '14px', 'min-height': '0' }}>
+            <TerminalView open={activeSubTab() === 'terminal'} />
+          </div>
+        </Show>
+        {/* 4. AGENTS */}
+        <Show when={activeSubTab() === 'agents'}>
+          <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
+              <div>
+                <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
+                  Registered Agents (<span class="tabular-nums">{filteredAgents().length}</span>)
+                </div>
+                <div style={{ 'font-size': '12px', color: 'var(--fg-subtle)' }}>
+                  Live backend agent definitions and tool capabilities.
+                </div>
+              </div>
+            </div>
+            <Show when={!initialLoaded() && loadingState()}>
+              <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
+                <div class="skeleton" style={{ height: '110px' }} />
+                <div class="skeleton" style={{ height: '110px' }} />
+              </div>
+            </Show>
+            <Show when={initialLoaded() && filteredAgents().length === 0}>
+              <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
+                {searchQuery().trim()
+                  ? `No agents match "${searchQuery().trim()}".`
+                  : 'No backend agents reported. Click Sync in the header to retry.'}
+              </div>
+            </Show>
+            <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
+              <For each={filteredAgents()}>
+                {(agent) => (
+                  <div
+                    style={{
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      'border-radius': '10px',
+                      padding: '14px',
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' }}>
+                      <div style={{ 'font-weight': '700', color: 'var(--accent)', 'font-size': '14px' }}>
+                        {agent.name}
+                      </div>
+                      <Show when={agent.permissions}>
+                        <span style={{ 'font-family': 'var(--font-mono)', 'font-size': '10.5px', color: 'var(--fg-muted)', background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '2px 6px', 'border-radius': '4px' }}>
+                          {agent.permissions}
+                        </span>
+                      </Show>
+                    </div>
+                    <div style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
+                      {agent.description || 'Agent persona configured on server.'}
+                    </div>
+                    <Show when={Array.isArray(agent.tools) && agent.tools.length > 0}>
+                      <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'margin-top': '2px' }}>
+                        <For each={agent.tools}>
+                          {(tool) => (
+                            <span style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', color: 'var(--accent-strong)', padding: '2px 6px', 'border-radius': '4px', 'font-size': '10.5px', 'font-family': 'var(--font-mono)' }}>
+                              {tool}
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
+        {/* 5. TOOLS */}
+        <Show when={activeSubTab() === 'tools'}>
+          <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
+              <div>
+                <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
+                  Registered Tools (<span class="tabular-nums">{filteredTools().length}</span>)
+                </div>
+                <div style={{ 'font-size': '12px', color: 'var(--fg-subtle)' }}>
+                  Live server capabilities available to agents.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCheckGuardrailModal(true)}
+                style={{
+                  background: 'var(--bg-hover)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent)',
+                  padding: '7px 12px',
+                  'border-radius': '8px',
+                  'font-size': '12px',
+                  'font-weight': '600',
+                  cursor: 'pointer',
+                  'min-height': '36px',
+                }}
+              >
+                Test Guardrail
+              </button>
+            </div>
+            <Show when={initialLoaded() && filteredTools().length === 0}>
+              <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
+                {searchQuery().trim()
+                  ? `No tools match "${searchQuery().trim()}".`
+                  : 'No tools reported by server.'}
+              </div>
+            </Show>
+            <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+              <For each={filteredTools()}>
+                {(tool) => (
+                  <div
+                    style={{
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      'border-radius': '10px',
+                      padding: '13px',
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
+                      <span style={{ 'font-weight': '700', color: 'var(--accent)', 'font-family': 'var(--font-mono)', 'font-size': '12.5px' }}>
+                        {tool.name}
+                      </span>
+                      <span style={{ 'font-size': '10px', color: 'var(--ok)', background: 'var(--ok-soft)', padding: '2px 6px', 'border-radius': '4px', 'font-weight': '600' }}>
+                        ENABLED
+                      </span>
+                    </div>
+                    <div style={{ 'font-size': '11.5px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
+                      {tool.description || 'Server capability handler.'}
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
+        {/* 6. FILES (Interactive Tree Explorer, Preview, Git Badges, Chat @Attach, Editor) */}
+        <Show when={activeSubTab() === 'files'}>
+          <div style={{ flex: '1', overflow: 'hidden', display: 'flex', 'flex-direction': 'column', 'min-height': '0' }}>
+            <WorkspaceExplorer
+              cwd={activeWorkspaceCwd()}
+              sessionId={props.store.state.currentId ?? undefined}
+              globalSearch={searchQuery()}
+              isMobile={isMobileScreen()}
+              onAttachToChat={(path) => {
+                const cur = props.store.input()
+                const prefix = cur && !/\s$/.test(cur) ? ' ' : ''
+                props.store.setInput(`${cur}${prefix}@${path} `)
+                selectWorkspace('work', 'chat')
+                toast.info(`Attached @${path} to Chat`)
+              }}
+              onOpenChanges={() => selectWorkspace('changes')}
+            />
+          </div>
+        </Show>
+      </div>
+    </div>
+  ))
 
   return (
     <div
@@ -1326,387 +1715,7 @@ export function MiraGoldLayout(props: {
                 setCurrentWorkspace('work')
                 setActiveSubTab('chat')
               }}
-              renderWork={() => (
-                <div
-                  style={{
-                    flex: '1',
-                    background: 'var(--bg-canvas)',
-                    display: 'flex',
-                    'flex-direction': 'column',
-                    overflow: 'hidden',
-                    'min-height': '0',
-                    height: '100%',
-                  }}
-                >
-                  {/* UNDERLINE SEGMENTED SUBTAB BAR (Zero Pill Clutter) */}
-                  <div
-                    role="tablist"
-                    aria-label="Work workspace tools"
-                    style={{
-                      display: 'flex',
-                      gap: '4px',
-                      padding: '0 12px',
-                      'border-bottom': '1px solid var(--border)',
-                      background: 'var(--bg-app)',
-                      'flex-shrink': '0',
-                      'overflow-x': 'auto',
-                      'white-space': 'nowrap',
-                      'scrollbar-width': 'none',
-                    }}
-                  >
-                    <For each={filteredWorkSubTabs()}>
-                      {(tab) => {
-                        const active = () => activeSubTab() === tab.id
-                        return (
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={active() ? 'true' : 'false'}
-                            onClick={() => setActiveSubTab(tab.id)}
-                            style={{
-                              display: 'inline-flex',
-                              'align-items': 'center',
-                              gap: '6px',
-                              padding: '10px 12px',
-                              border: 'none',
-                              'border-bottom': active() ? '2px solid var(--accent)' : '2px solid transparent',
-                              background: 'transparent',
-                              color: active() ? 'var(--accent)' : 'var(--fg-subtle)',
-                              'font-size': '12.5px',
-                              'font-weight': active() ? '700' : '500',
-                              cursor: 'pointer',
-                              transition: 'color 0.14s ease, border-color 0.14s ease',
-                              'flex-shrink': '0',
-                            }}
-                          >
-                            <NavIcon name={tab.id} size={14} />
-                            <span>{tab.label}</span>
-                          </button>
-                        )
-                      }}
-                    </For>
-                  </div>
-
-                  {/* SUBTAB CONTENT */}
-                  <div
-                    style={{
-                      flex: '1',
-                      overflow: 'hidden',
-                      display: 'flex',
-                      'flex-direction': 'column',
-                      'min-height': '0',
-                    }}
-                  >
-                    {/* 1. CHAT WORKBENCH (Sessions + ChatView + ActivityPanel) */}
-                    <Show when={activeSubTab() === 'chat'}>
-                      <div style={{ flex: '1', display: 'flex', overflow: 'hidden', 'min-height': '0', position: 'relative' }}>
-                        {/* Desktop Session Sidebar */}
-                        <Show when={showSessions() && !isMobileScreen()}>
-                          <SessionList store={props.store} open={true} width={264} />
-                        </Show>
-
-                        {/* Mobile Session Drawer */}
-                        <Show when={showSessions() && isMobileScreen()}>
-                          <div
-                            role="presentation"
-                            class="mira-gold-drawer-sessions"
-                            onClick={() => setShowSessions(false)}
-                            style={{
-                              position: 'fixed',
-                              inset: '0',
-                              background: 'rgba(0, 0, 0, 0.7)',
-                              'z-index': '980',
-                              display: 'flex',
-                            }}
-                          >
-                            <div
-                              role="presentation"
-                              onClick={(e) => e.stopPropagation()}
-                              style={{
-                                height: '100%',
-                                display: 'flex',
-                                'flex-direction': 'column',
-                                background: 'var(--bg-app)',
-                                'border-right': '1px solid var(--border)',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  'align-items': 'center',
-                                  'justify-content': 'space-between',
-                                  padding: '8px 12px',
-                                  'border-bottom': '1px solid var(--border)',
-                                  background: 'var(--bg-canvas)',
-                                }}
-                              >
-                                <span style={{ 'font-size': '12px', 'font-weight': '700', color: 'var(--accent)' }}>
-                                  Sessions
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label="Close sessions drawer"
-                                  onClick={() => setShowSessions(false)}
-                                  style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    color: 'var(--fg-muted)',
-                                    cursor: 'pointer',
-                                    width: '32px',
-                                    height: '32px',
-                                    display: 'grid',
-                                    'place-items': 'center',
-                                    'font-size': '16px',
-                                  }}
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                              <div style={{ flex: '1', 'min-height': '0', display: 'flex' }}>
-                                <SessionList
-                                  store={props.store}
-                                  open={true}
-                                  width={280}
-                                  onAfterSelect={() => setShowSessions(false)}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </Show>
-
-                        {/* Full Featured ChatView */}
-                        <ChatView
-                          store={props.store}
-                          settings={props.settings}
-                          onPaletteOpen={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
-                          sessionsOpen={showSessions()}
-                          onToggleSessions={() => setShowSessions((v) => !v)}
-                          activityOpen={showActivity()}
-                          onToggleActivity={() => setShowActivity((v) => !v)}
-                        />
-
-                        {/* Activity & Governance Panel */}
-                        <Show when={showActivity()}>
-                          <Show
-                            when={!isMobileScreen()}
-                            fallback={
-                              <div
-                                role="presentation"
-                                onClick={() => setShowActivity(false)}
-                                style={{
-                                  position: 'fixed',
-                                  inset: '0',
-                                  background: 'rgba(0, 0, 0, 0.7)',
-                                  'z-index': '980',
-                                  display: 'flex',
-                                  'justify-content': 'flex-end',
-                                }}
-                              >
-                                <div role="presentation" onClick={(e) => e.stopPropagation()} style={{ height: '100%', display: 'flex' }}>
-                                  <ActivityPanel
-                                    store={props.store}
-                                    collapsed={false}
-                                    onToggle={() => setShowActivity(false)}
-                                    width={300}
-                                  />
-                                </div>
-                              </div>
-                            }
-                          >
-                            <ActivityPanel
-                              store={props.store}
-                              collapsed={false}
-                              onToggle={() => setShowActivity(false)}
-                              width={320}
-                            />
-                          </Show>
-                        </Show>
-                      </div>
-                    </Show>
-
-                    {/* 2. BRIO SCORING */}
-                    <Show when={activeSubTab() === 'brio'}>
-                      <div style={{ flex: '1', overflow: 'auto', display: 'flex', 'flex-direction': 'column' }}>
-                        <Suspense fallback={<div style={{ padding: '24px', color: 'var(--fg-muted)' }}>Loading Brio…</div>}>
-                          <BrioPage />
-                        </Suspense>
-                      </div>
-                    </Show>
-
-                    {/* 3. TERMINAL */}
-                    <Show when={activeSubTab() === 'terminal'}>
-                      <div style={{ flex: '1', display: 'flex', 'flex-direction': 'column', padding: isMobileScreen() ? '8px' : '14px', 'min-height': '0' }}>
-                        <TerminalView open={activeSubTab() === 'terminal'} />
-                      </div>
-                    </Show>
-
-                    {/* 4. AGENTS */}
-                    <Show when={activeSubTab() === 'agents'}>
-                      <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
-                        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
-                          <div>
-                            <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
-                              Registered Agents (<span class="tabular-nums">{filteredAgents().length}</span>)
-                            </div>
-                            <div style={{ 'font-size': '12px', color: 'var(--fg-subtle)' }}>
-                              Live backend agent definitions and tool capabilities.
-                            </div>
-                          </div>
-                        </div>
-
-                        <Show when={!initialLoaded() && loadingState()}>
-                          <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
-                            <div class="skeleton" style={{ height: '110px' }} />
-                            <div class="skeleton" style={{ height: '110px' }} />
-                          </div>
-                        </Show>
-
-                        <Show when={initialLoaded() && filteredAgents().length === 0}>
-                          <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
-                            {searchQuery().trim()
-                              ? `No agents match "${searchQuery().trim()}".`
-                              : 'No backend agents reported. Click Sync in the header to retry.'}
-                          </div>
-                        </Show>
-
-                        <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
-                          <For each={filteredAgents()}>
-                            {(agent) => (
-                              <div
-                                style={{
-                                  background: 'var(--bg-surface)',
-                                  border: '1px solid var(--border)',
-                                  'border-radius': '10px',
-                                  padding: '14px',
-                                  display: 'flex',
-                                  'flex-direction': 'column',
-                                  gap: '8px',
-                                }}
-                              >
-                                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' }}>
-                                  <div style={{ 'font-weight': '700', color: 'var(--accent)', 'font-size': '14px' }}>
-                                    {agent.name}
-                                  </div>
-                                  <Show when={agent.permissions}>
-                                    <span style={{ 'font-family': 'var(--font-mono)', 'font-size': '10.5px', color: 'var(--fg-muted)', background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '2px 6px', 'border-radius': '4px' }}>
-                                      {agent.permissions}
-                                    </span>
-                                  </Show>
-                                </div>
-                                <div style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
-                                  {agent.description || 'Agent persona configured on server.'}
-                                </div>
-                                <Show when={Array.isArray(agent.tools) && agent.tools.length > 0}>
-                                  <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'margin-top': '2px' }}>
-                                    <For each={agent.tools}>
-                                      {(tool) => (
-                                        <span style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', color: 'var(--accent-strong)', padding: '2px 6px', 'border-radius': '4px', 'font-size': '10.5px', 'font-family': 'var(--font-mono)' }}>
-                                          {tool}
-                                        </span>
-                                      )}
-                                    </For>
-                                  </div>
-                                </Show>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </Show>
-
-                    {/* 5. TOOLS */}
-                    <Show when={activeSubTab() === 'tools'}>
-                      <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
-                        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
-                          <div>
-                            <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
-                              Registered Tools (<span class="tabular-nums">{filteredTools().length}</span>)
-                            </div>
-                            <div style={{ 'font-size': '12px', color: 'var(--fg-subtle)' }}>
-                              Live server capabilities available to agents.
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setShowCheckGuardrailModal(true)}
-                            style={{
-                              background: 'var(--bg-hover)',
-                              border: '1px solid var(--accent-border)',
-                              color: 'var(--accent)',
-                              padding: '7px 12px',
-                              'border-radius': '8px',
-                              'font-size': '12px',
-                              'font-weight': '600',
-                              cursor: 'pointer',
-                              'min-height': '36px',
-                            }}
-                          >
-                            Test Guardrail
-                          </button>
-                        </div>
-
-                        <Show when={initialLoaded() && filteredTools().length === 0}>
-                          <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
-                            {searchQuery().trim()
-                              ? `No tools match "${searchQuery().trim()}".`
-                              : 'No tools reported by server.'}
-                          </div>
-                        </Show>
-
-                        <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
-                          <For each={filteredTools()}>
-                            {(tool) => (
-                              <div
-                                style={{
-                                  background: 'var(--bg-surface)',
-                                  border: '1px solid var(--border)',
-                                  'border-radius': '10px',
-                                  padding: '13px',
-                                  display: 'flex',
-                                  'flex-direction': 'column',
-                                  gap: '6px',
-                                }}
-                              >
-                                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                                  <span style={{ 'font-weight': '700', color: 'var(--accent)', 'font-family': 'var(--font-mono)', 'font-size': '12.5px' }}>
-                                    {tool.name}
-                                  </span>
-                                  <span style={{ 'font-size': '10px', color: 'var(--ok)', background: 'var(--ok-soft)', padding: '2px 6px', 'border-radius': '4px', 'font-weight': '600' }}>
-                                    ENABLED
-                                  </span>
-                                </div>
-                                <div style={{ 'font-size': '11.5px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
-                                  {tool.description || 'Server capability handler.'}
-                                </div>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </Show>
-
-                    {/* 6. FILES (Interactive Tree Explorer, Preview, Git Badges, Chat @Attach, Editor) */}
-                    <Show when={activeSubTab() === 'files'}>
-                      <div style={{ flex: '1', overflow: 'hidden', display: 'flex', 'flex-direction': 'column', 'min-height': '0' }}>
-                        <WorkspaceExplorer
-                          cwd={activeWorkspaceCwd()}
-                          sessionId={props.store.state.currentId ?? undefined}
-                          globalSearch={searchQuery()}
-                          isMobile={isMobileScreen()}
-                          onAttachToChat={(path) => {
-                            const cur = props.store.input()
-                            const prefix = cur && !/\s$/.test(cur) ? ' ' : ''
-                            props.store.setInput(`${cur}${prefix}@${path} `)
-                            selectWorkspace('work', 'chat')
-                            toast.info(`Attached @${path} to Chat`)
-                          }}
-                          onOpenChanges={() => selectWorkspace('changes')}
-                        />
-                      </div>
-                    </Show>
-                  </div>
-                </div>
-              )}
+              renderWork={workContent()}
             />
           </main>
 

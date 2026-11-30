@@ -9,6 +9,8 @@ import type { ToolDef } from './registry.js'
 import { sanitizeResearchContent } from '../evolution/research.js'
 import { readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
+import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
+import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
 
 const websearchSchema = z.object({
   query: z.string().describe('Search query'),
@@ -361,7 +363,21 @@ export const webfetchTool = {
     'Fetch a URL and extract readable markdown/text content safely through the research trust boundary.',
   category: 'web',
   schema: webfetchSchema,
-  async execute({ url, extract = 'markdown', maxChars = 15000, sanitize = true }, _ctx) {
+  async execute({ url, extract = 'markdown', maxChars = 15000, sanitize = true }, ctx) {
+    if (ctx?.workspaceContext) {
+      const ws = ctx.workspaceContext
+      const isoPolicy = evaluateIsolationPolicy({
+        executionProfile: ws.executionProfile,
+        repositoryPath: ws.repositoryPath,
+        trustClass: ws.trustClass,
+        isMiraCoreDev: ws.isMiraCoreDev,
+      })
+      const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+      const netCheck = validateOutboundAccess(url, netSpec)
+      if (!netCheck.allowed) {
+        throw new Error(netCheck.reason ?? 'Outbound network access blocked by workspace network policy')
+      }
+    }
     const safeUrl = assertSafePublicHttpUrl(url)
     const res = await fetch(safeUrl.toString(), {
       headers: { 'User-Agent': 'Mira/0.1 (+https://mira.ai)' },

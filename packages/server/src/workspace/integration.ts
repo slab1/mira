@@ -8,10 +8,12 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { WorkspaceAllocator } from './allocator.js'
+import { ChangeGate } from './change-gate.js'
 import {
   type WorkspaceContext,
   type WorkspaceDiffResult,
 } from './context.js'
+import { verifyL5LeaseActive } from './credential-broker.js'
 import { isGitRepo, resolveCanonicalPath } from './isolation.js'
 import { WorkspaceLifecycleError } from './permissions.js'
 import { computeDirectoryHash, type WorkspaceProvenanceStore } from './provenance.js'
@@ -80,8 +82,8 @@ function collectFileMap(rootDir: string): Map<string, { path: string; size: numb
 
 export interface PromoteOptions {
   actorId?: string | null
+  actorRole?: string | null
   expectedBaseHash?: string | null
-  requireApproved?: boolean
 }
 
 export interface PromoteResult {
@@ -275,53 +277,34 @@ export class WorkspaceIntegration {
 
   /**
    * Promote an approved workspace back to repositoryPath.
-   * Fails closed unless status is approved and current tree matches evaluatedSourceHash.
+   * Always enforces ChangeGate verification (mandatory approval, anti-self-approval,
+   * evaluatedSourceHash binding, and target drift detection). Never bypassable.
    */
   public static promote(
     context: WorkspaceContext,
     opts: PromoteOptions = {},
   ): PromoteResult {
-    const requireApproved = opts.requireApproved !== false
-    if (requireApproved && context.status !== 'approved') {
-      return {
-        ok: false,
-        error: `Workspace ${context.workspaceId} must be in status "approved" before promotion (current: "${context.status}")`,
-      }
-    }
-
-    if (!fs.existsSync(context.workingDirectory)) {
-      return { ok: false, error: `Workspace directory missing: ${context.workingDirectory}` }
-    }
-    const repoPath = context.repositoryPath
-    if (!fs.existsSync(repoPath)) {
-      return { ok: false, error: `Target repository path missing: ${repoPath}` }
-    }
-
-    // Drift check 1: candidate must match its evaluatedSourceHash (if not evaluated, fail closed!)
-    if (!context.evaluatedSourceHash) {
-      return {
-        ok: false,
-        error: `Workspace ${context.workspaceId} has no evaluatedSourceHash; evaluate before promoting`,
-      }
-    }
-    const currentCandidateHash = computeDirectoryHash(context.workingDirectory)
-    if (currentCandidateHash !== context.evaluatedSourceHash) {
-      return {
-        ok: false,
-        error: `Candidate tree changed after evaluation (evaluated ${context.evaluatedSourceHash}, current ${currentCandidateHash})`,
-      }
-    }
-
-    // Drift check 2: target repo check if expectedBaseHash specified
-    if (opts.expectedBaseHash) {
-      const targetHash = computeDirectoryHash(repoPath)
-      if (targetHash !== opts.expectedBaseHash) {
+    if (context.isMiraCoreDev || context.autonomyLevel === 'L5') {
+      try {
+        verifyL5LeaseActive(context.l5LeaseId)
+      } catch (err) {
         return {
           ok: false,
-          error: `Target repository drifted since candidate allocation (expected ${opts.expectedBaseHash}, got ${targetHash})`,
+          error: err instanceof Error ? err.message : String(err),
         }
       }
     }
+
+    const gate = ChangeGate.verifyPromotionEligibility(context, {
+      actorId: opts.actorId,
+      actorRole: opts.actorRole,
+      expectedBaseHash: opts.expectedBaseHash,
+    })
+    if (!gate.ok) {
+      return { ok: false, error: gate.error }
+    }
+
+    const repoPath = context.repositoryPath
 
     try {
       if (context.isolationMode === 'worktree' && isGitRepo(context.workingDirectory) && isGitRepo(repoPath)) {

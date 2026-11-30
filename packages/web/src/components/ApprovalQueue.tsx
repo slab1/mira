@@ -48,8 +48,8 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
   const [expanded, setExpanded] = createSignal<string | null>(null)
   const [busyId, setBusyId] = createSignal<string | null>(null)
 
-  async function refresh(): Promise<void> {
-    setLoading(true)
+  async function refresh(silent = false): Promise<void> {
+    if (!silent) setLoading(true)
     setError('')
     try {
       const res = await req<{ ok: boolean; pending: PendingApproval[] }>('/evolution/approvals')
@@ -57,7 +57,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -72,24 +72,24 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
         decision === 'approve' ? 'Approved by operator' : 'Denied by operator',
         decision === 'approve' ? 'success' : 'warn',
       )
-      await refresh()
+      await refresh(false)
       props.onDecided?.()
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       toast(`Decision failed: ${msg.slice(0, 120)}`, 'error')
       // 401 handled globally (token cleared); other errors keep the queue
-      await refresh()
+      await refresh(false)
     } finally {
       setBusyId(null)
     }
   }
 
   onMount(() => {
-    void refresh()
+    void refresh(false)
     // Poll drives the server's aging tick (checkAging runs on queue reads) and
     // keeps the queue live without a second WebSocket — the surface stays thin.
-    const timer = window.setInterval(() => void refresh(), 30_000)
-    const onFocus = () => void refresh()
+    const timer = window.setInterval(() => void refresh(true), 30_000)
+    const onFocus = () => void refresh(true)
     window.addEventListener('focus', onFocus)
     onCleanup(() => {
       window.clearInterval(timer)

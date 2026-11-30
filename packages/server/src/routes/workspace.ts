@@ -291,14 +291,18 @@ export function mountWorkspaceRoutes(
 ) {
   const manager = deps?.workspaceManager ?? defaultWorkspaceManager
 
+  const extractBearer = (c: { req: { header: (name: string) => string | undefined } }): string => {
+    const raw = c.req.header('Authorization')
+    if (deps?.bearerOf) return deps.bearerOf(raw)
+    if (!raw) return ''
+    return raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim()
+  }
+
   const actorFromReq = (c: { req: { header: (name: string) => string | undefined } }): WorkspaceActor | undefined => {
-    const headerOwner = c.req.header('X-Mira-Owner')?.trim()
-    const headerOrg = c.req.header('X-Mira-Org')?.trim()
-    const headerRole = c.req.header('X-Mira-Role')?.trim()
-    const bearer = deps?.bearerOf?.(c.req.header('Authorization')) ?? ''
-    const resolvedOwner = deps?.resolveOwner?.(bearer) ?? (headerOwner || undefined)
-    const resolvedOrg = (resolvedOwner ? deps?.orgOfOwner?.(resolvedOwner) : undefined) ?? (headerOrg || undefined)
-    const resolvedRole = deps?.resolveRole?.(bearer) ?? (headerRole || undefined)
+    const bearer = extractBearer(c)
+    const resolvedOwner = deps?.resolveOwner?.(bearer)
+    const resolvedOrg = resolvedOwner ? deps?.orgOfOwner?.(resolvedOwner) : undefined
+    const resolvedRole = deps?.resolveRole?.(bearer)
     const ownershipEnabled =
       typeof deps?.OWNERSHIP_ENABLED === 'function'
         ? deps.OWNERSHIP_ENABLED()
@@ -575,22 +579,91 @@ export function mountWorkspaceRoutes(
     }
   })
 
-  app.post('/workspaces/agents/:id/promote', async (c) => {
-    let body: { expectedBaseHash?: string; requireApproved?: boolean } = {}
+  app.post('/workspaces/agents/:id/escalate', async (c) => {
+    let body: { requestedLevel?: 'L1' | 'L2' | 'L3' | 'L4' | 'L5'; reason?: string; initiatedByAgent?: boolean } = {}
     try {
       body = (await c.req.json()) as typeof body
     } catch {}
     try {
       const actor = actorFromReq(c)
+      const ws = manager.escalateWorkspaceForWrite(c.req.param('id'), {
+        requestedLevel: body.requestedLevel ?? 'L2',
+        reason: body.reason,
+        actor,
+        initiatedByAgent: body.initiatedByAgent,
+      })
+      return c.json({ workspace: ws })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/agents/:id/promote', async (c) => {
+    let body: { expectedBaseHash?: string; requireApproved?: boolean } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    if (body.requireApproved === false) {
+      return c.json(
+        {
+          error: 'requireApproved=false bypass is forbidden; independent approval is mandatory',
+          code: 'WORKSPACE_FORBIDDEN',
+        },
+        403,
+      )
+    }
+    try {
+      const actor = actorFromReq(c)
       const res = manager.promoteWorkspace(c.req.param('id'), {
         actor,
+        actorId: actor?.ownerId ?? null,
+        actorRole: actor?.role ?? null,
         expectedBaseHash: body.expectedBaseHash,
-        requireApproved: body.requireApproved,
       })
       if (!res.ok) {
         return c.json({ error: res.error ?? 'promotion failed' }, 409)
       }
       return c.json(res)
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/mira-dev', async (c) => {
+    let body: { branch?: string; optIn?: boolean; ttlMs?: number; sessionId?: string } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const actor = actorFromReq(c)
+      const bearer = extractBearer(c)
+      const out = manager.createMiraDevWorkspace({
+        maintainerToken: bearer || undefined,
+        actorId: actor?.ownerId ?? null,
+        actorRole: actor?.role ?? null,
+        branch: body.branch,
+        optIn: body.optIn,
+        ttlMs: body.ttlMs,
+        sessionId: body.sessionId,
+      })
+      return c.json(out, 201)
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/mira-dev/:id/revoke', async (c) => {
+    let body: { reason?: string } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const revoked = manager.revokeMiraDevWorkspace(
+        c.req.param('id'),
+        body.reason ?? 'revoked by maintainer',
+      )
+      if (!revoked) return c.json({ error: 'L5 workspace or lease not found' }, 404)
+      return c.json({ ok: true, revoked: true })
     } catch (err) {
       return handleWorkspaceErr(c, err)
     }

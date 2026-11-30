@@ -833,14 +833,18 @@ export function createAppStore(
       )
         setState('error', (e as Error).message)
     } finally {
+      // Sync fresh messages from server first so parts and tool calls are populated in store before clearing liveStreamEvents
+      try {
+        await loadMessages(sessionId)
+      } catch (err) {
+        console.warn('Failed to sync messages on stream end:', err)
+      }
+      void loadCost()
       if (streams.get(sessionId) === stream) {
         streams.delete(sessionId)
         if (state.currentId === sessionId)
           setState({ streaming: false, streamText: '', liveStreamEvents: [] })
       }
-      // final sync from server to get tool parts / persisted state + fresh spend
-      if (!streams.has(sessionId)) await loadMessages(sessionId)
-      void loadCost()
     }
   }
 

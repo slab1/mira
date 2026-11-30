@@ -18,6 +18,7 @@ import type { MiraConfig, JsonValue } from '../types/index.js'
 import type { Database } from 'bun:sqlite'
 import { getConfig } from '../config/store.js'
 import { redactAuditEntry } from '../compliance/redact.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 
 /** Narrow untyped tool args to a string-keyed record (JsonValue-tolerant). */
 function argStr(args: JsonValue, key: string): string | undefined {
@@ -524,7 +525,17 @@ export class GuardrailsManager {
   async check(
     tool: string,
     args: JsonValue,
-    ctx: { sessionID: string; cwd?: string; workspaceAllowedRoots?: string[] },
+    ctx: {
+      sessionID: string
+      cwd?: string
+      workspaceAllowedRoots?: string[]
+      workspaceContext?: {
+        isMiraCoreDev?: boolean
+        executionProfile?: 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
+        trustClass?: string
+        repositoryPath?: string
+      }
+    },
   ) {
     const decision: AuditEntry = { sessionID: ctx.sessionID, tool, args, decision: 'allow' }
     // Per-project isolation: derive effective roots/enforce from session cwd (cached).
@@ -540,7 +551,7 @@ export class GuardrailsManager {
     }
 
     try {
-      // File tools path checks — now includes patch + glob.cwd
+      // File tools path checks — now includes patch + glob.cwd + Mira Core separation
       if (['read', 'write', 'edit', 'glob', 'grep', 'patch'].includes(tool)) {
         const path =
           argStr(args, 'path') ||
@@ -561,6 +572,23 @@ export class GuardrailsManager {
             await this.logger.log(decision)
             if (enforce) throw new Error(`Guardrail blocked ${tool}: path outside allowed roots`)
             return decision
+          }
+          // Protect Mira Core from ordinary workspace sessions (even if enforce=false)
+          if (!ctx.workspaceContext?.isMiraCoreDev && (ctx.workspaceAllowedRoots?.length || ctx.cwd)) {
+            const coreRoot = resolve(resolveMiraRepoRoot())
+            const anchor = ctx.cwd ? resolve(ctx.cwd) : process.cwd()
+            const resolvedTarget = isAbsolute(path) ? resolve(path) : resolve(anchor, path)
+            const realTarget = resolveRealOrAncestor(resolvedTarget)
+            const realCore = resolveRealOrAncestor(coreRoot)
+            const coreWithSep = realCore.endsWith(sep) ? realCore : realCore + sep
+            const anchorWithSep = realCore.endsWith(sep) ? realCore : realCore + sep
+            const cwdIsOutsideCore = ctx.cwd ? !(resolveRealOrAncestor(resolve(ctx.cwd)) === realCore || resolveRealOrAncestor(resolve(ctx.cwd)).startsWith(anchorWithSep)) : false
+            if ((ctx.workspaceAllowedRoots?.length || cwdIsOutsideCore) && (realTarget === realCore || realTarget.startsWith(coreWithSep))) {
+              decision.decision = 'deny'
+              decision.reason = 'access to Mira core repository is blocked for user-project agents'
+              await this.logger.log(decision)
+              throw new Error(`Guardrail blocked ${tool}: access to Mira core repository is forbidden`)
+            }
           }
         }
       }
@@ -794,7 +822,7 @@ export class GuardrailsManager {
         }
       }
 
-      // Web tools: SSRF validation for webfetch (websearch takes a query, not a URL)
+      // Web tools: SSRF validation + isolated workspace egress policy for webfetch
       if (tool === 'webfetch') {
         const url = argStr(args, 'url')
         if (typeof url === 'string') {
@@ -806,6 +834,18 @@ export class GuardrailsManager {
             console.warn(`[guardrails] webfetch blocked: ${decision.reason}`)
             if (enforce) throw new Error(`Guardrail blocked webfetch: ${blocked}`)
             return decision
+          }
+          if (
+            ctx.workspaceContext &&
+            (ctx.workspaceContext.executionProfile && ctx.workspaceContext.executionProfile !== 'trusted-local' ||
+              ['production', 'external', 'untrusted', 'restricted', 'self-improvement'].includes(
+                ctx.workspaceContext.trustClass ?? '',
+              ))
+          ) {
+            decision.decision = 'deny'
+            decision.reason = 'Outbound network access is disabled by workspace network policy'
+            await this.logger.log(decision)
+            throw new Error(`Guardrail blocked webfetch: ${decision.reason}`)
           }
         }
       }

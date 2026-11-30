@@ -18,6 +18,8 @@ import {
   type WorkspaceLifecycleStatus,
   type WorkspaceRolePolicy,
 } from './context.js'
+import type { AutonomyLevel } from './agent-capabilities.js'
+import type { WorkloadTrustClass } from './isolation-policy.js'
 import { getGitHeadAndBranch, getGitRemote, resolveCanonicalPath } from './isolation.js'
 
 export class CorruptRegistryError extends Error {
@@ -319,10 +321,11 @@ export class WorkspaceRegistry {
             `INSERT OR REPLACE INTO agent_workspaces
                (workspace_id, project_id, project_name, parent_workspace_id, session_id, parent_session_id,
                 agent_id, mission_id, owner_id, org_id, repository_path, working_directory, branch, commit_hash,
-                source_hash, evaluated_source_hash, isolation_mode, role_policy, execution_profile, sandbox_verified,
+                source_hash, evaluated_source_hash, isolation_mode, role_policy, autonomy_level, trust_class,
+                is_mira_core_dev, l5_lease_id, execution_profile, sandbox_verified,
                 status, cleanup_status, cleanup_attempts, cleanup_error, expires_at, failure_reason, metadata,
                 created_at, updated_at, archived_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             frozen.workspaceId,
@@ -343,6 +346,10 @@ export class WorkspaceRegistry {
             frozen.evaluatedSourceHash ?? null,
             frozen.isolationMode,
             frozen.rolePolicy,
+            frozen.autonomyLevel ?? 'L2',
+            frozen.trustClass ?? 'trusted-local',
+            frozen.isMiraCoreDev ? 1 : 0,
+            frozen.l5LeaseId ?? null,
             frozen.executionProfile,
             frozen.sandboxVerified ? 1 : 0,
             frozen.status,
@@ -521,6 +528,10 @@ export class WorkspaceRegistry {
       evaluatedSourceHash: (r.evaluated_source_hash as string | null) ?? null,
       isolationMode: r.isolation_mode as WorkspaceIsolationMode,
       rolePolicy: r.role_policy as WorkspaceRolePolicy,
+      autonomyLevel: (r.autonomy_level as AutonomyLevel | undefined) ?? undefined,
+      trustClass: (r.trust_class as WorkloadTrustClass | undefined) ?? undefined,
+      isMiraCoreDev: Boolean(r.is_mira_core_dev),
+      l5LeaseId: (r.l5_lease_id as string | null) ?? null,
       executionProfile: (r.execution_profile as WorkspaceExecutionProfile) ?? 'trusted-local',
       sandboxVerified: Boolean(r.sandbox_verified),
       status: r.status as WorkspaceLifecycleStatus,
