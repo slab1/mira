@@ -137,6 +137,9 @@ export type BusEventType =
   | 'research.error'
   | 'session.fanout'
   | 'session.merged'
+  | 'session.checkpoint.created'
+  | 'session.checkpoint.restored'
+  | 'session.checkpoint.deleted'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType

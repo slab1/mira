@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Mira API Client — REST + WebSocket to Mira Server (Hono on :4096)
  *
@@ -1164,6 +1163,55 @@ export type BranchCompareResponse = {
   }
 }
 
+// ── Session Checkpoints DTOs ───────────────────────────────────────
+export type CheckpointKind = 'manual' | 'auto' | 'pre-restore'
+
+export type CheckpointFileSummary = {
+  path: string
+  existed: boolean
+  sha256: string | null
+  bytes: number
+}
+
+export type CheckpointDTO = {
+  id: string
+  sessionID: string
+  messageID: string | null
+  label: string
+  note: string | null
+  kind: CheckpointKind
+  messageCount: number
+  fileCount: number
+  todoCount: number
+  gitHead: string | null
+  files: CheckpointFileSummary[]
+  createdAt: number
+}
+
+export type CheckpointDiffItem = {
+  path: string
+  status: 'unchanged' | 'modified' | 'deleted' | 'created_since'
+  existedAtCheckpoint: boolean
+  existsNow: boolean
+  checkpointContent: string | null
+  currentContent: string | null
+}
+
+export type CheckpointDetailDTO = Omit<CheckpointDTO, 'files'> & {
+  files: Array<CheckpointFileSummary & { content: string | null }>
+  todos: Todo[]
+}
+
+export type RestoreCheckpointResponse = {
+  ok: boolean
+  checkpoint: CheckpointDTO
+  safetyCheckpoint: CheckpointDTO | null
+  restoredFiles: string[]
+  removedFiles: string[]
+  messagesDeleted: number
+  todosRestored: number
+}
+
 // ── Review Completeness Manifest DTOs ──────────────────────────────
 export type ReviewSectionId =
   | 'changed_files'
@@ -2255,6 +2303,61 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       },
+    ),
+
+  // ── Session Checkpoints (Savepoints, Diff & Restore) ────────────────
+  listCheckpoints: (id: string) =>
+    req<{ ok: boolean; checkpoints: CheckpointDTO[] }>(
+      `/session/${encodeURIComponent(id)}/checkpoints`,
+    ).then((r) => r.checkpoints ?? []),
+
+  createCheckpoint: (
+    id: string,
+    body: { label?: string; note?: string; messageID?: string; kind?: 'manual' | 'auto'; paths?: string[] } = {},
+  ) =>
+    req<{ ok: boolean; checkpoint: CheckpointDTO }>(
+      `/session/${encodeURIComponent(id)}/checkpoints`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ).then((r) => r.checkpoint),
+
+  getCheckpoint: (id: string, checkpointId: string, includeDiff = true) =>
+    req<{ ok: boolean; checkpoint: CheckpointDetailDTO; diffs: CheckpointDiffItem[] }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}?diff=${includeDiff ? '1' : '0'}`,
+    ),
+
+  restoreCheckpoint: (
+    id: string,
+    checkpointId: string,
+    body: { restoreFiles?: boolean; restoreConversation?: boolean; createSafetyCheckpoint?: boolean } = {},
+  ) =>
+    req<RestoreCheckpointResponse>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  branchFromCheckpoint: (
+    id: string,
+    checkpointId: string,
+    body: { title?: string; hypothesisLabel?: string } = {},
+  ) =>
+    req<{ ok: boolean; id: string; session: Session | null; copiedMessages: number; checkpointId: string }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/branch`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  deleteCheckpoint: (id: string, checkpointId: string) =>
+    req<{ ok: boolean }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}`,
+      { method: 'DELETE' },
     ),
 
   // ── Review Completeness Manifests ──────────────────────────────────

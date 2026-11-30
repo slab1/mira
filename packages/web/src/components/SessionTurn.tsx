@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { For, Show, createSignal, createMemo } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView } from './MessagePart'
@@ -374,6 +373,7 @@ export function SessionTurn(props: {
   turn: Turn
   onCopy?: (text: string) => void
   onBranch?: (msg: Message) => void
+  onCheckpoint?: (msg: Message) => void
   onFanout?: (msg: Message) => void
   onResearchFromTurn?: (msg: Message) => void
   onRewind?: (msg: Message) => void
@@ -590,6 +590,16 @@ export function SessionTurn(props: {
                       ⎇ Branch
                     </button>
                   </Show>
+                  <Show when={props.onCheckpoint}>
+                    <button
+                      type="button"
+                      class="msg-action-btn"
+                      onClick={() => props.onCheckpoint?.(m)}
+                      aria-label="Save checkpoint"
+                    >
+                      ⚑ Checkpoint
+                    </button>
+                  </Show>
                   <Show when={props.onFanout}>
                     <button
                       type="button"
@@ -735,6 +745,7 @@ export function TurnList(props: {
   error?: string | null
   onCopy?: (text: string) => void
   onBranch?: (msg: Message) => void
+  onCheckpoint?: (msg: Message) => void
   onFanout?: (msg: Message) => void
   onResearchFromTurn?: (msg: Message) => void
   onRewind?: (msg: Message) => void
@@ -763,6 +774,7 @@ export function TurnList(props: {
             turn={turn}
             onCopy={props.onCopy}
             onBranch={props.onBranch}
+            onCheckpoint={props.onCheckpoint}
             onFanout={props.onFanout}
             onResearchFromTurn={props.onResearchFromTurn}
             onRewind={props.onRewind}

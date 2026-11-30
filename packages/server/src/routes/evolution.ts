@@ -58,6 +58,8 @@ import {
 } from '../evolution/system-rollback.js'
 import { buildCandidatePatch } from '../evolution/candidate.js'
 import { VariantWorkspace } from '../patching/governance/variant.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import {
   checkSelfModificationGate,
   gateByConfidence,
@@ -106,8 +108,10 @@ export interface EvolutionRouteDeps {
   /** §6 system-state collectors (component versions, dependency versions,
    *  config paths) for system-level rollback metadata. */
   systemRollbackCollectors?: SystemRollbackCollectors
-  /** Repository root candidates resolve against (default process.cwd()). */
+  /** Repository root candidates resolve against (default canonical Mira repo root). */
   repoRoot?: string
+  /** Optional WorkspaceManager for unified candidate variant isolation. */
+  workspaceManager?: WorkspaceManager
   /** Require bearer authentication across mutating evolution endpoints. */
   requireAuth?: boolean
 }
@@ -713,6 +717,7 @@ export function mountEvolutionRoutes(
     // in-repo file the proposal claims to touch. Otherwise this is an
     // investigation: no patch is fabricated, and the shadow stage reports a
     // parity benchmark instead of pretending a candidate exists.
+    const repoRoot = resolveMiraRepoRoot(deps.repoRoot)
     const candidate =
       patch !== undefined
         ? buildCandidatePatch({
@@ -721,7 +726,7 @@ export function mountEvolutionRoutes(
             claimedFiles: changedFiles,
             // Candidates resolve against the same root the patcher applies to,
             // so a candidate that materializes is a change to THIS repo.
-            repoRoot: deps.repoRoot ?? process.cwd(),
+            repoRoot,
           })
         : null
     const experiment = createExperiment(
@@ -741,7 +746,11 @@ export function mountEvolutionRoutes(
       try {
         // Same root the candidate validated against — the tree must be a copy
         // of the repo the diff actually applies to.
-        variantWorkspace = new VariantWorkspace({ rootDir: deps.repoRoot ?? process.cwd() })
+        variantWorkspace = new VariantWorkspace({
+          rootDir: repoRoot,
+          db: deps.db,
+          workspaceManager: deps.workspaceManager,
+        })
         const mat = await variantWorkspace.materialize(proposal.id, candidate.patch)
         if (mat.candidate) variantDir = mat.candidate.dir
       } catch {}

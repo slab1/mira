@@ -32,6 +32,8 @@ import type { VerifyResult } from '../verifier.js'
 
 import type { MiraDB } from '../../storage/db.js'
 import { computeDirectoryHash } from '../../workspace/provenance.js'
+import type { WorkspaceManager } from '../../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../../util/repo-root.js'
 
 export interface VariantCandidate {
   proposalId: string
@@ -61,6 +63,8 @@ export interface VariantWorkspaceOptions {
   db?: MiraDB
   /** Optional parent workspace ID associated with this candidate. */
   workspaceId?: string
+  /** Optional WorkspaceManager — when provided, allocates/disposes candidate trees through unified WorkspaceManager. */
+  workspaceManager?: WorkspaceManager
   /** Optional TTL in ms before candidate is eligible for automatic expiry cleanup. */
   ttlMs?: number
 }
@@ -74,15 +78,17 @@ export class VariantWorkspace {
   private readonly skipHeavy: boolean
   private readonly db?: MiraDB
   private readonly workspaceId?: string
+  private readonly workspaceManager?: WorkspaceManager
   private readonly ttlMs: number
   private live = new Map<string, VariantCandidate>()
 
   constructor(opts: VariantWorkspaceOptions = {}) {
-    this.rootDir = opts.rootDir ?? process.cwd()
+    this.rootDir = resolveMiraRepoRoot(opts.rootDir)
     this.scratchRoot = opts.scratchRoot ?? tmpdir()
     this.skipHeavy = opts.skipHeavy ?? true
     this.db = opts.db
     this.workspaceId = opts.workspaceId
+    this.workspaceManager = opts.workspaceManager
     this.ttlMs = opts.ttlMs ?? DEFAULT_VARIANT_TTL_MS
   }
 
@@ -108,6 +114,57 @@ export class VariantWorkspace {
   ): Promise<MaterializeResult> {
     if (!existsSync(this.rootDir)) {
       return { candidate: null, reason: `rootDir does not exist: ${this.rootDir}` }
+    }
+
+    if (this.workspaceManager) {
+      let managedWsId: string | undefined
+      try {
+        const ws = this.workspaceManager.createWorkspace({
+          projectId: `variant:${sanitize(proposalId)}`,
+          projectName: `Variant ${proposalId}`,
+          repositoryPath: this.rootDir,
+          parentWorkspaceId: this.workspaceId ?? null,
+          rolePolicy: 'candidate',
+          executionProfile: 'trusted-local',
+          ttlMs: this.ttlMs,
+          metadata: { proposalId, patchId: patch.id, kind: 'evolution-variant' },
+        })
+        managedWsId = ws.workspaceId
+        const origin: 'git-worktree' | 'copy' =
+          ws.isolationMode === 'worktree' ? 'git-worktree' : 'copy'
+
+        const applier = new Applier({}, { rootDir: ws.workingDirectory })
+        const applied = await applier.apply(patch, verifyResult)
+        if (!applied.applied) {
+          this.workspaceManager.removeWorkspace(ws.workspaceId)
+          return {
+            candidate: null,
+            reason: `patch did not apply in the candidate tree: ${applied.reason}`,
+          }
+        }
+
+        const now = Date.now()
+        const sourceHash = computeDirectoryHash(ws.workingDirectory)
+        const candidate: VariantCandidate = {
+          proposalId,
+          workspaceId: ws.workspaceId,
+          dir: ws.workingDirectory,
+          origin,
+          sourceHash,
+          expiresAt: ws.expiresAt ?? now + this.ttlMs,
+          createdAt: now,
+        }
+        this.live.set(proposalId, candidate)
+        this.persistRow(candidate, 'active', now)
+        return { candidate, reason: `materialized ${origin} via WorkspaceManager (${ws.workspaceId})` }
+      } catch (e) {
+        if (managedWsId) {
+          try {
+            this.workspaceManager.removeWorkspace(managedWsId)
+          } catch {}
+        }
+        return { candidate: null, reason: `materialization failed: ${String(e)}` }
+      }
     }
 
     const dir = mkdtempSync(join(this.scratchRoot, `mira-variant-${sanitize(proposalId)}-`))
@@ -153,6 +210,16 @@ export class VariantWorkspace {
   dispose(proposalId: string): boolean {
     const c = this.live.get(proposalId)
     if (!c) return false
+    if (this.workspaceManager && c.workspaceId && c.workspaceId !== this.workspaceId) {
+      const removed = this.workspaceManager.removeWorkspace(c.workspaceId)
+      if (!removed) {
+        this.updateRowStatus(proposalId, 'cleanup_failed')
+        return false
+      }
+      this.live.delete(proposalId)
+      this.updateRowStatus(proposalId, 'disposed')
+      return true
+    }
     const removed = this.removeTree(c.dir, c.origin)
     if (!removed) {
       this.updateRowStatus(proposalId, 'cleanup_failed')

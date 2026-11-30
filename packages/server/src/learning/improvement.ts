@@ -19,6 +19,9 @@
  *   3. Fallback → syntax check (parse + py_compile-style tsc)
  */
 
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { Bus } from '../bus/index.js'
 import type { Insight } from './online.js'
 import type { UsageAnalysis, FailurePattern } from './usage.js'
@@ -26,6 +29,8 @@ import type { KnowledgeBase } from './knowledge.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
 import type { JsonValue } from '../types/index.js'
+import { resolveMiraRepoRoot, resolveRepoTargetFile } from '../util/repo-root.js'
+import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -83,7 +88,7 @@ export class ImprovementEngine {
     config: ImprovementEngineConfig = {},
   ) {
     this.config = {
-      rootDir: config.rootDir ?? process.cwd(),
+      rootDir: resolveMiraRepoRoot(config.rootDir),
       minInsightRelevance: config.minInsightRelevance ?? 0.5,
       failureRateThreshold: config.failureRateThreshold ?? 0.3,
       dryRun: config.dryRun ?? false,
@@ -102,7 +107,7 @@ export class ImprovementEngine {
     // From online insights (high-relevance only)
     for (const ins of insights) {
       if (ins.relevance < this.config.minInsightRelevance) continue
-      const target = targetForInsight(ins)
+      const target = targetForInsight(ins, this.config.rootDir)
       out.push({
         id: `imp_on_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
         targetFile: target.file,
@@ -118,7 +123,7 @@ export class ImprovementEngine {
     // From usage failures
     if (analysis) {
       for (const f of analysis.failurePatterns) {
-        const target = targetForFailure(f)
+        const target = targetForFailure(f, this.config.rootDir)
         // Skip if already covered by an online improvement for same file
         if (target.file && out.some((o) => o.targetFile === target.file)) continue
         out.push({
@@ -156,19 +161,24 @@ export class ImprovementEngine {
     if (!imp.targetFile) {
       return { verified: false, reason: 'no targetFile — cannot verify file-less improvement' }
     }
-    const abs = `${this.config.rootDir}/${imp.targetFile}`
+    const abs = safeWorkspacePath(
+      resolve(this.config.rootDir, imp.targetFile),
+      this.config.rootDir,
+    )
+    if (!abs) {
+      return { verified: false, reason: `target outside repo root: ${imp.targetFile}` }
+    }
     const file = Bun.file(abs)
     if (!(await file.exists())) {
       return { verified: false, reason: `target not found: ${imp.targetFile}` }
     }
 
-    // Create shadow copy in temp dir
-    const tmpDir = `${this.config.rootDir}/.tmp_shadow_${Date.now()}`
-    const { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } = await import('node:fs')
+    // Create shadow copy in OS temp dir (never clutter repo root)
+    const tmpDir = join(tmpdir(), `mira-imp-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
     try {
       mkdirSync(tmpDir, { recursive: true })
       const original = await file.text()
-      const shadowPath = `${tmpDir}/shadow_${imp.targetFile.replace(/\//g, '_')}`
+      const shadowPath = join(tmpDir, `shadow_${imp.targetFile.replace(/\//g, '_')}`)
       // Apply proposed change (append improvement note — safe generic)
       const patched = applyChange(original, imp.proposedChange, imp.targetFile)
       writeFileSync(shadowPath, patched, 'utf-8')
@@ -292,7 +302,14 @@ export class ImprovementEngine {
       return true
     }
     if (!imp.targetFile) return false
-    const abs = `${this.config.rootDir}/${imp.targetFile}`
+    const abs = safeWorkspacePath(
+      resolve(this.config.rootDir, imp.targetFile),
+      this.config.rootDir,
+    )
+    if (!abs) {
+      console.log(`[learning:improvement] target outside repo root, skip: ${imp.targetFile}`)
+      return false
+    }
     const file = Bun.file(abs)
     if (!(await file.exists())) {
       console.log(`[learning:improvement] target missing, skip: ${abs}`)
@@ -472,7 +489,10 @@ export function draftSkillScaffold(failingSummary: string, goal: string): SkillS
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function targetForInsight(ins: Insight): {
+function targetForInsight(
+  ins: Insight,
+  rootDir: string,
+): {
   file: string | null
   kind: Improvement['kind']
   verification: string
@@ -484,47 +504,126 @@ function targetForInsight(ins: Insight): {
     return { file: 'AGENTS.md', kind: 'agent-prompt', verification: 'markdown non-empty' }
   }
   if (cat === 'tool' || text.includes('tool') || text.includes('mcp')) {
-    // Heuristic: pick most relevant tool file if mentioned, else generic
-    if (text.includes('websearch') || text.includes('webfetch'))
-      return { file: 'src/tools/websearch.ts', kind: 'tool', verification: 'tsc --noEmit' }
-    if (text.includes('memory') || text.includes('retrieval'))
-      return { file: 'src/learning/knowledge.ts', kind: 'tool', verification: 'tsc --noEmit' }
-    return { file: 'src/tools/registry.ts', kind: 'tool', verification: 'tsc --noEmit' }
+    if (text.includes('websearch') || text.includes('webfetch')) {
+      return {
+        file: resolveRepoTargetFile(
+          rootDir,
+          'packages/server/src/tools/websearch.ts',
+          'src/tools/websearch.ts',
+        ),
+        kind: 'tool',
+        verification: 'tsc --noEmit',
+      }
+    }
+    if (text.includes('memory') || text.includes('retrieval')) {
+      return {
+        file: resolveRepoTargetFile(
+          rootDir,
+          'packages/server/src/learning/knowledge.ts',
+          'src/learning/knowledge.ts',
+        ),
+        kind: 'tool',
+        verification: 'tsc --noEmit',
+      }
+    }
+    return {
+      file: resolveRepoTargetFile(
+        rootDir,
+        'packages/server/src/tools/registry.ts',
+        'src/tools/registry.ts',
+      ),
+      kind: 'tool',
+      verification: 'tsc --noEmit',
+    }
   }
   if (cat === 'eval-method' || text.includes('eval')) {
-    return { file: 'src/learning/usage.ts', kind: 'engine', verification: 'tsc --noEmit' }
+    return {
+      file: resolveRepoTargetFile(
+        rootDir,
+        'packages/server/src/learning/usage.ts',
+        'src/learning/usage.ts',
+      ),
+      kind: 'engine',
+      verification: 'tsc --noEmit',
+    }
   }
   if (text.includes('memory') || text.includes('knowledge') || text.includes('retrieval')) {
-    return { file: 'src/learning/knowledge.ts', kind: 'engine', verification: 'tsc --noEmit' }
+    return {
+      file: resolveRepoTargetFile(
+        rootDir,
+        'packages/server/src/learning/knowledge.ts',
+        'src/learning/knowledge.ts',
+      ),
+      kind: 'engine',
+      verification: 'tsc --noEmit',
+    }
   }
   return { file: 'AGENTS.md', kind: 'agent-prompt', verification: 'markdown non-empty' }
 }
 
-function targetForFailure(f: FailurePattern): {
+function targetForFailure(
+  f: FailurePattern,
+  rootDir: string,
+): {
   file: string | null
   kind: Improvement['kind']
   verification: string
 } {
   const key = f.key.toLowerCase()
+  const strippedKey = key.startsWith('tool:') ? key.slice('tool:'.length) : key
   if (
-    key.startsWith('bash') ||
-    key.startsWith('edit') ||
-    key.startsWith('read') ||
-    key.startsWith('write')
+    strippedKey.startsWith('bash') ||
+    strippedKey.startsWith('edit') ||
+    strippedKey.startsWith('read') ||
+    strippedKey.startsWith('write')
   ) {
-    const tool = key.split(':')[0]
-    return { file: `src/tools/${tool}.ts`, kind: 'tool', verification: 'tsc --noEmit' }
+    const tool = strippedKey.split(':')[0]
+    const mono = `packages/server/src/tools/${tool}.ts`
+    const legacy = `src/tools/${tool}.ts`
+    const resolved =
+      existsSync(join(rootDir, mono)) || existsSync(join(rootDir, legacy))
+        ? resolveRepoTargetFile(rootDir, mono, legacy)
+        : resolveRepoTargetFile(
+            rootDir,
+            'packages/server/src/tools/registry.ts',
+            'src/tools/registry.ts',
+          )
+    return { file: resolved, kind: 'tool', verification: 'tsc --noEmit' }
   }
   if (key.includes('webfetch') || key.includes('websearch')) {
-    return { file: 'src/tools/websearch.ts', kind: 'tool', verification: 'tsc --noEmit' }
+    return {
+      file: resolveRepoTargetFile(
+        rootDir,
+        'packages/server/src/tools/websearch.ts',
+        'src/tools/websearch.ts',
+      ),
+      kind: 'tool',
+      verification: 'tsc --noEmit',
+    }
   }
   if (key.includes('doom')) {
-    return { file: 'src/session/prompt.ts', kind: 'engine', verification: 'tsc --noEmit' }
+    return {
+      file: resolveRepoTargetFile(
+        rootDir,
+        'packages/server/src/session/prompt.ts',
+        'src/session/prompt.ts',
+      ),
+      kind: 'engine',
+      verification: 'tsc --noEmit',
+    }
   }
   if (key.includes('feedback') || key.includes('workflow')) {
     return { file: 'AGENTS.md', kind: 'agent-prompt', verification: 'markdown non-empty' }
   }
-  return { file: 'src/session/prompt.ts', kind: 'engine', verification: 'tsc --noEmit' }
+  return {
+    file: resolveRepoTargetFile(
+      rootDir,
+      'packages/server/src/session/prompt.ts',
+      'src/session/prompt.ts',
+    ),
+    kind: 'engine',
+    verification: 'tsc --noEmit',
+  }
 }
 
 function applyChange(original: string, change: string, targetFile: string): string {

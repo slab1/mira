@@ -44,6 +44,7 @@ import type { MiraDB } from "../storage/db.js"
 import type { Gateway } from "../gateway/index.js"
 import type { GovernanceGateLike } from "./governance/index.js"
 import type { JsonValue } from "../types/index.js"
+import { resolveMiraRepoRoot } from "../util/repo-root.js"
 
 // Re-exports for ergonomic imports
 export * from "./detector.js"
@@ -116,7 +117,7 @@ export class PatchingEngine {
     private deps: PatchingEngineDeps = {},
     config: PatchingEngineConfig = {},
   ) {
-    const rootDir = config.rootDir ?? process.cwd()
+    const rootDir = resolveMiraRepoRoot(config.rootDir)
     this.config = {
       rootDir,
       dryRun: config.dryRun ?? false,

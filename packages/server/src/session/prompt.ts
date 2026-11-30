@@ -38,6 +38,7 @@ import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
+import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills } from '../skills/loader.js'
@@ -1139,6 +1140,22 @@ export class SessionPrompt {
         threshold,
       )
       if (needed) {
+        try {
+          const chk = createCheckpoint(this.deps.db, {
+            sessionID,
+            label: `Auto savepoint (step ${step}, pre-compaction)`,
+            note: `Automatic checkpoint before context compaction (${tokenEstimate} est. tokens)`,
+            kind: 'auto',
+          })
+          this.deps.bus.publish({
+            type: 'session.checkpoint.created',
+            sessionID,
+            payload: { checkpoint: chk as unknown as JsonValue },
+            timestamp: Date.now(),
+          })
+        } catch {
+          // Auto-checkpoint is best-effort and must never block compaction
+        }
         send('compaction', { step, tokenEstimate, ratio })
         // Compaction uses cheap lane (oracle: summarize→compaction, compaction uses cheap model)
         const compactionGateway = (() => {

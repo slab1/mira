@@ -7,8 +7,38 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { getConfig } from '../config/store.js'
-import { isPathAllowed, sanitizePath } from '../guardrails/index.js'
+import {
+  isEnforceEnabled,
+  isPathAllowed,
+  parseWorkspaceRoots,
+  sanitizePath,
+} from '../guardrails/index.js'
 import { isWorkspaceWritableStatus, type WorkspaceContext } from './context.js'
+
+const BLOCKED_WORKSPACE_PREFIXES = [
+  '/etc',
+  '/root',
+  '/sys',
+  '/proc',
+  '/dev',
+  '/bin',
+  '/sbin',
+  '/boot',
+  '/lib',
+  '/lib64',
+  '/usr',
+  '/var/run',
+]
+
+export function isBlockedWorkspaceRoot(absPath: string): boolean {
+  const norm = resolve(absPath)
+  if (norm === '/' || norm === sep) return true
+  const lower = norm.toLowerCase()
+  if (lower.includes('/.ssh') || lower.includes('/.aws')) return true
+  return BLOCKED_WORKSPACE_PREFIXES.some(
+    (prefix) => norm === prefix || norm.startsWith(prefix + sep),
+  )
+}
 
 export class WorkspaceAuthorizationError extends Error {
   readonly status = 403
@@ -63,16 +93,17 @@ export function isSensitiveRelativePath(relPath: string): string | null {
 }
 
 export function resolveEffectiveAllowedRoots(cwd: string): string[] {
+  const envRoots = parseWorkspaceRoots()
+  if (envRoots) return envRoots
   try {
     const cfg = getConfig(cwd)
     if (cfg.guardrails?.allowedRoots !== undefined) {
       return cfg.guardrails.allowedRoots
     }
   } catch {
-    // Fall through to env default
+    // Fall through to enforce default
   }
-  const isProd = process.env.NODE_ENV === 'production' || process.env.HOST === '0.0.0.0'
-  return isProd ? ['./data', './packages', './src'] : []
+  return isEnforceEnabled() ? [resolve(cwd)] : []
 }
 
 export function resolveWorkspaceCwd(
@@ -111,17 +142,22 @@ export function resolveWorkspaceCwd(
     return { ok: false, status: 400, error: `invalid cwd: ${String(e)}` }
   }
 
-  const isExplicitCwd = !!cwdQuery || !!projectId
-  const allowedRoots = resolveEffectiveAllowedRoots(cwd)
-
-  if (isExplicitCwd && allowedRoots.length > 0 && !isPathAllowed(cwd, allowedRoots)) {
-    return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
-  }
-
   let cwdReal = cwd
   try {
     cwdReal = realpathSync(cwd)
   } catch {}
+
+  if (isBlockedWorkspaceRoot(cwd) || isBlockedWorkspaceRoot(cwdReal)) {
+    return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
+  }
+
+  const isExplicitCwd = !!cwdQuery || !!projectId
+  const allowedRoots = resolveEffectiveAllowedRoots(cwd)
+
+  if (isExplicitCwd && allowedRoots.length > 0 && !isPathAllowed(cwd, allowedRoots, cwd)) {
+    return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
+  }
+
   return { ok: true, cwd, cwdReal, isExplicitCwd, allowedRoots }
 }
 

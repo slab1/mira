@@ -495,8 +495,8 @@ export class ToolRegistry {
             ? parsedArgs.path
             : typeof parsedArgs.cwd === 'string'
               ? parsedArgs.cwd
-              : undefined
-        if (dirArg) confineToolPath(activeWorkspace, dirArg, 'read')
+              : '.'
+        confineToolPath(activeWorkspace, dirArg || '.', 'read')
       } else if (name === 'bash') {
         const workdirArg =
           typeof parsedArgs.workdir === 'string' && parsedArgs.workdir ? parsedArgs.workdir : '.'

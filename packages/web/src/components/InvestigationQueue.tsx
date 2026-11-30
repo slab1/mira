@@ -3,6 +3,7 @@
  */
 
 import { createSignal, onMount, onCleanup, Show, For } from 'solid-js'
+import { req } from '../api/client'
 
 type Investigation = {
   id: string
@@ -36,9 +37,6 @@ export function InvestigationQueue() {
     setLoading(true)
     setError('')
     try {
-      // Imported lazily to keep this component free of transport concerns
-      // beyond the shared client (same auth path as every other panel).
-      const { req } = await import('../api/client')
       const res = await req<{ ok: boolean; investigations: Investigation[] }>(
         '/evolution/investigations',
       )

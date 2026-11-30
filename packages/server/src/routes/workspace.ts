@@ -8,6 +8,7 @@ import { snapshotFile } from '../storage/snapshots.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
 import { defaultWorkspaceManager } from '../workspace/manager.js'
 import {
+  isBlockedWorkspaceRoot,
   isSensitiveRelativePath,
   resolveConfinedFile,
   resolveEffectiveAllowedRoots,
@@ -362,8 +363,11 @@ export function mountWorkspaceRoutes(
       return c.json({ error: `invalid path: ${String(e)}` }, 400)
     }
 
+    if (isBlockedWorkspaceRoot(absPath)) {
+      return c.json({ error: `path not allowed by guardrails: ${absPath}` }, 403)
+    }
     const allowedRoots = resolveEffectiveAllowedRoots(absPath)
-    if (allowedRoots.length > 0 && !isPathAllowed(absPath, allowedRoots)) {
+    if (allowedRoots.length > 0 && !isPathAllowed(absPath, allowedRoots, absPath)) {
       return c.json({ error: `path not allowed by guardrails: ${absPath}` }, 403)
     }
 
@@ -657,7 +661,7 @@ export function mountWorkspaceRoutes(
         } catch {
           continue
         }
-        if (!isExplicitCwd && allowedRoots.length > 0 && !isPathAllowed(absFile, allowedRoots)) continue
+        if (!isExplicitCwd && allowedRoots.length > 0 && !isPathAllowed(absFile, allowedRoots, cwdReal)) continue
         if (isIgnored(file, patterns)) continue
         allFiles.push(file)
         if (allFiles.length >= 5000) break

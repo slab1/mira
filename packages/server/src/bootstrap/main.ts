@@ -97,6 +97,7 @@ import { mountToolsRoutes } from '../routes/tools-routes.js'
 import { mountVoiceRoutes } from '../routes/voice.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
 import { WorkspaceManager } from '../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { mountWorkspacesRoutes } from '../routes/workspaces.js'
 import { mountSymbolRoutes } from '../routes/symbol.js'
 import { mountDashboardRoutes } from '../routes/dashboard.js'
@@ -115,6 +116,7 @@ import { OnlineResearchService } from '../research/online-research.js'
 import { mountResearchRoutes } from '../routes/research.js'
 import { mountReviewRoutes } from '../routes/review.js'
 import { mountBranchRoutes } from '../routes/branches.js'
+import { mountCheckpointRoutes } from '../routes/checkpoints.js'
 /** Auto-canary hook: set inside main() when MIRA_CANARY_AUTO_START=1 (Phase 5 automation) */
 let canaryStartAfterPromote: ((affectedEngine: string) => { canaryId: string } | null) | null = null
 /** Late-bound ShadowMira: constructed in the Phase 4 block, after mountEvolutionRoutes
@@ -785,7 +787,7 @@ async function main() {
   const rootsInfo = WORKSPACE_ROOTS.length
     ? WORKSPACE_ROOTS.join(',')
     : (config.guardrails?.allowedRoots?.join(',') ??
-      (enforceEnabled ? './data,./packages,./src' : '(per-project)'))
+      (enforceEnabled ? '(session-cwd)' : '(per-project)'))
   log(
     `guardrails: enforce=${enforceEnabled ? 'enabled' : 'disabled'} roots=${rootsInfo} (DB mirror: audit_entries)`,
   )
@@ -810,10 +812,20 @@ async function main() {
     }
   })
 
+  const miraRepoRoot = resolveMiraRepoRoot()
+  const workspaceManager = new WorkspaceManager({ db, sandbox })
+  try {
+    workspaceManager.recoverOnStartup()
+  } catch (err) {
+    warn('workspace startup recovery failed:', String(err))
+  }
+
   const learning = createLearningSystem({
     db,
     bus,
     gateway,
+    rootDir: miraRepoRoot,
+    workspaceManager,
     measurementTracker: () => canaryAttributionTrackerRef ?? undefined,
   })
   await learning.knowledge.load()
@@ -824,8 +836,8 @@ async function main() {
   )
 
   // Repo knowledge graph + semantic graphs — build on startup
-  const repoGraph = createRepoGraph({ db, rootDir: process.cwd() })
-  const semanticGraph = createSemanticGraph({ db, rootDir: process.cwd() })
+  const repoGraph = createRepoGraph({ db, rootDir: miraRepoRoot })
+  const semanticGraph = createSemanticGraph({ db, rootDir: miraRepoRoot })
   void repoGraph
     .build()
     .then((r) => log(`repo graph built — ${r.nodes} nodes, ${r.edges} edges`))
@@ -870,13 +882,6 @@ async function main() {
   await mcp.connectAll()
   mcp.startHealthCheck(30_000)
   log(`tools: ${tools.count()} registered (${mcp.count()} from MCP)`)
-
-  const workspaceManager = new WorkspaceManager({ db, sandbox })
-  try {
-    workspaceManager.recoverOnStartup()
-  } catch (err) {
-    warn('workspace startup recovery failed:', String(err))
-  }
 
   const prompt = new SessionPrompt({
     db,
@@ -1001,6 +1006,12 @@ async function main() {
     authorizedSession,
     resolveOwner,
     bearerOf,
+  })
+  mountCheckpointRoutes(app, {
+    db,
+    bus,
+    prompt,
+    authorizedSession,
   })
   mountResearchRoutes(app, {
     service: onlineResearch,
@@ -1145,6 +1156,8 @@ async function main() {
       bus,
       ledger: evolutionLedger,
       observer: evolutionObserver,
+      repoRoot: miraRepoRoot,
+      workspaceManager,
       // Approval identity is resolved from the caller's credentials, so a body
       // field cannot claim to be an approver (section 5). resolveRole establishes
       // the approval capability itself — a viewer key must not be able to approve.
@@ -1368,7 +1381,7 @@ async function main() {
       })
       // Late-bind into evolution observe pipeline (see shadowMiraForEvolution above)
       shadowMiraForEvolution = shadowMira
-      mountShadowRoutes(app, { shadow: shadowMira })
+      mountShadowRoutes(app, { shadow: shadowMira, repoRoot: miraRepoRoot, workspaceManager })
       // §12 Multi-Agent Coordination — task ownership, TTL file locks,
       // conflict detection, version-aware patches, transaction boundaries.
       // Durable store: claims/locks/writes survive a server restart so two

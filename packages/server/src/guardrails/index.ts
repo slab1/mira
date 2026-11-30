@@ -12,6 +12,8 @@
  * config.guardrails.enforce=false still wins over the prod default.
  */
 
+import { existsSync, realpathSync } from 'node:fs'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import type { MiraConfig, JsonValue } from '../types/index.js'
 import type { Database } from 'bun:sqlite'
 import { getConfig } from '../config/store.js'
@@ -84,7 +86,7 @@ export function parseWorkspaceRoots(): string[] | null {
   return parts.length ? parts : null
 }
 
-/** Resolve effective allowedRoots per-project: env override > per-project config > default */
+/** Resolve effective allowedRoots per-project: env override > per-project config > session cwd */
 export function getEffectiveAllowedRoots(cwd?: string): string[] {
   const envRoots = parseWorkspaceRoots()
   if (envRoots) return envRoots
@@ -94,7 +96,7 @@ export function getEffectiveAllowedRoots(cwd?: string): string[] {
       if (cfg.guardrails?.allowedRoots !== undefined) return cfg.guardrails.allowedRoots
     } catch {}
   }
-  return isEnforceEnabled() ? ['./data', './packages', './src'] : []
+  return isEnforceEnabled() ? [cwd ? resolve(cwd) : process.cwd()] : []
 }
 
 /** Resolve effective enforce per-project: env explicit > config explicit > prod default > fail-open */
@@ -113,7 +115,7 @@ export function getEffectiveEnforce(cwd?: string): boolean {
 const DEFAULT_GUARDRAILS: Required<GuardrailConfig> = {
   enforce: isEnforceEnabled(),
   allowedRoots:
-    parseWorkspaceRoots() ?? (isEnforceEnabled() ? ['./data', './packages', './src'] : []),
+    parseWorkspaceRoots() ?? (isEnforceEnabled() ? [process.cwd()] : []),
   blockedPaths: [
     '/etc',
     '/root',
@@ -213,25 +215,54 @@ export function sanitizePath(path: string): { ok: boolean; reason?: string; sani
   return { ok: true, sanitized: normalized }
 }
 
-/** Check if path is within any allowed root — resolved via realpath when possible */
-export function isPathAllowed(path: string, roots: string[]): boolean {
+function resolveRealOrAncestor(p: string): string {
+  if (existsSync(p)) {
+    try {
+      return realpathSync(p)
+    } catch {
+      return p
+    }
+  }
+  const tail: string[] = []
+  let cur = p
+  while (!existsSync(cur)) {
+    const parent = resolve(cur, '..')
+    if (parent === cur) return p
+    tail.unshift(cur.slice(parent.length).replace(/^[/\\]+/, ''))
+    cur = parent
+  }
+  try {
+    return join(realpathSync(cur), ...tail)
+  } catch {
+    return p
+  }
+}
+
+/** Check if path is within any allowed root — resolved against baseCwd and verified via realpath when possible */
+export function isPathAllowed(path: string, roots: string[], baseCwd?: string): boolean {
   if (roots.length === 0) {
     // In production or when exposed on 0.0.0.0 or strict auth, require explicit roots — fail-closed (Risk 2)
     if (isEnforceEnabled()) return false
     return true
   }
-  // Normalize both sides: handle ./ prefix, ensure leading /, collapse //, strip trailing /
-  const normalize = (p: string) => {
-    let n = p.replace(/^\.\//, '').replace(/\/$/, '').replace(/\/+/g, '/')
-    if (n === '.' || n === '') n = '/'
-    if (!n.startsWith('/')) n = '/' + n
-    return n
-  }
-  const nAbs = normalize(path)
+  const anchor = baseCwd ? resolve(baseCwd) : process.cwd()
+  const resolvedTarget = isAbsolute(path) ? resolve(path) : resolve(anchor, path)
+  const realTarget = resolveRealOrAncestor(resolvedTarget)
+
   return roots.some((root) => {
-    const r = normalize(root)
-    if (r === '/') return true
-    return nAbs === r || nAbs.startsWith(r + '/')
+    if (root === '/') return true
+    const resolvedRoot = isAbsolute(root) ? resolve(root) : resolve(anchor, root)
+    if (existsSync(resolvedRoot)) {
+      try {
+        const realRoot = realpathSync(resolvedRoot)
+        const realRootWithSep = realRoot.endsWith(sep) ? realRoot : realRoot + sep
+        return realTarget === realRoot || realTarget.startsWith(realRootWithSep)
+      } catch {
+        return false
+      }
+    }
+    const rootWithSep = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep
+    return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(rootWithSep)
   })
 }
 
@@ -477,11 +508,11 @@ export class GuardrailsManager {
   }
 
   /** Check if path is allowed (cached) */
-  private isPathAllowedCached(path: string, roots: string[]): boolean {
-    const key = `${path}|${roots.join(',')}`
+  private isPathAllowedCached(path: string, roots: string[], baseCwd?: string): boolean {
+    const key = `${baseCwd ?? ''}|${path}|${roots.join(',')}`
     const cached = this.pathCache.get(key)
     if (cached !== undefined) return cached
-    const result = isPathAllowed(path, roots)
+    const result = isPathAllowed(path, roots, baseCwd)
     if (this.pathCache.size >= GuardrailsManager.MAX_PATH_CACHE) {
       this.pathCache.clear()
     }
@@ -505,19 +536,16 @@ export class GuardrailsManager {
     const enforce = cfg.enforce
 
     const checkAllowed = (targetPath: string): boolean => {
-      if (ctx.workspaceAllowedRoots && ctx.workspaceAllowedRoots.length > 0 && ctx.cwd) {
-        const resolvedTarget = targetPath.startsWith('/')
-          ? targetPath
-          : `${ctx.cwd.replace(/\/$/, '')}/${targetPath.replace(/^\.\//, '')}`
-        return this.isPathAllowedCached(resolvedTarget, effectiveRoots)
-      }
-      return this.isPathAllowedCached(targetPath, effectiveRoots)
+      return this.isPathAllowedCached(targetPath, effectiveRoots, ctx.cwd)
     }
 
     try {
-      // File tools path checks — now includes patch
+      // File tools path checks — now includes patch + glob.cwd
       if (['read', 'write', 'edit', 'glob', 'grep', 'patch'].includes(tool)) {
-        const path = argStr(args, 'path') || argStr(args, 'file')
+        const path =
+          argStr(args, 'path') ||
+          argStr(args, 'file') ||
+          (tool === 'glob' ? argStr(args, 'cwd') : undefined)
         if (typeof path === 'string') {
           const s = sanitizePath(path)
           if (!s.ok) {
@@ -607,7 +635,7 @@ export class GuardrailsManager {
         // workdir sandbox — per-project roots
         const workdir = argStr(args, 'workdir')
         if (typeof workdir === 'string') {
-          if (!isPathAllowed(workdir, effectiveRoots)) {
+          if (!isPathAllowed(workdir, effectiveRoots, ctx.cwd)) {
             decision.decision = enforce ? 'deny' : 'warn'
             decision.reason = 'bash workdir outside allowed roots'
             await this.logger.log(decision)
@@ -625,7 +653,7 @@ export class GuardrailsManager {
           const s = sanitizePath(cwdArg)
           const reason = !s.ok
             ? `patch cwd: ${s.reason}`
-            : !isPathAllowed(cwdArg, effectiveRoots)
+            : !isPathAllowed(cwdArg, effectiveRoots, ctx.cwd)
               ? 'patch cwd outside allowed roots'
               : undefined
           if (reason) {
@@ -657,8 +685,8 @@ export class GuardrailsManager {
               if (enforce) throw new Error(`Guardrail blocked patch: ${decision.reason}`)
               return decision
             }
-            const abs = p.startsWith('/') ? p : `${ctx.cwd ?? '.'}/${p}`
-            if (!isPathAllowed(abs, effectiveRoots) && !isPathAllowed(p, effectiveRoots)) {
+            const baseDir = cwdArg || ctx.cwd
+            if (!isPathAllowed(p, effectiveRoots, baseDir)) {
               decision.decision = enforce ? 'deny' : 'warn'
               decision.reason = `patch target outside allowed roots (${p})`
               await this.logger.log(decision)
@@ -698,7 +726,7 @@ export class GuardrailsManager {
             const s = sanitizePath(v)
             const reason = !s.ok
               ? `task ${key}: ${s.reason}`
-              : !isPathAllowed(v, effectiveRoots)
+              : !isPathAllowed(v, effectiveRoots, ctx.cwd)
                 ? `task ${key} outside allowed roots`
                 : undefined
             if (reason) {
@@ -753,7 +781,7 @@ export class GuardrailsManager {
                 if (enforce) throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
                 return decision
               }
-              if (!isPathAllowed(v, effectiveRoots)) {
+              if (!isPathAllowed(v, effectiveRoots, ctx.cwd)) {
                 decision.decision = enforce ? 'deny' : 'warn'
                 decision.reason = `mcp arg ${k} outside allowed roots`
                 await this.logger.log(decision)

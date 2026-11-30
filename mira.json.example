@@ -131,5 +131,10 @@
       "sandbox": true,
       "timeoutMs": 30000
     }
+  },
+  "guardrails": {
+    "enforce": true,
+    "allowedRoots": [],
+    "_comment": "When allowedRoots is empty, file tools default to the active session workspace root. Set MIRA_WORKSPACE_ROOTS or explicit paths here to restrict or expand allowed directories."
   }
 }

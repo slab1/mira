@@ -34,6 +34,7 @@ import { mountCanaryRoutes } from '../routes/canary.js'
 import { mountResearchRoutes } from '../routes/research.js'
 import { mountReviewRoutes } from '../routes/review.js'
 import { mountBranchRoutes } from '../routes/branches.js'
+import { mountCheckpointRoutes } from '../routes/checkpoints.js'
 import { mountLearningRoutes } from '../learning/index.js'
 import { mountMemoryEvolutionRoutes } from '../routes/memory-evolution.js'
 import { mountMiddleware } from '../middleware/index.js'
@@ -275,6 +276,13 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     authorizedSession,
     resolveOwner,
     bearerOf,
+  })
+
+  mountCheckpointRoutes(app, {
+    db,
+    bus,
+    prompt,
+    authorizedSession,
   })
 
   mountResearchRoutes(app, {

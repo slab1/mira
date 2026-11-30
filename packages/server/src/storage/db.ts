@@ -121,6 +121,28 @@ export async function migrate(db: MiraDB) {
     CREATE INDEX IF NOT EXISTS file_snapshots_session_idx ON file_snapshots(session_id);
     CREATE INDEX IF NOT EXISTS file_snapshots_created_idx ON file_snapshots(created_at);
 
+    CREATE TABLE IF NOT EXISTS session_checkpoints (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      message_id TEXT,
+      label TEXT NOT NULL,
+      note TEXT,
+      kind TEXT NOT NULL DEFAULT 'manual',
+      message_count INTEGER NOT NULL DEFAULT 0,
+      todos_json TEXT NOT NULL DEFAULT '[]',
+      files_json TEXT NOT NULL DEFAULT '[]',
+      git_head TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_checkpoints_session_idx ON session_checkpoints(session_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS checkpoint_blobs (
+      sha256 TEXT PRIMARY KEY,
+      content TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS message_queue (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

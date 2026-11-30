@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Mira App Store — SolidJS reactive state for the web client.
  *
@@ -412,7 +411,7 @@ export function createAppStore(
     setState('loading', true)
     setState('error', null)
     try {
-      let sessions = await apiClient.listSessions()
+      let sessions: Session[] = await apiClient.listSessions()
       // First-run UX: land straight into a usable chat.
       // Skip if a session was just created (race with createSession guard).
       if (sessions.length === 0 && !state.currentId && !creating) {

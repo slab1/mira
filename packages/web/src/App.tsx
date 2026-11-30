@@ -1,4 +1,3 @@
-// @ts-nocheck
 import {
   createSignal,
   onMount,
@@ -16,6 +15,7 @@ import { TraceViewer } from './components/TraceViewer'
 import { ConnectModal } from './components/ConnectModal'
 import { MeModal } from './components/Me'
 import { MiraGoldLayout } from './components/MiraGoldLayout'
+import { HelpOverlay } from './components/HelpOverlay'
 
 import {
   api,
@@ -315,6 +315,7 @@ export default function App() {
   const [connectOpen, setConnectOpen] = createSignal(false)
   const [connectProvider, setConnectProvider] = createSignal<string | undefined>(undefined)
   const [meOpen, setMeOpen] = createSignal(false)
+  const [helpOpen, setHelpOpen] = createSignal(false)
 
   const openConnect = (provider?: string) => {
     setConnectProvider(provider?.trim() || undefined)
@@ -352,6 +353,9 @@ export default function App() {
     const onSettingsEvent = () => setSettingsOpen(true)
     window.addEventListener('mira:open-settings', onSettingsEvent)
 
+    const onHelpEvent = () => setHelpOpen(true)
+    window.addEventListener('mira:open-help', onHelpEvent)
+
     const onConnectEvent = (e: Event) => {
       const detail = (e as CustomEvent<{ provider?: string }>).detail
       openConnect(detail?.provider)
@@ -381,6 +385,9 @@ export default function App() {
     })
 
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase()
+      const isInput =
+        tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable
       const k = (e.key ?? '').toLowerCase()
       if ((e.ctrlKey || e.metaKey) && (k === 'k' || k === 'p')) {
         e.preventDefault()
@@ -390,6 +397,12 @@ export default function App() {
         e.preventDefault()
         setSettingsOpen(true)
       }
+      if ((e.key === '?' || e.key === '/') && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '?') {
+          e.preventDefault()
+          setHelpOpen(true)
+        }
+      }
     }
     window.addEventListener('keydown', onKey)
     onCleanup(() => {
@@ -397,6 +410,7 @@ export default function App() {
       window.removeEventListener('mira:auth-invalid', onAuthInvalid)
       window.removeEventListener('mira:open-palette', onPaletteEvent)
       window.removeEventListener('mira:open-settings', onSettingsEvent)
+      window.removeEventListener('mira:open-help', onHelpEvent)
       window.removeEventListener('mira:open-connect', onConnectEvent)
       window.removeEventListener('mira:open-trace', onTraceEvent)
       window.removeEventListener('mira:open-me', onMeEvent)
@@ -471,6 +485,12 @@ export default function App() {
         open={paletteOpen()}
         onClose={() => setPaletteOpen(false)}
         onInsert={handlePaletteInsert}
+      />
+      <HelpOverlay
+        open={helpOpen()}
+        onClose={() => setHelpOpen(false)}
+        settings={settings}
+        onSelectCommand={handlePaletteInsert}
       />
       <TraceViewer
         sessionID={store.state.currentId}

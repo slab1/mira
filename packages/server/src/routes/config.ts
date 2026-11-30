@@ -119,7 +119,7 @@ function resolveCwd(c: Context): { cwd?: string; error?: string; status?: number
   try {
     const cfg = getConfig(cwd) as MiraConfig
     const roots = (cfg.guardrails?.allowedRoots ?? []) as string[]
-    if (roots.length > 0 && !isPathAllowed(cwd, roots)) {
+    if (roots.length > 0 && !isPathAllowed(cwd, roots, cwd)) {
       return { error: `cwd not allowed: ${cwd}`, status: 403 }
     }
   } catch {}

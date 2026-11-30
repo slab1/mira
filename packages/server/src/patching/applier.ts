@@ -13,6 +13,7 @@ import type { MiraDB } from '../storage/db.js'
 import { applyChange, isUnifiedDiff } from './apply-change.js'
 import { resolve } from 'node:path'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -51,7 +52,7 @@ export class Applier {
     config: ApplierConfig = {},
   ) {
     this.config = {
-      rootDir: resolve(config.rootDir ?? process.cwd()),
+      rootDir: resolveMiraRepoRoot(config.rootDir),
       dryRun: config.dryRun ?? false,
     }
   }

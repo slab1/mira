@@ -56,11 +56,13 @@ describe('mira CLI basics', () => {
   )
 
   test(
-    '--help documents finding resolve + login/logout',
+    '--help documents finding resolve + checkpoint + login/logout',
     async () => {
       const r = await runCli('--help')
       expect(r.code).toBe(0)
       expect(r.out).toContain('finding resolve <id>')
+      expect(r.out).toContain('checkpoint list --session <id>')
+      expect(r.out).toContain('checkpoint restore --session <id> --id <chkId>')
       expect(r.out).toContain('login --token')
       expect(r.out).toContain('logout')
       expect(r.out).toContain('[--daemon]')
@@ -84,6 +86,16 @@ describe('mira CLI basics', () => {
       const r = await runCli('finding', 'resolve')
       expect(r.code).toBe(1)
       expect(r.out).toContain('requires <id>')
+    },
+    CLI_TIMEOUT,
+  )
+
+  test(
+    'checkpoint list without --session exits 1 (no server needed)',
+    async () => {
+      const r = await runCli('checkpoint', 'list')
+      expect(r.code).toBe(1)
+      expect(r.out).toContain('requires --session')
     },
     CLI_TIMEOUT,
   )

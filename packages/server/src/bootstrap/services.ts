@@ -47,6 +47,7 @@ import { SelfHealingEngine } from '../engines/self-healing.js'
 import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
 import { WorkspaceManager } from '../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { log, warn } from '../util/logger.js'
 
 export interface Services {
@@ -91,17 +92,27 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
   const router = new GatewayRouter(registry, config)
   const gateway = createRoutingGateway(registry, router)
 
+  const miraRepoRoot = resolveMiraRepoRoot()
+  const workspaceManager = new WorkspaceManager({ db })
+  try {
+    workspaceManager.recoverOnStartup()
+  } catch (err) {
+    warn('workspace startup recovery failed:', String(err))
+  }
+
   const latencyTracker = new LatencyTracker()
   const learning = createLearningSystem({
     db,
     bus,
     gateway,
+    rootDir: miraRepoRoot,
+    workspaceManager,
     measurementTracker: () => latencyTracker,
   })
   await learning.knowledge.load()
 
-  const repoGraph = createRepoGraph({ db, rootDir: process.cwd() })
-  const semanticGraph = createSemanticGraph({ db, rootDir: process.cwd() })
+  const repoGraph = createRepoGraph({ db, rootDir: miraRepoRoot })
+  const semanticGraph = createSemanticGraph({ db, rootDir: miraRepoRoot })
   const codeGraph = codeGraphFor(db)
 
   const tools = new ToolRegistry({ db, bus, permissions, gateway, guardrails })
@@ -109,13 +120,6 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
 
   const mcp = new MCPManager({ bus, tools, config: config.mcp })
   await mcp.connectAll()
-
-  const workspaceManager = new WorkspaceManager({ db })
-  try {
-    workspaceManager.recoverOnStartup()
-  } catch (err) {
-    warn('workspace startup recovery failed:', String(err))
-  }
 
   const prompt = new SessionPrompt({
     db,

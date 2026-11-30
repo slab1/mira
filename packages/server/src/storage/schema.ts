@@ -595,12 +595,45 @@ export const workspaceItems = sqliteTable(
   ],
 )
 
+export const sessionCheckpoints = sqliteTable(
+  'session_checkpoints',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    messageID: text('message_id'),
+    label: text('label').notNull(),
+    note: text('note'),
+    kind: text('kind', { enum: ['manual', 'auto', 'pre-restore'] })
+      .notNull()
+      .default('manual'),
+    messageCount: integer('message_count').notNull().default(0),
+    todosJson: text('todos_json').notNull().default('[]'),
+    filesJson: text('files_json').notNull().default('[]'),
+    gitHead: text('git_head'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('session_checkpoints_session_idx').on(t.sessionID, t.createdAt),
+  ],
+)
+
+export const checkpointBlobs = sqliteTable('checkpoint_blobs', {
+  sha256: text('sha256').primaryKey(),
+  content: text('content').notNull(),
+  bytes: integer('bytes').notNull(),
+  createdAt: integer('created_at').notNull(),
+})
+
 export const schema = {
   sessions,
   messages,
   parts,
   todos,
   fileSnapshots,
+  sessionCheckpoints,
+  checkpointBlobs,
   jobs,
   findings,
   knowledgeEntries,

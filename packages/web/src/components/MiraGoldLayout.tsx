@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
+import { createSignal, createMemo, createEffect, onMount, onCleanup, Show, For, Suspense, lazy } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
 import {
@@ -30,7 +30,7 @@ import {
   visibleWorkSubTabs,
   telemetryDrawerEnabled,
 } from '../stores/uxMode'
-import BrioPage from '../pages/Brio'
+const BrioPage = lazy(() => import('../pages/Brio'))
 
 type WorkSubTabId = 'chat' | 'brio' | 'terminal' | 'agents' | 'tools' | 'files'
 
@@ -1527,7 +1527,9 @@ export function MiraGoldLayout(props: {
                     {/* 2. BRIO SCORING */}
                     <Show when={activeSubTab() === 'brio'}>
                       <div style={{ flex: '1', overflow: 'auto', display: 'flex', 'flex-direction': 'column' }}>
-                        <BrioPage />
+                        <Suspense fallback={<div style={{ padding: '24px', color: 'var(--fg-muted)' }}>Loading Brio…</div>}>
+                          <BrioPage />
+                        </Suspense>
                       </div>
                     </Show>
 
