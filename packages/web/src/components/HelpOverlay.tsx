@@ -9,7 +9,7 @@ export function HelpOverlay(props: {
 }) {
   return (
     <Show when={props.open}>
-      <div class="modal-backdrop" onClick={props.onClose} style={{ 'z-index': 1000 }}>
+      <div class="modal-backdrop" onClick={props.onClose} role="button" tabIndex={0} style={{ 'z-index': 1000 }}>
         <div
           class="modal"
           role="dialog"

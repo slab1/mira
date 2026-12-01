@@ -161,8 +161,7 @@ export const bashTool = {
       const allowMockHostBypass =
         sandboxOverridden &&
         !effectiveSandbox.status().enabled &&
-        !effectiveSandbox.status().requiresContainer &&
-        !ws
+        !effectiveSandbox.status().requiresContainer
       const outcome = await ExecutionBoundary.runShell({
         command,
         cwd,

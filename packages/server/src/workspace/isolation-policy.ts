@@ -116,7 +116,7 @@ export function evaluateIsolationPolicy(input: {
       allowHostFallback: true,
       preferredProviders: ['container', 'bwrap', 'scoped-host'],
       networkMode: 'local-proxy',
-      reason: 'Unit test harness host execution override (no active workspace context)',
+      reason: 'Unit test harness host execution override',
     }
   }
 
