@@ -72,15 +72,19 @@ export class WorkspaceAllocator {
       throw new Error(`Repository path does not exist: ${repoPath}`)
     }
 
+    const isL5Dev = Boolean(options.isMiraCoreDev)
     const identity = resolveCanonicalProjectIdentity({
       projectId: options.projectId,
       projectName: options.projectName,
       repositoryPath: repoPath,
+      source: isL5Dev ? 'system' : 'user',
+      trustedOrigin: options.trustedOrigin,
+      registered: true,
     })
+    const effectiveProvenance = options.provenance ?? identity.provenance
 
     const rolePolicy: WorkspaceRolePolicy =
       options.rolePolicy ?? resolveRolePolicyForAgent(options.agentId)
-    const isL5Dev = Boolean(options.isMiraCoreDev)
     const isEvolutionVariant = options.metadata?.kind === 'evolution-variant'
 
     // Stage 1: Enforce strict Mira Core protection at allocation time.
@@ -125,7 +129,12 @@ export class WorkspaceAllocator {
       executionProfile: options.executionProfile,
       repositoryPath: repoPath,
       trustClass: options.trustClass,
+      provenance: effectiveProvenance,
+      trustedOrigin: options.trustedOrigin,
+      registered: true,
+      gitRemote: identity.gitRemote,
       isMiraCoreDev: isL5Dev,
+      operation: 'file',
     })
 
     // Verify sandbox posture honestly (fail-closed if sandbox/isolated profile lacks container runtime)
@@ -150,6 +159,7 @@ export class WorkspaceAllocator {
     const gitMeta = getGitHeadAndBranch(repoPath)
     const currentBranch = options.branch || gitMeta.branch || 'main'
     const currentCommit = options.commitHash || gitMeta.commitHash || 'HEAD'
+    const baseRepoHash = computeDirectoryHash(repoPath)
 
     let workingDirectory: string
     if (isolationMode === 'shared-readonly') {
@@ -210,6 +220,7 @@ export class WorkspaceAllocator {
       rolePolicy,
       autonomyLevel,
       trustClass: policyDecision.trustClass,
+      provenance: effectiveProvenance,
       isMiraCoreDev: isL5Dev,
       l5LeaseId: options.l5LeaseId ?? null,
       executionProfile,
@@ -223,7 +234,11 @@ export class WorkspaceAllocator {
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      metadata: options.metadata ?? {},
+      metadata: {
+        ...(options.metadata ?? {}),
+        baseRepoHash,
+        provenance: effectiveProvenance,
+      },
     })
   }
 

@@ -425,20 +425,20 @@ export class MemoryController {
       // fall through to heuristic fallback
       void e
     }
-    // Fallback: domain-based skill heuristics (port of python)
+    // Fallback: domain-based skill heuristics aligned with packaged skills
     const q = task_query.toLowerCase()
     const domainSkills: Array<[string[], string[]]> = [
       [
         ['error', 'bug', 'fix', 'fail', 'crash', 'compile', 'e0', 'e1'],
-        ['debug-systematic-investigation', 'error-recovery-protocol'],
+        ['systematic-debugging', 'error-handling'],
       ],
       [
         ['refactor', 'rename', 'migrat', 'simplif', 'clean'],
-        ['refactor-safe', 'simplify-code'],
+        ['refactor-safe'],
       ],
       [
         ['test', 'spec', 'assert', 'coverage'],
-        ['tdd-workflow', 'test-driven-development'],
+        ['tdd-workflow', 'testing-strategy'],
       ],
       [
         ['security', 'vuln', 'audit', 'threat', 'secret'],
@@ -446,12 +446,15 @@ export class MemoryController {
       ],
       [
         ['search', 'find', 'explore', 'locate'],
-        ['codebase-inspection', 'explore'],
+        ['codebase-exploration'],
       ],
-      [['document', 'doc', 'readme', 'changelog'], ['documentation-skeleton']],
+      [
+        ['document', 'doc', 'readme', 'changelog'],
+        ['documentation-skeleton', 'documentation-writing'],
+      ],
       [
         ['review', 'pull request', 'pr'],
-        ['github-code-review', 'requesting-code-review'],
+        ['code-review'],
       ],
     ]
     for (const [keywords, skills] of domainSkills)

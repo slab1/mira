@@ -32,7 +32,21 @@ import type { WorkspaceContext } from '../workspace/context.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
-import { confineToolPath } from '../workspace/permissions.js'
+import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
+
+const PROJECT_ISOLATED_TOOLS = new Set([
+  'read',
+  'write',
+  'edit',
+  'patch',
+  'glob',
+  'grep',
+  'bash',
+  'diagnose',
+  'plan',
+  'analyze_image',
+  'parse_document',
+])
 
 // Single source of truth for JSON values lives in types/index.ts
 export type { JsonValue }
@@ -391,6 +405,10 @@ export class ToolRegistry {
       fullCtx.workspaceContext = activeWorkspace
       fullCtx.workspaceId = activeWorkspace.workspaceId
       fullCtx.cwd = activeWorkspace.workingDirectory
+    } else if (wsManager && PROJECT_ISOLATED_TOOLS.has(name)) {
+      throw new WorkspaceConfinementError(
+        `Refusing unisolated execution of "${name}": session ${ctx.sessionID} has no bound isolated workspace`,
+      )
     }
 
     // Agent allowlist enforcement

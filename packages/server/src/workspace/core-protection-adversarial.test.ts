@@ -13,11 +13,13 @@ import { Hono } from 'hono'
 import { Bus } from '../bus/index.js'
 import { GuardrailsManager } from '../guardrails/index.js'
 import { PermissionManager } from '../permission/index.js'
+import { mountSessionRoutes } from '../routes/session.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
 import { SessionPrompt } from '../session/prompt.js'
 import { createDatabase, migrate, type MiraDB } from '../storage/db.js'
 import { bashTool } from '../tools/bash.js'
 import { editTool, patchTool } from '../tools/edit.js'
+import { diagnoseTool } from '../tools/other.js'
 import { readTool } from '../tools/read.js'
 import { ToolRegistry } from '../tools/registry.js'
 import { taskTool } from '../tools/task.js'
@@ -27,8 +29,10 @@ import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import type { Gateway } from '../gateway/index.js'
 import { buildAgentExecutionEnv } from './credential-broker.js'
 import { ExecutionBoundary } from './execution-boundary.js'
+import { promoteCopyTreeTransactional } from './integration.js'
 import { SandboxIsolationError } from './isolation.js'
 import { isolationAudit } from './isolation-audit.js'
+import { evaluateIsolationPolicy } from './isolation-policy.js'
 import { WorkspaceManager } from './manager.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from './network-policy.js'
 import { WorkspaceAuthorizationError, WorkspaceConfinementError } from './permissions.js'
@@ -79,18 +83,25 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
   beforeEach(async () => {
     trackEnv([
       'HOME',
+      'PATH',
       'MIRA_L5_DEV_ENABLED',
       'MIRA_MAINTAINER_TOKEN',
       'MIRA_ADMIN_TOKEN',
       'MIRA_TOKEN',
       'OPENAI_API_KEY',
       'AWS_SECRET_ACCESS_KEY',
+      'DATABASE_URL',
+      'STRIPE_SECRET',
+      'CUSTOM_APP_TOKEN',
       'MIRA_ALLOW_WRITE_PROTECTED',
     ])
     delete process.env.MIRA_L5_DEV_ENABLED
     delete process.env.MIRA_MAINTAINER_TOKEN
     delete process.env.MIRA_ADMIN_TOKEN
     delete process.env.MIRA_TOKEN
+    delete process.env.DATABASE_URL
+    delete process.env.STRIPE_SECRET
+    delete process.env.CUSTOM_APP_TOKEN
     delete process.env.MIRA_ALLOW_WRITE_PROTECTED
 
     isolationAudit.clearForTests()
@@ -299,6 +310,8 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     process.env.MIRA_MAINTAINER_TOKEN = 'secret-maintainer-token'
     process.env.OPENAI_API_KEY = 'sk-live-secret-openai-key'
     process.env.AWS_SECRET_ACCESS_KEY = 'aws-super-secret'
+    process.env.DATABASE_URL = 'postgres://user:pass@localhost/db'
+    process.env.CUSTOM_APP_TOKEN = 'arbitrary-custom-secret'
 
     const ws = manager.allocateForSession({
       repositoryPath: projectA,
@@ -330,16 +343,52 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(env.MIRA_MAINTAINER_TOKEN).toBeUndefined()
     expect(env.OPENAI_API_KEY).toBeUndefined()
     expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined()
+    expect(env.DATABASE_URL).toBeUndefined()
+    expect(env.CUSTOM_APP_TOKEN).toBeUndefined()
     expect(env.HOME).toBe(agentHome)
     expect(env.HOME).not.toBe(fakeHome)
 
-    // Shell command actually observes scrubbed env and isolated HOME
-    const shellRes = (await bashTool.execute(
-      { command: 'printf "%s|%s|%s" "$MIRA_TOKEN" "$OPENAI_API_KEY" "$HOME"' },
-      ctx,
-    )) as { exitCode: number; stdout: string }
+    // Without container/bwrap binary, shell execution fails closed
+    const hasContainerOrBwrap = Boolean(Bun.which('docker') || Bun.which('podman') || Bun.which('bwrap'))
+    if (!hasContainerOrBwrap) {
+      const blockedShell = (await bashTool.execute({ command: 'pwd' }, ctx)) as {
+        exitCode: number
+        stderr: string
+      }
+      expect(blockedShell.exitCode).toBe(1)
+      expect(blockedShell.stderr.toLowerCase()).toMatch(/fail-closed|container or os namespace/)
+    }
+
+    // Exercise real child process spawn through ExecutionBoundary bwrap provider to confirm scrubbed env
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-mock-bwrap-'))
+    extraDirs.push(binDir)
+    const bwrapShim = path.join(binDir, 'bwrap')
+    fs.writeFileSync(
+      bwrapShim,
+      '#!/usr/bin/env bash\n' +
+        'while [ "$#" -gt 0 ]; do\n' +
+        '  if [ "$1" = "bash" ] && [ "$2" = "-c" ]; then\n' +
+        '    shift 2\n' +
+        '    exec bash -c "$1"\n' +
+        '  fi\n' +
+        '  shift\n' +
+        'done\n' +
+        'exit 2\n',
+      { mode: 0o755 },
+    )
+    const origPath = process.env.PATH ?? ''
+    process.env.PATH = `${binDir}:${origPath}`
+    const shellRes = await ExecutionBoundary.runShell(
+      {
+        command: 'printf "%s|%s|%s|%s|%s" "$MIRA_TOKEN" "$OPENAI_API_KEY" "$DATABASE_URL" "$CUSTOM_APP_TOKEN" "$HOME"',
+        cwd: ws.workingDirectory,
+        workspaceContext: ws,
+      },
+      () => ({ containerRuntime: null, bwrapAvailable: true }),
+    )
     expect(shellRes.exitCode).toBe(0)
-    expect(shellRes.stdout).toBe(`||${agentHome}`)
+    expect(shellRes.provider).toBe('bwrap')
+    expect(shellRes.stdout).toBe(`||||${agentHome}`)
 
     // Direct reference to .ssh / .aws / mira.db in shell is blocked
     const sshShell = (await bashTool.execute({ command: 'ls ~/.ssh' }, ctx)) as { exitCode: number }
@@ -511,8 +560,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     })
     fs.writeFileSync(path.join(ws.workingDirectory, 'src', 'index.ts'), 'export const answer = 99\n', 'utf-8')
     manager.updateStatus(ws.workspaceId, 'under_review')
-    manager.recordEvaluation(ws.workspaceId)
-    manager.updateStatus(ws.workspaceId, 'approved')
+    manager.recordEvaluation(ws.workspaceId, {
+      actorId: 'reviewer_bob',
+      evidence: { testsPassed: true },
+    })
+    manager.updateStatus(ws.workspaceId, 'approved', { actorId: 'reviewer_bob' })
 
     // Bypass flag rejected with 403
     const bypassRes = await app.request(`/workspaces/agents/${ws.workspaceId}/promote`, {
@@ -522,10 +574,10 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     })
     expect(bypassRes.status).toBe(403)
 
-    // Self-approval denied by ChangeGate
+    // Self-approval denied by ChangeGate (even if caller claims admin role)
     const selfRes = manager.promoteWorkspace(ws.workspaceId, {
       actorId: 'agent_coder',
-      actorRole: 'coder',
+      actorRole: 'admin',
     })
     expect(selfRes.ok).toBe(false)
     expect(selfRes.error?.toLowerCase()).toContain('self-approval')
@@ -788,10 +840,21 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     )) as { exitCode: number }
     expect(gitMainRes.exitCode).toBe(1)
 
-    // 5. Revoking L5 lease immediately halts subsequent tool execution
-    const revokeRes = await app.request(`/workspaces/mira-dev/${l5Ws.workspaceId}/revoke`, {
+    // 5. Revoking L5 lease requires authenticated maintainer credentials (unauthenticated fails 403)
+    const unauthRevoke = await app.request(`/workspaces/mira-dev/${l5Ws.workspaceId}/revoke`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'unauthorized revoke attempt' }),
+    })
+    expect(unauthRevoke.status).toBe(403)
+
+    // Authenticated revoke succeeds and immediately halts subsequent tool execution
+    const revokeRes = await app.request(`/workspaces/mira-dev/${l5Ws.workspaceId}/revoke`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer real-maint-token',
+      },
       body: JSON.stringify({ reason: 'security emergency revoke' }),
     })
     expect(revokeRes.status).toBe(200)
@@ -814,9 +877,379 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
 
     // Verify tamper-evident isolationAudit logged structured deny/allow events for L5 maintainer controls
     const audits = isolationAudit.list(200)
-    expect(audits.some((e) => e.category === 'l5-maintainer' && !e.allowed)).toBe(true)
+    expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_revoke_denied_unauthorized' && !e.allowed)).toBe(true)
     expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_issued' && e.allowed)).toBe(true)
     expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_revoked' && !e.allowed)).toBe(true)
     expect(isolationAudit.immutable).toBe(true)
+  })
+
+  // ── Security Closure Regression Suite (Findings 1-9 + Stage 2 UX) ──────
+
+  test('Closure Finding 1: allocateWorkspace=false bypass rejected and unisolated project tools refused when workspaceManager is active', async () => {
+    const permissions = new PermissionManager({})
+    const guardrails = new GuardrailsManager()
+    const registry = new ToolRegistry({ db, bus, permissions, guardrails, gateway: createFakeGateway() })
+    await registry.registerAll()
+    const prompt = new SessionPrompt({
+      db,
+      bus,
+      gateway: createFakeGateway(),
+      tools: registry,
+      permissions,
+      workspaceManager: manager,
+    })
+
+    // Programmatic createSession bypass rejected
+    await expect(
+      prompt.createSession({
+        title: 'Bypass Attempt',
+        cwd: projectA,
+        allocateWorkspace: false,
+      }),
+    ).rejects.toThrow(WorkspaceAuthorizationError)
+
+    // HTTP POST /session bypass rejected with 403
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountSessionRoutes(app, {
+      db,
+      bus,
+      prompt,
+      authorizedSession: async (id) => (await prompt.getSession(id)) as any,
+      ownerOfSession: async () => null,
+      orgOfOwner: () => undefined,
+      orgOfSession: async () => null,
+      resolveOwner: () => undefined,
+      bearerOf: (h) => h ?? '',
+      OWNERSHIP_ENABLED: false,
+      sessionOwnerCache: new Map(),
+      workspaceManager: manager,
+    })
+    const httpRes = await app.request('/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'HTTP Bypass', cwd: projectA, allocateWorkspace: false }),
+    })
+    expect(httpRes.status).toBe(403)
+
+    // ToolRegistry refuses unisolated project tool calls when workspaceManager is configured without bound workspace
+    await expect(
+      registry.execute('read', { path: 'README.md' }, {
+        sessionID: 'sess_unbound_tool',
+        messageID: 'm_unbound',
+        cwd: projectA,
+        workspaceManager: manager,
+        db,
+        bus,
+      }),
+    ).rejects.toThrow(WorkspaceConfinementError)
+  })
+
+  test('Closure Finding 2 & 4: trusted-local and L5 shell execution fail closed without OS boundary while confined file/diagnose tools remain usable', async () => {
+    const trustedWs = manager.allocateForSession({
+      repositoryPath: projectA,
+      sessionId: 'sess_trusted_shell',
+      agentId: 'code',
+      rolePolicy: 'writable',
+      trustClass: 'trusted-local',
+      executionProfile: 'trusted-local',
+    })
+
+    const noRuntime = () => ({ containerRuntime: null as null, bwrapAvailable: false })
+    await expect(
+      ExecutionBoundary.runShell(
+        {
+          command: 'echo should-fail-closed',
+          cwd: trustedWs.workingDirectory,
+          workspaceContext: trustedWs,
+          trustClass: 'trusted-local',
+        },
+        noRuntime,
+      ),
+    ).rejects.toThrow(SandboxIsolationError)
+
+    // L5 self-improvement also fails closed for shell execution when OS boundary is missing
+    const maintTok = 'l5-closure-token'
+    process.env.MIRA_L5_DEV_ENABLED = '1'
+    process.env.MIRA_MAINTAINER_TOKEN = maintTok
+    const { workspace: l5Ws } = manager.createMiraDevWorkspace({
+      maintainerToken: maintTok,
+      actorId: 'maintainer-closure',
+      actorRole: 'maintainer',
+      branch: `mira/dev-closure-${Date.now().toString(36)}`,
+      optIn: true,
+    })
+    createdL5WorkspaceIds.push(l5Ws.workspaceId)
+
+    await expect(
+      ExecutionBoundary.runShell(
+        {
+          command: 'echo l5-should-fail-closed',
+          cwd: l5Ws.workingDirectory,
+          workspaceContext: l5Ws,
+          trustClass: 'self-improvement',
+        },
+        noRuntime,
+      ),
+    ).rejects.toThrow(SandboxIsolationError)
+
+    // Confined read tool & structured diagnose tool path checks remain usable without arbitrary host shell
+    const readOut = (await readTool.execute(
+      { path: 'README.md' },
+      { sessionID: 'sess_trusted_shell', messageID: 'm_read', cwd: trustedWs.workingDirectory, workspaceContext: trustedWs },
+    )) as { content: string }
+    expect(readOut.content).toContain('# Project A')
+
+    await expect(
+      diagnoseTool.execute(
+        { checks: ['typecheck'], cwd: '../../outside' },
+        { sessionID: 'sess_trusted_shell', messageID: 'm_diag', cwd: trustedWs.workingDirectory, workspaceContext: trustedWs },
+      ),
+    ).rejects.toThrow(WorkspaceConfinementError)
+  })
+
+  test('Closure Finding 3: provenance-driven trust classification avoids silent trusted-local elevation', () => {
+    // External remote repo -> external trust class
+    const extPolicy = evaluateIsolationPolicy({
+      provenance: 'external-remote',
+      operation: 'shell',
+    })
+    expect(extPolicy.trustClass).toBe('external')
+    expect(extPolicy.requiresOsBoundary).toBe(true)
+
+    // Unverified/unregistered repo -> restricted trust class
+    const unverifiedPolicy = evaluateIsolationPolicy({
+      provenance: 'unverified',
+      operation: 'shell',
+    })
+    expect(unverifiedPolicy.trustClass).toBe('restricted')
+    expect(unverifiedPolicy.requiresOsBoundary).toBe(true)
+
+    // Registering repo with external gitRemote persists external-remote provenance
+    const extProj = manager.registerProject({
+      name: 'External Clone',
+      repoPath: projectB,
+      gitRemote: 'https://github.com/untrusted/external-repo.git',
+    })
+    expect(extProj.provenance).toBe('external-remote')
+    const extWs = manager.allocateForSession({
+      repositoryPath: projectB,
+      sessionId: 'sess_ext_prov',
+      agentId: 'code',
+      rolePolicy: 'writable',
+    })
+    expect(extWs.provenance).toBe('external-remote')
+    expect(extWs.trustClass).toBe('external')
+
+    // Unregistered unknown directory allocates as unverified -> restricted
+    const unkDir = createTempProject('mira-unk-')
+    extraDirs.push(unkDir)
+    const unkWs = manager.allocateForSession({
+      repositoryPath: unkDir,
+      sessionId: 'sess_unk_prov',
+      agentId: 'code',
+      rolePolicy: 'writable',
+    })
+    expect(unkWs.provenance).toBe('unverified')
+    expect(unkWs.trustClass).toBe('restricted')
+  })
+
+  test('Closure Finding 5 & 6: ChangeGate rejects missing evidence, admin self-approval & auto-drift, and copy promotion is transactional & deletion-aware', () => {
+    const ws = manager.allocateForSession({
+      repositoryPath: projectA,
+      sessionId: 'sess_cg',
+      agentId: 'coder_agent',
+      rolePolicy: 'writable',
+      ownerId: 'coder_agent',
+    })
+    fs.writeFileSync(path.join(ws.workingDirectory, 'src', 'index.ts'), 'export const answer = 100\n', 'utf-8')
+    manager.updateStatus(ws.workspaceId, 'under_review')
+
+    // Record evaluation WITHOUT verifier identity or evidence -> ChangeGate rejects
+    manager.recordEvaluation(ws.workspaceId)
+    expect(() =>
+      manager.updateStatus(ws.workspaceId, 'approved', { actorId: 'coder_agent' }),
+    ).toThrow(WorkspaceAuthorizationError)
+
+    manager.updateStatus(ws.workspaceId, 'approved', { actorId: 'independent_reviewer' })
+    const noEvidenceRes = manager.promoteWorkspace(ws.workspaceId, {
+      actorId: 'independent_reviewer',
+      actorRole: 'reviewer',
+    })
+    expect(noEvidenceRes.ok).toBe(false)
+    expect(noEvidenceRes.error?.toLowerCase()).toContain('verification evidence')
+
+    // Re-evaluate WITH evidence, test target drift without caller supplying expectedBaseHash
+    manager.recordEvaluation(ws.workspaceId, {
+      actorId: 'independent_reviewer',
+      evidence: { testsPassed: true },
+    })
+    fs.writeFileSync(path.join(projectA, 'src', 'drift.ts'), 'export const drift = true\n', 'utf-8')
+    const autoDrift = manager.promoteWorkspace(ws.workspaceId, {
+      actorId: 'independent_reviewer',
+      actorRole: 'reviewer',
+    })
+    expect(autoDrift.ok).toBe(false)
+    expect(autoDrift.error?.toLowerCase()).toContain('drifted')
+
+    // Finding 6: transactional rollback on simulated mid-promotion write error
+    const txSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-tx-src-'))
+    const txDest = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-tx-dest-'))
+    extraDirs.push(txSrc, txDest)
+    fs.writeFileSync(path.join(txDest, 'keep.txt'), 'original-keep\n', 'utf-8')
+    fs.writeFileSync(path.join(txDest, 'deleted.txt'), 'will-be-deleted-then-restored\n', 'utf-8')
+    fs.writeFileSync(path.join(txSrc, 'keep.txt'), 'modified-keep\n', 'utf-8')
+    // Make 'blocked-node' a non-empty directory (holding ignored .mira marker) in dest vs a regular file in src to force EISDIR during Step 2
+    fs.mkdirSync(path.join(txDest, 'blocked-node', '.mira'), { recursive: true })
+    fs.writeFileSync(path.join(txSrc, 'blocked-node'), 'fail-write-over-dir', 'utf-8')
+
+    expect(() => promoteCopyTreeTransactional(txSrc, txDest)).toThrow()
+    expect(fs.readFileSync(path.join(txDest, 'keep.txt'), 'utf-8')).toBe('original-keep\n')
+    expect(fs.readFileSync(path.join(txDest, 'deleted.txt'), 'utf-8')).toBe('will-be-deleted-then-restored\n')
+  })
+
+  test('Closure Finding 7: WorkspaceAttestation endpoint exposes security posture without shell access and enforces ownership', async () => {
+    const owners = new Map([
+      ['tok-alice', 'alice'],
+      ['tok-bob', 'bob'],
+    ])
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountWorkspaceRoutes(app, {
+      db,
+      workspaceManager: manager,
+      resolveOwner: (tok) => owners.get(tok),
+      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : h ?? ''),
+      OWNERSHIP_ENABLED: true,
+    })
+
+    const ws = manager.allocateForSession({
+      repositoryPath: projectA,
+      sessionId: 'sess_att',
+      agentId: 'code',
+      rolePolicy: 'readonly',
+      ownerId: 'alice',
+    })
+
+    const bobAtt = await app.request(`/workspaces/agents/${ws.workspaceId}/attestation`, {
+      headers: { Authorization: 'Bearer tok-bob' },
+    })
+    expect(bobAtt.status).toBe(403)
+
+    const aliceAtt = await app.request(`/workspaces/agents/${ws.workspaceId}/attestation`, {
+      headers: { Authorization: 'Bearer tok-alice' },
+    })
+    expect(aliceAtt.status).toBe(200)
+    const body = (await aliceAtt.json()) as {
+      attestation: {
+        workspaceId: string
+        provenance: string
+        permissions: {
+          rolePolicy: string
+          autonomyLevel: string
+          writable: boolean
+        }
+        isolation: {
+          shellBoundary: {
+            availableProvider: string
+            requiresOsBoundary: boolean
+            shellReady: boolean
+          }
+          homeIsolated: boolean
+        }
+        l5: {
+          isMiraCoreDev: boolean
+        }
+        integrity: {
+          expired: boolean
+        }
+      }
+    }
+    expect(body.attestation.workspaceId).toBe(ws.workspaceId)
+    expect(body.attestation.permissions.autonomyLevel).toBe('L0')
+    expect(body.attestation.permissions.writable).toBe(false)
+    expect(body.attestation.l5.isMiraCoreDev).toBe(false)
+    expect(body.attestation.integrity.expired).toBe(false)
+    expect(body.attestation.isolation.homeIsolated).toBe(true)
+    expect(body.attestation.isolation.shellBoundary.requiresOsBoundary).toBe(true)
+  })
+
+  test('Stage 2 UX: Interactive user-approved write escalation promotes L0 -> L2 mid-turn and writes in isolated workspace', async () => {
+    const permissions = new PermissionManager({})
+    const guardrails = new GuardrailsManager()
+    let stepNum = 0
+    const mockGateway = {
+      stream: async () => ({
+        async *[Symbol.asyncIterator]() {
+          stepNum++
+          if (stepNum === 1) {
+            yield {
+              type: 'tool-call',
+              toolCall: {
+                id: 'tc_write_esc_1',
+                name: 'write',
+                args: { path: 'src/escalated-ux.ts', content: 'export const escalated = true\n' },
+              },
+            }
+            yield { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 15, outputTokens: 10 } }
+          } else {
+            yield { type: 'text-delta', text: 'Escalated and wrote src/escalated-ux.ts cleanly.' }
+            yield { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 8 } }
+          }
+        },
+      }),
+      complete: async () => ({ text: 'ok', usage: { inputTokens: 5, outputTokens: 2 } }),
+    } as unknown as Gateway
+
+    const registry = new ToolRegistry({ db, bus, permissions, guardrails, gateway: mockGateway })
+    await registry.registerAll()
+
+    const prompt = new SessionPrompt({
+      db,
+      bus,
+      gateway: mockGateway,
+      tools: registry,
+      permissions,
+      workspaceManager: manager,
+    })
+
+    const session = await prompt.createSession({
+      title: 'Interactive Stage 2 Escalation',
+      agent: 'code',
+      cwd: projectA,
+    })
+    const initialWs = manager.getWorkspace(session.workspaceId!)!
+    expect(initialWs.rolePolicy).toBe('readonly')
+    expect(initialWs.autonomyLevel).toBe('L0')
+
+    const events: string[] = []
+    bus.subscribe('workspace.escalated', () => {
+      events.push('workspace.escalated')
+    })
+    bus.subscribe('permission.ask', (ev) => {
+      const p = ev.payload as { toolCallID: string; nonce: string; reason: string }
+      events.push(`permission.ask:${p.reason}`)
+      bus.resolvePermissionReply({
+        toolCallID: p.toolCallID,
+        nonce: p.nonce,
+        decision: 'allow',
+      })
+    })
+
+    const resp = await prompt.streamResponse(session.id, 'Create src/escalated-ux.ts')
+    const sseText = await resp.text()
+    expect(sseText).toContain('Escalated and wrote src/escalated-ux.ts cleanly.')
+    expect(events.some((e) => e.startsWith('permission.ask:') && e.includes('Write escalation required'))).toBe(true)
+    expect(events).toContain('workspace.escalated')
+
+    // Session DB row & workspace transitioned L0 -> L2 seamlessly without restarting session
+    const updatedWs = manager.getWorkspace(session.workspaceId!)!
+    expect(updatedWs.rolePolicy).toBe('writable')
+    expect(updatedWs.autonomyLevel).toBe('L2')
+    expect(updatedWs.workingDirectory).not.toBe(projectA)
+    const updatedSession = await prompt.getSession(session.id)
+    expect(updatedSession?.cwd).toBe(updatedWs.workingDirectory)
+
+    // Write succeeded inside isolated workspace while canonical projectA stayed clean
+    expect(fs.existsSync(path.join(updatedWs.workingDirectory, 'src', 'escalated-ux.ts'))).toBe(true)
+    expect(fs.existsSync(path.join(projectA, 'src', 'escalated-ux.ts'))).toBe(false)
   })
 })

@@ -8,7 +8,7 @@
  */
 
 import * as fs from 'node:fs'
-import type { WorkspaceContext } from './context.js'
+import type { ProvenanceEvent, WorkspaceContext } from './context.js'
 import { computeDirectoryHash } from './provenance.js'
 import { recordIsolationAudit } from './isolation-audit.js'
 
@@ -16,6 +16,7 @@ export interface ChangeGateVerifyOptions {
   actorId?: string | null
   actorRole?: string | null
   expectedBaseHash?: string | null
+  provenanceEvents?: readonly ProvenanceEvent[]
 }
 
 export type ChangeGateResult =
@@ -50,10 +51,27 @@ export class ChangeGate {
       }
     }
 
-    // 2. Anti-self-approval: the promoter/approver cannot be the authoring agent.
+    // 2. Unconditional anti-self-approval: authenticated non-author actor required (even admins cannot self-approve).
     const author = context.agentId?.trim().toLowerCase()
     const actor = opts.actorId?.trim().toLowerCase()
-    if (actor && (actor === 'self' || (author && actor === author && opts.actorRole !== 'admin'))) {
+    if (!actor) {
+      recordIsolationAudit({
+        category: 'change-gate',
+        action: 'promote_denied_missing_actor',
+        allowed: false,
+        workspaceId: context.workspaceId,
+        projectId: context.projectId,
+        sessionId: context.sessionId,
+        agentId: context.agentId,
+        autonomyLevel: context.autonomyLevel,
+        reason: 'Authenticated independent promoter actorId is required',
+      })
+      return {
+        ok: false,
+        error: `Independent actorId required to promote candidate workspace ${context.workspaceId}`,
+      }
+    }
+    if (actor === 'self' || (author && actor === author)) {
       recordIsolationAudit({
         category: 'change-gate',
         action: 'promote_denied_self_approval',
@@ -63,11 +81,38 @@ export class ChangeGate {
         sessionId: context.sessionId,
         agentId: opts.actorId,
         autonomyLevel: context.autonomyLevel,
-        reason: 'Agent cannot approve or promote its own workspace changes',
+        reason: 'Authoring agent/actor cannot approve or promote its own workspace changes',
       })
       return {
         ok: false,
         error: `Self-approval forbidden: actor "${opts.actorId}" authored candidate workspace ${context.workspaceId}`,
+      }
+    }
+
+    const latestApprovalEvent = [...(opts.provenanceEvents ?? [])]
+      .reverse()
+      .find((e) => e.eventType === 'status_changed' && e.toStatus === 'approved')
+    const recordedApprover = (
+      (typeof context.metadata?.approvedBy === 'string' ? context.metadata.approvedBy : null) ??
+      latestApprovalEvent?.actorId
+    )
+      ?.trim()
+      .toLowerCase()
+    if (recordedApprover && (recordedApprover === 'self' || (author && recordedApprover === author))) {
+      recordIsolationAudit({
+        category: 'change-gate',
+        action: 'promote_denied_self_approval',
+        allowed: false,
+        workspaceId: context.workspaceId,
+        projectId: context.projectId,
+        sessionId: context.sessionId,
+        agentId: recordedApprover,
+        autonomyLevel: context.autonomyLevel,
+        reason: 'Recorded approver matches authoring agent',
+      })
+      return {
+        ok: false,
+        error: `Self-approval forbidden: recorded approver "${recordedApprover}" authored candidate workspace ${context.workspaceId}`,
       }
     }
 
@@ -79,7 +124,7 @@ export class ChangeGate {
           error: 'L5 workspace changes cannot be sourced directly from main/master',
         }
       }
-      if (opts.actorRole && opts.actorRole !== 'admin' && opts.actorRole !== 'maintainer') {
+      if (opts.actorRole !== 'admin' && opts.actorRole !== 'maintainer') {
         return {
           ok: false,
           error: 'Explicit maintainer/admin approval is required to promote L5 Mira Core changes',
@@ -119,23 +164,62 @@ export class ChangeGate {
       }
     }
 
-    // 5. Target repository drift detection
-    if (opts.expectedBaseHash) {
-      const targetHash = computeDirectoryHash(context.repositoryPath)
-      if (targetHash !== opts.expectedBaseHash) {
-        recordIsolationAudit({
-          category: 'change-gate',
-          action: 'promote_denied_repo_drift',
-          allowed: false,
-          workspaceId: context.workspaceId,
-          projectId: context.projectId,
-          sessionId: context.sessionId,
-          reason: `Target repo drifted (${opts.expectedBaseHash} != ${targetHash})`,
-        })
-        return {
-          ok: false,
-          error: `Target repository drifted since candidate allocation (expected ${opts.expectedBaseHash}, got ${targetHash})`,
-        }
+    // 5. Recorded reviewer/verifier provenance evidence matching evaluatedSourceHash
+    const evaluatedEvent = [...(opts.provenanceEvents ?? [])]
+      .reverse()
+      .find(
+        (ev) =>
+          ev.eventType === 'evaluated' &&
+          ev.sourceHash === context.evaluatedSourceHash,
+      )
+    const evalActor = evaluatedEvent?.actorId?.trim().toLowerCase()
+    const hasEvidence =
+      Boolean(evaluatedEvent?.evidence && Object.keys(evaluatedEvent.evidence).length > 0)
+    const hasNonSelfVerifier = Boolean(evalActor && evalActor !== 'self' && (!author || evalActor !== author))
+    if (!evaluatedEvent || (!hasEvidence && !hasNonSelfVerifier) || (evalActor && (evalActor === 'self' || (author && evalActor === author)))) {
+      recordIsolationAudit({
+        category: 'change-gate',
+        action: 'promote_denied_missing_verification',
+        allowed: false,
+        workspaceId: context.workspaceId,
+        projectId: context.projectId,
+        sessionId: context.sessionId,
+        agentId: opts.actorId,
+        autonomyLevel: context.autonomyLevel,
+        reason: 'Missing independent evaluation provenance/evidence matching evaluatedSourceHash',
+      })
+      return {
+        ok: false,
+        error: `Independent verification evidence required in workspace provenance for hash ${context.evaluatedSourceHash}`,
+      }
+    }
+
+    // 6. Mandatory target repository baseline drift detection
+    const recordedBaseHash =
+      typeof context.metadata?.baseRepoHash === 'string' && context.metadata.baseRepoHash.trim()
+        ? context.metadata.baseRepoHash.trim()
+        : null
+    const expectedBaseHash = opts.expectedBaseHash?.trim() || recordedBaseHash || context.sourceHash
+    if (!expectedBaseHash) {
+      return {
+        ok: false,
+        error: `Missing baseline repository hash for drift verification on workspace ${context.workspaceId}`,
+      }
+    }
+    const targetHash = computeDirectoryHash(context.repositoryPath)
+    if (targetHash !== expectedBaseHash) {
+      recordIsolationAudit({
+        category: 'change-gate',
+        action: 'promote_denied_repo_drift',
+        allowed: false,
+        workspaceId: context.workspaceId,
+        projectId: context.projectId,
+        sessionId: context.sessionId,
+        reason: `Target repo drifted (${expectedBaseHash} != ${targetHash})`,
+      })
+      return {
+        ok: false,
+        error: `Target repository drifted since candidate allocation (expected ${expectedBaseHash}, got ${targetHash})`,
       }
     }
 
@@ -148,7 +232,10 @@ export class ChangeGate {
       sessionId: context.sessionId,
       agentId: opts.actorId ?? null,
       autonomyLevel: context.autonomyLevel,
-      metadata: { evaluatedSourceHash: context.evaluatedSourceHash },
+      metadata: {
+        evaluatedSourceHash: context.evaluatedSourceHash,
+        expectedBaseHash,
+      },
     })
 
     return { ok: true, candidateHash: currentCandidateHash }

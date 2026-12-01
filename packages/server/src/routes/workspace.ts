@@ -20,6 +20,7 @@ import {
 } from '../workspace/permissions.js'
 import { CorruptRegistryError } from '../workspace/registry.js'
 import { resolveCanonicalPath } from '../workspace/isolation.js'
+import { assertMaintainerAuthorizedForL5Action } from '../workspace/credential-broker.js'
 
 const MAX_PREVIEW_BYTES = 512 * 1024
 const BROWSER_EDITOR_SESSION_ID = '__browser_editor__'
@@ -543,6 +544,16 @@ export function mountWorkspaceRoutes(
     }
   })
 
+  app.get('/workspaces/agents/:id/attestation', async (c) => {
+    try {
+      const attestation = manager.getAttestation(c.req.param('id'), actorFromReq(c))
+      if (!attestation) return c.json({ error: 'workspace not found' }, 404)
+      return c.json({ attestation })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
   app.get('/workspaces/agents/:id/diff', async (c) => {
     try {
       const diff = manager.getDiff(c.req.param('id'), actorFromReq(c))
@@ -598,6 +609,33 @@ export function mountWorkspaceRoutes(
     }
   })
 
+  app.post('/workspaces/agents/:id/approve', async (c) => {
+    let body: { reason?: string } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const actor = actorFromReq(c)
+      if (!actor?.ownerId) {
+        return c.json(
+          {
+            error: 'Authenticated independent reviewer identity required to approve workspace',
+            code: 'WORKSPACE_FORBIDDEN',
+          },
+          403,
+        )
+      }
+      const ws = manager.updateStatus(c.req.param('id'), 'approved', {
+        actor,
+        actorId: actor.ownerId,
+        reason: body.reason,
+      })
+      return c.json({ workspace: ws })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
   app.post('/workspaces/agents/:id/promote', async (c) => {
     let body: { expectedBaseHash?: string; requireApproved?: boolean } = {}
     try {
@@ -614,10 +652,19 @@ export function mountWorkspaceRoutes(
     }
     try {
       const actor = actorFromReq(c)
+      if (!actor?.ownerId) {
+        return c.json(
+          {
+            error: 'Authenticated independent promoter identity required',
+            code: 'WORKSPACE_FORBIDDEN',
+          },
+          403,
+        )
+      }
       const res = manager.promoteWorkspace(c.req.param('id'), {
         actor,
-        actorId: actor?.ownerId ?? null,
-        actorRole: actor?.role ?? null,
+        actorId: actor.ownerId,
+        actorRole: actor.role ?? null,
         expectedBaseHash: body.expectedBaseHash,
       })
       if (!res.ok) {
@@ -658,6 +705,14 @@ export function mountWorkspaceRoutes(
       body = (await c.req.json()) as typeof body
     } catch {}
     try {
+      const actor = actorFromReq(c)
+      const bearer = extractBearer(c)
+      assertMaintainerAuthorizedForL5Action({
+        maintainerToken: bearer || undefined,
+        actorId: actor?.ownerId ?? null,
+        actorRole: actor?.role ?? null,
+        action: 'l5_revoke_denied_unauthorized',
+      })
       const revoked = manager.revokeMiraDevWorkspace(
         c.req.param('id'),
         body.reason ?? 'revoked by maintainer',

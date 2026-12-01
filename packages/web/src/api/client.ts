@@ -500,6 +500,53 @@ export type SkillEntry = {
   description: string
 }
 
+export type SkillTrustTier =
+  | 'packaged-core'
+  | 'project-verified'
+  | 'community-installed'
+  | 'unverified'
+
+export type SkillDiagnosticsEntry = {
+  name: string
+  description: string
+  version: string
+  trustTier: SkillTrustTier
+  origin: 'builtin' | 'workspace' | 'community'
+  sourceKind: 'packaged' | 'seeded-fallback' | 'local-project' | 'community-installed'
+  contentHash: string
+  triggers: string[]
+  dependsOn: string[]
+  conflictsWith: string[]
+  scanPassed: boolean
+  findingsCount: number
+}
+
+export type SkillDiagnosticWarning = {
+  skillName: string
+  code: string
+  asi?: string
+  severity: 'critical' | 'high' | 'medium' | 'low'
+  message: string
+}
+
+export type QuarantinedSkillSummary = {
+  name: string
+  reasons: string[]
+  findings: Array<{
+    ruleId: string
+    asi: string
+    severity: 'critical' | 'high' | 'medium' | 'low'
+    message: string
+  }>
+}
+
+export type SkillsDiagnosticsResponse = {
+  skills: SkillDiagnosticsEntry[]
+  quarantined: QuarantinedSkillSummary[]
+  warnings: SkillDiagnosticWarning[]
+  loadedAt: number
+}
+
 /** Community registry entry (P3.4) — skills, agents and knowledge modules. */
 export type CommunityEntry = {
   kind: 'skill' | 'agent' | 'knowledge'
@@ -1742,6 +1789,10 @@ export const api = {
   listSkills: () =>
     req<SkillEntry[] | string[] | { skills: SkillEntry[] | string[] }>('/skills').then((r) =>
       Array.isArray(r) ? r : ((r as any)?.skills ?? []),
+    ),
+  getSkillsDiagnostics: (cwd?: string) =>
+    req<SkillsDiagnosticsResponse>(
+      `/skills/diagnostics${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`,
     ),
 
   // ── Audit trail (P3.2) — admin-only query + export ───────────────

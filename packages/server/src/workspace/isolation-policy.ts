@@ -6,7 +6,11 @@
  * whenever a boundary is required.
  */
 
-import { isMiraCoreRepository } from './project-identity.js'
+import {
+  inspectRepositoryProvenance,
+  isMiraCoreRepository,
+  type RepositoryProvenanceKind,
+} from './project-identity.js'
 import type { NetworkMode } from './network-policy.js'
 
 export type WorkloadTrustClass =
@@ -40,6 +44,10 @@ export function classifyWorkloadTrust(input: {
   executionProfile?: 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
   repositoryPath?: string
   trustClass?: WorkloadTrustClass
+  provenance?: RepositoryProvenanceKind
+  trustedOrigin?: boolean
+  registered?: boolean
+  gitRemote?: string | null
   isExternalRepo?: boolean
   isMiraCoreDev?: boolean
   hasUntrustedInput?: boolean
@@ -53,6 +61,30 @@ export function classifyWorkloadTrust(input: {
   if (input.executionProfile === 'isolated-experiment') return 'untrusted'
   if (input.executionProfile === 'restricted') return 'restricted'
 
+  const provenance =
+    input.provenance ??
+    (input.repositoryPath
+      ? inspectRepositoryProvenance({
+          repositoryPath: input.repositoryPath,
+          gitRemote: input.gitRemote,
+          trustedOrigin: input.trustedOrigin,
+          registered: input.registered,
+        }).provenance
+      : undefined)
+
+  if (provenance === 'external-remote' && !input.trustedOrigin) {
+    return 'external'
+  }
+  if (provenance === 'mira-core' && !input.isMiraCoreDev) {
+    return 'restricted'
+  }
+  if (provenance === 'unverified' && !input.trustedOrigin) {
+    return 'restricted'
+  }
+  if (provenance === 'verified-local' || input.trustedOrigin) {
+    return 'trusted-local'
+  }
+
   if (input.repositoryPath && isMiraCoreRepository(input.repositoryPath) && !input.isMiraCoreDev) {
     return 'restricted'
   }
@@ -64,11 +96,29 @@ export function evaluateIsolationPolicy(input: {
   executionProfile?: 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
   repositoryPath?: string
   trustClass?: WorkloadTrustClass
+  provenance?: RepositoryProvenanceKind
+  trustedOrigin?: boolean
+  registered?: boolean
+  gitRemote?: string | null
   isExternalRepo?: boolean
   isMiraCoreDev?: boolean
   hasUntrustedInput?: boolean
+  operation?: 'shell' | 'file'
+  allowScopedHostForTestHook?: boolean
 }): IsolationPolicyDecision {
   const trustClass = classifyWorkloadTrust(input)
+  const operation = input.operation ?? 'shell'
+
+  if (operation === 'shell' && input.allowScopedHostForTestHook && !isStrictProductionEnv()) {
+    return {
+      trustClass,
+      requiresOsBoundary: false,
+      allowHostFallback: true,
+      preferredProviders: ['container', 'bwrap', 'scoped-host'],
+      networkMode: 'local-proxy',
+      reason: 'Unit test harness host execution override (no active workspace context)',
+    }
+  }
 
   switch (trustClass) {
     case 'production':
@@ -97,28 +147,46 @@ export function evaluateIsolationPolicy(input: {
         allowHostFallback: false,
         preferredProviders: ['container', 'bwrap'],
         networkMode: 'none',
-        reason: 'Restricted profile requires OS/container boundary',
+        reason: 'Restricted or unverified-provenance workload requires OS/container boundary',
       }
     case 'self-improvement':
+      if (operation === 'file') {
+        return {
+          trustClass,
+          requiresOsBoundary: false,
+          allowHostFallback: false,
+          preferredProviders: ['scoped-host'],
+          networkMode: 'none',
+          reason: 'L5 file inspection/editing confined to dedicated mira/dev-* worktree',
+        }
+      }
       return {
         trustClass,
-        requiresOsBoundary: isStrictProductionEnv(),
-        allowHostFallback: !isStrictProductionEnv(),
-        preferredProviders: isStrictProductionEnv()
-          ? ['container', 'bwrap']
-          : ['container', 'bwrap', 'scoped-host'],
+        requiresOsBoundary: true,
+        allowHostFallback: false,
+        preferredProviders: ['container', 'bwrap'],
         networkMode: 'none',
-        reason: 'L5 Mira self-improvement runs isolated on dedicated feature branch',
+        reason: 'L5 Mira self-improvement shell execution requires verified container or OS namespace isolation',
       }
     case 'trusted-local':
     default:
+      if (operation === 'file') {
+        return {
+          trustClass: 'trusted-local',
+          requiresOsBoundary: false,
+          allowHostFallback: !isStrictProductionEnv(),
+          preferredProviders: ['scoped-host'],
+          networkMode: 'local-proxy',
+          reason: 'Trusted local file tools confined to isolated workspace root',
+        }
+      }
       return {
         trustClass: 'trusted-local',
-        requiresOsBoundary: false,
-        allowHostFallback: !isStrictProductionEnv(),
-        preferredProviders: ['scoped-host'],
+        requiresOsBoundary: true,
+        allowHostFallback: false,
+        preferredProviders: ['container', 'bwrap'],
         networkMode: 'local-proxy',
-        reason: 'Trusted local non-production workload with scrubbed environment and path guards',
+        reason: 'Arbitrary shell execution requires verified container or OS namespace isolation even for trusted-local projects',
       }
   }
 }

@@ -32,6 +32,7 @@ export interface ExecutionRequest {
   trustClass?: WorkloadTrustClass
   isExternalRepo?: boolean
   writable?: boolean
+  allowHostBypassForMockSandboxTest?: boolean
 }
 
 export interface ExecutionOutcome {
@@ -72,8 +73,11 @@ export class ExecutionBoundary {
       executionProfile: ws?.executionProfile,
       repositoryPath: ws?.repositoryPath ?? req.cwd,
       trustClass: req.trustClass ?? ws?.trustClass,
+      provenance: ws?.provenance,
       isExternalRepo: req.isExternalRepo,
       isMiraCoreDev: ws?.isMiraCoreDev,
+      operation: 'shell',
+      allowScopedHostForTestHook: req.allowHostBypassForMockSandboxTest && !ws,
     })
 
     const availability = probeOverride ? probeOverride() : detectIsolationProviders()

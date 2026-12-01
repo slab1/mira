@@ -429,27 +429,45 @@ describe('Workspace Architecture & Isolation', () => {
   })
 
   test('6. Candidate diff, evaluation hash binding, repo drift check, and HTTP lifecycle promotion', async () => {
-    // Non-git copy workspace diff + promotion
+    // Non-git copy workspace diff + deletion-aware promotion
+    fs.writeFileSync(path.join(copyRepo, 'obsolete.txt'), 'remove-me\n', 'utf-8')
     const copyWs = manager.createWorkspace({
       projectId: 'proj_copy_diff',
       repositoryPath: copyRepo,
+      agentId: 'coder',
       isolationMode: 'copy',
     })
     fs.writeFileSync(path.join(copyWs.workingDirectory, 'shared.txt'), 'copy-modified\n', 'utf-8')
     fs.writeFileSync(path.join(copyWs.workingDirectory, 'brand-new.ts'), 'export const n = 1\n', 'utf-8')
+    fs.unlinkSync(path.join(copyWs.workingDirectory, 'obsolete.txt'))
 
     const copyDiff = manager.getDiff(copyWs.workspaceId)
     expect(copyDiff.isolationMode).toBe('copy')
     expect(copyDiff.filesChanged).toContain('shared.txt')
     expect(copyDiff.filesChanged).toContain('brand-new.ts')
+    expect(copyDiff.filesChanged).toContain('obsolete.txt')
 
     // Git worktree HTTP flow with evaluation hash binding & promotion
+    const owners = new Map([
+      ['tok-coder', 'coder'],
+      ['tok-reviewer', 'reviewer_alice'],
+    ])
     const app = new Hono<{ Variables: { requestId: string } }>()
-    mountWorkspaceRoutes(app, { db, workspaceManager: manager })
+    mountWorkspaceRoutes(app, {
+      db,
+      workspaceManager: manager,
+      resolveOwner: (tok) => owners.get(tok),
+      orgOfOwner: () => 'org-review',
+      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : h ?? ''),
+      OWNERSHIP_ENABLED: true,
+    })
 
     const allocRes = await app.request('/workspaces/allocate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-coder',
+      },
       body: JSON.stringify({
         projectId: 'proj_http_flow',
         repositoryPath: gitRepo,
@@ -464,7 +482,9 @@ describe('Workspace Architecture & Isolation', () => {
     fs.writeFileSync(path.join(candidate.workingDirectory, 'shared.txt'), 'candidate-change\n', 'utf-8')
     fs.writeFileSync(path.join(candidate.workingDirectory, 'added.txt'), 'new-untracked\n', 'utf-8')
 
-    const diffRes = await app.request(`/workspaces/agents/${candidate.workspaceId}/diff`)
+    const diffRes = await app.request(`/workspaces/agents/${candidate.workspaceId}/diff`, {
+      headers: { Authorization: 'Bearer tok-reviewer' },
+    })
     expect(diffRes.status).toBe(200)
     const diffBody = (await diffRes.json()) as { filesChanged: string[]; diffOutput: string }
     expect(diffBody.filesChanged).toContain('shared.txt')
@@ -473,14 +493,17 @@ describe('Workspace Architecture & Isolation', () => {
     // Create review snapshot (pinned immutable snapshot of candidate)
     const snapRes = await app.request(
       `/workspaces/agents/${candidate.workspaceId}/review-snapshot`,
-      { method: 'POST' },
+      { method: 'POST', headers: { Authorization: 'Bearer tok-reviewer' } },
     )
     expect(snapRes.status).toBe(201)
 
-    // Evaluate candidate
+    // Evaluate candidate via independent reviewer
     const evalRes = await app.request(`/workspaces/agents/${candidate.workspaceId}/evaluate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-reviewer',
+      },
       body: JSON.stringify({ evidence: { testsPassed: true } }),
     })
     expect(evalRes.status).toBe(200)
@@ -488,17 +511,31 @@ describe('Workspace Architecture & Isolation', () => {
     // Promote before approval -> fail-closed 409
     const unapprovedPromote = await app.request(
       `/workspaces/agents/${candidate.workspaceId}/promote`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-reviewer',
+        },
+        body: '{}',
+      },
     )
     expect(unapprovedPromote.status).toBe(409)
 
-    // Transition to under_review -> approved, then tamper candidate file AFTER evaluation -> hash mismatch must block promote
+    // Transition to under_review -> approved by independent reviewer, then tamper candidate file AFTER evaluation -> hash mismatch must block promote
     manager.updateStatus(candidate.workspaceId, 'under_review')
-    manager.updateStatus(candidate.workspaceId, 'approved')
+    manager.updateStatus(candidate.workspaceId, 'approved', { actorId: 'reviewer_alice' })
     fs.writeFileSync(path.join(candidate.workingDirectory, 'shared.txt'), 'tampered-after-eval\n', 'utf-8')
     const tamperedPromote = await app.request(
       `/workspaces/agents/${candidate.workspaceId}/promote`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-reviewer',
+        },
+        body: '{}',
+      },
     )
     expect(tamperedPromote.status).toBe(409)
     const tamperedErr = (await tamperedPromote.json()) as { error: string }
@@ -507,25 +544,42 @@ describe('Workspace Architecture & Isolation', () => {
     // Re-evaluate tampered state, then tamper target repo base -> drift detection must block promote
     await app.request(`/workspaces/agents/${candidate.workspaceId}/evaluate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-reviewer',
+      },
+      body: JSON.stringify({ evidence: { testsPassed: true } }),
     })
     fs.writeFileSync(path.join(gitRepo, 'shared.txt'), 'upstream-drift\n', 'utf-8')
     const driftPromote = await app.request(
       `/workspaces/agents/${candidate.workspaceId}/promote`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-reviewer',
+        },
+        body: '{}',
+      },
     )
     expect(driftPromote.status).toBe(409)
 
-    // Reset target repo to clean baseline & promote copy workspace cleanly
+    // Reset target repo to clean baseline & promote copy workspace cleanly (including deletion removal)
     fs.writeFileSync(path.join(gitRepo, 'shared.txt'), 'initial\n', 'utf-8')
     manager.updateStatus(copyWs.workspaceId, 'under_review')
-    manager.recordEvaluation(copyWs.workspaceId)
-    manager.updateStatus(copyWs.workspaceId, 'approved')
-    const copyPromote = manager.promoteWorkspace(copyWs.workspaceId)
+    manager.recordEvaluation(copyWs.workspaceId, {
+      actor: { ownerId: 'reviewer_alice' },
+      evidence: { testsPassed: true },
+    })
+    manager.updateStatus(copyWs.workspaceId, 'approved', { actorId: 'reviewer_alice' })
+    const copyPromote = manager.promoteWorkspace(copyWs.workspaceId, {
+      actorId: 'reviewer_alice',
+      actorRole: 'reviewer',
+    })
     expect(copyPromote.ok).toBe(true)
     expect(fs.readFileSync(path.join(copyRepo, 'shared.txt'), 'utf-8')).toBe('copy-modified\n')
     expect(fs.readFileSync(path.join(copyRepo, 'brand-new.ts'), 'utf-8')).toBe('export const n = 1\n')
+    expect(fs.existsSync(path.join(copyRepo, 'obsolete.txt'))).toBe(false)
   })
 
   test('7. Sandbox posture fails closed when isolated container runtime is unavailable and reports trusted-local honestly', () => {

@@ -7,6 +7,7 @@
 
 import type { AutonomyLevel } from './agent-capabilities.js'
 import type { WorkloadTrustClass } from './isolation-policy.js'
+import type { RepositoryProvenanceKind } from './project-identity.js'
 
 export type WorkspaceIsolationMode = 'worktree' | 'copy' | 'shared-readonly' | 'sandbox'
 
@@ -44,6 +45,7 @@ export interface ProjectRecord {
   orgId?: string | null
   status: 'active' | 'archived'
   source: 'user' | 'env' | 'system'
+  provenance?: RepositoryProvenanceKind
   metadata?: Record<string, unknown> | null
   createdAt: number
   updatedAt: number
@@ -71,6 +73,7 @@ export interface WorkspaceContext {
   readonly rolePolicy: WorkspaceRolePolicy
   readonly autonomyLevel?: AutonomyLevel
   readonly trustClass?: WorkloadTrustClass
+  readonly provenance?: RepositoryProvenanceKind
   readonly isMiraCoreDev?: boolean
   readonly l5LeaseId?: string | null
   readonly executionProfile: WorkspaceExecutionProfile
@@ -102,6 +105,8 @@ export interface WorkspaceAllocationOptions {
   rolePolicy?: WorkspaceRolePolicy
   autonomyLevel?: AutonomyLevel
   trustClass?: WorkloadTrustClass
+  provenance?: RepositoryProvenanceKind
+  trustedOrigin?: boolean
   isMiraCoreDev?: boolean
   l5LeaseId?: string | null
   executionProfile?: WorkspaceExecutionProfile

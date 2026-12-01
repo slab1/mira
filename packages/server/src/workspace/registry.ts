@@ -21,6 +21,10 @@ import {
 import type { AutonomyLevel } from './agent-capabilities.js'
 import type { WorkloadTrustClass } from './isolation-policy.js'
 import { getGitHeadAndBranch, getGitRemote, resolveCanonicalPath } from './isolation.js'
+import {
+  inspectRepositoryProvenance,
+  type RepositoryProvenanceKind,
+} from './project-identity.js'
 
 export class CorruptRegistryError extends Error {
   readonly status = 500
@@ -143,34 +147,84 @@ export class WorkspaceRegistry {
     id?: string
     name?: string
     repoPath: string
+    gitRemote?: string | null
     ownerId?: string | null
     orgId?: string | null
     source?: 'user' | 'env' | 'system'
+    trustedOrigin?: boolean
     metadata?: Record<string, unknown> | null
   }): ProjectRecord {
     const canonicalPath = resolveCanonicalPath(input.repoPath)
     const { branch } = getGitHeadAndBranch(canonicalPath)
-    const gitRemote = getGitRemote(canonicalPath)
+    const detectedRemote = input.gitRemote !== undefined ? input.gitRemote : getGitRemote(canonicalPath)
+    const source = input.source ?? 'user'
+    const prov = inspectRepositoryProvenance({
+      repositoryPath: canonicalPath,
+      gitRemote: detectedRemote,
+      source,
+      trustedOrigin: input.trustedOrigin,
+      registered: true,
+    })
     const now = Date.now()
 
     return this.withImmediateTx(() => {
       const existing = this.getProjectByPath(canonicalPath)
+      const effectiveProv =
+        existing && input.gitRemote === undefined && !detectedRemote && existing.gitRemote
+          ? inspectRepositoryProvenance({
+              repositoryPath: canonicalPath,
+              gitRemote: existing.gitRemote,
+              source,
+              trustedOrigin: input.trustedOrigin,
+              registered: true,
+            })
+          : prov
       if (existing) {
         if (existing.status === 'archived') {
           const restored: ProjectRecord = {
             ...existing,
             name: input.name ?? existing.name,
             repoPath: path.resolve(input.repoPath),
-            gitRemote: gitRemote ?? existing.gitRemote,
+            gitRemote: effectiveProv.gitRemote ?? existing.gitRemote,
             defaultBranch: branch || existing.defaultBranch,
             ownerId: input.ownerId ?? existing.ownerId ?? null,
             orgId: input.orgId ?? existing.orgId ?? null,
+            provenance: effectiveProv.provenance,
+            metadata: {
+              ...(existing.metadata ?? {}),
+              ...(input.metadata ?? {}),
+              provenance: effectiveProv.provenance,
+            },
             status: 'active',
             archivedAt: null,
             updatedAt: now,
           }
           this.saveProjectRow(restored)
           return restored
+        }
+        const nextProv =
+          input.trustedOrigin && !effectiveProv.isMiraCore && effectiveProv.provenance === 'verified-local'
+            ? 'verified-local'
+            : existing.provenance === 'external-remote' && !input.trustedOrigin
+              ? 'external-remote'
+              : effectiveProv.provenance
+        if (
+          existing.provenance !== nextProv ||
+          (input.trustedOrigin && existing.provenance !== 'verified-local' && !effectiveProv.isMiraCore)
+        ) {
+          const updated: ProjectRecord = {
+            ...existing,
+            gitRemote: effectiveProv.gitRemote ?? existing.gitRemote,
+            provenance: nextProv,
+            metadata: {
+              ...(existing.metadata ?? {}),
+              ...(input.metadata ?? {}),
+              provenance: nextProv,
+            },
+            updatedAt: now,
+          }
+          this.saveProjectRow(updated)
+          return updated
         }
         return existing
       }
@@ -182,13 +236,17 @@ export class WorkspaceRegistry {
         name: input.name ?? (path.basename(canonicalPath) || 'workspace'),
         repoPath: path.resolve(input.repoPath),
         canonicalPath,
-        gitRemote,
+        gitRemote: prov.gitRemote,
         defaultBranch: branch || 'main',
         ownerId: input.ownerId ?? null,
         orgId: input.orgId ?? null,
         status: 'active',
-        source: input.source ?? 'user',
-        metadata: input.metadata ?? null,
+        source,
+        provenance: prov.provenance,
+        metadata: {
+          ...(input.metadata ?? {}),
+          provenance: prov.provenance,
+        },
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
@@ -291,17 +349,32 @@ export class WorkspaceRegistry {
         metadata = null
       }
     }
+    const source = (r.source as 'user' | 'env' | 'system') ?? 'user'
+    const gitRemote = (r.git_remote as string | null) ?? null
+    const metaProvenance =
+      typeof metadata?.provenance === 'string'
+        ? (metadata.provenance as RepositoryProvenanceKind)
+        : undefined
+    const provenance =
+      metaProvenance ??
+      inspectRepositoryProvenance({
+        repositoryPath: r.canonical_path as string,
+        gitRemote,
+        source,
+        registered: true,
+      }).provenance
     return {
       id: r.id as string,
       name: r.name as string,
       repoPath: r.repo_path as string,
       canonicalPath: r.canonical_path as string,
-      gitRemote: (r.git_remote as string | null) ?? null,
+      gitRemote,
       defaultBranch: (r.default_branch as string) || 'main',
       ownerId: (r.owner_id as string | null) ?? null,
       orgId: (r.org_id as string | null) ?? null,
       status: (r.status as 'active' | 'archived') ?? 'active',
-      source: (r.source as 'user' | 'env' | 'system') ?? 'user',
+      source,
+      provenance,
       metadata,
       createdAt: r.created_at as number,
       updatedAt: r.updated_at as number,
@@ -312,7 +385,17 @@ export class WorkspaceRegistry {
   // ── Agent Workspace Registry ──────────────────────────────────────────────
 
   saveWorkspace(ctx: WorkspaceContext): WorkspaceContext {
-    const frozen = freezeWorkspaceContext(ctx)
+    const mergedMeta =
+      ctx.provenance || ctx.metadata
+        ? {
+            ...(ctx.metadata ?? {}),
+            ...(ctx.provenance ? { provenance: ctx.provenance } : {}),
+          }
+        : undefined
+    const frozen = freezeWorkspaceContext({
+      ...ctx,
+      ...(mergedMeta ? { metadata: mergedMeta } : {}),
+    })
     return this.withImmediateTx(() => {
       const sqlite = this.db?.sqlite
       if (sqlite) {
@@ -530,6 +613,10 @@ export class WorkspaceRegistry {
       rolePolicy: r.role_policy as WorkspaceRolePolicy,
       autonomyLevel: (r.autonomy_level as AutonomyLevel | undefined) ?? undefined,
       trustClass: (r.trust_class as WorkloadTrustClass | undefined) ?? undefined,
+      provenance:
+        typeof metadata?.provenance === 'string'
+          ? (metadata.provenance as RepositoryProvenanceKind)
+          : undefined,
       isMiraCoreDev: Boolean(r.is_mira_core_dev),
       l5LeaseId: (r.l5_lease_id as string | null) ?? null,
       executionProfile: (r.execution_profile as WorkspaceExecutionProfile) ?? 'trusted-local',

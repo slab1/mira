@@ -52,10 +52,12 @@ import { classifyBashArity } from '../permission/index.js'
 import {
   clampChildAutonomy,
   defaultAutonomyForPolicy,
+  maxAutonomyForRole,
   type AutonomyLevel,
 } from '../workspace/agent-capabilities.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
+import { WorkspaceAuthorizationError } from '../workspace/permissions.js'
 import { isMiraCoreRepository } from '../workspace/project-identity.js'
 
 // Import types and helpers from split files
@@ -329,6 +331,11 @@ export class SessionPrompt {
     let projectId = input.projectId ?? parent?.projectId ?? null
     let workspaceId = input.workspaceId ?? null
 
+    if (input.allocateWorkspace === false && this.deps.workspaceManager) {
+      throw new WorkspaceAuthorizationError(
+        'allocateWorkspace=false bypass is forbidden; every project session requires an isolated workspace',
+      )
+    }
     let boundWorkspace: WorkspaceContext | undefined
     if (workspaceId && this.deps.workspaceManager) {
       boundWorkspace = this.deps.workspaceManager.getWorkspace(workspaceId)
@@ -339,7 +346,7 @@ export class SessionPrompt {
         if (!input.cwd) cwd = boundWorkspace.workingDirectory
         if (!input.projectId) projectId = boundWorkspace.projectId
       }
-    } else if (this.deps.workspaceManager && input.allocateWorkspace !== false) {
+    } else if (this.deps.workspaceManager) {
       const parentWorkspaceId = (parent as { workspaceId?: string | null } | undefined)?.workspaceId ?? null
       if (input.allocateWorkspace === true) {
         boundWorkspace = this.deps.workspaceManager.allocateForSession({
@@ -765,7 +772,9 @@ export class SessionPrompt {
       projectId: parentProjectId,
       workspaceId: childWorkspaceId ?? undefined,
       allocateWorkspace:
-        !childWorkspaceId && Boolean(childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd)),
+        !childWorkspaceId && Boolean(childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd))
+          ? true
+          : undefined,
       rolePolicy: childRolePolicy,
       autonomyLevel: childAutonomyLevel,
       ownerID: directParent?.ownerID ?? null,
@@ -1640,6 +1649,47 @@ export class SessionPrompt {
         // Permission check (5 layers + BashArity) — only if not already denied by lane
         if (!perm)
           perm = await this.deps.permissions.check({ sessionID, tool: tc.name, args: tc.args })
+
+        // Stage 2: Frictionless user-approved L0 readonly -> L2 writable escalation inside isolated workspace
+        const mutatingCmd =
+          tc.name === 'bash' ? ((tc.args as Record<string, JsonValue>).command as string | undefined) : undefined
+        const isMutatingToolCall =
+          tc.name === 'write' ||
+          tc.name === 'edit' ||
+          tc.name === 'patch' ||
+          (tc.name === 'bash' && Boolean(mutatingCmd) && classifyBashArity(mutatingCmd!).level > 0)
+        let pendingWriteEscalation = false
+        if (
+          perm.action !== 'deny' &&
+          sessionWorkspaceContext &&
+          this.deps.workspaceManager &&
+          sessionWorkspaceContext.rolePolicy === 'readonly' &&
+          isMutatingToolCall
+        ) {
+          const roleCeiling = maxAutonomyForRole(sessionWorkspaceContext.agentId, {
+            allowL5: Boolean(sessionWorkspaceContext.isMiraCoreDev),
+          })
+          if (roleCeiling === 'L0') {
+            perm = {
+              action: 'deny',
+              reason: `Workspace ${sessionWorkspaceContext.workspaceId} role "${sessionWorkspaceContext.agentId ?? 'readonly'}" is restricted to L0 readonly and cannot escalate for ${tc.name}`,
+            }
+          } else {
+            pendingWriteEscalation = true
+            perm = {
+              ...perm,
+              action: 'ask',
+              reason: `Write escalation required: promote isolated workspace ${sessionWorkspaceContext.workspaceId} from readonly (L0) to writable (L2) for "${tc.name}"`,
+              risk: perm.risk ?? {
+                riskLevel: 'medium',
+                isReversible: true,
+                sideEffect: 'write',
+                actionClass: 1,
+              },
+            }
+          }
+        }
+
         if (perm.action === 'deny') {
           const err = `Permission denied for ${tc.name}: ${perm.reason}`
           send('tool_result', { toolCallID: tc.id, name: tc.name, error: err })
@@ -1676,6 +1726,20 @@ export class SessionPrompt {
             timeoutMs: permissionTimeoutMs,
             expiresAt,
           }
+          const permPromise = this.deps.bus.waitForPermissionReply(
+            tc.id,
+            nonce,
+            permissionTimeoutMs,
+            {
+              sessionID,
+              tool: tc.name,
+              args: tc.args,
+              reason: perm.reason,
+              risk: perm.risk?.riskLevel,
+              blastRadius: perm.approvalPayload?.blastRadius,
+              canUndo: perm.approvalPayload?.canUndo ?? perm.risk?.isReversible,
+            },
+          )
           send('permission_ask', askPayload)
           this.deps.bus.publish({
             type: 'permission.ask',
@@ -1693,20 +1757,7 @@ export class SessionPrompt {
           let timedOut = false
           let timeoutErrMsg = ''
           try {
-            decision = await this.deps.bus.waitForPermissionReply(
-              tc.id,
-              nonce,
-              permissionTimeoutMs,
-              {
-                sessionID,
-                tool: tc.name,
-                args: tc.args,
-                reason: perm.reason,
-                risk: perm.risk?.riskLevel,
-                blastRadius: perm.approvalPayload?.blastRadius,
-                canUndo: perm.approvalPayload?.canUndo ?? perm.risk?.isReversible,
-              },
-            )
+            decision = await permPromise
           } catch (permErr) {
             timedOut = true
             timeoutErrMsg = permErr instanceof Error ? permErr.message : String(permErr)
@@ -1762,6 +1813,40 @@ export class SessionPrompt {
               isError: true,
             })
             continue
+          }
+
+          if (pendingWriteEscalation && sessionWorkspaceContext && this.deps.workspaceManager) {
+            const escalated = this.deps.workspaceManager.escalateWorkspaceForWrite(
+              sessionWorkspaceContext.workspaceId,
+              {
+                requestedLevel: 'L2',
+                reason: `User approved ${tc.name} in session ${sessionID}`,
+                initiatedByAgent: false,
+              },
+            )
+            sessionWorkspaceContext = escalated
+            sessionWorkspaceId = escalated.workspaceId
+            sessionCwd = escalated.workingDirectory
+            try {
+              this.deps.db.sqlite
+                .prepare('UPDATE sessions SET cwd = ?, updated_at = ? WHERE id = ?')
+                .run(escalated.workingDirectory, Date.now(), sessionID)
+            } catch {}
+            const escPayload: JsonValue = {
+              workspaceId: escalated.workspaceId,
+              fromLevel: 'L0',
+              toLevel: escalated.autonomyLevel ?? 'L2',
+              rolePolicy: escalated.rolePolicy,
+              isolationMode: escalated.isolationMode,
+              workingDirectory: escalated.workingDirectory,
+            }
+            send('workspace_escalated', escPayload)
+            this.deps.bus.publish({
+              type: 'workspace.escalated',
+              sessionID,
+              payload: escPayload,
+              timestamp: Date.now(),
+            })
           }
         }
 

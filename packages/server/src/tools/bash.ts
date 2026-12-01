@@ -156,14 +156,20 @@ export const bashTool = {
       }
     }
 
-    // Route through PITBE ExecutionBoundary (container -> bwrap -> scoped-host for trusted-local only, fail-closed otherwise)
+    // Route through PITBE ExecutionBoundary (container -> bwrap -> fail-closed unless explicit test hook without workspace)
     try {
+      const allowMockHostBypass =
+        sandboxOverridden &&
+        !effectiveSandbox.status().enabled &&
+        !effectiveSandbox.status().requiresContainer &&
+        !ws
       const outcome = await ExecutionBoundary.runShell({
         command,
         cwd,
         timeoutMs: effectiveTimeout,
         signal: ctx.signal,
         workspaceContext: ws,
+        allowHostBypassForMockSandboxTest: allowMockHostBypass,
       })
       const MAX = 30_000
       const out =

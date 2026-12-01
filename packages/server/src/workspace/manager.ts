@@ -14,6 +14,10 @@ import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { maxAutonomyForRole, minAutonomyLevel, type AutonomyLevel } from './agent-capabilities.js'
 import { WorkspaceAllocator } from './allocator.js'
 import {
+  generateWorkspaceAttestation,
+  type WorkspaceAttestation,
+} from './attestation.js'
+import {
   isValidTransition,
   resolveRolePolicyForAgent,
   type ProjectRecord,
@@ -104,9 +108,11 @@ export class WorkspaceManager {
     id?: string
     name?: string
     repoPath: string
+    gitRemote?: string | null
     ownerId?: string | null
     orgId?: string | null
     source?: 'user' | 'env' | 'system'
+    trustedOrigin?: boolean
     metadata?: Record<string, unknown> | null
   }): ProjectRecord {
     return this.registry.registerProject(input)
@@ -133,18 +139,23 @@ export class WorkspaceManager {
 
   public createWorkspace(options: WorkspaceAllocationOptions): WorkspaceContext {
     // Ensure project record exists when allocating
-    if (!this.registry.getProject(options.projectId)) {
-      this.registry.registerProject({
+    let project = this.registry.getProject(options.projectId)
+    if (!project) {
+      project = this.registry.registerProject({
         id: options.projectId,
         name: options.projectName,
         repoPath: options.repositoryPath,
         ownerId: options.ownerId ?? null,
         orgId: options.orgId ?? null,
-        source: 'system',
+        source: options.isMiraCoreDev ? 'system' : 'user',
+        trustedOrigin: options.trustedOrigin,
       })
     }
 
-    const allocated = this.allocator.allocate(options)
+    const allocated = this.allocator.allocate({
+      ...options,
+      provenance: options.provenance ?? project.provenance,
+    })
     this.registry.saveWorkspace(allocated)
     this.provenance.record({
       workspaceId: allocated.workspaceId,
@@ -191,6 +202,7 @@ export class WorkspaceManager {
     rolePolicy?: WorkspaceRolePolicy
     autonomyLevel?: AutonomyLevel
     trustClass?: WorkspaceAllocationOptions['trustClass']
+    trustedOrigin?: boolean
     isMiraCoreDev?: boolean
     l5LeaseId?: string | null
     branch?: string
@@ -207,6 +219,7 @@ export class WorkspaceManager {
       ownerId: opts.ownerId ?? null,
       orgId: opts.orgId ?? null,
       source: 'user',
+      trustedOrigin: opts.trustedOrigin,
     })
 
     return this.createWorkspace({
@@ -222,6 +235,8 @@ export class WorkspaceManager {
       rolePolicy: opts.rolePolicy ?? resolveRolePolicyForAgent(opts.agentId),
       autonomyLevel: opts.autonomyLevel,
       trustClass: opts.trustClass,
+      provenance: project.provenance,
+      trustedOrigin: opts.trustedOrigin,
       isMiraCoreDev: opts.isMiraCoreDev,
       l5LeaseId: opts.l5LeaseId,
       branch: opts.branch,
@@ -308,6 +323,10 @@ export class WorkspaceManager {
     }
 
     const nextSourceHash = computeDirectoryHash(workingDirectory)
+    const baseRepoHash =
+      typeof ws.metadata?.baseRepoHash === 'string' && ws.metadata.baseRepoHash.trim()
+        ? ws.metadata.baseRepoHash
+        : computeDirectoryHash(ws.repositoryPath)
     const updated = this.registry.updateWorkspace(ws.workspaceId, {
       workingDirectory,
       isolationMode,
@@ -316,6 +335,7 @@ export class WorkspaceManager {
       sourceHash: nextSourceHash,
       metadata: {
         ...(ws.metadata ?? {}),
+        baseRepoHash,
         escalatedFrom: currentLevel,
         escalationReason: opts?.reason ?? 'explicit task write escalation',
       },
@@ -490,10 +510,30 @@ export class WorkspaceManager {
       )
     }
 
+    const effectiveActorId = opts?.actorId ?? opts?.actor?.ownerId ?? null
+    if (status === 'approved') {
+      const approverNorm = effectiveActorId?.trim().toLowerCase()
+      const authorNorm = ws.agentId?.trim().toLowerCase()
+      if (approverNorm && (approverNorm === 'self' || (authorNorm && approverNorm === authorNorm))) {
+        throw new WorkspaceAuthorizationError(
+          `Self-approval forbidden: actor "${effectiveActorId}" cannot approve own candidate workspace ${workspaceId}`,
+        )
+      }
+    }
+
     const updated = this.registry.updateWorkspace(workspaceId, {
       status,
       failureReason: status === 'failed' ? (opts?.reason ?? ws.failureReason ?? null) : ws.failureReason,
       archivedAt: status === 'archived' ? Date.now() : ws.archivedAt,
+      ...(status === 'approved'
+        ? {
+            metadata: {
+              ...(ws.metadata ?? {}),
+              approvedBy: effectiveActorId,
+              approvedAt: Date.now(),
+            },
+          }
+        : {}),
     })
 
     this.provenance.record({
@@ -502,7 +542,7 @@ export class WorkspaceManager {
       eventType: 'status_changed',
       fromStatus: ws.status,
       toStatus: status,
-      actorId: opts?.actorId ?? null,
+      actorId: effectiveActorId,
       commitHash: updated.commitHash,
       sourceHash: updated.sourceHash,
       note: opts?.reason ?? null,
@@ -596,6 +636,7 @@ export class WorkspaceManager {
     opts?: {
       expectedSourceHash?: string
       evidence?: Record<string, unknown>
+      actorId?: string | null
       actor?: WorkspaceActor
     },
   ): WorkspaceContext {
@@ -605,7 +646,7 @@ export class WorkspaceManager {
     }
     return WorkspaceIntegration.recordEvaluation(ws, this.registry, this.provenance, {
       expectedSourceHash: opts?.expectedSourceHash,
-      actorId: opts?.actor?.ownerId ?? null,
+      actorId: opts?.actorId ?? opts?.actor?.ownerId ?? null,
       evidence: opts?.evidence,
     })
   }
@@ -626,10 +667,12 @@ export class WorkspaceManager {
     if (!ws) {
       return { ok: false, error: `Workspace not found: ${workspaceId}` }
     }
+    const provenanceEvents = this.provenance.listForWorkspace(ws.workspaceId)
     const result = WorkspaceIntegration.promote(ws, {
       actorId: opts?.actorId ?? opts?.actor?.ownerId ?? null,
       actorRole: opts?.actorRole ?? opts?.actor?.role ?? null,
       expectedBaseHash: opts?.expectedBaseHash,
+      provenanceEvents,
     })
     if (!result.ok) {
       return result
@@ -710,6 +753,13 @@ export class WorkspaceManager {
     const ws = this.registry.getWorkspace(workspaceId)
     if (ws && actor) assertWorkspaceAccess(ws, actor, 'workspace')
     return this.provenance.listForWorkspace(workspaceId)
+  }
+
+  public getAttestation(workspaceId: string, actor?: WorkspaceActor): WorkspaceAttestation | undefined {
+    const ws = this.getWorkspace(workspaceId, actor)
+    if (!ws) return undefined
+    const events = this.provenance.listForWorkspace(ws.workspaceId)
+    return generateWorkspaceAttestation(ws, events)
   }
 }
 

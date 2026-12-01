@@ -10,6 +10,7 @@ import * as path from 'node:path'
 import type { WorkspaceAllocator } from './allocator.js'
 import { ChangeGate } from './change-gate.js'
 import {
+  type ProvenanceEvent,
   type WorkspaceContext,
   type WorkspaceDiffResult,
 } from './context.js'
@@ -84,6 +85,7 @@ export interface PromoteOptions {
   actorId?: string | null
   actorRole?: string | null
   expectedBaseHash?: string | null
+  provenanceEvents?: readonly ProvenanceEvent[]
 }
 
 export interface PromoteResult {
@@ -299,6 +301,7 @@ export class WorkspaceIntegration {
       actorId: opts.actorId,
       actorRole: opts.actorRole,
       expectedBaseHash: opts.expectedBaseHash,
+      provenanceEvents: opts.provenanceEvents,
     })
     if (!gate.ok) {
       return { ok: false, error: gate.error }
@@ -367,8 +370,8 @@ export class WorkspaceIntegration {
         return { ok: true, promotedCommit }
       }
 
-      // Copy promotion into non-git target
-      copyFilteredIntoTarget(context.workingDirectory, repoPath)
+      // Transactional, deletion-aware copy promotion into non-git target
+      promoteCopyTreeTransactional(context.workingDirectory, repoPath)
       return { ok: true }
     } catch (err) {
       return {
@@ -379,20 +382,91 @@ export class WorkspaceIntegration {
   }
 }
 
-function copyFilteredIntoTarget(src: string, dest: string): void {
-  const entries = fs.readdirSync(src, { withFileTypes: true })
-  for (const entry of entries) {
-    if (DIFF_IGNORE_DIRS.has(entry.name)) continue
-    if (entry.isSymbolicLink()) continue
-    const srcPath = path.join(src, entry.name)
-    const destPath = path.join(dest, entry.name)
-    if (entry.isDirectory()) {
-      if (!fs.existsSync(destPath)) {
-        fs.mkdirSync(destPath, { recursive: true })
+export function promoteCopyTreeTransactional(src: string, dest: string): void {
+  const srcFiles = collectFileMap(src)
+  const destFiles = collectFileMap(dest)
+  const destRoot = resolveCanonicalPath(dest)
+
+  // Snapshot every affected file (deletes + updates + additions) before mutating target
+  const backups: Array<{ destAbs: string; prevContent: Buffer | null }> = []
+  const createdDirs: string[] = []
+
+  const ensureDirTracked = (dirAbs: string): void => {
+    if (fs.existsSync(dirAbs)) return
+    const parent = path.dirname(dirAbs)
+    if (parent && parent !== dirAbs) {
+      ensureDirTracked(parent)
+    }
+    fs.mkdirSync(dirAbs)
+    createdDirs.push(dirAbs)
+  }
+
+  try {
+    // 1. Delete files removed in the candidate workspace
+    for (const [rel, prev] of destFiles.entries()) {
+      if (!srcFiles.has(rel)) {
+        const destAbs = path.join(destRoot, rel)
+        backups.push({ destAbs, prevContent: prev.content })
+        fs.unlinkSync(destAbs)
       }
-      copyFilteredIntoTarget(srcPath, destPath)
-    } else if (entry.isFile()) {
-      fs.copyFileSync(srcPath, destPath)
+    }
+
+    // Prune empty non-ignored directories left over after deletions
+    pruneEmptyDirs(destRoot, destRoot)
+
+    // 2. Write additions & updates
+    for (const [rel, srcEntry] of srcFiles.entries()) {
+      const destAbs = path.join(destRoot, rel)
+      const prev = destFiles.get(rel)
+      if (prev && Buffer.compare(prev.content, srcEntry.content) === 0) {
+        continue
+      }
+      backups.push({ destAbs, prevContent: prev ? prev.content : null })
+      ensureDirTracked(path.dirname(destAbs))
+      fs.writeFileSync(destAbs, srcEntry.content)
+    }
+  } catch (err) {
+    // Rollback in reverse order so target directory returns to its pre-promotion state
+    for (let i = backups.length - 1; i >= 0; i--) {
+      const item = backups[i]!
+      try {
+        if (item.prevContent === null) {
+          if (fs.existsSync(item.destAbs)) fs.unlinkSync(item.destAbs)
+        } else {
+          fs.mkdirSync(path.dirname(item.destAbs), { recursive: true })
+          fs.writeFileSync(item.destAbs, item.prevContent)
+        }
+      } catch {}
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+      try {
+        const d = createdDirs[i]!
+        if (fs.existsSync(d) && fs.readdirSync(d).length === 0) {
+          fs.rmdirSync(d)
+        }
+      } catch {}
+    }
+    throw err
+  }
+}
+
+function pruneEmptyDirs(dir: string, root: string): void {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (DIFF_IGNORE_DIRS.has(entry.name) || entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) {
+      const sub = path.join(dir, entry.name)
+      pruneEmptyDirs(sub, root)
+      try {
+        if (sub !== root && fs.readdirSync(sub).length === 0) {
+          fs.rmdirSync(sub)
+        }
+      } catch {}
     }
   }
 }

@@ -180,6 +180,15 @@ export function mountSessionRoutes(
       )
     }
     const body = parsed.data
+    if (body.allocateWorkspace === false && deps.workspaceManager) {
+      return c.json(
+        {
+          error: 'allocateWorkspace=false bypass is forbidden; project sessions require an isolated workspace',
+          code: 'WORKSPACE_FORBIDDEN',
+        },
+        403,
+      )
+    }
     if (body.parentID) {
       const parent = await deps.authorizedSession(body.parentID, c)
       if (!parent) return c.json({ error: 'parent session not found' }, 404)

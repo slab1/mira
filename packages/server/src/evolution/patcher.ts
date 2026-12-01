@@ -1,5 +1,5 @@
 /**
- * Evolution Patcher — hash-anchored patch via hash-anchored-edits skill, snapshots via snapshotFile
+ * Evolution Patcher — hash-anchored patch via 9-layer fallback, snapshots via snapshotFile
  *
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 1 (Patch),
  *       MIRA_EVOLUTION_SPEC.md Patch (Implemented via hash-anchored-edits 68% vs 7%),
@@ -106,7 +106,7 @@ function resolvePatchTarget(req: PatchRequest, mode: 'read' | 'write'): {
   return { ok: true, baseDir, abs: confined }
 }
 
-/** Apply a hash-anchored patch with pre-mutation snapshot — per hash-anchored-edits skill (9 layers). */
+/** Apply a hash-anchored patch with pre-mutation snapshot — 9-layer fallback. */
 export async function applyPatch(db: MiraDB, req: PatchRequest): Promise<PatchResult> {
   if (!verifyPatchToken(req)) {
     return { ok: false, path: req.path, error: 'unauthorized: valid authToken required' }
@@ -161,7 +161,7 @@ export async function applyPatch(db: MiraDB, req: PatchRequest): Promise<PatchRe
     // best-effort pre-patch checkpoint
   }
 
-  // 9-layer hash-anchored edit (hash-anchored-edits skill) — raises edit success 7%→68%
+  // 9-layer hash-anchored edit fallback — raises edit success 7%→68%
   try {
     const res = await applyEditWithFallback(abs, req.oldString, req.newString, false, baseDir)
     return {

@@ -140,6 +140,7 @@ export type BusEventType =
   | 'session.checkpoint.created'
   | 'session.checkpoint.restored'
   | 'session.checkpoint.deleted'
+  | 'workspace.escalated'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType

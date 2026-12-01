@@ -41,6 +41,67 @@ export function mountToolsRoutes(
     return c.json(await listSkillIndex())
   })
 
+  // Skill loader diagnostics — provenance, trustTier, SHA-256 contentHash, warnings, quarantined packs
+  // (raw server filesystem sourcePath is omitted to avoid leaking host paths)
+  app.get('/skills/diagnostics', async (c: Context) => {
+    const rawCwd = c.req.query('cwd')?.trim()
+    let targetCwd = process.cwd()
+    if (rawCwd) {
+      const { resolveWorkspaceCwd } = await import('../workspace/permissions.js')
+      const resolved = resolveWorkspaceCwd(rawCwd)
+      if (!resolved.ok) {
+        return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)
+      }
+      targetCwd = resolved.cwdReal
+    }
+
+    const { loadSkillsWithDiagnostics } = await import('../skills/loader.js')
+    const diag = await loadSkillsWithDiagnostics(targetCwd)
+
+    const skills = Object.values(diag.skills)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((pack) => ({
+        name: pack.name,
+        description: pack.description,
+        version: pack.version,
+        trustTier: pack.trustTier,
+        origin: pack.provenance.origin,
+        sourceKind: pack.provenance.sourceKind,
+        contentHash: pack.contentHash,
+        triggers: pack.triggers,
+        dependsOn: pack.dependsOn,
+        conflictsWith: pack.conflictsWith,
+        scanPassed: pack.scanReport.passed,
+        findingsCount: pack.scanReport.findings.length,
+      }))
+
+    const quarantined = diag.quarantined.map((q) => ({
+      name: q.name,
+      reasons: q.reasons,
+      findings: q.scanReport.findings.map((f) => ({
+        ruleId: f.ruleId,
+        asi: f.asi,
+        severity: f.severity,
+        message: f.message,
+      })),
+    }))
+
+    const warnings = diag.warnings.map((w) => ({
+      skillName: w.skillName,
+      code: w.code,
+      ...(w.asi ? { asi: w.asi } : {}),
+      severity: w.severity,
+      message: w.message,
+    }))
+
+    return c.json({
+      skills,
+      quarantined,
+      warnings,
+      loadedAt: diag.loadedAt,
+    })
+  })
+
   app.get('/commands', async (c: Context) => {
     const { loadCommands } = await import('../commands/loader.js')
     const commands = await loadCommands()

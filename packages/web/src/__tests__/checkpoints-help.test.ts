@@ -126,4 +126,82 @@ describe('Checkpoints API client & HelpOverlay Quick Actions', () => {
     expect(names).toContain('/code-review')
     expect(names.filter((n) => n === '/me')).toHaveLength(1)
   })
+
+  test('settingsStore.loadSkills populates skillsDiagnostics and preserves backward compatibility when diagnostics 404s', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/skills')) {
+        return new Response(
+          JSON.stringify([{ name: 'agentic-security-review', description: 'OWASP ASI review' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/skills/diagnostics')) {
+        return new Response(
+          JSON.stringify({
+            skills: [
+              {
+                name: 'agentic-security-review',
+                description: 'OWASP ASI review',
+                version: '1.0.0',
+                trustTier: 'packaged-core',
+                origin: 'builtin',
+                sourceKind: 'packaged',
+                contentHash: 'a'.repeat(64),
+                triggers: ['asi01'],
+                dependsOn: [],
+                conflictsWith: [],
+                scanPassed: true,
+                findingsCount: 0,
+              },
+            ],
+            quarantined: [{ name: 'bad-pack', reasons: ['ASI01 prompt injection'], findings: [] }],
+            warnings: [
+              {
+                skillName: 'bad-pack',
+                code: 'quarantined',
+                asi: 'ASI01',
+                severity: 'critical',
+                message: 'Quarantined due to ASI01 finding',
+              },
+            ],
+            loadedAt: 1700000000000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    const store = createSettingsStore()
+    await store.loadSkills('/tmp/ws')
+    expect(store.state.skills).toEqual([
+      { name: 'agentic-security-review', description: 'OWASP ASI review' },
+    ])
+    expect(store.state.skillsDiagnostics?.skills[0]?.trustTier).toBe('packaged-core')
+    expect(store.state.skillsDiagnostics?.quarantined[0]?.name).toBe('bad-pack')
+    expect(store.state.skillsDiagnostics?.warnings[0]?.asi).toBe('ASI01')
+
+    // Degrades cleanly if an older server returns 404 on /skills/diagnostics
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/skills')) {
+        return new Response(
+          JSON.stringify([{ name: 'code-review', description: 'Review diff' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/skills/diagnostics')) {
+        return new Response('Not Found', { status: 404 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as unknown as typeof fetch
+
+    await store.loadSkills()
+    expect(store.state.skills).toEqual([{ name: 'code-review', description: 'Review diff' }])
+    expect(store.state.skillsDiagnostics).toBeNull()
+  })
 })

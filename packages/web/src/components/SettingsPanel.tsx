@@ -3410,6 +3410,79 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                     </div>
                   </Show>
 
+                  <Show
+                    when={
+                      (s().skillsDiagnostics?.quarantined.length ?? 0) > 0 ||
+                      (s().skillsDiagnostics?.warnings.length ?? 0) > 0
+                    }
+                  >
+                    <div
+                      class="settings-card"
+                      style={{
+                        padding: '10px 12px',
+                        'margin-bottom': '12px',
+                        border: '1px solid var(--warn-border)',
+                        background: 'var(--warn-soft)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '700',
+                          color: 'var(--warn)',
+                          'letter-spacing': '0.04em',
+                          'text-transform': 'uppercase',
+                          'margin-bottom': '6px',
+                        }}
+                      >
+                        Skill Diagnostics · {s().skillsDiagnostics?.quarantined.length ?? 0}{' '}
+                        quarantined · {s().skillsDiagnostics?.warnings.length ?? 0} warnings
+                      </div>
+                      <Show when={(s().skillsDiagnostics?.quarantined.length ?? 0) > 0}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '4px',
+                            'margin-bottom':
+                              (s().skillsDiagnostics?.warnings.length ?? 0) > 0 ? '6px' : '0',
+                          }}
+                        >
+                          <For each={s().skillsDiagnostics?.quarantined ?? []}>
+                            {(q) => (
+                              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--danger)' }}>
+                                <code style={{ 'font-family': 'var(--font-mono)', 'font-weight': '600' }}>
+                                  {q.name}
+                                </code>{' '}
+                                quarantined: {q.reasons.join('; ')}
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={(s().skillsDiagnostics?.warnings.length ?? 0) > 0}>
+                        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                          <For each={s().skillsDiagnostics?.warnings ?? []}>
+                            {(w) => (
+                              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+                                <span
+                                  class="pill pill-warn"
+                                  style={{ 'font-size': 'var(--fs-2xs)', 'margin-right': '6px' }}
+                                >
+                                  {w.asi ? `${w.asi} · ${w.code}` : w.code}
+                                </span>
+                                <code style={{ 'font-family': 'var(--font-mono)' }}>
+                                  {w.skillName}
+                                </code>
+                                : {w.message}
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+
                   <Show when={s().skills.length > 0}>
                     <div
                       style={{
@@ -3425,30 +3498,89 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                     </div>
                     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                       <For each={s().skills}>
-                        {(sk) => (
-                          <div class="settings-card" style={{ padding: '10px 12px' }}>
-                            <div
-                              style={{
-                                'font-family': 'var(--font-mono)',
-                                'font-size': 'var(--fs-sm)',
-                                'font-weight': '600',
-                                color: 'var(--fg)',
-                              }}
-                            >
-                              {sk.name}
+                        {(sk) => {
+                          const diag = () =>
+                            s().skillsDiagnostics?.skills.find((d) => d.name === sk.name)
+                          const trustClass = () => {
+                            const tier = diag()?.trustTier
+                            if (tier === 'packaged-core' || tier === 'project-verified')
+                              return 'pill-ok'
+                            if (tier === 'community-installed') return 'pill-warn'
+                            return 'pill-danger'
+                          }
+                          return (
+                            <div class="settings-card" style={{ padding: '10px 12px' }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  'justify-content': 'space-between',
+                                  'align-items': 'center',
+                                  gap: '8px',
+                                  'flex-wrap': 'wrap',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    'font-family': 'var(--font-mono)',
+                                    'font-size': 'var(--fs-sm)',
+                                    'font-weight': '600',
+                                    color: 'var(--fg)',
+                                  }}
+                                >
+                                  {sk.name}
+                                </div>
+                                <Show when={diag()}>
+                                  {(d) => (
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'align-items': 'center',
+                                        gap: '6px',
+                                        'flex-shrink': '0',
+                                      }}
+                                    >
+                                      <span
+                                        class={`pill ${trustClass()}`}
+                                        style={{ 'font-size': 'var(--fs-2xs)' }}
+                                      >
+                                        {d().trustTier}
+                                      </span>
+                                      <span
+                                        class="pill"
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                        }}
+                                      >
+                                        v{d().version}
+                                      </span>
+                                      <span
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                          color: 'var(--fg-faint)',
+                                        }}
+                                        title={`SHA-256: ${d().contentHash}`}
+                                      >
+                                        #{d().contentHash.slice(0, 8)}
+                                      </span>
+                                    </div>
+                                  )}
+                                </Show>
+                              </div>
+                              <div
+                                style={{
+                                  'font-size': 'var(--fs-xs)',
+                                  color: 'var(--fg-subtle)',
+                                  'margin-top': '2px',
+                                  'line-height': '1.45',
+                                }}
+                              >
+                                {sk.description || 'No description'}
+                              </div>
                             </div>
-                            <div
-                              style={{
-                                'font-size': 'var(--fs-xs)',
-                                color: 'var(--fg-subtle)',
-                                'margin-top': '2px',
-                                'line-height': '1.45',
-                              }}
-                            >
-                              {sk.description || 'No description'}
-                            </div>
-                          </div>
-                        )}
+                          )
+                        }}
                       </For>
                     </div>
                   </Show>

@@ -27,6 +27,7 @@ import {
   type AgentEntry,
   type CommandEntry,
   type SkillEntry,
+  type SkillsDiagnosticsResponse,
   type PermissionMatrix,
   type ThemeChoice,
 } from '../api/client'
@@ -173,6 +174,7 @@ export type SettingsState = {
   agents: AgentEntry[]
   commands: CommandEntry[]
   skills: SkillEntry[]
+  skillsDiagnostics: SkillsDiagnosticsResponse | null
   permission: PermissionMatrix | null
   loading: boolean
   error: string | null
@@ -189,6 +191,7 @@ export function createSettingsStore() {
     agents: [],
     commands: [],
     skills: [],
+    skillsDiagnostics: null,
     permission: null,
     loading: false,
     error: null,
@@ -332,17 +335,24 @@ export function createSettingsStore() {
     }
   }
 
-  async function loadSkills(): Promise<void> {
+  async function loadSkills(cwd?: string): Promise<void> {
     try {
-      const raw = await api.listSkills()
+      const [raw, diag] = await Promise.all([
+        api.listSkills(),
+        api.getSkillsDiagnostics(cwd).catch(() => null),
+      ])
       setState('skills', normalizeSkills(raw as SkillEntry[] | string[]))
+      setState(
+        'skillsDiagnostics',
+        diag && Array.isArray(diag.skills) ? diag : null,
+      )
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        setState('skills', [])
+        setState({ skills: [], skillsDiagnostics: null })
         return
       }
       console.warn('[mira] loadSkills failed:', (e as Error).message)
-      setState('skills', [])
+      setState({ skills: [], skillsDiagnostics: null })
     }
   }
 
@@ -376,7 +386,7 @@ export function createSettingsStore() {
           loadMcp(),
           loadAgents(),
           loadCommands(),
-          loadSkills(),
+          loadSkills(cwd),
         ])
         // providers & permission may depend on config, load after
         await Promise.all([loadProviders(), loadPermission(cwd)])

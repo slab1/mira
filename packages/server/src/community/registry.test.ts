@@ -16,9 +16,14 @@ beforeEach(() => {
 })
 
 describe('community catalog loading', () => {
-  test('skill catalog loads committed entries', () => {
+  test('skill catalog loads all 20 packaged entries synchronized with seeded-skills', async () => {
+    const { SEEDED_SKILLS } = await import('../skills/seeded-skills.js')
     const skills = loadRegistry('skill')
-    expect(skills.length).toBeGreaterThan(0)
+    expect(skills.length).toBeGreaterThanOrEqual(Object.keys(SEEDED_SKILLS).length)
+    const names = new Set(skills.map((s) => s.name))
+    for (const seededName of Object.keys(SEEDED_SKILLS)) {
+      expect(names.has(seededName)).toBe(true)
+    }
     const tdd = skills.find((s) => s.name === 'tdd-workflow')
     expect(tdd).toBeDefined()
     expect(tdd!.description.length).toBeGreaterThan(10)

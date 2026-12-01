@@ -14,9 +14,29 @@ import { join } from 'node:path'
 import { recordIsolationAudit } from './isolation-audit.js'
 import { WorkspaceAuthorizationError } from './errors.js'
 
-const BLOCKED_ENV_PATTERNS = [
+export const AGENT_ENV_ALLOWLIST = [
+  'PATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'COLORTERM',
+  'NO_COLOR',
+  'FORCE_COLOR',
+  'TZ',
+  'NODE_ENV',
+  'SHELL',
+  'USER',
+  'LOGNAME',
+  'TMP',
+  'TEMP',
+] as const
+
+const AGENT_ENV_ALLOWLIST_SET = new Set<string>(AGENT_ENV_ALLOWLIST)
+
+const BLOCKED_EXTRA_ENV_PATTERNS = [
   /^(MIRA_TOKEN|MIRA_ADMIN_TOKEN|MIRA_MAINTAINER_TOKEN|MIRA_APPROVAL_SIGNING_KEY)$/i,
-  /(API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)/i,
+  /(API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|DATABASE_URL|DSN|CONNECTION_STRING|SERVICE_ROLE)/i,
   /^(AWS_|GCP_|GOOGLE_APPLICATION_CREDENTIALS|AZURE_|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN)/i,
   /^(SSH_AUTH_SOCK|SSH_AGENT_PID|GIT_ASKPASS|GIT_CREDENTIALS|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)/i,
 ]
@@ -32,11 +52,11 @@ export function buildAgentExecutionEnv(opts: {
   } catch {}
 
   const env: Record<string, string> = {}
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue
-    if (k === 'HOME' || k === 'USERPROFILE') continue
-    if (BLOCKED_ENV_PATTERNS.some((rx) => rx.test(k))) continue
-    env[k] = v
+  for (const key of AGENT_ENV_ALLOWLIST) {
+    const val = process.env[key]
+    if (val !== undefined) {
+      env[key] = val
+    }
   }
 
   // Always isolate HOME and disable interactive git credential prompts
@@ -49,7 +69,10 @@ export function buildAgentExecutionEnv(opts: {
 
   if (opts.extraAllowlist) {
     for (const [k, v] of Object.entries(opts.extraAllowlist)) {
-      if (!BLOCKED_ENV_PATTERNS.some((rx) => rx.test(k))) {
+      if (
+        (AGENT_ENV_ALLOWLIST_SET.has(k) || k.startsWith('MIRA_SANDBOX_') || k.startsWith('MIRA_WORKSPACE_')) &&
+        !BLOCKED_EXTRA_ENV_PATTERNS.some((rx) => rx.test(k))
+      ) {
         env[k] = v
       }
     }
@@ -81,6 +104,57 @@ function safeTokenEquals(a: string, b: string): boolean {
   let diff = 0
   for (let i = 0; i < ha.length; i++) diff |= ha[i]! ^ hb[i]!
   return diff === 0
+}
+
+export function assertMaintainerAuthorizedForL5Action(input: {
+  maintainerToken?: string
+  actorId?: string | null
+  actorRole?: string | null
+  action?: string
+}): string {
+  const configuredToken =
+    process.env.MIRA_MAINTAINER_TOKEN?.trim() ||
+    process.env.MIRA_ADMIN_TOKEN?.trim() ||
+    process.env.MIRA_TOKEN?.trim()
+
+  const isAdminRole = input.actorRole === 'admin' || input.actorRole === 'maintainer'
+  const tokenValid =
+    configuredToken && input.maintainerToken
+      ? safeTokenEquals(input.maintainerToken, configuredToken)
+      : false
+
+  if (configuredToken) {
+    if (!tokenValid) {
+      recordIsolationAudit({
+        category: 'l5-maintainer',
+        action: input.action ?? 'l5_action_denied_bad_token',
+        allowed: false,
+        agentId: input.actorId ?? null,
+        autonomyLevel: 'L5',
+        reason: 'Invalid or missing maintainer authorization token for L5 action',
+      })
+      throw new WorkspaceAuthorizationError(
+        'Valid authenticated maintainer credentials required for L5 access',
+      )
+    }
+    return input.actorId ?? 'maintainer'
+  }
+
+  if (!isAdminRole || !input.actorId) {
+    recordIsolationAudit({
+      category: 'l5-maintainer',
+      action: input.action ?? 'l5_action_denied_unauthenticated',
+      allowed: false,
+      agentId: input.actorId ?? null,
+      autonomyLevel: 'L5',
+      reason: 'Authenticated admin/maintainer identity required for L5 access',
+    })
+    throw new WorkspaceAuthorizationError(
+      'Authenticated maintainer role or MIRA_MAINTAINER_TOKEN required for L5 access',
+    )
+  }
+
+  return input.actorId
 }
 
 export function isL5OptInEnabled(explicitOptIn?: boolean): boolean {
