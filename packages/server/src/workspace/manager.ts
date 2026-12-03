@@ -156,7 +156,12 @@ export class WorkspaceManager {
       ...options,
       provenance: options.provenance ?? project.provenance,
     })
-    this.registry.saveWorkspace(allocated)
+    this.allocator.markAllocationActive(allocated.workspaceId)
+    try {
+      this.registry.saveWorkspace(allocated)
+    } finally {
+      this.allocator.clearAllocationActive(allocated.workspaceId)
+    }
     this.provenance.record({
       workspaceId: allocated.workspaceId,
       projectId: allocated.projectId,

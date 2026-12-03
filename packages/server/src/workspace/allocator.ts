@@ -51,6 +51,7 @@ export interface DisposeResult {
 export class WorkspaceAllocator {
   readonly baseStorageDir: string
   private readonly sandbox?: ContainerSandbox
+  private readonly activeAllocations = new Set<string>()
 
   constructor(baseStorageDir?: string, sandbox?: ContainerSandbox) {
     this.baseStorageDir = baseStorageDir
@@ -62,15 +63,30 @@ export class WorkspaceAllocator {
     }
   }
 
+  public markAllocationActive(workspaceId: string): void {
+    this.activeAllocations.add(workspaceId)
+  }
+
+  public clearAllocationActive(workspaceId: string): void {
+    this.activeAllocations.delete(workspaceId)
+  }
+
+  public isAllocationActive(workspaceId: string): boolean {
+    return this.activeAllocations.has(workspaceId)
+  }
+
   /**
    * Allocate a workspace matching role policy, isolation mode, trust class, and autonomy level.
    */
   public allocate(options: WorkspaceAllocationOptions): WorkspaceContext {
     const workspaceId = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-    const repoPath = resolveCanonicalPath(options.repositoryPath)
-    if (!fs.existsSync(repoPath)) {
-      throw new Error(`Repository path does not exist: ${repoPath}`)
-    }
+    this.activeAllocations.add(workspaceId)
+    let createdWorkingDir: string | null = null
+    try {
+      const repoPath = resolveCanonicalPath(options.repositoryPath)
+      if (!fs.existsSync(repoPath)) {
+        throw new Error(`Repository path does not exist: ${repoPath}`)
+      }
 
     const isL5Dev = Boolean(options.isMiraCoreDev)
     const identity = resolveCanonicalProjectIdentity({
@@ -194,6 +210,11 @@ export class WorkspaceAllocator {
       workingDirectory = resolveCanonicalPath(resolvedWorkingDir)
     }
 
+    const candidateDir = path.join(this.baseStorageDir, workspaceId)
+    const resolvedWorkingDir = path.resolve(candidateDir)
+    if (isolationMode !== 'shared-readonly') {
+      createdWorkingDir = resolvedWorkingDir
+    }
     const now = Date.now()
     const sourceHash = computeDirectoryHash(workingDirectory)
     const expiresAt =
@@ -240,6 +261,18 @@ export class WorkspaceAllocator {
         provenance: effectiveProvenance,
       },
     })
+    } catch (err) {
+      // Clean up partial directory left by an interrupted/failing allocation
+      const dirToClean = createdWorkingDir ?? path.resolve(path.join(this.baseStorageDir, workspaceId))
+      if (isWithinDirectory(dirToClean, this.baseStorageDir) && fs.existsSync(dirToClean)) {
+        try {
+          fs.rmSync(dirToClean, { recursive: true, force: true })
+        } catch {}
+      }
+      throw err
+    } finally {
+      this.activeAllocations.delete(workspaceId)
+    }
   }
 
   /**

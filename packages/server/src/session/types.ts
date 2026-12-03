@@ -9,15 +9,25 @@ import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
-import type { Gateway } from '../gateway/index.js'
+import type { Gateway, GatewayContentPart } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
 
+export interface AttachmentInput {
+  id?: string
+  name: string
+  mimeType: string
+  size: number
+  kind?: 'image' | 'text' | 'file'
+  textContent?: string
+  dataUrl?: string
+}
+
 /** One turn-context message fed back into gateway.stream (loop working set). */
 export interface LoopMessage {
   role: string
-  content: string
+  content: string | GatewayContentPart[]
   toolCalls?: Array<{ id: string; name: string; args: Record<string, JsonValue> }>
   toolResults?: Array<{ toolCallID: string; name: string; result: JsonValue; isError: boolean }>
   toolCallID?: string
@@ -102,6 +112,8 @@ export interface LoopOptions {
   memoryContext?: string
   /** signal for cancellation */
   signal?: AbortSignal
+  /** attached files or screenshots for this user prompt */
+  attachments?: AttachmentInput[]
 }
 
 // Re-export for compatibility

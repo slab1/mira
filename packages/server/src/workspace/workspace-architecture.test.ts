@@ -8,6 +8,7 @@ import { Bus } from '../bus/index.js'
 import { WorkspaceManager } from './manager.js'
 import { isValidTransition } from './context.js'
 import { SandboxIsolationError } from './isolation.js'
+import { ExecutionBoundary } from './execution-boundary.js'
 import {
   WorkspaceAuthorizationError,
   WorkspaceConfinementError,
@@ -822,5 +823,26 @@ describe('Workspace Architecture & Isolation', () => {
     expect(paths).not.toContain('.env')
     expect(paths).not.toContain('key.pem')
     expect(paths).not.toContain('local.sqlite')
+  })
+
+  test('11. ExecutionBoundary.getCapabilityReport surfaces runtime availability and actionable diagnostics (W-01)', () => {
+    const unhealthy = ExecutionBoundary.getCapabilityReport(
+      () => ({ containerRuntime: 'docker', bwrapAvailable: false }),
+      () => ({ ok: false, reason: 'docker daemon not running' }),
+    )
+    expect(unhealthy.containerRuntime).toBe('docker')
+    expect(unhealthy.containerHealthy).toBe(false)
+    expect(unhealthy.compliantForUntrusted).toBe(false)
+    expect(unhealthy.preferredProvider).toBe('scoped-host')
+    expect(unhealthy.diagnostics.some((d) => d.includes('daemon/health check failed'))).toBe(true)
+    expect(unhealthy.remediation.length).toBeGreaterThanOrEqual(2)
+
+    const healthy = ExecutionBoundary.getCapabilityReport(
+      () => ({ containerRuntime: 'podman', bwrapAvailable: true }),
+      () => ({ ok: true }),
+    )
+    expect(healthy.containerHealthy).toBe(true)
+    expect(healthy.compliantForUntrusted).toBe(true)
+    expect(healthy.preferredProvider).toBe('container')
   })
 })

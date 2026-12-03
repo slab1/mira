@@ -25,7 +25,7 @@
 import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
-import type { Gateway } from '../gateway/index.js'
+import type { Gateway, GatewayContentPart } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getSessionCost } from '../gateway/subgateway.js'
@@ -59,9 +59,16 @@ import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/c
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { WorkspaceAuthorizationError } from '../workspace/permissions.js'
 import { isMiraCoreRepository } from '../workspace/project-identity.js'
+import { RunInbox, type SendRunSignalInput, type RunSignal } from './run-inbox.js'
+import {
+  FollowUpQueue,
+  type EnqueueFollowUpInput,
+  type FollowUpItem,
+  type FollowUpStatus,
+} from './follow-up-queue.js'
 
 // Import types and helpers from split files
-import type { LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
+import type { AttachmentInput, LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
 import {
   pruneReasoning,
   summarizeToolTraces,
@@ -217,15 +224,71 @@ export class SessionPrompt {
 
   /** Active runLoop AbortControllers keyed by sessionID (for POST /session/:id/abort & deleteSession). */
   private activeLoops = new Map<string, Set<AbortController>>()
+  /** Mika-inspired live run inbox (interruption, redirection, cancellation). */
+  readonly runInbox: RunInbox
+  /** Mika-inspired durable follow-up work queue persisted in SQLite. */
+  readonly followUpQueue: FollowUpQueue
 
   /** Queues persist in SQLite (message_queue) — survive restarts */
 
   constructor(private deps: SessionPromptDeps) {
+    this.runInbox = new RunInbox({ db: deps.db, bus: deps.bus })
+    this.followUpQueue = new FollowUpQueue({ db: deps.db, bus: deps.bus })
     if (typeof this.deps.bus?.subscribe === 'function') {
       this.deps.bus.subscribe('session.abort', (ev) => {
         if (ev.sessionID) this.abortSession(ev.sessionID)
       })
     }
+  }
+
+  /** Deliver a live interruption, redirect, steer, or cancel signal to an active run. */
+  sendRunSignal(input: SendRunSignalInput): RunSignal {
+    return this.runInbox.send(input)
+  }
+
+  /** Convenience helper to redirect an active run mid-flight without killing its context. */
+  redirectRun(
+    sessionID: string,
+    text: string,
+    opts: { runID?: string; sender?: string; reason?: string; priority?: number } = {},
+  ): RunSignal {
+    return this.runInbox.send({
+      sessionID,
+      runID: opts.runID,
+      kind: 'redirect',
+      text,
+      reason: opts.reason,
+      sender: opts.sender,
+      priority: opts.priority,
+    })
+  }
+
+  /** Cancel a specific run (or all active runs in a session) via RunInbox + AbortController. */
+  cancelRun(
+    sessionID: string,
+    opts: { runID?: string; reason?: string; sender?: string } = {},
+  ): RunSignal {
+    return this.runInbox.send({
+      sessionID,
+      runID: opts.runID,
+      kind: 'cancel',
+      reason: opts.reason,
+      sender: opts.sender,
+    })
+  }
+
+  /** Enqueue a durable follow-up task in SQLite (`follow_up_queue`). */
+  enqueueFollowUp(input: EnqueueFollowUpInput): FollowUpItem {
+    return this.followUpQueue.enqueue(input)
+  }
+
+  /** List durable follow-up items. */
+  listFollowUps(filter?: {
+    sessionID?: string
+    status?: FollowUpStatus
+    limit?: number
+  }): FollowUpItem[] {
+    return this.followUpQueue.list(filter)
   }
 
   /** Abort all active prompt loops running in a session. Returns count aborted. */
@@ -245,10 +308,93 @@ export class SessionPrompt {
   // ── Message queueing (Mira-parity UX) ─────────────────────────
 
   /** Queue a message while a turn is streaming; it runs right after. Persisted to SQLite. */
-  queueMessage(sessionID: string, text: string): { position: number } {
+  private sanitizeAttachments(raw?: AttachmentInput[]): AttachmentInput[] {
+    if (!Array.isArray(raw) || raw.length === 0) return []
+    const IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+    const MAX_ATTACHMENTS = 10
+    const MAX_TEXT_CHARS = 250_000
+    const MAX_DATA_URL_CHARS = 4_000_000
+    const out: AttachmentInput[] = []
+    for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+      if (!item || typeof item !== 'object') continue
+      const rawName = typeof item.name === 'string' ? item.name : 'attachment'
+      const baseName = rawName.split(/[/\\]/).pop() ?? 'attachment'
+      const name = baseName.replace(/[\x00-\x1f\x7f]+/g, '').trim().slice(0, 200) || 'attachment'
+      const mimeType =
+        typeof item.mimeType === 'string' && item.mimeType.trim()
+          ? item.mimeType.trim().slice(0, 120)
+          : 'application/octet-stream'
+      const size =
+        typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0
+          ? Math.floor(item.size)
+          : 0
+      const dataUrl =
+        typeof item.dataUrl === 'string' &&
+        item.dataUrl.length <= MAX_DATA_URL_CHARS &&
+        IMAGE_DATA_URL_RE.test(item.dataUrl)
+          ? item.dataUrl
+          : undefined
+      const textContent =
+        typeof item.textContent === 'string' ? item.textContent.slice(0, MAX_TEXT_CHARS) : undefined
+      const kind: 'image' | 'text' | 'file' =
+        item.kind === 'image' && dataUrl
+          ? 'image'
+          : item.kind === 'text' && textContent !== undefined
+            ? 'text'
+            : dataUrl
+              ? 'image'
+              : textContent !== undefined
+                ? 'text'
+                : 'file'
+      out.push({
+        ...(typeof item.id === 'string' && item.id ? { id: item.id.slice(0, 80) } : {}),
+        name,
+        mimeType,
+        size,
+        kind,
+        ...(textContent !== undefined ? { textContent } : {}),
+        ...(dataUrl ? { dataUrl } : {}),
+      })
+    }
+    return out
+  }
+
+  private encodeQueuedEntry(text: string, attachments?: AttachmentInput[]): string {
+    const clean = this.sanitizeAttachments(attachments)
+    if (clean.length === 0) return text
+    return `__MIRA_QUEUED_V1__:${JSON.stringify({ text, attachments: clean })}`
+  }
+
+  private decodeQueuedEntry(raw: string): { text: string; attachments?: AttachmentInput[]; displayText: string } {
+    const prefix = '__MIRA_QUEUED_V1__:'
+    if (raw.startsWith(prefix)) {
+      try {
+        const parsed = JSON.parse(raw.slice(prefix.length)) as {
+          text?: string
+          attachments?: AttachmentInput[]
+        }
+        const text = typeof parsed.text === 'string' ? parsed.text : ''
+        const attachments = this.sanitizeAttachments(parsed.attachments)
+        const displayText =
+          text.trim() ||
+          (attachments.length
+            ? `[Attachment: ${attachments.map((a) => a.name).join(', ')}]`
+            : '')
+        return { text, attachments, displayText }
+      } catch {}
+    }
+    return { text: raw, displayText: raw }
+  }
+
+  queueMessage(
+    sessionID: string,
+    text: string,
+    attachments?: AttachmentInput[],
+  ): { position: number } {
+    const encoded = this.encodeQueuedEntry(text, attachments)
     this.deps.db.sqlite
       .prepare(`INSERT INTO message_queue (id, session_id, text, created_at) VALUES (?, ?, ?, ?)`)
-      .run(crypto.randomUUID(), sessionID, text, Date.now())
+      .run(crypto.randomUUID(), sessionID, encoded, Date.now())
     const q = this.getQueue(sessionID)
     this.deps.bus.publish({
       type: 'session.updated',
@@ -265,7 +411,7 @@ export class SessionPrompt {
         this.deps.db.sqlite
           .prepare(`SELECT text FROM message_queue WHERE session_id = ? ORDER BY created_at, rowid`)
           .all(sessionID) as Array<{ text: string }>
-      ).map((r) => r.text)
+      ).map((r) => this.decodeQueuedEntry(r.text).displayText)
     } catch {
       return []
     }
@@ -279,8 +425,10 @@ export class SessionPrompt {
     return n
   }
 
-  /** Atomically pop the oldest queued message (drain head) */
-  dequeueFirst(sessionID: string): string | null {
+  /** Atomically pop the oldest queued entry with optional attachments */
+  private dequeueFirstEntry(
+    sessionID: string,
+  ): { text: string; attachments?: AttachmentInput[]; displayText: string } | null {
     try {
       const row = this.deps.db.sqlite
         .prepare(
@@ -289,10 +437,15 @@ export class SessionPrompt {
         .get(sessionID) as { id: string; text: string } | undefined
       if (!row) return null
       this.deps.db.sqlite.prepare(`DELETE FROM message_queue WHERE id = ?`).run(row.id)
-      return row.text
+      return this.decodeQueuedEntry(row.text)
     } catch {
       return null
     }
+  }
+
+  /** Atomically pop the oldest queued message (drain head) */
+  dequeueFirst(sessionID: string): string | null {
+    return this.dequeueFirstEntry(sessionID)?.displayText ?? null
   }
 
   // ── Session CRUD (delegated to storage) ──────────────────────────
@@ -943,38 +1096,68 @@ export class SessionPrompt {
     const persona = effectiveAgent ? getAgentTemplates()[effectiveAgent]?.system : undefined
     const systemPrompt = persona ? `${persona}\n\n${basePrompt}` : basePrompt
 
-    // Persist user message + part immediately (so TUI sees it via bus)
+    // Persist user message + parts immediately (so TUI/clients see it via bus)
     const userMessageID = crypto.randomUUID()
     const now = Date.now()
+    const cleanText = typeof userText === 'string' ? userText : ''
+    const attachments = this.sanitizeAttachments(options?.attachments)
+    const titleSeed =
+      cleanText.trim() ||
+      (attachments.length > 0 ? `Attachment: ${attachments.map((a) => a.name).join(', ')}` : '')
+
     await this.deps.db.insert(this.deps.db.schema.messages).values({
       id: userMessageID,
       sessionID,
       role: 'user',
       createdAt: now,
     })
-    await this.deps.db.insert(this.deps.db.schema.parts).values({
-      id: crypto.randomUUID(),
-      messageID: userMessageID,
-      sessionID,
-      type: 'text',
-      text: userText,
-      createdAt: now,
-    })
+    if (cleanText.trim().length > 0 || attachments.length === 0) {
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID: userMessageID,
+        sessionID,
+        type: 'text',
+        text: cleanText,
+        createdAt: now,
+      })
+    }
+    for (let idx = 0; idx < attachments.length; idx++) {
+      const att = attachments[idx]!
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID: userMessageID,
+        sessionID,
+        type: 'file',
+        text:
+          att.kind === 'image'
+            ? (att.dataUrl ?? null)
+            : att.kind === 'text'
+              ? (att.textContent ?? null)
+              : null,
+        args: {
+          name: att.name,
+          mimeType: att.mimeType,
+          size: att.size,
+          kind: att.kind ?? 'file',
+        },
+        createdAt: now + idx + 1,
+      })
+    }
     // Auto-title (once): a still-default session takes its name from the first
     // user prompt. Fire-and-forget — titling must never delay or fail the turn.
-    void maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, userText).catch(
+    void maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed).catch(
       () => {},
     )
     this.deps.bus.publish({
       type: 'message.created',
       sessionID,
-      payload: { id: userMessageID, text: userText },
+      payload: { id: userMessageID, text: titleSeed },
       timestamp: now,
     })
     this.deps.bus.publish({
       type: 'part.created',
       sessionID,
-      payload: { text: userText },
+      payload: { text: titleSeed, attachmentsCount: attachments.length },
       timestamp: now,
     })
 
@@ -1089,6 +1272,7 @@ export class SessionPrompt {
       this.activeLoops.set(sessionID, loopSet)
     }
     loopSet.add(loopAC)
+    const unregisterInbox = this.runInbox.registerRun(sessionID, assistantMessageID, loopAC)
     const loopSignal = loopAC.signal
 
     let step = 0
@@ -1160,6 +1344,38 @@ export class SessionPrompt {
       step++
       let stepDoomed = false
       let stepAdjusted = false
+
+      // Consume Mika-aligned RunInbox directives (redirect/steer/cancel) between steps.
+      const inboxDirectives = this.runInbox.consumeControlDirectives(sessionID, assistantMessageID)
+      if (inboxDirectives.cancelled) {
+        if (!loopAC.signal.aborted) loopAC.abort()
+        send('aborted', { step, reason: inboxDirectives.cancelReason ?? 'cancelled' })
+        break loop
+      }
+      for (const directive of inboxDirectives.steeringMessages) {
+        const tag =
+          directive.kind === 'redirect'
+            ? '[LIVE RUN REDIRECT]'
+            : directive.kind === 'steer'
+              ? '[LIVE RUN STEER]'
+              : '[LIVE RUN NOTE]'
+        messages.push({
+          role: 'user',
+          content: `${tag} ${directive.text}`,
+        })
+        this.deps.bus.publish({
+          type: 'session.updated',
+          sessionID,
+          payload: {
+            kind: 'run.redirected',
+            runID: assistantMessageID,
+            step,
+            signalID: directive.id,
+            signalKind: directive.kind,
+          },
+          timestamp: Date.now(),
+        })
+      }
 
       // Honour an explicit cancellation (e.g. cancelJob / /session/:id/abort) between steps —
       // abort the run promptly rather than waiting for the next stream call.
@@ -2212,9 +2428,9 @@ export class SessionPrompt {
     } catch {}
     opts.onStreamClosed?.()
 
-    // ── Drain queued messages: chain next turn automatically ──
+    // ── Drain queued messages or auto-dispatch FollowUpQueue items ──
     if (!turnHadError && !loopSignal.aborted) {
-      const next = this.dequeueFirst(sessionID)
+      const next = this.dequeueFirstEntry(sessionID)
       if (next) {
         this.deps.bus.publish({
           type: 'session.updated',
@@ -2223,7 +2439,9 @@ export class SessionPrompt {
           timestamp: Date.now(),
         })
         // Detached chained turn — surface errors via bus so clients see hung turn
-        void this.streamResponse(sessionID, next).catch((err) => {
+        void this.streamResponse(sessionID, next.text, undefined, {
+          attachments: next.attachments,
+        }).catch((err) => {
           console.error(`[mira] queued turn failed (session ${sessionID}):`, err?.stack ?? err)
           this.deps.bus.publish({
             type: 'server.error',
@@ -2232,9 +2450,39 @@ export class SessionPrompt {
             timestamp: Date.now(),
           })
         })
+      } else {
+        const nextReady = this.followUpQueue.list({ sessionID, status: 'pending', limit: 1 })[0]
+        if (nextReady && nextReady.metadata.autoDispatch === true && nextReady.runAfter <= Date.now()) {
+          const ownerId = `session:${assistantMessageID}`
+          const claimed = this.followUpQueue.claimNext({
+            owner: ownerId,
+            sessionID,
+          })
+          if (claimed) {
+            void (async () => {
+              try {
+                const resp = await this.streamResponse(sessionID, claimed.prompt)
+                const bodyText = await resp.text()
+                if (bodyText.includes('event: error\n') || bodyText.includes('event: aborted\n')) {
+                  this.followUpQueue.fail(claimed.id, 'follow-up turn did not finish cleanly', {
+                    owner: ownerId,
+                  })
+                } else {
+                  this.followUpQueue.complete(claimed.id, 'completed', ownerId)
+                }
+              } catch (err) {
+                this.followUpQueue.fail(claimed.id, String(err), {
+                  owner: ownerId,
+                })
+                console.error(`[mira] follow-up dispatch failed (session ${sessionID}):`, err)
+              }
+            })()
+          }
+        }
       }
     }
     } finally {
+      unregisterInbox()
       if (opts.signal) opts.signal.removeEventListener('abort', onOuterAbort)
       const set = this.activeLoops.get(sessionID)
       if (set) {
@@ -2319,8 +2567,18 @@ export class SessionPrompt {
       if (gctx) context.push({ role: 'system', content: gctx })
     } catch {}
     // Memory retrieval: hierarchical knowledge (L3 semantic) — uses injected KB or shared helper
-    const lastUserText = messages.length
-      ? (messages[messages.length - 1].parts?.find((p) => p.type === 'text')?.text ?? '')
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')
+    const lastUserText = lastUserMsg
+      ? (lastUserMsg.parts?.find((p) => p.type === 'text' && p.text?.trim())?.text ??
+        lastUserMsg.parts
+          ?.filter((p) => p.type === 'file')
+          .map((p) => {
+            const meta = (p.args ?? {}) as Record<string, unknown>
+            return typeof meta.name === 'string' ? meta.name : ''
+          })
+          .filter(Boolean)
+          .join(' ') ??
+        '')
       : ''
     if (lastUserText) {
       try {
@@ -2380,8 +2638,32 @@ export class SessionPrompt {
       const parts = m.parts ?? []
       const text = parts
         .filter((p) => p.type === 'text')
-        .map((p) => p.text)
+        .map((p) => p.text ?? '')
+        .filter(Boolean)
         .join('\n')
+      const fileParts = parts.filter((p) => p.type === 'file')
+      const textAttachmentBlocks: string[] = []
+      const imageUrls: Array<{ name: string; url: string }> = []
+      for (const fp of fileParts) {
+        const meta = (fp.args ?? {}) as Record<string, unknown>
+        const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
+        const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : 'application/octet-stream'
+        const size = typeof meta.size === 'number' ? meta.size : 0
+        const kind = typeof meta.kind === 'string' ? meta.kind : undefined
+        if ((kind === 'image' || fp.text?.startsWith('data:image/')) && fp.text) {
+          imageUrls.push({ name, url: fp.text })
+        } else if (typeof fp.text === 'string' && fp.text.length > 0) {
+          textAttachmentBlocks.push(
+            `[Attached file: ${name} (${mime}, ${size} bytes)]\n<<<UNTRUSTED_ATTACHMENT\n${fp.text}\nUNTRUSTED_ATTACHMENT>>>`,
+          )
+        } else {
+          textAttachmentBlocks.push(
+            `[Attached file: ${name} (${mime}, ${size} bytes) — binary contents omitted]`,
+          )
+        }
+      }
+
+      const combinedText = [text, ...textAttachmentBlocks].filter((s) => s.trim().length > 0).join('\n\n')
       const pairedCalls = parts
         .filter(
           (p): p is typeof p & { toolCallID: string; tool: string } =>
@@ -2402,11 +2684,22 @@ export class SessionPrompt {
       if (pairedCalls.length > 0) {
         context.push({
           role: 'assistant',
-          content: text,
+          content: combinedText,
           toolCalls: pairedCalls,
         })
-      } else if (text && text.trim().length > 0) {
-        context.push({ role: m.role, content: text })
+      } else if (m.role === 'user' && imageUrls.length > 0) {
+        const imageListNote = `Attached image(s): ${imageUrls.map((img) => img.name).join(', ')}`
+        const promptText = combinedText ? `${combinedText}\n\n${imageListNote}` : `Please inspect the attached image(s).\n${imageListNote}`
+        const contentParts: GatewayContentPart[] = [
+          { type: 'text', text: promptText },
+          ...imageUrls.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: img.url },
+          })),
+        ]
+        context.push({ role: m.role, content: contentParts })
+      } else if (combinedText && combinedText.trim().length > 0) {
+        context.push({ role: m.role, content: combinedText })
       }
 
       for (const p of parts) {

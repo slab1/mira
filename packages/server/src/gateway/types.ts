@@ -33,9 +33,13 @@ export type GatewayChunk =
   | { type: 'error'; error?: string }
   | { type: 'usage-report'; usage: ChunkUsage }
 
+export type GatewayContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: string } }
+
 export interface GatewayMessage {
   role: string
-  content: string
+  content: string | GatewayContentPart[]
   toolCallID?: string
   toolCalls?: Array<{
     id?: string
@@ -50,10 +54,6 @@ export interface GatewayMessage {
     isError?: boolean
   }>
 }
-
-export type GatewayContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string; detail?: string } }
 
 export interface StreamOptions {
   model: string

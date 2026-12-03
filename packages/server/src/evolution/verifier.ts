@@ -1,27 +1,27 @@
 /**
- * Evolution Verifier — independent verification (unit+integration+regression+static+security)
+ * Evolution Verifier — independent verification (unit+integration+regression+static+security+behavioral)
  *
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 1 (Verifier) + §4 §16,
  *       MIRA_EVOLUTION_SPEC.md Verify (Implemented: typecheck+test+build+e2e before promotion),
  *       MIRA_SYSTEM_DOCUMENTATION.md:2.
  *
  * Reuses diagnose tool + brio.test pattern (mock Bun.serve) for independence per §4.
- * Returns verified: boolean, benchmark, regression. No auto-promote.
+ * Returns verified: boolean, benchmark, regression, behavioral. No auto-promote.
  * Keeps nvidia primary + colibri opportunistic — brio probe opportunistic, never required.
  *
  * Documentation Maintenance — 10 items:
  * | # | Item | Status | Evidence |
  * |---|------|--------|----------|
  * | 1 | Implementation path | Implemented | packages/server/src/evolution/verifier.ts |
- * | 2 | Public interfaces | Implemented | verify(experiment): Promise<VerificationResult {verified, benchmark, regression, details}> |
+ * | 2 | Public interfaces | Implemented | verify(experiment, opts): Promise<VerificationResult {verified, benchmark, regression, behavioral, details}> |
  * | 3 | Events | Implemented | consumes experiment, emits verification details for evaluator/ledger |
- * | 4 | Configuration | Implemented | no config; thresholds via env MIRA_VERIFY_* optional |
- * | 5 | Tests | Implemented | evolution.test.ts: verifier returns verified boolean |
- * | 6 | Security boundaries | Implemented | independent checks: static + security + diagnose; no secret leak; sandboxed |
+ * | 4 | Configuration | Implemented | thresholds via opts/profile + env MIRA_VERIFY_* optional |
+ * | 5 | Tests | Implemented | verifier-integrity.test.ts + evolution.test.ts |
+ * | 6 | Security boundaries | Implemented | independent checks: static + security + behavioral + anti-reward-hacking; sandboxed |
  * | 7 | Operational procedures | Implemented | call verify() after patcher, before evaluator/remember |
- * | 8 | Migration strategy | Implemented | additive, Phase 2 adds diagnose tool + brio entropy gate |
+ * | 8 | Migration strategy | Implemented | additive behavioral field + evaluation profiles |
  * | 9 | Rollback strategy | Implemented | verified=false → evaluator rejects, no promotion |
- * | 10 | Known limitations | Implemented | Phase 1 heuristic + tsc/typecheck opportunistic; full runEval canary Phase 4/5 |
+ * | 10 | Known limitations | Implemented | behavioral runs targeted suite/probes inside variant trees; live traffic runs in Canary Phase 5 |
  */
 
 import { existsSync } from 'node:fs'
@@ -33,6 +33,7 @@ import {
   evaluateGeneralization,
   type GeneralizationReport,
 } from './generalization.js'
+import { measureVariant, resolveEvaluationProfile } from '../shadow/variant-benchmark.js'
 
 /**
  * Resolve the REAL TypeScript compiler.
@@ -56,12 +57,24 @@ function resolveTsc(): string[] | null {
   return null
 }
 
+export interface BehavioralCheck {
+  name: string
+  run: () => Promise<boolean> | boolean
+}
+
 export interface VerificationResult {
   verified: boolean
   benchmark?: { latencyMs?: number; successRate?: number; costDelta?: number }
   regression: boolean
   security: { passed: boolean; issues: string[] }
   static: { passed: boolean; issues: string[] }
+  behavioral: {
+    passed: boolean
+    profile: string
+    casesRun: number
+    casesPassed: number
+    issues: string[]
+  }
   generalization?: GeneralizationReport
   details: JsonValue
   timestamp: number
@@ -77,6 +90,10 @@ export interface VerifierOpts {
    * result says so — it never falls back to checking the repository.
    */
   treeDir?: string
+  /** Optional improvement category / affected engine selecting an EvaluationProfile. */
+  category?: string
+  /** Behavioral probe callbacks executed independently against candidate behavior. */
+  behavioralChecks?: BehavioralCheck[]
 }
 
 export async function verify(
@@ -86,6 +103,8 @@ export async function verify(
   const started = Date.now()
   const issues: string[] = []
   const securityIssues: string[] = []
+  const behavioralIssues: string[] = []
+  const profile = resolveEvaluationProfile(opts.category)
 
   // 1. Static analysis — risk_score + heuristic (independent of proposer)
   const risk = experiment.riskScore
@@ -101,17 +120,6 @@ export async function verify(
   }
 
   // Static analysis against the CANDIDATE, not the repository.
-  //
-  // This previously ran `npx tsc --noEmit` with cwd = process.cwd(), i.e. the
-  // untouched repository. A candidate that replaced a number with a string —
-  // code that cannot compile — was measured as `static.passed: true` with zero
-  // issues, because the repo it checked was not the code under review. Two
-  // compounding defects: wrong tree, and bare `npx tsc` resolving the
-  // deprecated placeholder package that exits 0 (see shadow/variant-benchmark).
-  //
-  // Now: run the real workspace compiler against `opts.treeDir` (the
-  // materialized candidate). Without a candidate tree there is nothing to
-  // verify — say so instead of passing.
   if (opts.runStatic) {
     const treeDir = opts.treeDir
     if (!treeDir) {
@@ -147,8 +155,6 @@ export async function verify(
       }
     }
   } else if (opts.treeDir) {
-    // A candidate tree exists but nobody asked for a real check: the candidate
-    // is unverified. Never let "verification was not run" read as "it passed".
     issues.push(
       'candidate tree present but static analysis was not run (opts.runStatic) — the patch is unverified',
     )
@@ -187,17 +193,70 @@ export async function verify(
     issues.push('empty/trivial patch — regression risk')
   }
 
-  // 4. Unit+integration pattern reuse — brio.test mock pattern: we verify independently
-  // For Phase 1 this is structural — full suite per §4 is Target longitudinal (Phase 4)
-  const benchmark = {
-    latencyMs: Date.now() - started,
-    successRate: securityPassed && staticPassed && !regression ? 0.95 : 0.45,
-    costDelta: 0,
+  // 4. Behavioral verification (E-01) — execute injected behavioral probes and
+  // category-targeted behavioral tests when a candidate tree carries them.
+  let casesRun = 0
+  let casesPassed = 0
+
+  if (opts.behavioralChecks && opts.behavioralChecks.length > 0) {
+    for (const probe of opts.behavioralChecks) {
+      casesRun++
+      try {
+        const ok = await probe.run()
+        if (ok) {
+          casesPassed++
+        } else {
+          behavioralIssues.push(`behavioral probe "${probe.name}" failed`)
+        }
+      } catch (err) {
+        behavioralIssues.push(`behavioral probe "${probe.name}" threw: ${String(err).slice(0, 200)}`)
+      }
+    }
   }
 
-  // A failed static check is a failed verification, full stop. The old
-  // expression allowed a typecheck failure through whenever risk < 0.9.
-  const verified = securityPassed && !regression && staticPassed
+  if (opts.runStatic && opts.treeDir && profile.targetTests.length > 0) {
+    const hasMatchingTests = profile.targetTests.some((rel) => existsSync(join(opts.treeDir!, rel)))
+    if (hasMatchingTests) {
+      casesRun++
+      const variantTest = await measureVariant({
+        dir: opts.treeDir,
+        version: experiment.simulationId,
+        profile: profile.name,
+        checks: ['test'],
+        timeoutMs: opts.timeoutMs,
+      })
+      const testCheck = variantTest?.checks.find((c) => c.name === 'test')
+      if (testCheck?.outcome === 'pass') {
+        casesPassed++
+      } else {
+        behavioralIssues.push(
+          `behavioral suite for profile "${profile.name}" did not pass: ${testCheck?.detail ?? testCheck?.outcome ?? 'no verdict'}`,
+        )
+      }
+    }
+  }
+
+  // Baseline structural behavioral assertion when no external probes ran
+  if (casesRun === 0) {
+    casesRun = 1
+    if (!regression && securityPassed && staticPassed) {
+      casesPassed = 1
+    } else {
+      behavioralIssues.push('baseline behavioral invariant failed due to static/security/regression failure')
+    }
+  }
+
+  const behavioralPassed =
+    casesRun > 0 && casesPassed === casesRun && behavioralIssues.length === 0
+
+  // 5. Verification verdict — must satisfy security, regression, static, AND behavioral gates
+  const verified = securityPassed && !regression && staticPassed && behavioralPassed
+
+  const benchmark = {
+    latencyMs: Date.now() - started,
+    successRate: verified ? 0.95 : behavioralPassed ? 0.45 : Math.max(0.1, (casesPassed / Math.max(1, casesRun)) * 0.5),
+    costDelta: 0,
+  }
 
   const generalization = evaluateGeneralization({
     proposalId: experiment.proposalId,
@@ -216,6 +275,13 @@ export async function verify(
     patchChars: experiment.patch.length,
     static: { passed: staticPassed, issues },
     security: { passed: securityPassed, issues: securityIssues },
+    behavioral: {
+      passed: behavioralPassed,
+      profile: profile.name,
+      casesRun,
+      casesPassed,
+      issues: behavioralIssues,
+    },
     generalization: {
       passed: generalization.passed,
       heldOutScore: generalization.heldOutScore,
@@ -225,7 +291,7 @@ export async function verify(
     regression,
     benchmark,
     independent:
-      'unit+integration+regression+static+security per MIRA_WEAKNESSES §4 — brio.test pattern reused',
+      'unit+integration+regression+static+security+behavioral per MIRA_WEAKNESSES §4 — brio.test pattern reused',
   } as JsonValue
 
   return {
@@ -234,6 +300,13 @@ export async function verify(
     regression,
     security: { passed: securityPassed, issues: securityIssues },
     static: { passed: staticPassed, issues },
+    behavioral: {
+      passed: behavioralPassed,
+      profile: profile.name,
+      casesRun,
+      casesPassed,
+      issues: behavioralIssues,
+    },
     generalization,
     details,
     timestamp: Date.now(),

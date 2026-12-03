@@ -19,12 +19,17 @@
 
 import type { Context, Hono } from 'hono'
 import { CoordinationHub, FencingTokenError } from '../agents/coordination.js'
+import type { SharedCoordinationHub } from '../agents/coordination-pg.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { assertWorkspaceAccess, WorkspaceAuthorizationError } from '../workspace/permissions.js'
 
 export interface CoordinationRouteDeps {
-  hub?: CoordinationHub
-  coordination?: CoordinationHub
+  hub?: CoordinationHub | SharedCoordinationHub
+  coordination?: CoordinationHub | SharedCoordinationHub
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => 'viewer' | 'operator' | 'admin'
+  orgOfOwner?: (owner: string) => string | undefined
+  workspaceManager?: WorkspaceManager
   requireAuth?: boolean
 }
 
@@ -47,7 +52,9 @@ export function mountCoordinationRoutes(
     c: Context<{ Variables: { requestId: string } }>,
     fallbackOwner: string,
     opts: { mutate?: boolean } = {},
-  ): { ok: true; owner: string } | { ok: false; status: 400 | 401 | 403; error: string } => {
+  ):
+    | { ok: true; owner: string; role?: 'viewer' | 'operator' | 'admin'; orgId?: string }
+    | { ok: false; status: 400 | 401 | 403; error: string } => {
     const token = bearerOf(c.req.header('Authorization'))
 
     if (deps.resolveOwner) {
@@ -56,19 +63,17 @@ export function mountCoordinationRoutes(
           return { ok: false, status: 401, error: 'Authentication required' }
         }
         if (!fallbackOwner) return { ok: false, status: 400, error: 'owner required' }
-        return { ok: true, owner: fallbackOwner }
+        return { ok: true, owner: fallbackOwner, orgId: deps.orgOfOwner?.(fallbackOwner) }
       }
       const owner = deps.resolveOwner(token)
       if (!owner) {
         return { ok: false, status: 401, error: 'Invalid or expired credentials' }
       }
-      if (opts.mutate && deps.resolveRole) {
-        const role = deps.resolveRole(token)
-        if (role === 'viewer') {
-          return { ok: false, status: 403, error: 'Insufficient role for coordination mutation' }
-        }
+      const role = deps.resolveRole?.(token)
+      if (opts.mutate && role === 'viewer') {
+        return { ok: false, status: 403, error: 'Insufficient role for coordination mutation' }
       }
-      return { ok: true, owner }
+      return { ok: true, owner, role, orgId: deps.orgOfOwner?.(owner) }
     }
 
     if (strictAuth) {
@@ -77,21 +82,83 @@ export function mountCoordinationRoutes(
     if (!fallbackOwner) {
       return { ok: false, status: 400, error: 'owner required' }
     }
-    return { ok: true, owner: fallbackOwner }
+    return { ok: true, owner: fallbackOwner, orgId: deps.orgOfOwner?.(fallbackOwner) }
   }
 
-  app.get('/coordination/health', (c) =>
-    c.json({ ok: true, hub: 'CoordinationHub §12', ...hub.status(), timestamp: Date.now() }),
+  const verifyWorkspaceCoupling = (
+    auth: { owner: string; role?: 'viewer' | 'operator' | 'admin'; orgId?: string },
+    scope: { workspaceId?: unknown; projectId?: unknown; orgId?: unknown },
+  ): { ok: true } | { ok: false; status: 403 | 404; error: string } => {
+    const workspaceId = typeof scope.workspaceId === 'string' ? scope.workspaceId.trim() : ''
+    const projectId = typeof scope.projectId === 'string' ? scope.projectId.trim() : ''
+    const requestedOrgId = typeof scope.orgId === 'string' ? scope.orgId.trim() : ''
+    if (requestedOrgId && auth.orgId && requestedOrgId !== auth.orgId && auth.role !== 'admin') {
+      return {
+        ok: false,
+        status: 403,
+        error: `Caller "${auth.owner}" does not belong to organization "${requestedOrgId}"`,
+      }
+    }
+    if (!deps.workspaceManager || (!workspaceId && !projectId)) {
+      return { ok: true }
+    }
+    const actor = {
+      ownerId: auth.owner,
+      orgId: auth.orgId ?? null,
+      role: auth.role ?? null,
+      ownershipEnabled: Boolean(deps.resolveOwner || strictAuth),
+    }
+    try {
+      if (workspaceId) {
+        const ws = deps.workspaceManager.registry.getWorkspace(workspaceId)
+        if (!ws) return { ok: false, status: 404, error: `Workspace not found: ${workspaceId}` }
+        assertWorkspaceAccess(ws, actor, 'workspace')
+        if (projectId && ws.projectId !== projectId) {
+          return {
+            ok: false,
+            status: 403,
+            error: `Workspace ${workspaceId} is bound to project ${ws.projectId}, not ${projectId}`,
+          }
+        }
+        if (requestedOrgId && ws.orgId && ws.orgId !== requestedOrgId) {
+          return {
+            ok: false,
+            status: 403,
+            error: `Workspace ${workspaceId} is bound to organization ${ws.orgId}, not ${requestedOrgId}`,
+          }
+        }
+      }
+      if (projectId) {
+        const proj = deps.workspaceManager.getProject(projectId)
+        if (!proj) return { ok: false, status: 404, error: `Project not found: ${projectId}` }
+        assertWorkspaceAccess(proj, actor, 'project')
+      }
+      return { ok: true }
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) {
+        return { ok: false, status: 403, error: err.message }
+      }
+      throw err
+    }
+  }
+
+  app.get('/coordination/health', async (c) =>
+    c.json({
+      ok: true,
+      hub: 'CoordinationHub §12',
+      ...(await hub.status()),
+      timestamp: Date.now(),
+    }),
   )
 
-  app.get('/coordination/status', (c) => {
-    if (strictAuth && deps.resolveOwner) {
+  app.get('/coordination/status', async (c) => {
+    if (strictAuth) {
       const token = bearerOf(c.req.header('Authorization'))
-      if (!token || !deps.resolveOwner(token)) {
+      if (!deps.resolveOwner || !token || !deps.resolveOwner(token)) {
         return c.json({ error: 'Authentication required' }, 401)
       }
     }
-    return c.json({ ok: true, ...hub.status() })
+    return c.json({ ok: true, ...(await hub.status()) })
   })
 
   app.post('/coordination/tasks', async (c) => {
@@ -101,6 +168,9 @@ export function mountCoordinationRoutes(
       priority?: number
       files?: string[]
       deps?: string[]
+      workspaceId?: string
+      projectId?: string
+      orgId?: string
     } | null = null
     try {
       body = (await c.req.json()) as {
@@ -109,6 +179,9 @@ export function mountCoordinationRoutes(
         priority?: number
         files?: string[]
         deps?: string[]
+        workspaceId?: string
+        projectId?: string
+        orgId?: string
       } | null
     } catch {
       body = null
@@ -117,9 +190,15 @@ export function mountCoordinationRoutes(
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
+    const coupling = verifyWorkspaceCoupling(auth, {
+      workspaceId: body?.workspaceId,
+      projectId: body?.projectId,
+      orgId: body?.orgId,
+    })
+    if (!coupling.ok) return c.json({ error: coupling.error }, coupling.status)
     if (!taskId) return c.json({ error: 'body.taskId and owner required' }, 400)
 
-    const decision = hub.claimTask({
+    const decision = await hub.claimTask({
       taskId,
       owner: auth.owner,
       priority: typeof body?.priority === 'number' ? body.priority : undefined,
@@ -148,18 +227,29 @@ export function mountCoordinationRoutes(
       rawToken !== undefined && rawToken !== '' && Number.isFinite(Number(rawToken))
         ? Number(rawToken)
         : undefined
-    const r = hub.releaseTask(id, auth.owner, { fencingToken })
+    const r = await hub.releaseTask(id, auth.owner, { fencingToken })
     return c.json({ ok: r.ok, error: r.error }, r.ok ? 200 : 409)
   })
 
   app.post('/coordination/locks', async (c) => {
-    let body: { owner?: string; paths?: string[]; taskId?: string; ttlMs?: number } | null = null
+    let body: {
+      owner?: string
+      paths?: string[]
+      taskId?: string
+      ttlMs?: number
+      workspaceId?: string
+      projectId?: string
+      orgId?: string
+    } | null = null
     try {
       body = (await c.req.json()) as {
         owner?: string
         paths?: string[]
         taskId?: string
         ttlMs?: number
+        workspaceId?: string
+        projectId?: string
+        orgId?: string
       } | null
     } catch {
       body = null
@@ -167,13 +257,19 @@ export function mountCoordinationRoutes(
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
+    const coupling = verifyWorkspaceCoupling(auth, {
+      workspaceId: body?.workspaceId,
+      projectId: body?.projectId,
+      orgId: body?.orgId,
+    })
+    if (!coupling.ok) return c.json({ error: coupling.error }, coupling.status)
 
     const paths = Array.isArray(body?.paths)
       ? (body?.paths as unknown[]).map(String).slice(0, 100)
       : []
     if (paths.length === 0) return c.json({ error: 'body.owner and body.paths[] required' }, 400)
 
-    const r = hub.lockFiles(auth.owner, paths, {
+    const r = await hub.lockFiles(auth.owner, paths, {
       taskId: typeof body?.taskId === 'string' ? body.taskId.slice(0, 200) : undefined,
       ttlMs: typeof body?.ttlMs === 'number' ? body.ttlMs : undefined,
     })
@@ -212,7 +308,7 @@ export function mountCoordinationRoutes(
         : body?.fencingTokens && typeof body.fencingTokens === 'object'
           ? body.fencingTokens
           : undefined
-    const r = hub.unlockFiles(auth.owner, paths, { fencingTokens })
+    const r = await hub.unlockFiles(auth.owner, paths, { fencingTokens })
     return c.json({ ok: r.errors.length === 0, ...r }, r.errors.length === 0 ? 200 : 409)
   })
 
@@ -244,7 +340,7 @@ export function mountCoordinationRoutes(
       if (!taskId || typeof body?.fencingToken !== 'number') {
         return c.json({ error: 'body.taskId and numeric body.fencingToken required' }, 400)
       }
-      const r = hub.renewTask(taskId, auth.owner, body.fencingToken, {
+      const r = await hub.renewTask(taskId, auth.owner, body.fencingToken, {
         ttlMs: typeof body?.ttlMs === 'number' ? body.ttlMs : undefined,
       })
       return c.json(r, r.ok ? 200 : 409)
@@ -262,7 +358,7 @@ export function mountCoordinationRoutes(
     if (paths.length === 0 || tokens === undefined) {
       return c.json({ error: 'body.paths[] and fencingToken/fencingTokens required' }, 400)
     }
-    const r = hub.renewLocks(auth.owner, paths, tokens, {
+    const r = await hub.renewLocks(auth.owner, paths, tokens, {
       ttlMs: typeof body?.ttlMs === 'number' ? body.ttlMs : undefined,
     })
     const ok = r.errors.length === 0 && r.renewed.length === paths.length
@@ -276,6 +372,9 @@ export function mountCoordinationRoutes(
       owner?: string
       fencingToken?: number
       requireFencing?: boolean
+      workspaceId?: string
+      projectId?: string
+      orgId?: string
     } | null = null
     try {
       body = (await c.req.json()) as {
@@ -284,6 +383,9 @@ export function mountCoordinationRoutes(
         owner?: string
         fencingToken?: number
         requireFencing?: boolean
+        workspaceId?: string
+        projectId?: string
+        orgId?: string
       } | null
     } catch {
       body = null
@@ -293,10 +395,16 @@ export function mountCoordinationRoutes(
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
+    const coupling = verifyWorkspaceCoupling(auth, {
+      workspaceId: body?.workspaceId,
+      projectId: body?.projectId,
+      orgId: body?.orgId,
+    })
+    if (!coupling.ok) return c.json({ error: coupling.error }, coupling.status)
     if (!path || !hash) return c.json({ error: 'body.path, body.hash, owner required' }, 400)
 
     try {
-      const w = hub.recordWrite(path, hash, auth.owner, {
+      const w = await hub.recordWrite(path, hash, auth.owner, {
         fencingToken: typeof body?.fencingToken === 'number' ? body.fencingToken : undefined,
         requireFencing: body?.requireFencing === true,
       })
@@ -333,23 +441,43 @@ export function mountCoordinationRoutes(
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
     if (!path || !baseHash)
       return c.json({ error: 'body.path, body.baseHash, owner required' }, 400)
-    const r = hub.patchConflicts(path, baseHash, auth.owner)
+    const r = await hub.patchConflicts(path, baseHash, auth.owner)
     return c.json({ ok: !r.stale, ...r }, r.stale ? 409 : 200)
   })
 
   app.post('/coordination/transactions', async (c) => {
-    let body: { owner?: string; paths?: string[]; taskIds?: string[] } | null = null
+    let body: {
+      owner?: string
+      paths?: string[]
+      taskIds?: string[]
+      workspaceId?: string
+      projectId?: string
+      orgId?: string
+    } | null = null
     try {
-      body = (await c.req.json()) as { owner?: string; paths?: string[]; taskIds?: string[] } | null
+      body = (await c.req.json()) as {
+        owner?: string
+        paths?: string[]
+        taskIds?: string[]
+        workspaceId?: string
+        projectId?: string
+        orgId?: string
+      } | null
     } catch {
       body = null
     }
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
+    const coupling = verifyWorkspaceCoupling(auth, {
+      workspaceId: body?.workspaceId,
+      projectId: body?.projectId,
+      orgId: body?.orgId,
+    })
+    if (!coupling.ok) return c.json({ error: coupling.error }, coupling.status)
     const paths = Array.isArray(body?.paths) ? body.paths.map(String).slice(0, 100) : []
     if (paths.length === 0) return c.json({ error: 'body.owner and body.paths[] required' }, 400)
-    const r = hub.beginTransaction(
+    const r = await hub.beginTransaction(
       auth.owner,
       paths,
       Array.isArray(body?.taskIds) ? body.taskIds.map(String).slice(0, 50) : [],
@@ -367,7 +495,7 @@ export function mountCoordinationRoutes(
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
-    const r = hub.commit(c.req.param('id'), auth.owner)
+    const r = await hub.commit(c.req.param('id'), auth.owner)
     return c.json({ ok: r.ok, error: r.error }, r.ok ? 200 : 409)
   })
 
@@ -381,7 +509,7 @@ export function mountCoordinationRoutes(
     const rawOwner = typeof body?.owner === 'string' ? body.owner.slice(0, 200) : ''
     const auth = resolveCaller(c, rawOwner, { mutate: true })
     if (!auth.ok) return c.json({ error: auth.error }, auth.status)
-    const r = hub.abort(c.req.param('id'), auth.owner)
+    const r = await hub.abort(c.req.param('id'), auth.owner)
     return c.json({ ok: r.ok, error: r.error }, r.ok ? 200 : 409)
   })
 }

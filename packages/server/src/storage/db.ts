@@ -151,6 +151,49 @@ export async function migrate(db: MiraDB) {
     );
     CREATE INDEX IF NOT EXISTS message_queue_session_idx ON message_queue(session_id);
 
+    CREATE TABLE IF NOT EXISTS run_inbox (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      run_id TEXT,
+      kind TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      reason TEXT,
+      sender TEXT NOT NULL DEFAULT 'user',
+      priority INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      delivered_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS run_inbox_session_status_idx ON run_inbox(session_id, status, created_at);
+    CREATE INDEX IF NOT EXISTS run_inbox_run_status_idx ON run_inbox(run_id, status);
+
+    CREATE TABLE IF NOT EXISTS follow_up_queue (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      parent_run_id TEXT,
+      parent_job_id TEXT,
+      workspace_id TEXT,
+      title TEXT,
+      prompt TEXT NOT NULL,
+      priority INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      lease_owner TEXT,
+      lease_expires_at INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      run_after INTEGER NOT NULL,
+      result TEXT,
+      last_error TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      completed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS follow_up_queue_ready_idx ON follow_up_queue(status, priority, run_after, created_at);
+    CREATE INDEX IF NOT EXISTS follow_up_queue_session_idx ON follow_up_queue(session_id, status);
+    CREATE INDEX IF NOT EXISTS follow_up_queue_lease_idx ON follow_up_queue(lease_expires_at);
+
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

@@ -1,5 +1,6 @@
-import { describe, test, expect, mock, beforeEach } from 'bun:test'
+import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test'
 import { Subgateway, SubgatewayError, getSessionCost, getAllSessionCosts } from './subgateway.js'
+import { clearBreakerRegistry } from '../providers/circuit-breaker.js'
 import type { MiraConfig } from '../types/index.js'
 import { GlobalBus } from '../bus/index.js'
 
@@ -61,6 +62,11 @@ function makeSubgateway(overrides: Record<string, unknown> = {}) {
 describe('Subgateway', () => {
   beforeEach(() => {
     GlobalBus.clear()
+    clearBreakerRegistry()
+  })
+
+  afterEach(() => {
+    clearBreakerRegistry()
   })
 
   test('constructor initializes with lane name', () => {

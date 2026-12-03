@@ -54,17 +54,93 @@ function resolveOpenAIKey(): string {
   return ''
 }
 
-function normalizeMimeType(raw?: string): string {
-  const base = (raw || 'audio/webm').split(';')[0]?.trim().toLowerCase()
-  if (!base) return 'audio/webm'
-  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4'
-  if (base === 'audio/x-wav') return 'audio/wav'
-  if (base === 'video/webm') return 'audio/webm'
-  if (!base.startsWith('audio/')) return 'audio/webm'
-  return base
+const AUDIO_MIME_ALIASES: Record<string, string> = {
+  'audio/mp3': 'audio/mpeg',
+  'audio/mpeg': 'audio/mpeg',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/mp4': 'audio/mp4',
+  'video/mp4': 'audio/mp4',
+  'audio/x-wav': 'audio/wav',
+  'audio/wave': 'audio/wav',
+  'audio/vnd.wave': 'audio/wav',
+  'audio/wav': 'audio/wav',
+  'audio/x-flac': 'audio/flac',
+  'audio/flac': 'audio/flac',
+  'audio/x-aac': 'audio/aac',
+  'audio/aac': 'audio/aac',
+  'audio/ogg': 'audio/ogg',
+  'application/ogg': 'audio/ogg',
+  'audio/opus': 'audio/opus',
+  'audio/webm': 'audio/webm',
+  'video/webm': 'audio/webm',
 }
 
-export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>) {
+const AUDIO_EXT_TO_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/opus',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  webm: 'audio/webm',
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/wav': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/opus': 'opus',
+  'audio/flac': 'flac',
+  'audio/aac': 'aac',
+  'audio/webm': 'webm',
+}
+
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024
+
+export function normalizeMimeType(raw?: string, filename?: string): string | null {
+  const base = (raw || '').split(';')[0]?.trim().toLowerCase()
+  if (base && AUDIO_MIME_ALIASES[base]) {
+    return AUDIO_MIME_ALIASES[base]
+  }
+  const extMatch = filename?.trim().toLowerCase().match(/\.([a-z0-9]+)$/)
+  const ext = extMatch?.[1]
+  if (ext && AUDIO_EXT_TO_MIME[ext]) {
+    return AUDIO_EXT_TO_MIME[ext]
+  }
+  if (!base || base === 'application/octet-stream') {
+    return 'audio/webm'
+  }
+  if (base.startsWith('audio/')) {
+    return base
+  }
+  return null
+}
+
+export function extensionForMime(mimeType: string): string {
+  const base = mimeType.split(';')[0]?.trim().toLowerCase() ?? ''
+  return MIME_TO_EXT[base] || base.split('/')[1] || 'webm'
+}
+
+export interface VoiceRouteDeps {
+  createGeminiClient?: (apiKey: string) => {
+    models: {
+      generateContent: (params: unknown) => Promise<{
+        text?: string
+        candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>
+      }>
+    }
+  }
+}
+
+export function mountVoiceRoutes(
+  app: Hono<{ Variables: { requestId: string } }>,
+  deps?: VoiceRouteDeps,
+) {
   app.get('/voice/status', (c: Context) => {
     const geminiKey = resolveGeminiKey()
     if (geminiKey) {
@@ -79,7 +155,7 @@ export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>
 
   app.post('/voice/transcribe', async (c: Context) => {
     let audioBase64 = ''
-    let mimeType = 'audio/webm'
+    let mimeType: string | null = 'audio/webm'
     let language = ''
 
     const contentType = c.req.header('content-type') ?? ''
@@ -88,9 +164,13 @@ export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>
         const form = await c.req.formData()
         const file = form.get('audio')
         if (file && typeof file === 'object' && 'arrayBuffer' in file) {
-          const buf = await (file as Blob).arrayBuffer()
+          const uploaded = file as File
+          const buf = await uploaded.arrayBuffer()
+          if (buf.byteLength > MAX_AUDIO_BYTES) {
+            return c.json({ ok: false, error: 'Audio clip too large (max 15MB)' }, 413)
+          }
           audioBase64 = Buffer.from(buf).toString('base64')
-          mimeType = normalizeMimeType((file as File).type)
+          mimeType = normalizeMimeType(uploaded.type, uploaded.name)
         }
         const langField = form.get('language')
         if (typeof langField === 'string') language = langField.trim()
@@ -102,28 +182,44 @@ export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>
         audioBase64?: string
         mimeType?: string
         language?: string
+        filename?: string
       } | null
       if (!body?.audioBase64 || typeof body.audioBase64 !== 'string') {
         return c.json({ ok: false, error: 'audioBase64 is required' }, 400)
       }
-      audioBase64 = body.audioBase64.replace(/^data:[^;]+;base64,/, '').trim()
-      mimeType = normalizeMimeType(body.mimeType)
+      audioBase64 = body.audioBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '')
+      mimeType = normalizeMimeType(body.mimeType, body.filename)
       language = typeof body.language === 'string' ? body.language.trim() : ''
     }
 
+    if (!mimeType) {
+      return c.json({ ok: false, error: 'Unsupported audio format' }, 400)
+    }
     if (!audioBase64) {
       return c.json({ ok: false, error: 'Empty audio payload' }, 400)
+    }
+    if (!/^[A-Za-z0-9+/=]+$/.test(audioBase64)) {
+      return c.json({ ok: false, error: 'Invalid base64 audio payload' }, 400)
     }
     if (audioBase64.length > 20 * 1024 * 1024) {
       return c.json({ ok: false, error: 'Audio clip too large (max ~15MB)' }, 413)
     }
+    const decodedBytes = Buffer.from(audioBase64, 'base64')
+    if (decodedBytes.length === 0) {
+      return c.json({ ok: false, error: 'Empty audio payload' }, 400)
+    }
+    if (decodedBytes.length > MAX_AUDIO_BYTES) {
+      return c.json({ ok: false, error: 'Audio clip too large (max 15MB)' }, 413)
+    }
 
     const geminiKey = resolveGeminiKey()
     if (geminiKey) {
-      const ai = new GoogleGenAI({
-        apiKey: geminiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      })
+      const ai = deps?.createGeminiClient
+        ? deps.createGeminiClient(geminiKey)
+        : new GoogleGenAI({
+            apiKey: geminiKey,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          })
       const promptText = language
         ? `Transcribe this audio verbatim in ${language}. Return only the spoken words without timestamps or commentary.`
         : 'Transcribe this audio verbatim. Return only the spoken words without timestamps or commentary.'
@@ -135,28 +231,21 @@ export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>
       }
       const modelsToTry = ['gemini-3.5-transcribe', 'gemini-4-hydrogen']
       let lastErr: unknown = null
-      let lastEmptyModel: string | null = null
       for (const model of modelsToTry) {
         try {
           const response = await ai.models.generateContent({
             model,
-            contents: { parts: [audioPart, { text: promptText }] },
+            contents: [{ role: 'user', parts: [audioPart, { text: promptText }] }],
           })
           const partText =
             response.candidates?.[0]?.content?.parts
               ?.map((p) => (typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
               .join('') ?? ''
           const text = (response.text ?? partText ?? '').trim()
-          if (text) {
-            return c.json({ ok: true, text, provider: 'gemini', model })
-          }
-          lastEmptyModel = model
+          return c.json({ ok: true, text, provider: 'gemini', model })
         } catch (err) {
           lastErr = err
         }
-      }
-      if (lastEmptyModel) {
-        return c.json({ ok: true, text: '', provider: 'gemini', model: lastEmptyModel })
       }
       const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
       return c.json({ ok: false, error: `Gemini transcription failed: ${msg}` }, 502)
@@ -165,10 +254,9 @@ export function mountVoiceRoutes(app: Hono<{ Variables: { requestId: string } }>
     const openaiKey = resolveOpenAIKey()
     if (openaiKey) {
       try {
-        const bytes = Buffer.from(audioBase64, 'base64')
-        const ext = mimeType.split('/')[1] || 'webm'
+        const ext = extensionForMime(mimeType)
         const form = new FormData()
-        form.append('file', new Blob([bytes], { type: mimeType }), `recording.${ext}`)
+        form.append('file', new Blob([decodedBytes], { type: mimeType }), `recording.${ext}`)
         form.append('model', 'whisper-1')
         if (language) form.append('language', language.split('-')[0] || language)
 

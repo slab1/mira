@@ -1354,4 +1354,61 @@ describe('§11 + §10 + §20 — loop guard, research boundary, complexity (wire
     const ackBody = (await ack.json()) as { cleared: number }
     expect(ackBody.cleared).toBe(1)
   })
+
+  test('E-04: ApprovalGate forbids allowMockApproval in production and strictAuth blocks unauthenticated approvals/loop ack', async () => {
+    const prevEnv = process.env.NODE_ENV
+    try {
+      process.env.NODE_ENV = 'production'
+      const bus = new Bus()
+      const gate = new ApprovalGate({ bus, allowMockApproval: true })
+      const medProp = {
+        id: 'prop_prod_mock',
+        risk: 'medium',
+        priority: 'P1',
+        affectedEngine: 'tool',
+      } as unknown as import('./proposal.js').ImprovementProposal
+      const req = gate.requestApproval(medProp, AutonomyLevels.Canary, {
+        level: 'medium',
+        score: 0.5,
+        reasons: ['medium risk'],
+      })
+      expect(req.approved).toBe(false)
+      expect(req.pending).toBe(true)
+
+      const unauthAttempt = gate.approve('prop_prod_mock', {
+        owner: 'mock',
+        authenticated: false,
+      })
+      expect(unauthAttempt.approved).toBe(false)
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = prevEnv
+    }
+
+    const strictApp = new Hono()
+    mountEvolutionRoutes(strictApp as unknown as Hono<{ Variables: { requestId: string } }>, {
+      db: db as unknown as import('../storage/db.js').MiraDB,
+      bus: new Bus(),
+      requireAuth: true,
+      resolveOwner: (t) => (t === 'op' ? 'alice' : undefined),
+      resolveRole: () => 'operator',
+    })
+    expect((await strictApp.request('/evolution/approvals')).status).toBe(401)
+    expect(
+      (
+        await strictApp.request('/evolution/loop/acknowledge', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(401)
+    expect(
+      (
+        await strictApp.request('/evolution/approvals', {
+          headers: { Authorization: 'Bearer op' },
+        })
+      ).status,
+    ).toBe(200)
+  })
 })

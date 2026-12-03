@@ -85,7 +85,16 @@ export async function liveOpenAIStream(ctx: {
   if (systemMsg) wireMessages.push(systemMsg)
 
   for (const m of opts.messages) {
-    const contentStr = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+    const isContentArray = Array.isArray(m.content)
+    const contentStr =
+      typeof m.content === 'string'
+        ? m.content
+        : isContentArray
+          ? m.content
+              .map((p) => (p.type === 'text' ? p.text : '[image attachment]'))
+              .filter(Boolean)
+              .join('\n')
+          : JSON.stringify(m.content ?? '')
     if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
       wireMessages.push({
         role: 'assistant',
@@ -165,7 +174,9 @@ export async function liveOpenAIStream(ctx: {
 
     wireMessages.push({
       role: m.role,
-      content: contentStr,
+      content: isContentArray
+        ? (m.content as unknown as Array<Record<string, JsonValue>>)
+        : contentStr,
     })
   }
 
@@ -316,6 +327,9 @@ export async function liveOpenAIStream(ctx: {
               inputTokens: json.usage.prompt_tokens ?? 0,
               outputTokens: json.usage.completion_tokens ?? 0,
             }
+            if (finishEmitted) {
+              pendingChunks.push({ type: 'usage-report', usage: lastUsage })
+            }
           }
           const choice = json.choices?.[0] as
             | {
@@ -365,7 +379,7 @@ export async function liveOpenAIStream(ctx: {
               toolCallAccum.set(id, existing)
             }
           }
-          if (choice.finish_reason) {
+          if (choice.finish_reason && !finishEmitted) {
             // Flush tool calls — validate JSON once at flush
             for (const [id, acc] of [...toolCallAccum.entries()]) {
               const assembled = acc.argsFragments.join('')
@@ -393,7 +407,6 @@ export async function liveOpenAIStream(ctx: {
               ...(lastUsage ? { usage: lastUsage } : {}),
             })
             finishEmitted = true
-            sseDone = true
           }
         } catch (e) {
           // JSON parse error — ignore malformed chunk, don't crash stream

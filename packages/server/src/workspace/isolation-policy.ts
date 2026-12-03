@@ -114,7 +114,7 @@ export function evaluateIsolationPolicy(input: {
       trustClass,
       requiresOsBoundary: false,
       allowHostFallback: true,
-      preferredProviders: ['container', 'bwrap', 'scoped-host'],
+      preferredProviders: ['scoped-host'],
       networkMode: 'local-proxy',
       reason: 'Unit test harness host execution override',
     }

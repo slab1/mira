@@ -1869,3 +1869,15 @@ export function workspaceScopedPath(workspaceId: string | undefined | null, file
   if (!workspaceId) return filePath
   return `ws:${workspaceId}:${filePath}`
 }
+
+export type {
+  AsyncTransactionalCoordinationStore,
+  FencingAssertionResult,
+  PgClientLike,
+  PgPoolLike,
+  PgQueryResult,
+  PostgresCoordinationStoreOptions,
+  SharedCoordinationHubOptions,
+  SharedCoordinationStatus,
+} from './coordination-pg.js'
+

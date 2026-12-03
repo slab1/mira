@@ -36,6 +36,17 @@ async function readResponseTextWithTimeout(
   return text + decoder.decode()
 }
 
+function readableMessageText(content: GatewayMessage['content']): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((p) => (p.type === 'text' ? p.text : '[image attachment]'))
+      .filter(Boolean)
+      .join('\n')
+  }
+  return JSON.stringify(content ?? '')
+}
+
 export async function summarizeWithFallback(
   messages: GatewayMessage[],
   deps: SummarizeDeps,
@@ -45,7 +56,7 @@ export async function summarizeWithFallback(
   const transcript = messages
     .filter((m) => m.role !== 'system')
     .map((m) => {
-      const c = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+      const c = readableMessageText(m.content)
       return `${m.role}: ${c.length > MAX_MSG_CHARS ? c.slice(0, MAX_MSG_CHARS) + '…' : c}`
     })
     .join('\n\n')
@@ -143,14 +154,14 @@ export async function summarizeWithFallback(
 export function extractiveFallback(messages: GatewayMessage[]): string {
   const lines: string[] = []
   const firstUser = messages.find((m) => m.role === 'user')
-  if (firstUser) lines.push(`Original task: ${String(firstUser.content).slice(0, 300)}`)
+  if (firstUser) lines.push(`Original task: ${readableMessageText(firstUser.content).slice(0, 300)}`)
   let toolsUsed = 0
   for (const m of messages) if (Array.isArray(m.toolCalls)) toolsUsed += m.toolCalls.length
   if (toolsUsed) lines.push(`Tool calls in this span: ${toolsUsed}`)
   const lastAssistant = [...messages]
     .reverse()
-    .find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim())
-  if (lastAssistant) lines.push(`Last state: ${lastAssistant.content.slice(0, 300)}`)
+    .find((m) => m.role === 'assistant' && readableMessageText(m.content).trim())
+  if (lastAssistant) lines.push(`Last state: ${readableMessageText(lastAssistant.content).slice(0, 300)}`)
   lines.push(
     `(${messages.length} messages condensed extractively — set an API key for abstractive summaries)`,
   )

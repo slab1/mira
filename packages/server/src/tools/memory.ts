@@ -51,6 +51,9 @@ const memoryWriteSchema = z.object({
   content: z.string().describe("Content to remember"),
   type: z.enum(["episodic", "semantic", "procedural"]).optional().describe("Memory type (default episodic)"),
   tags: z.array(z.string()).optional().describe("Tags for retrieval"),
+  sourceKind: z.enum(["agent-authored", "user-stated", "tool-output", "imported"]).optional().describe("Origin classification"),
+  userQuote: z.string().optional().describe("Direct quote from user utterance when sourceKind is user-stated"),
+  userUtterances: z.array(z.string()).optional().describe("Recorded user utterances verifying quote origin"),
 })
 
 export const memoryWriteTool = {
@@ -58,8 +61,9 @@ export const memoryWriteTool = {
   description: "Persist a finding to hierarchical memory (episodic log + semantic graph). Call at key milestones.",
   category: "memory",
   schema: memoryWriteSchema,
-  async execute({ content, type = "episodic", tags }, ctx) {
+  async execute({ content, type = "episodic", tags, sourceKind = "agent-authored", userQuote, userUtterances }, ctx) {
     const kb = sharedKnowledge()
+    const isUserStated = sourceKind === "user-stated"
     const entry = await kb.store({
       tier: type as "episodic" | "semantic" | "procedural",
       source: "user",
@@ -68,9 +72,10 @@ export const memoryWriteTool = {
       tags: tags ?? [],
       metadata: { sessionID: ctx?.sessionID ?? null },
       // §6.5: origin captured at the agent-facing write chokepoint
-      sourceKind: "agent-authored",
+      sourceKind,
       sourceRef: ctx?.sessionID ? `session:${ctx.sessionID}` : null,
-      createdBy: `agent:${ctx?.agent ?? "unknown"}`,
+      createdBy: isUserStated ? "user" : `agent:${ctx?.agent ?? "unknown"}`,
+      ...(isUserStated ? { userQuote, userUtterances, requireQuoteOrigin: true } : {}),
     })
     return { ok: true, id: entry.id, type, persisted: content.slice(0, 200) }
   },

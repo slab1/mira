@@ -77,4 +77,33 @@ describe('measureVariant — real candidate measurement (fail-closed)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }, 180_000)
+
+  test('E-02 evaluation profile marks skipped required tests as profilePassed: false', async () => {
+    const dir = tree({
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, skipLibCheck: true, types: [] },
+        include: ['a.ts'],
+      }),
+      'a.ts': 'export const ok: number = 1\n',
+      'package.json': JSON.stringify({ name: 't', private: true }),
+    })
+    try {
+      const m = await measureVariant({
+        dir,
+        version: 'c+exp:profile',
+        timeoutMs: 120_000,
+        profile: 'security',
+      })
+      if (m) {
+        expect(m.profile).toBe('security')
+        // Typecheck passes, but required target tests for 'security' do not exist here -> skipped -> profilePassed MUST be false
+        expect(m.profilePassed).toBe(false)
+        expect(m.behavioralScore).toBeLessThan(1)
+        const testCheck = m.checks.find((c) => c.name === 'test')
+        expect(testCheck?.outcome).toBe('skipped')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 180_000)
 })

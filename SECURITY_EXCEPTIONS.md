@@ -17,6 +17,7 @@ Exceptions are verified in CI via `.github/workflows/security.yml`.
 | `GHSA-vxpw-j846-p89q` | `undici` | WebSocket client DoS via fragment count bypass | High | Transitive via `@ai-sdk/provider-utils`. Not reachable from server request handlers. | Revisit when `@ai-sdk` upgrades base undici |
 | `GHSA-w4pp-8pjf-rmxw` | `pacote` | DoS in addGitSha function | High | Build & release toolchain dependency (`semantic-release`), never bundled or executed at runtime. | Revisit when semantic-release updates pacote |
 | `GHSA-52v5-jr5w-gjxr` | `sigstore` | certificateOIDs verification constraint dropped | High | Build & release toolchain dependency (`npm` provenance / `@sigstore`), never bundled or executed at runtime. | Revisit when npm/sigstore updates dependencies |
+| `GHSA-25mm-r35j-6hgm`, `GHSA-wpwg-r92p-fjjh`, `GHSA-rgjp-p5j7-w36x`, `GHSA-qv2w-fc3h-pm27`, `GHSA-mpg7-vg3p-wc3m`, `GHSA-mhqm-9wj8-w7r4`, `GHSA-jmj2-9c5q-vw73`, `GHSA-hqgx-p3r3-2cfg`, `GHSA-gvrf-jx37-rjv5`, `GHSA-6wwr-g865-f46r`, `GHSA-4pf9-5fpx-xmr6`, `GHSA-3wwj-8j6r-q339`, `GHSA-98v3-7xjr-fg83`, `GHSA-ffhw-4r4q-5cwv`, `GHSA-7c32-79xj-j3jp`, `GHSA-72fp-85cc-g945`, `GHSA-ph3c-p786-j4rp` | `tar` | `node-tar` extraction/PAX/symlink issues (`<8.0.2`) | High | Nested exclusively inside `npm@10.9.9` (`semantic-release` devDependency in `packages/cli`). Never bundled or executed in runtime packages. (`cross-spawn` `GHSA-ghv9-86vm-4v8m` and `ws` `GHSA-37g9-w4hg-h9qr` were resolved via lockfile upgrades.) | Revisit when `npm` migrates to `tar@>=8.0.2` |
 
 ---
 

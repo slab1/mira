@@ -462,7 +462,14 @@ export function mountSessionRoutes(
         lines.push(`## ${role}`)
         for (const p of m.parts ?? []) {
           if (p.type === 'text' && p.text) lines.push(p.text)
-          else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
+          else if (p.type === 'file') {
+            const meta = (p.args && typeof p.args === 'object' ? p.args : {}) as Record<string, unknown>
+            const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
+            const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : ''
+            const size = typeof meta.size === 'number' ? meta.size : undefined
+            const details = [mime, size !== undefined ? `${size} bytes` : ''].filter(Boolean).join(', ')
+            lines.push(`> 📎 Attachment: \`${name}\`${details ? ` (${details})` : ''}`)
+          } else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
           else if (p.type === 'tool-result')
             lines.push(p.isError ? `> ⚠️ tool error` : `> ✓ result`)
         }

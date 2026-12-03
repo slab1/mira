@@ -21,7 +21,7 @@ export function pruneReasoning(messages: LoopMessage[]): LoopMessage[] {
       return m
     }
     // For assistant messages, try to keep only the final answer
-    if (m.role === 'assistant' && m.content) {
+    if (m.role === 'assistant' && typeof m.content === 'string' && m.content) {
       // Simple heuristic: keep content after last newline or 'Final answer:'
       const content = m.content
       const finalAnswerIdx = content.lastIndexOf('\n')

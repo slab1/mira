@@ -5,20 +5,54 @@ import { filterCommands } from './CommandPalette'
 import type { CommandEntry } from '../api/client'
 import { providerModelId, api } from '../api/client'
 import { toast } from './Toast'
+import {
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_TEXT_FILE_BYTES,
+  MAX_TOTAL_ATTACHMENT_CHARS,
+  MAX_AUDIO_BYTES,
+  inferAudioMime,
+  isAudioFile,
+  isImageMimeOrExtension,
+  isTextMimeOrExtension,
+  formatAttachmentSize,
+  attachmentEncodedSize,
+  readFileAsDataUrl,
+  readFileAsText,
+  computeSpeechTranscriptUpdate,
+} from './promptHelpers'
 
 // ── File pill ────────────────────────────────────────────────────────
 
-export type FilePill = { path: string }
+export type FilePill = {
+  path: string
+  id?: string
+  source?: 'mention' | 'attachment'
+  name?: string
+  mimeType?: string
+  size?: number
+  kind?: 'image' | 'text' | 'file'
+  textContent?: string
+  dataUrl?: string
+}
 
 function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
+  const isAttachment = () => props.pill.source === 'attachment'
+  const label = () => (isAttachment() ? (props.pill.name ?? props.pill.path) : `@${props.pill.path}`)
+  const sizeBadge = () =>
+    isAttachment() && typeof props.pill.size === 'number'
+      ? formatAttachmentSize(props.pill.size)
+      : ''
+
   return (
     <span
       data-slot="file-pill"
+      data-pill-source={props.pill.source ?? 'mention'}
       style={{
         display: 'inline-flex',
         'align-items': 'center',
-        gap: '4px',
-        padding: '2px 8px',
+        gap: '5px',
+        padding: props.pill.kind === 'image' && props.pill.dataUrl ? '2px 8px 2px 4px' : '2px 8px',
         'border-radius': 'var(--r-full)',
         background: 'var(--accent-soft)',
         border: '1px solid var(--accent-border)',
@@ -26,16 +60,40 @@ function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
         'font-size': 'var(--fs-xs)',
         'font-family': 'var(--font-mono)',
         'font-weight': '500',
-        'max-width': '180px',
+        'max-width': '240px',
       }}
     >
-      <span style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
-        @{props.pill.path}
+      <Show when={props.pill.kind === 'image' && props.pill.dataUrl}>
+        <img
+          src={props.pill.dataUrl}
+          alt={label()}
+          style={{
+            width: '18px',
+            height: '18px',
+            'border-radius': 'var(--r-full)',
+            'object-fit': 'cover',
+            flex: 'none',
+          }}
+        />
+      </Show>
+      <Show when={isAttachment() && !(props.pill.kind === 'image' && props.pill.dataUrl)}>
+        <span aria-hidden="true" style={{ 'font-size': '11px' }}>
+          📎
+        </span>
+      </Show>
+      <span
+        title={label()}
+        style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}
+      >
+        {label()}
       </span>
+      <Show when={sizeBadge()}>
+        <span style={{ 'font-size': '10px', opacity: '0.75', flex: 'none' }}>{sizeBadge()}</span>
+      </Show>
       <button
         type="button"
         onClick={props.onRemove}
-        aria-label={`Remove ${props.pill.path}`}
+        aria-label={`Remove ${label()}`}
         style={{
           background: 'transparent',
           border: 'none',
@@ -570,7 +628,7 @@ export function PromptInput(props: {
   onAgentSelect?: (agent: string) => void
   filePills?: FilePill[]
   onRemovePill?: (index: number) => void
-  onAddPill?: (path: string) => void
+  onAddPill?: (pill: string | FilePill) => void
   cwd?: string | null
   researchMode?: 'off' | 'quick-grounded' | 'deep-investigation'
   onResearchModeChange?: (mode: 'off' | 'quick-grounded' | 'deep-investigation') => void
@@ -581,23 +639,41 @@ export function PromptInput(props: {
   const [isListening, setIsListening] = createSignal(false)
   const [isTranscribing, setIsTranscribing] = createSignal(false)
   const [voiceAvailable, setVoiceAvailable] = createSignal(false)
+  const [isDragging, setIsDragging] = createSignal(false)
+  let disposed = false
   let speechRec: any = null
   let mediaRecorder: MediaRecorder | null = null
   let mediaStream: MediaStream | null = null
   let audioChunks: BlobPart[] = []
   let speechBaseText = ''
+  let speechCommittedFinal = ''
+  let speechFinalCount = 0
   let audioCtx: AudioContext | null = null
   let silenceMonitorTimer: number | undefined
   let peakLevel = 0
   let silenceSampleCount = 0
 
+  const refreshVoiceStatus = async (): Promise<boolean> => {
+    try {
+      const res = await api.voiceStatus()
+      if (disposed) return false
+      const available = Boolean(res?.available)
+      setVoiceAvailable(available)
+      return available
+    } catch {
+      return voiceAvailable()
+    }
+  }
+
   onMount(() => {
-    void api
-      .voiceStatus()
-      .then((res) => {
-        if (res?.available) setVoiceAvailable(true)
-      })
-      .catch(() => {})
+    void refreshVoiceStatus()
+    const onTokenChange = () => {
+      void refreshVoiceStatus()
+    }
+    window.addEventListener('mira:token-change', onTokenChange)
+    onCleanup(() => {
+      window.removeEventListener('mira:token-change', onTokenChange)
+    })
   })
 
   const stopSilenceMonitor = () => {
@@ -627,14 +703,21 @@ export function PromptInput(props: {
   }
 
   onCleanup(() => {
+    disposed = true
     try {
       speechRec?.stop()
     } catch {}
-    try {
-      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop()
-      }
-    } catch {}
+    if (mediaRecorder) {
+      mediaRecorder.ondataavailable = null
+      mediaRecorder.onstop = null
+      try {
+        if (mediaRecorder.state !== 'inactive') {
+          mediaRecorder.stop()
+        }
+      } catch {}
+      mediaRecorder = null
+    }
+    audioChunks = []
     stopMediaTracks()
   })
 
@@ -651,6 +734,7 @@ export function PromptInput(props: {
     })
 
   const appendTranscript = (text: string) => {
+    if (disposed) return
     const clean = text.trim()
     if (!clean) return
     const cur = props.value
@@ -662,19 +746,35 @@ export function PromptInput(props: {
     })
   }
 
-  const transcribeAudioBlob = async (blob: Blob, rawMime: string, wasSilent = false) => {
+  const transcribeAudioBlob = async (
+    blob: Blob,
+    rawMime: string,
+    wasSilent = false,
+    filename?: string,
+  ) => {
+    if (disposed) return
     if (blob.size < 256) {
       toast.info('Audio clip too short to transcribe.')
       return
     }
+    if (blob.size > MAX_AUDIO_BYTES) {
+      toast.warn('Audio clip exceeds 3.5 MB upload limit. Please use a shorter recording or smaller file.')
+      return
+    }
+    const mimeType = inferAudioMime(filename, rawMime)
+    const ext = mimeType.split('/')[1] === 'mpeg' ? 'mp3' : mimeType.split('/')[1] === 'mp4' ? 'm4a' : mimeType.split('/')[1] || 'webm'
+    const safeFilename = filename || `recording.${ext}`
     setIsTranscribing(true)
     try {
       const audioBase64 = await blobToBase64(blob)
+      if (disposed) return
       const res = await api.transcribeVoice({
         audioBase64,
-        mimeType: rawMime.split(';')[0] || 'audio/webm',
+        mimeType,
+        filename: safeFilename,
         language: navigator.language || 'en-US',
       })
+      if (disposed) return
       if (res.ok && res.text?.trim()) {
         appendTranscript(res.text)
       } else if (wasSilent) {
@@ -695,6 +795,7 @@ export function PromptInput(props: {
         )
       }
     } catch (err) {
+      if (disposed) return
       const msg = (err as Error).message ?? String(err)
       if (msg.includes('501') || msg.includes('NO_VOICE_PROVIDER')) {
         setVoiceAvailable(false)
@@ -703,16 +804,11 @@ export function PromptInput(props: {
         toast.error(`Transcription failed: ${msg}`)
       }
     } finally {
-      setIsTranscribing(false)
+      if (!disposed) setIsTranscribing(false)
     }
   }
 
-  const handleAudioFileUpload = (e: Event & { currentTarget: HTMLInputElement }) => {
-    const file = e.currentTarget.files?.[0]
-    e.currentTarget.value = ''
-    if (!file) return
-    void transcribeAudioBlob(file, file.type || 'audio/webm')
-  }
+
 
   const isMicPolicyBlocked = (): boolean => {
     try {
@@ -747,6 +843,7 @@ export function PromptInput(props: {
   }
 
   const startSpeechFallback = () => {
+    if (disposed) return
     if (isMicPolicyBlocked()) {
       notifyMicUnavailable('denied')
       return
@@ -758,25 +855,29 @@ export function PromptInput(props: {
     }
     try {
       speechBaseText = props.value.trimEnd()
+      speechCommittedFinal = ''
+      speechFinalCount = 0
       speechRec = new SpeechRec()
       speechRec.continuous = true
       speechRec.interimResults = true
       speechRec.lang = navigator.language || 'en-US'
       speechRec.onresult = (ev: any) => {
-        let finalSeg = ''
-        let interimSeg = ''
-        for (let i = 0; i < ev.results.length; i++) {
-          const piece = ev.results[i]?.[0]?.transcript ?? ''
-          if (ev.results[i]?.isFinal) finalSeg += piece + ' '
-          else interimSeg += piece
-        }
-        const combined = `${finalSeg}${interimSeg}`.trim()
-        if (combined) {
-          props.onInput(speechBaseText ? `${speechBaseText} ${combined}` : combined)
+        if (disposed || !ev?.results) return
+        const next = computeSpeechTranscriptUpdate(
+          speechBaseText,
+          speechCommittedFinal,
+          speechFinalCount,
+          ev.results,
+        )
+        speechCommittedFinal = next.committedFinal
+        speechFinalCount = next.finalCount
+        if (next.nextValue) {
+          props.onInput(next.nextValue)
           queueMicrotask(autoGrow)
         }
       }
       speechRec.onerror = (ev: any) => {
+        if (disposed) return
         setIsListening(false)
         const err = String(ev?.error ?? '')
         if (err === 'not-allowed' || err === 'service-not-allowed') {
@@ -788,7 +889,7 @@ export function PromptInput(props: {
         }
       }
       speechRec.onend = () => {
-        setIsListening(false)
+        if (!disposed) setIsListening(false)
         speechRec = null
       }
       speechRec.start()
@@ -800,6 +901,7 @@ export function PromptInput(props: {
   }
 
   const startServerRecording = async () => {
+    if (disposed) return
     if (isMicPolicyBlocked()) {
       notifyMicUnavailable('denied')
       return
@@ -820,6 +922,10 @@ export function PromptInput(props: {
         } else {
           throw constraintErr
         }
+      }
+      if (disposed) {
+        stopMediaTracks()
+        return
       }
 
       peakLevel = 0
@@ -867,6 +973,7 @@ export function PromptInput(props: {
         const recordedPeak = peakLevel
         const hadSilenceSamples = silenceSampleCount > 0
         stopMediaTracks()
+        if (disposed) return
         setIsListening(false)
 
         if (chunks.length === 0) return
@@ -874,10 +981,11 @@ export function PromptInput(props: {
         const wasSilent = hadSilenceSamples && recordedPeak < 0.002
         await transcribeAudioBlob(blob, recMime, wasSilent)
       }
-      mediaRecorder.start()
+      mediaRecorder.start(250)
       setIsListening(true)
     } catch (err) {
       stopMediaTracks()
+      if (disposed) return
       setIsListening(false)
       const name = (err as Error)?.name ?? ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
@@ -891,7 +999,7 @@ export function PromptInput(props: {
     }
   }
 
-  const toggleVoice = () => {
+  const toggleVoice = async () => {
     if (isTranscribing()) return
     if (isListening()) {
       if (mediaRecorder && mediaRecorder.state !== 'inactive') {
@@ -910,8 +1018,10 @@ export function PromptInput(props: {
       return
     }
 
+    const available = voiceAvailable() || (await refreshVoiceStatus())
+    if (disposed) return
     const canRecord =
-      voiceAvailable() &&
+      available &&
       typeof MediaRecorder !== 'undefined' &&
       typeof navigator !== 'undefined' &&
       !!navigator.mediaDevices?.getUserMedia
@@ -922,14 +1032,173 @@ export function PromptInput(props: {
     }
   }
 
+  const attachFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList)
+    if (files.length === 0) return
+
+    const existingAttachments = (props.filePills ?? []).filter((p) => p.source === 'attachment')
+    let attachmentCount = existingAttachments.length
+    let totalEncodedChars = existingAttachments.reduce((sum, p) => sum + attachmentEncodedSize(p), 0)
+
+    for (const file of files) {
+      if (isAudioFile(file.type || '', file.name)) {
+        const available = voiceAvailable() || (await refreshVoiceStatus())
+        if (available) {
+          void transcribeAudioBlob(file, file.type, false, file.name)
+        } else {
+          toast.warn(`Audio file "${file.name}" requires a voice provider key to transcribe.`)
+        }
+        continue
+      }
+
+      if (attachmentCount >= MAX_ATTACHMENTS) {
+        toast.warn(`Maximum of ${MAX_ATTACHMENTS} attachments allowed per message.`)
+        break
+      }
+
+      const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const mimeType = file.type || 'application/octet-stream'
+
+      if (isImageMimeOrExtension(mimeType, file.name)) {
+        if (file.size > MAX_IMAGE_FILE_BYTES) {
+          toast.warn(`Image "${file.name}" exceeds 2.5 MB limit and was skipped.`)
+          continue
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file)
+          if (disposed) return
+          if (totalEncodedChars + dataUrl.length > MAX_TOTAL_ATTACHMENT_CHARS) {
+            toast.warn(`Attachments exceed 3.5 MB total payload limit; "${file.name}" skipped.`)
+            continue
+          }
+          totalEncodedChars += dataUrl.length
+          attachmentCount++
+          props.onAddPill?.({
+            id,
+            path: file.name,
+            source: 'attachment',
+            name: file.name,
+            mimeType: mimeType.startsWith('image/') ? mimeType : 'image/png',
+            size: file.size,
+            kind: 'image',
+            dataUrl,
+          })
+        } catch (err) {
+          toast.error(`Failed to read "${file.name}": ${(err as Error).message}`)
+        }
+        continue
+      }
+
+      if (isTextMimeOrExtension(mimeType, file.name)) {
+        if (file.size > MAX_TEXT_FILE_BYTES) {
+          toast.warn(`Text file "${file.name}" exceeds 250 KB limit and was skipped.`)
+          continue
+        }
+        try {
+          const textContent = await readFileAsText(file)
+          if (disposed) return
+          if (totalEncodedChars + textContent.length > MAX_TOTAL_ATTACHMENT_CHARS) {
+            toast.warn(`Attachments exceed 3.5 MB total payload limit; "${file.name}" skipped.`)
+            continue
+          }
+          totalEncodedChars += textContent.length
+          attachmentCount++
+          props.onAddPill?.({
+            id,
+            path: file.name,
+            source: 'attachment',
+            name: file.name,
+            mimeType: mimeType === 'application/octet-stream' ? 'text/plain' : mimeType,
+            size: file.size,
+            kind: 'text',
+            textContent,
+          })
+        } catch (err) {
+          toast.error(`Failed to read "${file.name}": ${(err as Error).message}`)
+        }
+        continue
+      }
+
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        toast.warn(`File "${file.name}" exceeds 2.5 MB limit and was skipped.`)
+        continue
+      }
+      attachmentCount++
+      props.onAddPill?.({
+        id,
+        path: file.name,
+        source: 'attachment',
+        name: file.name,
+        mimeType,
+        size: file.size,
+        kind: 'file',
+      })
+      toast.info(`Attached "${file.name}" metadata (binary file content is not uploaded).`)
+    }
+  }
+
   const handleFileUpload = (e: Event & { currentTarget: HTMLInputElement }) => {
     const files = e.currentTarget.files
     if (!files || files.length === 0) return
-    for (let i = 0; i < files.length; i++) {
-      props.onAddPill?.(files[i].name)
-    }
+    const copy = Array.from(files)
     e.currentTarget.value = ''
+    void attachFiles(copy)
   }
+
+  const handlePaste = (e: ClipboardEvent) => {
+    const dt = e.clipboardData
+    if (!dt) return
+    const pasted: File[] = []
+    if (dt.items) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const item = dt.items[i]
+        if (item?.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) pasted.push(f)
+        }
+      }
+    }
+    if (pasted.length === 0 && dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const f = dt.files[i]
+        if (f) pasted.push(f)
+      }
+    }
+    if (pasted.length === 0) return
+    e.preventDefault()
+    const normalized = pasted.map((f, idx) => {
+      if (f.name && f.name !== 'image.png' && f.name !== 'blob') return f
+      const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+      return new File([f], `screenshot-${Date.now()}-${idx + 1}.${ext}`, {
+        type: f.type || 'image/png',
+      })
+    })
+    void attachFiles(normalized)
+  }
+
+  const handleDragOver = (e: DragEvent) => {
+    if (e.dataTransfer?.types && !Array.from(e.dataTransfer.types).includes('Files')) return
+    e.preventDefault()
+    if (!isDragging()) setIsDragging(true)
+  }
+
+  const handleDragLeave = (e: DragEvent) => {
+    const cur = e.currentTarget as HTMLElement
+    const rel = e.relatedTarget as Node | null
+    if (rel && cur.contains(rel)) return
+    setIsDragging(false)
+  }
+
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault()
+    setIsDragging(false)
+    const files = e.dataTransfer?.files
+    if (files && files.length > 0) {
+      void attachFiles(files)
+    }
+  }
+
+  const hasContent = () => props.value.trim().length > 0 || (props.filePills?.length ?? 0) > 0
 
   const [atQuery, setAtQuery] = createSignal('')
   const [atIndex, setAtIndex] = createSignal(0)
@@ -1086,7 +1355,18 @@ export function PromptInput(props: {
   return (
     <div
       data-slot="prompt-input"
-      style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', position: 'relative' }}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      style={{
+        display: 'flex',
+        'flex-direction': 'column',
+        gap: '6px',
+        position: 'relative',
+        outline: isDragging() ? '1.5px dashed var(--accent)' : 'none',
+        'outline-offset': '4px',
+        'border-radius': 'var(--r-md)',
+      }}
     >
       {/* File pills */}
       <Show when={(props.filePills ?? []).length > 0}>
@@ -1121,12 +1401,13 @@ export function PromptInput(props: {
         value={props.value}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
         onFocus={() => fetchWorkspaceFiles()}
         placeholder={
           props.researchMode && props.researchMode !== 'off'
             ? `Live Online Research (${props.researchMode === 'deep-investigation' ? 'Deep Plan' : 'Quick Grounded'}) — ask anything to search the web…`
             : props.placeholder ??
-              'Message Mira…  ( / for commands · /research · /fanout · @ for files · ⌘K palette )'
+              'Message Mira…  ( / for commands · /research · /fanout · @ for files · paste/drop screenshots · ⌘K palette )'
         }
         aria-label="Message Mira"
         aria-autocomplete="list"
@@ -1243,7 +1524,7 @@ export function PromptInput(props: {
           <button
             type="button"
             disabled={isTranscribing()}
-            onClick={toggleVoice}
+            onClick={() => void toggleVoice()}
             title={
               isTranscribing()
                 ? 'Transcribing audio…'
@@ -1277,14 +1558,7 @@ export function PromptInput(props: {
             </svg>
             <span>{isTranscribing() ? 'Transcribing…' : isListening() ? 'Stop' : 'Voice'}</span>
           </button>
-          <input
-            ref={audioFileInputRef}
-            type="file"
-            accept="audio/*"
-            aria-label="Upload audio file for transcription"
-            style={{ display: 'none' }}
-            onChange={handleAudioFileUpload}
-          />
+
         </div>
         <Show
           when={!props.streaming}
@@ -1295,7 +1569,7 @@ export function PromptInput(props: {
                   type="button"
                   data-slot="prompt-queue"
                   class="btn btn-warn-ghost"
-                  disabled={!props.value.trim()}
+                  disabled={!hasContent()}
                   onClick={() => props.onQueue?.()}
                   title="Queue this message — it runs after the current turn"
                   aria-label="Queue message"
@@ -1332,7 +1606,7 @@ export function PromptInput(props: {
             type="button"
             data-slot="prompt-send"
             class="btn btn-solid"
-            disabled={!props.value.trim() || props.disabled}
+            disabled={!hasContent() || props.disabled}
             onClick={() => props.onSubmit()}
             aria-label="Send message"
             style={{

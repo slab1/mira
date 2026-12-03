@@ -210,6 +210,25 @@ describe('SSE parsing', () => {
     expect(finish?.usage?.outputTokens).toBe(7)
   })
 
+  test('trailing usage chunk after finish_reason emits usage-report', async () => {
+    const sse =
+      event({ choices: [{ delta: { content: 'x' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] }) +
+      event({ choices: [], usage: { prompt_tokens: 21, completion_tokens: 9 } }) +
+      'data: [DONE]\n\n'
+    const { restore } = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    restore()
+    expect(chunks.some((c) => c.type === 'finish')).toBe(true)
+    const report = chunks.find((c) => c.type === 'usage-report') as
+      | { type: 'usage-report'; usage: { inputTokens: number; outputTokens: number } }
+      | undefined
+    expect(report?.usage.inputTokens).toBe(21)
+    expect(report?.usage.outputTokens).toBe(9)
+  })
+
   test('malformed JSON event survived by next event', async () => {
     const sse =
       'data: {not json\n\n' +

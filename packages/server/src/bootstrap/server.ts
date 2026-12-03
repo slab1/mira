@@ -435,6 +435,8 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     hub: coordination,
     resolveOwner,
     resolveRole,
+    workspaceManager,
+    orgOfOwner,
     requireAuth,
   })
 

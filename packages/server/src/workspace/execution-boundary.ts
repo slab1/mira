@@ -58,7 +58,76 @@ export function detectIsolationProviders(): ProviderAvailability {
   return { containerRuntime, bwrapAvailable }
 }
 
+export interface IsolationCapabilityReport {
+  containerRuntime: 'docker' | 'podman' | null
+  containerHealthy: boolean
+  containerDetail?: string
+  bwrapAvailable: boolean
+  procMounted: boolean
+  compliantForUntrusted: boolean
+  preferredProvider: IsolationProviderKind
+  diagnostics: string[]
+  remediation: string[]
+}
+
 export class ExecutionBoundary {
+  static getCapabilityReport(
+    probeOverride?: () => ProviderAvailability,
+    runtimeHealthOverride?: (runtime: string) => { ok: boolean; reason?: string },
+  ): IsolationCapabilityReport {
+    const availability = probeOverride ? probeOverride() : detectIsolationProviders()
+    const procMounted = existsSync('/proc')
+    const diagnostics: string[] = []
+    const remediation: string[] = []
+
+    let containerHealthy = false
+    let containerDetail: string | undefined
+    if (availability.containerRuntime) {
+      const probe = runtimeHealthOverride ?? defaultRuntimeProbe
+      const health = probe(availability.containerRuntime)
+      containerHealthy = health.ok
+      containerDetail = health.reason
+      if (!health.ok) {
+        diagnostics.push(
+          `${availability.containerRuntime} binary found, but daemon/health check failed: ${health.reason ?? 'unreachable'}`,
+        )
+        remediation.push(
+          `Start or fix the ${availability.containerRuntime} daemon before running isolated/untrusted workloads.`,
+        )
+      }
+    } else {
+      diagnostics.push('No container runtime (docker or podman) found on PATH.')
+      remediation.push('Install Docker or Podman for rootless read-only container isolation.')
+    }
+
+    if (!availability.bwrapAvailable) {
+      diagnostics.push(
+        procMounted
+          ? 'Bubblewrap (bwrap) binary not found on PATH.'
+          : 'Bubblewrap unavailable (/proc missing or bwrap not installed).',
+      )
+      remediation.push('Install bubblewrap (`bwrap`) with /proc mounted for OS namespace fallback isolation.')
+    }
+
+    const preferredProvider: IsolationProviderKind = containerHealthy
+      ? 'container'
+      : availability.bwrapAvailable
+        ? 'bwrap'
+        : 'scoped-host'
+
+    return {
+      containerRuntime: availability.containerRuntime,
+      containerHealthy,
+      ...(containerDetail ? { containerDetail } : {}),
+      bwrapAvailable: availability.bwrapAvailable,
+      procMounted,
+      compliantForUntrusted: containerHealthy || availability.bwrapAvailable,
+      preferredProvider,
+      diagnostics,
+      remediation,
+    }
+  }
+
   static async runShell(
     req: ExecutionRequest,
     probeOverride?: () => ProviderAvailability,

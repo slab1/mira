@@ -78,11 +78,21 @@ export type Message = {
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
+export type AttachmentPayload = {
+  id?: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'text' | 'file'
+  textContent?: string
+  dataUrl?: string
+}
+
 export type Part = {
   /** Client/SSE spellings are snake_case; persisted rows from
    *  `GET /session/:id/message` use `tool-call` / `tool-result`. Normalize
    *  with normalizeMessages() in pages/Missions.tsx before rendering. */
-  type: 'text' | 'tool_call' | 'tool_result' | 'reasoning'
+  type: 'text' | 'tool_call' | 'tool_result' | 'reasoning' | 'file'
   text?: string
   tool?: string
   input?: JsonValue
@@ -92,6 +102,12 @@ export type Part = {
   reason?: string
   matchedPattern?: string
   lane?: string
+  // ── Attachment metadata (optimistic client / DB persisted rows) ────
+  name?: string
+  mimeType?: string
+  size?: number
+  kind?: 'image' | 'text' | 'file'
+  dataUrl?: string
   // ── Wire aliases persisted by the server (parts table) ──────────────
   args?: JsonValue
   result?: JsonValue
@@ -1393,10 +1409,13 @@ export const api = {
     }>('/dev/health'),
 
   /** Queue a message while the agent is streaming (processed after current turn) */
-  queuePrompt: (id: string, prompt: string) =>
+  queuePrompt: (id: string, prompt: string, attachments?: AttachmentPayload[]) =>
     req<{ position: number }>(`/session/${id}/queue`, {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({
+        prompt,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      }),
     }),
   getQueue: (id: string) => req<string[]>(`/session/${id}/queue`),
   clearQueue: (id: string) =>
@@ -1526,7 +1545,12 @@ export const api = {
 
   voiceStatus: () => req<VoiceStatus>('/voice/status'),
 
-  transcribeVoice: (body: { audioBase64: string; mimeType?: string; language?: string }) =>
+  transcribeVoice: (body: {
+    audioBase64: string
+    mimeType?: string
+    language?: string
+    filename?: string
+  }) =>
     req<VoiceTranscribeResponse>('/voice/transcribe', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2028,6 +2052,7 @@ export const api = {
     prompt: string,
     opts: {
       model?: string
+      attachments?: AttachmentPayload[]
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
       signal?: AbortSignal
@@ -2041,7 +2066,13 @@ export const api = {
       method: 'POST',
       mode: 'cors',
       headers,
-      body: JSON.stringify({ prompt, model: opts.model }),
+      body: JSON.stringify({
+        prompt,
+        model: opts.model,
+        ...(opts.attachments && opts.attachments.length > 0
+          ? { attachments: opts.attachments }
+          : {}),
+      }),
       signal: opts.signal,
     })
     if (res.status === 401) {

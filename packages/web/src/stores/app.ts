@@ -14,6 +14,8 @@ import {
   createSocket,
   type Session,
   type Message,
+  type Part,
+  type AttachmentPayload,
   type Todo,
   type Job,
   type BusEvent,
@@ -633,9 +635,10 @@ export function createAppStore(
   })
 
   /** Send a prompt — `model` is a per-message override for this send only. */
-  async function sendPrompt(text?: string, model?: string) {
+  async function sendPrompt(text?: string, model?: string, attachments?: AttachmentPayload[]) {
     const prompt = (text ?? input()).trim()
-    if (!prompt) return
+    const cleanAttachments = (attachments ?? []).filter((a) => Boolean(a && a.name))
+    if (!prompt && cleanAttachments.length === 0) return
     if (!state.currentId) {
       try {
         const newSess = await createSession('New Chat')
@@ -649,20 +652,44 @@ export function createAppStore(
     if (!sessionId) return
     setInput('')
 
+    const displaySummary =
+      prompt ||
+      `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
+    const optimisticParts: Part[] = []
+    if (prompt) {
+      optimisticParts.push({ type: 'text', text: prompt })
+    }
+    for (const att of cleanAttachments) {
+      optimisticParts.push({
+        type: 'file',
+        name: att.name,
+        mimeType: att.mimeType,
+        size: att.size,
+        kind: att.kind,
+        ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+        ...(att.textContent !== undefined ? { text: att.textContent } : {}),
+      })
+    }
+
     // Agent busy → queue the message instead of dropping it (Mira-parity UX)
     if (streams.has(sessionId)) {
       const startSeq = selectSeq
       try {
-        const result = await apiClient.queuePrompt(sessionId, prompt)
+        const result = await apiClient.queuePrompt(
+          sessionId,
+          prompt,
+          cleanAttachments.length > 0 ? cleanAttachments : undefined,
+        )
         if (state.currentId !== sessionId || selectSeq !== startSeq) return
-        setState('queued', (q) => [...q, prompt])
+        setState('queued', (q) => [...q, displaySummary])
         setState('messages', (m) => [
           ...m,
           {
             id: `tmp-${uid()}`,
             sessionId,
             role: 'user',
-            content: `${prompt}`,
+            content: displaySummary,
+            parts: optimisticParts,
             createdAt: new Date().toISOString(),
             queued: true,
           },
@@ -674,15 +701,15 @@ export function createAppStore(
           if (state.currentId !== sessionId || selectSeq !== startSeq) return
           setState('queued', serverQueue)
           // If our prompt didn't make it to the queue, surface the failure
-          if (!serverQueue.includes(prompt)) {
+          if (!serverQueue.includes(displaySummary)) {
             toast.warn('Queued message may not have been accepted by the server')
-            setInput(prompt) // restore so the user can retry
+            if (prompt) setInput(prompt) // restore so the user can retry
           }
         } catch {}
       } catch (e) {
         if (state.currentId === sessionId) {
           setState('error', (e as Error).message)
-          setInput(prompt) // restore input on failure
+          if (prompt) setInput(prompt) // restore input on failure
         }
         toast.error(`Queue failed: ${(e as Error).message}`)
       }
@@ -694,6 +721,7 @@ export function createAppStore(
       sessionId,
       role: 'user',
       content: prompt,
+      parts: optimisticParts,
       createdAt: new Date().toISOString(),
     }
     setState('messages', (m) => [...m, userMsg])
@@ -718,6 +746,7 @@ export function createAppStore(
     try {
       await apiClient.streamPrompt(sessionId, prompt, {
         model,
+        attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
         signal: controller.signal,
         onChunk: (chunk) => {
           if (streams.get(sessionId) !== stream) return

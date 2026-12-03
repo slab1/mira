@@ -630,6 +630,65 @@ export const checkpointBlobs = sqliteTable('checkpoint_blobs', {
   createdAt: integer('created_at').notNull(),
 })
 
+export const runInbox = sqliteTable(
+  'run_inbox',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id').notNull(),
+    runID: text('run_id'),
+    kind: text('kind', { enum: ['redirect', 'steer', 'cancel', 'note'] }).notNull(),
+    text: text('text').notNull().default(''),
+    reason: text('reason'),
+    sender: text('sender').notNull().default('user'),
+    priority: integer('priority').notNull().default(0),
+    status: text('status', { enum: ['pending', 'delivered', 'cancelled'] })
+      .notNull()
+      .default('pending'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: integer('created_at').notNull(),
+    deliveredAt: integer('delivered_at'),
+  },
+  (t) => [
+    index('run_inbox_session_status_idx').on(t.sessionID, t.status, t.createdAt),
+    index('run_inbox_run_status_idx').on(t.runID, t.status),
+  ],
+)
+
+export const followUpQueue = sqliteTable(
+  'follow_up_queue',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id').notNull(),
+    parentRunID: text('parent_run_id'),
+    parentJobID: text('parent_job_id'),
+    workspaceId: text('workspace_id'),
+    title: text('title'),
+    prompt: text('prompt').notNull(),
+    priority: integer('priority').notNull().default(0),
+    status: text('status', {
+      enum: ['pending', 'claimed', 'completed', 'failed', 'cancelled'],
+    })
+      .notNull()
+      .default('pending'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: integer('lease_expires_at'),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    runAfter: integer('run_after').notNull(),
+    result: text('result'),
+    lastError: text('last_error'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    completedAt: integer('completed_at'),
+  },
+  (t) => [
+    index('follow_up_queue_ready_idx').on(t.status, t.priority, t.runAfter, t.createdAt),
+    index('follow_up_queue_session_idx').on(t.sessionID, t.status),
+    index('follow_up_queue_lease_idx').on(t.leaseExpiresAt),
+  ],
+)
+
 export const schema = {
   sessions,
   messages,
@@ -638,6 +697,8 @@ export const schema = {
   fileSnapshots,
   sessionCheckpoints,
   checkpointBlobs,
+  runInbox,
+  followUpQueue,
   jobs,
   findings,
   knowledgeEntries,
@@ -663,3 +724,4 @@ export const schema = {
   jobsRelations,
   findingsRelations,
 }
+

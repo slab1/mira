@@ -2,6 +2,12 @@ import { For, Show, createSignal, createMemo } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView } from './MessagePart'
 import { ProvenancePanel } from './ProvenancePanel'
+import {
+  extractFilePartMeta,
+  extractMessageDisplayText,
+  extractMessageTextOnly,
+  formatAttachmentSize,
+} from './promptHelpers'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -386,7 +392,7 @@ export function SessionTurn(props: {
   const toolMsgs = () => turn().toolMessages
 
   const timeOf = (m: Message) => new Date(m.createdAt).toLocaleTimeString()
-  const contentOf = (m: Message) => m.content || m.parts?.map((p) => p.text || '').join('\n') || ''
+  const contentOf = (m: Message) => extractMessageDisplayText(m)
 
   return (
     <div
@@ -405,6 +411,8 @@ export function SessionTurn(props: {
         {(um) => {
           const m = um()
           const isPinned = () => props.pinnedIds?.has(m.id) ?? false
+          const userText = () => extractMessageTextOnly(m)
+          const fileParts = () => (m.parts ?? []).filter((p) => p.type === 'file')
           return (
             <div
               data-slot="turn-user"
@@ -436,9 +444,94 @@ export function SessionTurn(props: {
                   'border-radius': 'var(--r-lg)',
                   'border-top-right-radius': 'var(--r-sm)',
                   padding: '9px 13px',
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  gap: '8px',
                 }}
               >
-                <FencedContent text={contentOf(m)} isUser={true} />
+                <Show when={fileParts().length > 0}>
+                  <div
+                    data-slot="turn-user-attachments"
+                    style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '8px' }}
+                  >
+                    <For each={fileParts()}>
+                      {(fp) => {
+                        const meta = extractFilePartMeta(fp)
+                        return (
+                          <Show
+                            when={meta.kind === 'image' && meta.dataUrl}
+                            fallback={
+                              <span
+                                data-slot="attachment-chip"
+                                style={{
+                                  display: 'inline-flex',
+                                  'align-items': 'center',
+                                  gap: '5px',
+                                  padding: '3px 8px',
+                                  'border-radius': 'var(--r-md)',
+                                  background: 'var(--bg-surface)',
+                                  border: '1px solid var(--border)',
+                                  'font-size': 'var(--fs-xs)',
+                                  'font-family': 'var(--font-mono)',
+                                  color: 'var(--fg)',
+                                }}
+                              >
+                                <span aria-hidden="true">📎</span>
+                                <span>{meta.name}</span>
+                                <Show when={typeof meta.size === 'number'}>
+                                  <span style={{ color: 'var(--fg-subtle)', 'font-size': '10px' }}>
+                                    ({formatAttachmentSize(meta.size!)})
+                                  </span>
+                                </Show>
+                              </span>
+                            }
+                          >
+                            <div
+                              data-slot="attachment-image"
+                              style={{
+                                display: 'flex',
+                                'flex-direction': 'column',
+                                gap: '4px',
+                                'max-width': '240px',
+                              }}
+                            >
+                              <img
+                                src={meta.dataUrl}
+                                alt={meta.name}
+                                style={{
+                                  'max-width': '240px',
+                                  'max-height': '180px',
+                                  'border-radius': 'var(--r-md)',
+                                  border: '1px solid var(--border)',
+                                  'object-fit': 'contain',
+                                  background: 'var(--bg-canvas)',
+                                }}
+                              />
+                              <span
+                                style={{
+                                  'font-size': '10px',
+                                  'font-family': 'var(--font-mono)',
+                                  color: 'var(--fg-subtle)',
+                                  overflow: 'hidden',
+                                  'text-overflow': 'ellipsis',
+                                  'white-space': 'nowrap',
+                                }}
+                              >
+                                {meta.name}
+                                {typeof meta.size === 'number'
+                                  ? ` · ${formatAttachmentSize(meta.size)}`
+                                  : ''}
+                              </span>
+                            </div>
+                          </Show>
+                        )
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={userText()}>
+                  <FencedContent text={userText()} isUser={true} />
+                </Show>
               </div>
               <div class="msg-actions" data-slot="turn-user-actions">
                 <Show when={props.onPin}>

@@ -353,4 +353,74 @@ describe('Phase 3 SQLite Transactional Leases & Fencing Tokens (AC 10-12)', () =
     expect(staleOut.rejected).toBe(true)
     expect(staleOut.name).toBe('FencingTokenError')
   })
+
+  test('C-02: workspaceManager coupling enforces workspace/project/org ownership on coordination mutations and fails closed on status when strictAuth lacks resolver', async () => {
+    const { WorkspaceManager } = await import('../workspace/manager.js')
+    const dbPath = makeTempDbPath('ws-couple.db')
+    const db = createDatabase(dbPath)
+    await migrate(db)
+    const hub = new CoordinationHub({ store: createSqliteCoordinationStore(db) })
+    const wsManager = new WorkspaceManager({ db })
+
+    const repoDir = mkdtempSync(join(tmpdir(), 'mira-coord-ws-'))
+    tempDirs.push(repoDir)
+    const aliceWs = wsManager.createWorkspace({
+      projectId: 'proj_alice',
+      projectName: 'Alice Project',
+      repositoryPath: repoDir,
+      isolationMode: 'copy',
+      ownerId: 'alice',
+      orgId: 'org-a',
+    })
+
+    const app = new Hono()
+    const owners: Record<string, string> = { 'tok-alice': 'alice', 'tok-bob': 'bob' }
+    const orgs: Record<string, string> = { alice: 'org-a', bob: 'org-b' }
+    mountCoordinationRoutes(app as never, {
+      hub,
+      workspaceManager: wsManager,
+      resolveOwner: (t) => owners[t],
+      resolveRole: () => 'operator',
+      orgOfOwner: (o) => orgs[o],
+      requireAuth: true,
+    })
+
+    // Bob tries to lock files or claim task against Alice's workspaceId/projectId -> 403
+    const bobTask = await app.request('/coordination/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-bob' },
+      body: JSON.stringify({ taskId: 't1', files: ['a.ts'], workspaceId: aliceWs.workspaceId }),
+    })
+    expect(bobTask.status).toBe(403)
+
+    const bobLock = await app.request('/coordination/locks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-bob' },
+      body: JSON.stringify({ paths: ['a.ts'], projectId: 'proj_alice' }),
+    })
+    expect(bobLock.status).toBe(403)
+
+    // Unknown workspaceId -> 404
+    const missingWs = await app.request('/coordination/locks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-alice' },
+      body: JSON.stringify({ paths: ['a.ts'], workspaceId: 'ws_nonexistent' }),
+    })
+    expect(missingWs.status).toBe(404)
+
+    // Alice can claim and lock her own workspace -> 200
+    const aliceTask = await app.request('/coordination/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-alice' },
+      body: JSON.stringify({ taskId: 't-alice', files: ['a.ts'], workspaceId: aliceWs.workspaceId }),
+    })
+    expect(aliceTask.status).toBe(200)
+
+    // strictAuth with missing resolveOwner fails closed (401) even on GET /coordination/status
+    const strictApp = new Hono()
+    mountCoordinationRoutes(strictApp as never, { hub, requireAuth: true })
+    expect((await strictApp.request('/coordination/status')).status).toBe(401)
+
+    db.sqlite.close()
+  })
 })

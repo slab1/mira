@@ -189,3 +189,82 @@ describe('SystemRollbackManager — durable store (§6 restart survival)', () =>
     expect(m.metadata('p1')).toBeDefined() // in-memory still works
   })
 })
+
+describe('SystemRollbackManager — executeRollback adapters & fail-closed checks (R-01/R-02)', () => {
+  test('executes engine, config, dependency, and migration adapters when state changed', async () => {
+    let rolledBackEngine: string | undefined
+    let restoredConfig: string | undefined
+    let restoredDep: string | undefined
+    let migrationRecovered = false
+
+    const m = new SystemRollbackManager(
+      {},
+      {
+        adapters: {
+          engineRollback: (id) => {
+            rolledBackEngine = id
+          },
+          configRestore: (path) => {
+            restoredConfig = path
+            return true
+          },
+          dependencyRestore: (dep) => {
+            restoredDep = dep
+            return true
+          },
+          migrationRecover: () => {
+            migrationRecovered = true
+            return { ok: true, detail: 'reconciled' }
+          },
+        },
+      },
+    )
+
+    const before = snap({ migrationState: { tables: '10', schema: 'v1' } })
+    const after = snap({
+      components: { model: { version: '2.0.0' }, tool: { version: '0.9.0' } },
+      dependencies: { hono: '5.0.0' },
+      configHashes: { 'mira.json': 'changed' },
+      migrationState: { tables: '11', schema: 'v2' },
+    })
+    m.recordCandidate('p_exec_ok', before, after)
+
+    const exec = await m.executeRollback('p_exec_ok')
+    expect(exec.recorded).toBe(true)
+    expect(exec.success).toBe(true)
+    expect(exec.errors).toEqual([])
+    expect(rolledBackEngine).toBe('model')
+    expect(restoredConfig).toBe('mira.json')
+    expect(restoredDep).toBe('hono')
+    expect(migrationRecovered).toBe(true)
+    expect(exec.steps.some((s) => s.kind === 'engine' && s.status === 'restored')).toBe(true)
+    expect(exec.steps.some((s) => s.kind === 'migration' && s.status === 'restored')).toBe(true)
+  })
+
+  test('fails closed when migration state diverged and no migrationRecover adapter exists', async () => {
+    const m = new SystemRollbackManager()
+    const before = snap({ migrationState: { tables: '10', schema: 'v1' } })
+    const after = snap({ migrationState: { tables: '12', schema: 'v2' } })
+    m.recordCandidate('p_mig_fail', before, after)
+
+    const exec = await m.executeRollback('p_mig_fail')
+    expect(exec.success).toBe(false)
+    expect(exec.steps.some((s) => s.kind === 'migration' && s.status === 'unrecoverable')).toBe(true)
+    expect(exec.errors.some((e) => e.includes('migration'))).toBe(true)
+  })
+
+  test('fails closed when changed component/dependency lacks restoration adapters', async () => {
+    const m = new SystemRollbackManager()
+    const before = snap()
+    const after = snap({
+      components: { model: { version: '2.0.0' }, tool: { version: '0.9.0' } },
+      dependencies: { hono: '5.0.0' },
+    })
+    m.recordCandidate('p_no_adapters', before, after)
+
+    const exec = await m.executeRollback('p_no_adapters')
+    expect(exec.success).toBe(false)
+    expect(exec.errors.some((e) => e.includes('engineRollback'))).toBe(true)
+    expect(exec.errors.some((e) => e.includes('dependencyRestore'))).toBe(true)
+  })
+})

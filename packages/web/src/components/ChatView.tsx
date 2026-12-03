@@ -10,12 +10,13 @@ import {
 } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
-import type { Message, Job, ResearchMode, ResearchRunDTO } from '../api/client'
+import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } from '../api/client'
 import { api, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList } from './SessionTurn'
 import { PromptInput, type FilePill } from './PromptInput'
+import { extractMessageDisplayText } from './promptHelpers'
 import { BranchExplorerDrawer } from './BranchExplorerDrawer'
 import { CheckpointDrawer } from './CheckpointDrawer'
 import { ResearchTimeline } from './ResearchTimeline'
@@ -26,7 +27,7 @@ const EXAMPLE_PROMPTS = [
   'Find and fix TODO comments',
 ]
 
-const contentOf = (m: Message) => m.content || (m.parts?.map((p) => p.text || '').join('\n') ?? '')
+const contentOf = (m: Message) => extractMessageDisplayText(m)
 
 // ── Error recovery card ───────────────────────────────────────────────
 
@@ -137,13 +138,43 @@ export function ChatView(props: {
     })
   }
 
-  // File pills for @ mentions
+  // File pills for @ mentions and uploaded/pasted attachments
   const [filePills, setFilePills] = createSignal<FilePill[]>([])
-  const addFilePill = (path: string) => {
-    setFilePills((prev) => (prev.some((p) => p.path === path) ? prev : [...prev, { path }]))
+  const addFilePill = (pillOrPath: string | FilePill) => {
+    const next: FilePill =
+      typeof pillOrPath === 'string'
+        ? { path: pillOrPath, source: 'mention' }
+        : { ...pillOrPath, source: pillOrPath.source ?? 'mention' }
+    setFilePills((prev) => {
+      if (next.source === 'attachment') {
+        if (next.id && prev.some((p) => p.id === next.id)) return prev
+        return [...prev, next]
+      }
+      return prev.some((p) => p.source !== 'attachment' && p.path === next.path) ? prev : [...prev, next]
+    })
   }
   const removeFilePill = (index: number) => {
     setFilePills((prev) => prev.filter((_, i) => i !== index))
+  }
+  const extractAttachmentsPayload = (pills: FilePill[]): AttachmentPayload[] =>
+    pills
+      .filter((p) => p.source === 'attachment')
+      .map((p) => ({
+        ...(p.id ? { id: p.id } : {}),
+        name: p.name ?? p.path,
+        mimeType: p.mimeType ?? 'application/octet-stream',
+        size: p.size ?? 0,
+        kind: p.kind ?? 'file',
+        ...(p.textContent !== undefined ? { textContent: p.textContent } : {}),
+        ...(p.dataUrl ? { dataUrl: p.dataUrl } : {}),
+      }))
+  const buildEffectivePrompt = (rawText: string, pills: FilePill[]): string => {
+    const mentions = pills
+      .filter((p) => p.source !== 'attachment')
+      .map((p) => `@${p.path}`)
+      .filter((m) => !rawText.includes(m))
+    if (mentions.length === 0) return rawText
+    return rawText ? `${rawText}\n${mentions.join(' ')}` : mentions.join(' ')
   }
 
   // Idle keyboard shortcuts tip (appears after 10s of inactivity on chat interface)
@@ -515,7 +546,16 @@ export function ChatView(props: {
     }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isInput) {
       e.preventDefault()
-      props.store.sendPrompt(undefined, selectedModel() || undefined)
+      const pills = filePills()
+      const attachments = extractAttachmentsPayload(pills)
+      const effectiveText = buildEffectivePrompt(props.store.input().trim(), pills)
+      if (!effectiveText && attachments.length === 0) return
+      setFilePills([])
+      void props.store.sendPrompt(
+        effectiveText,
+        selectedModel() || undefined,
+        attachments.length > 0 ? attachments : undefined,
+      )
     }
     if (e.key === 'Escape' && s().streaming) {
       // Don't auto-stop; user must click Stop explicitly
@@ -618,7 +658,16 @@ export function ChatView(props: {
       void launchSessionResearch(raw, mode)
       return
     }
-    props.store.sendPrompt(undefined, selectedModel() || undefined)
+    const pills = filePills()
+    const attachments = extractAttachmentsPayload(pills)
+    const effectiveText = buildEffectivePrompt(raw, pills)
+    if (!effectiveText && attachments.length === 0) return
+    setFilePills([])
+    void props.store.sendPrompt(
+      effectiveText,
+      selectedModel() || undefined,
+      attachments.length > 0 ? attachments : undefined,
+    )
   }
 
   const handleSubmit = (e: Event) => {
@@ -1882,8 +1931,17 @@ export function ChatView(props: {
                 submitComposerPrompt()
               }}
               onQueue={() => {
-                const val = props.store.input().trim()
-                if (val) void props.store.sendPrompt(val, selectedModel() || undefined)
+                const raw = props.store.input().trim()
+                const pills = filePills()
+                const attachments = extractAttachmentsPayload(pills)
+                const effectiveText = buildEffectivePrompt(raw, pills)
+                if (!effectiveText && attachments.length === 0) return
+                setFilePills([])
+                void props.store.sendPrompt(
+                  effectiveText,
+                  selectedModel() || undefined,
+                  attachments.length > 0 ? attachments : undefined,
+                )
               }}
               onStop={() => props.store.stopStream()}
               streaming={s().streaming}

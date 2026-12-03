@@ -1400,6 +1400,8 @@ async function main() {
         hub: coordinationHub,
         resolveOwner,
         resolveRole,
+        workspaceManager,
+        orgOfOwner,
         requireAuth: process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0',
       })
       ;(globalThis as unknown as Record<string, unknown>).__miraShadow = shadowMira

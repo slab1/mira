@@ -22,6 +22,8 @@ export interface RecoveryReport {
 }
 
 export class WorkspaceRecoveryService {
+  private recovering = false
+
   constructor(
     private readonly registry: WorkspaceRegistry,
     private readonly allocator: WorkspaceAllocator,
@@ -30,106 +32,122 @@ export class WorkspaceRecoveryService {
   ) {}
 
   public recoverOnStartup(now = Date.now()): RecoveryReport {
-    let expiredCount = 0
-    let missingCount = 0
-    let cleanedCount = 0
-    let failedCleanups = 0
-    let prunedDirs = 0
-    let prunedVariants = 0
-
-    const workspaces = this.registry.listWorkspaces({ includeArchived: true })
-    const activeDirs = new Set<string>()
-    const knownRepos = new Set<string>()
-
-    for (const ws of workspaces) {
-      knownRepos.add(ws.repositoryPath)
-      const isNonTerminal =
-        ws.status === 'requested' ||
-        ws.status === 'allocated' ||
-        ws.status === 'active' ||
-        ws.status === 'paused'
-
-      // 1. Expire stale workspaces past TTL
-      if (isNonTerminal && ws.expiresAt && now > ws.expiresAt) {
-        this.registry.updateWorkspace(ws.workspaceId, {
-          status: 'failed',
-          failureReason: 'Workspace expired past TTL',
-          cleanupStatus: ws.isolationMode === 'shared-readonly' ? 'completed' : 'pending',
-        })
-        this.provenance.record({
-          workspaceId: ws.workspaceId,
-          projectId: ws.projectId,
-          eventType: 'recovered',
-          fromStatus: ws.status,
-          toStatus: 'failed',
-          note: 'Marked failed on startup recovery due to expired TTL',
-        })
-        expiredCount++
-      } else if (isNonTerminal && !fs.existsSync(ws.workingDirectory)) {
-        // 2. Missing working directory after crash/restart
-        this.registry.updateWorkspace(ws.workspaceId, {
-          status: 'failed',
-          failureReason: 'Working directory missing after restart',
-          cleanupStatus: 'completed',
-        })
-        this.provenance.record({
-          workspaceId: ws.workspaceId,
-          projectId: ws.projectId,
-          eventType: 'recovered',
-          fromStatus: ws.status,
-          toStatus: 'failed',
-          note: 'Working directory missing on startup recovery',
-        })
-        missingCount++
-      } else if (ws.status !== 'archived' && ws.cleanupStatus !== 'completed') {
-        activeDirs.add(path.resolve(ws.workingDirectory))
+    if (this.recovering) {
+      return {
+        expiredCount: 0,
+        missingCount: 0,
+        cleanedCount: 0,
+        failedCleanups: 0,
+        prunedDirs: 0,
+        prunedVariants: 0,
       }
     }
+    this.recovering = true
+    try {
+      let expiredCount = 0
+      let missingCount = 0
+      let cleanedCount = 0
+      let failedCleanups = 0
+      let prunedDirs = 0
+      let prunedVariants = 0
 
-    // 3. Retry pending/failed cleanups
-    const retryStats = this.retryFailedCleanups()
-    cleanedCount += retryStats.cleaned
-    failedCleanups += retryStats.failed
+      const workspaces = this.registry.listWorkspaces({ includeArchived: true })
+      const activeDirs = new Set<string>()
+      const knownRepos = new Set<string>()
 
-    // 4. Prune git worktrees on registered projects & known repos
-    for (const proj of this.registry.listProjects()) {
-      knownRepos.add(proj.canonicalPath)
-    }
-    for (const repo of knownRepos) {
-      pruneGitWorktrees(repo)
-    }
+      for (const ws of workspaces) {
+        knownRepos.add(ws.repositoryPath)
+        const isNonTerminal =
+          ws.status === 'requested' ||
+          ws.status === 'allocated' ||
+          ws.status === 'active' ||
+          ws.status === 'paused'
 
-    // 5. Remove orphaned directories in allocator.baseStorageDir that are no longer tracked
-    if (fs.existsSync(this.allocator.baseStorageDir)) {
-      let entries: fs.Dirent[] = []
-      try {
-        entries = fs.readdirSync(this.allocator.baseStorageDir, { withFileTypes: true })
-      } catch {}
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        if (!entry.name.startsWith('ws_')) continue
-        const fullDir = path.resolve(this.allocator.baseStorageDir, entry.name)
-        if (activeDirs.has(fullDir)) continue
-        const tracked = this.registry.getWorkspace(entry.name)
-        if (!tracked || tracked.status === 'archived' || tracked.cleanupStatus === 'completed') {
-          try {
-            fs.rmSync(fullDir, { recursive: true, force: true })
-            prunedDirs++
-          } catch {}
+        // 1. Expire stale workspaces past TTL
+        if (isNonTerminal && ws.expiresAt && now > ws.expiresAt) {
+          this.registry.updateWorkspace(ws.workspaceId, {
+            status: 'failed',
+            failureReason: 'Workspace expired past TTL',
+            cleanupStatus: ws.isolationMode === 'shared-readonly' ? 'completed' : 'pending',
+          })
+          this.provenance.record({
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            eventType: 'recovered',
+            fromStatus: ws.status,
+            toStatus: 'failed',
+            note: 'Marked failed on startup recovery due to expired TTL',
+          })
+          expiredCount++
+        } else if (isNonTerminal && !fs.existsSync(ws.workingDirectory)) {
+          // 2. Missing working directory after crash/restart
+          this.registry.updateWorkspace(ws.workspaceId, {
+            status: 'failed',
+            failureReason: 'Working directory missing after restart',
+            cleanupStatus: 'completed',
+          })
+          this.provenance.record({
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            eventType: 'recovered',
+            fromStatus: ws.status,
+            toStatus: 'failed',
+            note: 'Working directory missing on startup recovery',
+          })
+          missingCount++
+        } else if (ws.status !== 'archived' && ws.cleanupStatus !== 'completed') {
+          activeDirs.add(path.resolve(ws.workingDirectory))
         }
       }
-    }
 
-    // 6. Recover expired/orphan variant_candidates rows
-    prunedVariants = this.recoverExpiredVariants(now)
+      // 3. Retry pending/failed cleanups
+      const retryStats = this.retryFailedCleanups()
+      cleanedCount += retryStats.cleaned
+      failedCleanups += retryStats.failed
 
-    return {
-      expiredCount,
-      missingCount,
-      cleanedCount,
-      failedCleanups,
-      prunedDirs,
-      prunedVariants,
+      // 4. Prune git worktrees on registered projects & known repos
+      for (const proj of this.registry.listProjects()) {
+        knownRepos.add(proj.canonicalPath)
+      }
+      for (const repo of knownRepos) {
+        pruneGitWorktrees(repo)
+      }
+
+      // 5. Remove orphaned directories in allocator.baseStorageDir that are no longer tracked
+      if (fs.existsSync(this.allocator.baseStorageDir)) {
+        let entries: fs.Dirent[] = []
+        try {
+          entries = fs.readdirSync(this.allocator.baseStorageDir, { withFileTypes: true })
+        } catch {}
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue
+          if (!entry.name.startsWith('ws_')) continue
+          if (this.allocator.isAllocationActive(entry.name)) continue
+          const fullDir = path.resolve(this.allocator.baseStorageDir, entry.name)
+          if (activeDirs.has(fullDir)) continue
+          const tracked = this.registry.getWorkspace(entry.name)
+          if (!tracked || tracked.status === 'archived' || tracked.cleanupStatus === 'completed') {
+            try {
+              fs.rmSync(fullDir, { recursive: true, force: true })
+              prunedDirs++
+            } catch {}
+          }
+        }
+      }
+
+      // 6. Recover expired/orphan variant_candidates rows
+      prunedVariants = this.recoverExpiredVariants(now)
+
+      return {
+        expiredCount,
+        missingCount,
+        cleanedCount,
+        failedCleanups,
+        prunedDirs,
+        prunedVariants,
+      }
+    } finally {
+      this.recovering = false
     }
   }
 

@@ -55,6 +55,26 @@ function getEnc(): { encode: (s: string) => number[] } | null {
   return null
 }
 
+function readableMessageContent(content: CompactionMessage['content']): {
+  text: string
+  imageCount: number
+} {
+  if (typeof content === 'string') return { text: content, imageCount: 0 }
+  if (Array.isArray(content)) {
+    let imageCount = 0
+    const parts: string[] = []
+    for (const p of content) {
+      if (p.type === 'text' && p.text) parts.push(p.text)
+      else if (p.type === 'image_url') {
+        imageCount++
+        parts.push('[image attachment]')
+      }
+    }
+    return { text: parts.join('\n'), imageCount }
+  }
+  return { text: JSON.stringify(content ?? ''), imageCount: 0 }
+}
+
 /**
  * Estimate token count from messages
  * Uses js-tiktoken cl100k_base when available, fallback to ~4 chars/token +10 overhead
@@ -62,13 +82,13 @@ function getEnc(): { encode: (s: string) => number[] } | null {
 export function estimateTokens(messages: CompactionMessage[]): number {
   const enc = getEnc()
   return messages.reduce((total, m) => {
-    const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+    const { text: content, imageCount } = readableMessageContent(m.content)
     let extra = ''
     if (m.toolCalls?.length) extra += JSON.stringify(m.toolCalls)
     if (m.toolResults?.length) extra += JSON.stringify(m.toolResults)
     if (m.toolCallID) extra += m.toolCallID
     const full = content + extra
-    const tokens = enc ? enc.encode(full).length : Math.ceil(full.length / 4)
+    const tokens = (enc ? enc.encode(full).length : Math.ceil(full.length / 4)) + imageCount * 85
     return total + tokens + 10
   }, 0)
 }
@@ -148,14 +168,12 @@ export async function compactMessages(
   // Build summarization prompt with context boundaries — fallback to extractive if provider unavailable
   let summary: string
   try {
-    const gatewayMessages: GatewayMessage[] = head
-      .filter((m) => typeof m.content === 'string')
-      .map((m) => ({
-        role: m.role,
-        content: m.content,
-        toolCallID: m.toolCallID,
-        toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
-      }))
+    const gatewayMessages: GatewayMessage[] = head.map((m) => ({
+      role: m.role,
+      content: readableMessageContent(m.content).text,
+      toolCallID: m.toolCallID,
+      toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
+    }))
     summary = await gateway.summarize(gatewayMessages, smallModel)
   } catch (e) {
     // ProviderError (no key) → extractive fallback so compaction still works offline
@@ -167,7 +185,9 @@ export async function compactMessages(
     ) {
       const lines: string[] = []
       const firstUser = head.find((m) => m.role === 'user')
-      if (firstUser) lines.push(`Original task: ${String(firstUser.content).slice(0, 300)}`)
+      if (firstUser) {
+        lines.push(`Original task: ${readableMessageContent(firstUser.content).text.slice(0, 300)}`)
+      }
       const toolCalls: Array<{ name: string; args: Record<string, JsonValue> }> = []
       const toolResults: Array<{ name: string; isError: boolean }> = []
       for (const m of head) {
@@ -198,8 +218,10 @@ export async function compactMessages(
       }
       const lastAssistant = [...head]
         .reverse()
-        .find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim())
-      if (lastAssistant) lines.push(`Last state: ${lastAssistant.content.slice(0, 300)}`)
+        .find((m) => m.role === 'assistant' && readableMessageContent(m.content).text.trim())
+      if (lastAssistant) {
+        lines.push(`Last state: ${readableMessageContent(lastAssistant.content).text.slice(0, 300)}`)
+      }
       lines.push(
         `(${head.length} messages condensed extractively — set an API key for abstractive summaries)`,
       )
@@ -313,14 +335,12 @@ export async function smartCompact(
     if (head.length > 1) {
       let summary: string
       try {
-        const gatewayMessages: GatewayMessage[] = head
-          .filter((m) => typeof m.content === 'string')
-          .map((m) => ({
-            role: m.role,
-            content: m.content,
-            toolCallID: m.toolCallID,
-            toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
-          }))
+        const gatewayMessages: GatewayMessage[] = head.map((m) => ({
+          role: m.role,
+          content: readableMessageContent(m.content).text,
+          toolCallID: m.toolCallID,
+          toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
+        }))
         summary = await gateway.summarize(gatewayMessages, opts.smallModel)
       } catch (e) {
         const msg = (e as Error).message ?? ''

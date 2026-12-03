@@ -25,7 +25,53 @@ import { expandEnv, expandEnvTemplate, sanitizeForLog } from '../../../shared/sr
 import { jsonSchemaToZod } from './json-schema-to-zod.js'
 import { McpStdioClient } from './stdio-client.js'
 import { McpHttpClient } from './http-client.js'
+import { confineToolPath } from '../workspace/permissions.js'
+import type { WorkspaceContext } from '../workspace/context.js'
 import { z } from 'zod'
+
+const MCP_PATH_KEYS = new Set([
+  'path',
+  'file',
+  'filepath',
+  'file_path',
+  'cwd',
+  'dir',
+  'directory',
+  'target',
+  'workdir',
+])
+const MCP_MUTATING_TOOL_RE = /(?:write|edit|patch|delete|remove|unlink|mkdir|create|move|rename)/i
+
+function enforceMcpWorkspaceConfinement(
+  toolName: string,
+  args: Record<string, JsonValue> | undefined,
+  workspaceContext: WorkspaceContext | undefined,
+): void {
+  if (!workspaceContext || !args) return
+  const mode = MCP_MUTATING_TOOL_RE.test(toolName) ? 'write' : 'read'
+  for (const [key, val] of Object.entries(args)) {
+    if (!MCP_PATH_KEYS.has(key.toLowerCase())) continue
+    if (typeof val === 'string' && val.trim()) {
+      confineToolPath(workspaceContext, val, mode)
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && item.trim()) {
+          confineToolPath(workspaceContext, item, mode)
+        }
+      }
+    }
+  }
+}
+
+function enforceMcpResourceConfinement(
+  uri: string,
+  workspaceContext: WorkspaceContext | undefined,
+): void {
+  if (!workspaceContext) return
+  if (uri.startsWith('file://')) {
+    confineToolPath(workspaceContext, uri.slice('file://'.length), 'read')
+  }
+}
 
 export type { MCPServerConfig }
 
@@ -157,9 +203,11 @@ export class MCPManager {
         needsPermission: true,
         schema,
         async execute(args, ctx) {
+          const typedArgs = (args as Record<string, JsonValue>) ?? {}
+          enforceMcpWorkspaceConfinement(t.name, typedArgs, ctx.workspaceContext)
           const result = await client.callTool(
             t.name,
-            (args as Record<string, JsonValue>) ?? {},
+            typedArgs,
             timeoutMs,
             ctx.signal,
           )
@@ -185,6 +233,7 @@ export class MCPManager {
           needsPermission: true,
           schema: z.object({}).passthrough(),
           async execute(_args, ctx) {
+            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
             const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
             const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
             return { ok: true, text, contents: result.contents }
@@ -247,9 +296,11 @@ export class MCPManager {
         needsPermission: true,
         schema,
         async execute(args, ctx) {
+          const typedArgs = (args as Record<string, JsonValue>) ?? {}
+          enforceMcpWorkspaceConfinement(t.name, typedArgs, ctx.workspaceContext)
           const result = await client.callTool(
             t.name,
-            (args as Record<string, JsonValue>) ?? {},
+            typedArgs,
             timeoutMs,
             ctx.signal,
           )
@@ -275,6 +326,7 @@ export class MCPManager {
           needsPermission: true,
           schema: z.object({}).passthrough(),
           async execute(_args, ctx) {
+            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
             const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
             const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
             return { ok: true, text, contents: result.contents }

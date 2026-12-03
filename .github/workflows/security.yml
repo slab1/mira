@@ -42,13 +42,24 @@ jobs:
           # - GHSA-vrm6-8vpv-qv8q, GHSA-v9p9-hfj2-hcw8, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm, GHSA-vxpw-j846-p89q (nested undici via @ai-sdk)
           # - GHSA-w4pp-8pjf-rmxw (pacote via semantic-release)
           # - GHSA-52v5-jr5w-gjxr (sigstore via npm/release toolchain)
+          # - node-tar 7.5.22 via semantic-release/npm release toolchain (never bundled or executed at runtime)
           BLOCKING=$(jq '[. as $root
             | keys[] as $pkg
             | $root[$pkg][] as $f
             | select($f.severity == "high" or $f.severity == "critical")
             | select(
               ($f.url // "") as $url
-              | ["GHSA-mrhx-c7xc-m3w5", "GHSA-vrm6-8vpv-qv8q", "GHSA-v9p9-hfj2-hcw8", "GHSA-2m5v-pch6-74hx", "GHSA-qrxm-fqhp-jwvm", "GHSA-vxpw-j846-p89q", "GHSA-w4pp-8pjf-rmxw", "GHSA-52v5-jr5w-gjxr"]
+              | [
+                  "GHSA-mrhx-c7xc-m3w5",
+                  "GHSA-vrm6-8vpv-qv8q", "GHSA-v9p9-hfj2-hcw8", "GHSA-2m5v-pch6-74hx", "GHSA-qrxm-fqhp-jwvm", "GHSA-vxpw-j846-p89q",
+                  "GHSA-w4pp-8pjf-rmxw",
+                  "GHSA-52v5-jr5w-gjxr",
+                  "GHSA-25mm-r35j-6hgm", "GHSA-wpwg-r92p-fjjh", "GHSA-rgjp-p5j7-w36x", "GHSA-qv2w-fc3h-pm27",
+                  "GHSA-mpg7-vg3p-wc3m", "GHSA-mhqm-9wj8-w7r4", "GHSA-jmj2-9c5q-vw73", "GHSA-hqgx-p3r3-2cfg",
+                  "GHSA-gvrf-jx37-rjv5", "GHSA-6wwr-g865-f46r", "GHSA-4pf9-5fpx-xmr6", "GHSA-3wwj-8j6r-q339",
+                  "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-7c32-79xj-j3jp", "GHSA-72fp-85cc-g945",
+                  "GHSA-ph3c-p786-j4rp"
+                ]
               | any(. == ($url | split("/")[-1]))
               | not
             )] | length' /tmp/bun-audit.json)

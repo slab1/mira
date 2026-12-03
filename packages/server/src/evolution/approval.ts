@@ -443,7 +443,8 @@ export class ApprovalGate {
   }) {
     this.bus = opts?.bus
     this.rootDir = opts?.rootDir
-    this.allowMockApproval = opts?.allowMockApproval ?? false
+    this.allowMockApproval =
+      process.env.NODE_ENV === 'production' ? false : (opts?.allowMockApproval ?? false)
     this.autoApproveLowRisk = opts?.autoApproveLowRisk ?? process.env.MIRA_APPROVAL_AUTO_LOW !== '0'
     const opRaw =
       opts?.operators !== undefined
