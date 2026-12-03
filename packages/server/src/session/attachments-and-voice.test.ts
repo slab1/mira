@@ -405,7 +405,7 @@ describe('Voice Routes & Audio MIME Normalization', () => {
   })
 
   test('Gemini silent transcription returns empty string without falling back to gemini-4-hydrogen', async () => {
-    process.env.GEMINI_API_KEY = 'AIzaSyTestKeyForVoice12345'
+    process.env.GEMINI_API_KEY = 'mock-gemini-key-for-testing-12345'
     const calledModels: string[] = []
     const app = new Hono<{ Variables: { requestId: string } }>()
     mountVoiceRoutes(app, {
@@ -441,7 +441,7 @@ describe('Voice Routes & Audio MIME Normalization', () => {
   })
 
   test('Gemini falls back to gemini-4-hydrogen only when gemini-3.5-transcribe errors', async () => {
-    process.env.GEMINI_API_KEY = 'AIzaSyTestKeyForVoice12345'
+    process.env.GEMINI_API_KEY = 'mock-gemini-key-for-testing-12345'
     const calledModels: string[] = []
     const app = new Hono<{ Variables: { requestId: string } }>()
     mountVoiceRoutes(app, {
