@@ -477,8 +477,9 @@ export class CapabilityRegistryStore {
     const query = category
       ? 'SELECT * FROM capabilities WHERE category = ?'
       : 'SELECT * FROM capabilities'
-    const stmt = this.db.sqlite.prepare(query)
-    const rows = category ? stmt.all(category) : stmt.all()
+    const rows = category
+      ? this.db.sqlite.prepare(query).all(category)
+      : this.db.sqlite.prepare(query).all()
 
     return (
       rows as Array<{
