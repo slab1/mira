@@ -9,7 +9,9 @@
  */
 
 import { Database } from 'bun:sqlite'
-import { logger } from '../logger'
+import { getLogger } from '../logger'
+
+const logger = getLogger('cost')
 
 // ============================================================================
 // Types
@@ -165,10 +167,12 @@ export class CostTracker {
     if (!existing) {
       this.db.exec(
         'INSERT INTO tenants (tenant_id, allocated, used, reserved, warning_threshold, critical_threshold) VALUES (?, ?, 0, 0, ?, ?)',
-        tenantId,
-        this.config.defaultBudget,
-        this.config.budgetWarningThreshold,
-        this.config.budgetCriticalThreshold,
+        [
+          tenantId,
+          this.config.defaultBudget,
+          this.config.budgetWarningThreshold,
+          this.config.budgetCriticalThreshold,
+        ],
       )
       logger.info('Created new tenant', { tenantId })
     }
@@ -227,19 +231,13 @@ export class CostTracker {
       // Update tenant used amount
       this.db.exec(
         "UPDATE tenants SET used = used + ?, updated_at = datetime('now') WHERE tenant_id = ?",
-        amount,
-        tenantId,
+        [amount, tenantId],
       )
 
       // Insert cost record
       this.db.exec(
         'INSERT INTO cost_records (id, tenant_id, operation, amount, timestamp, metadata) VALUES (?, ?, ?, ?, ?, ?)',
-        id,
-        tenantId,
-        operation,
-        amount,
-        timestamp,
-        metadataJson,
+        [id, tenantId, operation, amount, timestamp, metadataJson],
       )
     })
 
@@ -291,19 +289,13 @@ export class CostTracker {
       // Update tenant reserved amount
       this.db.exec(
         "UPDATE tenants SET reserved = reserved + ?, updated_at = datetime('now') WHERE tenant_id = ?",
-        amount,
-        tenantId,
+        [amount, tenantId],
       )
 
       // Insert reservation
       this.db.exec(
         'INSERT INTO reservations (id, tenant_id, amount, purpose, created_at, expires_at, released) VALUES (?, ?, ?, ?, ?, ?, FALSE)',
-        id,
-        tenantId,
-        amount,
-        purpose,
-        createdAt,
-        expiresAtStr,
+        [id, tenantId, amount, purpose, createdAt, expiresAtStr ?? null],
       )
     })
 
@@ -349,16 +341,14 @@ export class CostTracker {
       // Update tenant reserved amount
       this.db.exec(
         "UPDATE tenants SET reserved = reserved - ?, updated_at = datetime('now') WHERE tenant_id = ?",
-        reservation.amount,
-        reservation.tenant_id,
+        [reservation.amount, reservation.tenant_id],
       )
 
       // Mark reservation as released
-      this.db.exec(
-        'UPDATE reservations SET released = TRUE, released_at = ? WHERE id = ?',
+      this.db.exec('UPDATE reservations SET released = TRUE, released_at = ? WHERE id = ?', [
         releasedAt,
         reservationId,
-      )
+      ])
     })
 
     tx()
@@ -397,15 +387,13 @@ export class CostTracker {
       // Update tenant reserved amount
       this.db.exec(
         "UPDATE tenants SET reserved = reserved - ?, updated_at = datetime('now') WHERE tenant_id = ?",
-        totalAmount,
-        tenantId,
+        [totalAmount, tenantId],
       )
 
       // Mark all reservations as released
       this.db.exec(
         'UPDATE reservations SET released = TRUE, released_at = ? WHERE tenant_id = ? AND released = FALSE',
-        releasedAt,
-        tenantId,
+        [releasedAt, tenantId],
       )
     })
 
@@ -548,7 +536,7 @@ export class CostTracker {
 
     this.db.exec(
       "UPDATE tenants SET used = 0, reserved = 0, updated_at = datetime('now') WHERE tenant_id = ?",
-      tenantId,
+      [tenantId],
     )
 
     logger.info('Tenant budget reset', { tenantId })
@@ -617,16 +605,14 @@ export class CostTracker {
       for (const reservation of expired) {
         this.db.exec(
           "UPDATE tenants SET reserved = reserved - ?, updated_at = datetime('now') WHERE tenant_id = ?",
-          reservation.amount,
-          reservation.tenant_id,
+          [reservation.amount, reservation.tenant_id],
         )
       }
 
       // Mark reservations as released
       this.db.exec(
         'UPDATE reservations SET released = TRUE, released_at = ? WHERE expires_at IS NOT NULL AND expires_at < ? AND released = FALSE',
-        releasedAt,
-        now,
+        [releasedAt, now],
       )
     })
 

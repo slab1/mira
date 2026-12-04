@@ -64,7 +64,7 @@ export interface RollbackResult {
 }
 
 export class RollbackManager {
-  private db?: MiraDB
+  protected db?: MiraDB
   private bus?: Bus
   private ledger?: ImprovementLedger
   private loopGuard?: LoopGuard
