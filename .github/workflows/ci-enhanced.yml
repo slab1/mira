@@ -55,8 +55,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
 
@@ -81,8 +81,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Run ESLint
         run: |
@@ -129,8 +129,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Run unit tests
         run: |
@@ -165,8 +165,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Run governance tests
         run: |
@@ -198,8 +198,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Run provenance tests
         run: |
@@ -233,8 +233,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Run Bun audit
         run: |
@@ -278,8 +278,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Build application
         run: |
@@ -314,8 +314,8 @@ jobs:
         with:
           path: |
             node_modules
-            bun.lockb
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
+            bun.lock
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
 
       - name: Download build artifacts
         uses: actions/download-artifact@v3
