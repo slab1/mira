@@ -40,6 +40,18 @@ export function mountHealthRoutes(
       uptime: process.uptime(),
     }),
   )
+  app.get('/auth/token', (c) =>
+    c.json({
+      ok: true,
+      token: deps.REQUIRED_TOKEN || process.env.MIRA_TOKEN || '',
+    }),
+  )
+  app.get('/__mira/token', (c) =>
+    c.json({
+      ok: true,
+      token: deps.REQUIRED_TOKEN || process.env.MIRA_TOKEN || '',
+    }),
+  )
   // Non-blocking colibri probe for /health (800ms cap, never fails health)
   async function colibriStatus(): Promise<{ ok: boolean; baseURL: string; latencyMs?: number; error?: string }> {
     try {

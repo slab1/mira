@@ -99,3 +99,66 @@ describe('LearningScheduler — zero-result streak finding', () => {
     expect(findings.every((f) => f.severity === 'major')).toBe(true)
   })
 })
+
+describe('LearningScheduler — fail-closed skill draft staging', () => {
+  test('stages high-utility knowledge as UNVERIFIED-DO-NOT-USE finding without writing .mira/skills', async () => {
+    const { mkdtempSync, existsSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { Bus } = await import('../bus/index.js')
+
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const bus = new Bus()
+    const events: Array<{ type: string; payload: unknown }> = []
+    bus.subscribe('learning.updated', (e) => events.push({ type: e.type, payload: e.payload }))
+
+    const knowledge = new KnowledgeBase({ db })
+    await knowledge.store({
+      tier: 'procedural',
+      source: 'online',
+      title: 'Unique Staged Pattern Token',
+      content: 'Always verify invariants with shadow tests.',
+      metadata: { utility: 12, url: 'https://example.local/pattern' },
+    })
+
+    const online = { learnOnce: async () => [goodInsight()] } as unknown as OnlineLearner
+    const usage = { analyze: async () => freshAnalysis() } as unknown as UsageLearner
+    const improvement = {
+      runCycle: async () => ({ ok: true, applied: 0 }),
+      verify: async () => ({ verified: false, reason: 'shadow eval pending human review' }),
+    } as unknown as ImprovementEngine
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'mira-sched-stage-'))
+    const origCwd = process.cwd()
+    process.chdir(tempDir)
+    try {
+      const scheduler = new LearningScheduler({ online, usage, improvement, knowledge, bus, db })
+      await scheduler.trigger('online')
+
+      const allFindings = await listFindings(db, { limit: 50 })
+      const staged = allFindings.filter((f) =>
+        f.title.startsWith('Staged skill draft candidate:'),
+      )
+      expect(staged.length).toBeGreaterThanOrEqual(1)
+      expect(staged[0]!.evidence).toContain('UNVERIFIED-DO-NOT-USE')
+      expect(staged[0]!.evidence).toContain('pending-shadow-eval')
+
+      expect(
+        existsSync(join(tempDir, '.mira', 'skills', 'learned-unique-staged-pattern-token.md')),
+      ).toBe(false)
+      expect(
+        events.some(
+          (e) =>
+            typeof e.payload === 'object' &&
+            e.payload !== null &&
+            (e.payload as { kind?: string }).kind === 'learning.skills.staged',
+        ),
+      ).toBe(true)
+    } finally {
+      process.chdir(origCwd)
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+})
+

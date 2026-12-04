@@ -111,6 +111,7 @@ export type BusEventType =
   | 'learning.updated'
   | 'permission.ask'
   | 'permission.reply'
+  | 'permission.timeout'
   | 'question.ask'
   | 'question.reply'
   | 'cost.warning'
@@ -120,12 +121,26 @@ export type BusEventType =
   | 'server.error'
   | 'github.webhook'
   | 'config.updated'
+  | 'me.updated'
   | 'tool.executed'
   | 'edit.critic'
   | 'canary.promoted'
   | 'canary.rollback'
   | 'agent.tool.allowed'
   | 'agent.tool.denied'
+  | 'research.snapshot'
+  | 'research.step'
+  | 'research.citation'
+  | 'research.status'
+  | 'research.report'
+  | 'research.done'
+  | 'research.error'
+  | 'session.fanout'
+  | 'session.merged'
+  | 'session.checkpoint.created'
+  | 'session.checkpoint.restored'
+  | 'session.checkpoint.deleted'
+  | 'workspace.escalated'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType
@@ -154,6 +169,7 @@ export interface MiraConfig {
     contextLimit?: number
     compactionThreshold?: number
     smallModel?: string
+    permissionTimeoutMs?: number
   }
   /** @deprecated — use `loop`; kept for backward compat with older mira.json */
   loopLimits?: {
@@ -246,15 +262,15 @@ export interface LegacyMCPServerConfig {
 
 export interface ProviderConfig {
   npm?: string
-  name: string
-  options: {
-    baseURL: string
-    apiKey: string | string[]
+  name?: string
+  options?: {
+    baseURL?: string
+    apiKey?: string | string[]
     headers?: Record<string, string>
     timeout?: number
     kind?: string
   }
-  models: Record<string, { name: string; limit: { context: number; output: number } }>
+  models?: Record<string, { name?: string; limit?: { context?: number; output?: number } }>
 }
 
 export interface RoutingConfig {

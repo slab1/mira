@@ -34,6 +34,7 @@ import {
   cautionFlag,
   effectiveConfidence,
   normalizeProvenance,
+  verifyUserQuoteOrigin,
   type EvidenceRef,
   type SourceKind,
 } from '../memory/provenance.js'
@@ -46,6 +47,7 @@ export type MemorySource = 'online' | 'usage' | 'improvement' | 'user' | 'system
 /** Trust & Provenance: how strongly a memory can be relied on. */
 export type ProvenanceLevel =
   | 'human-verified' // human explicitly confirmed
+  | 'user-stated' // user stated (authentic origin, unverified factual truth)
   | 'ci-verified' // CI / automated test suite verified
   | 'benchmark-verified' // verified via benchmark run
   | 'agent-generated' // agent produced, not externally verified
@@ -54,6 +56,7 @@ export type ProvenanceLevel =
 /** Confidence score ranges by provenance. */
 export const PROVENANCE_CONFIDENCE: Record<ProvenanceLevel, number> = {
   'human-verified': 1.0,
+  'user-stated': 0.75,
   'ci-verified': 0.9,
   'benchmark-verified': 0.85,
   'agent-generated': 0.5,
@@ -108,6 +111,12 @@ export interface StoreInput {
   evidence?: EvidenceRef[]
   derivedFrom?: string[]
   lastVerifiedAt?: number
+  /** Mika-aligned origin quote for user-stated claims. */
+  userQuote?: string
+  /** Recorded user utterances to validate userQuote against. */
+  userUtterances?: string[]
+  /** Fail-closed quote origin validation for personal/user-stated facts. */
+  requireQuoteOrigin?: boolean
 }
 
 export interface RetrieveOptions {
@@ -323,19 +332,36 @@ export class KnowledgeBase {
   async store(input: StoreInput): Promise<MemoryEntry> {
     await this.load()
     const now = Date.now()
+    let extraEvidence = input.evidence ?? []
+    if (
+      input.sourceKind === 'user-stated' &&
+      (input.requireQuoteOrigin || input.userUtterances !== undefined)
+    ) {
+      const check = verifyUserQuoteOrigin(input.userQuote, input.userUtterances ?? [])
+      if (!check.verified) {
+        throw new Error(`User-stated memory rejected: ${check.reason}`)
+      }
+      extraEvidence = [
+        ...extraEvidence,
+        { kind: 'message', ref: `quote:${(input.userQuote ?? '').slice(0, 120)}`, at: now },
+      ]
+    }
     const entities = (
       input.entities ?? extractEntities(input.title + ' ' + input.content, input.tags ?? [])
     ).slice(0, 12)
     // §5 chokepoint 1: THE normalization point — provenance + the 6 origin
     // fields are never undefined. Lane defaults (agent-generated / derived
     // from provenance) remain the fallback inside normalizeProvenance.
-    const provenance = normalizeProvenance(input, {
-      now,
-      parents: (input.derivedFrom ?? [])
-        .map((id) => this.entries.get(id))
-        .filter((e): e is MemoryEntry => !!e)
-        .map((e) => ({ provenance: e.provenance, confidence: e.confidence })),
-    })
+    const provenance = normalizeProvenance(
+      { ...input, evidence: extraEvidence },
+      {
+        now,
+        parents: (input.derivedFrom ?? [])
+          .map((id) => this.entries.get(id))
+          .filter((e): e is MemoryEntry => !!e)
+          .map((e) => ({ provenance: e.provenance, confidence: e.confidence })),
+      },
+    )
     const entry: MemoryEntry = {
       id: `mem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       tier: input.tier,
@@ -661,9 +687,91 @@ export class KnowledgeBase {
     const e = this.entries.get(id)
     if (!e) return false
     e.metadata = { ...e.metadata, tombstone: 1 }
+    e.updatedAt = Date.now()
     this.persist(e).catch(() => {})
     this.entries.delete(id)
     return true
+  }
+
+  /** Update an active entry's title, content, tags, or metadata while preserving provenance. */
+  async update(
+    id: string,
+    patch: { title?: string; content?: string; tags?: string[]; metadata?: Record<string, JsonValue> },
+  ): Promise<MemoryEntry | null> {
+    await this.load()
+    const e = this.entries.get(id)
+    if (!e || e.metadata.tombstone === 1) return null
+    if (patch.title !== undefined) e.title = patch.title.slice(0, 200)
+    if (patch.content !== undefined) {
+      e.content = patch.content.slice(0, 4000)
+      e.embedding = embedKeyword(e.title + ' ' + e.content)
+    }
+    if (patch.tags !== undefined) e.tags = patch.tags.slice(0, 8)
+    if (patch.metadata !== undefined) e.metadata = { ...e.metadata, ...patch.metadata }
+    e.entities = extractEntities(e.title + ' ' + e.content, e.tags).slice(0, 12)
+    e.updatedAt = Date.now()
+    this.indexEntry(e)
+    await this.persist(e).catch(() => {})
+    return e
+  }
+
+  /** Restore a tombstoned entry (e.g. from SQLite or undo token). */
+  async restore(id: string): Promise<MemoryEntry | null> {
+    await this.load()
+    const sqlite = this.deps.db?.sqlite
+    if (!this.entries.has(id) && sqlite) {
+      try {
+        const r = sqlite
+          .prepare('SELECT * FROM knowledge_entries WHERE id = ?')
+          .get(id) as KnowledgeRow | undefined
+        if (r) {
+          const restoredMeta = safeJsonParse<Record<string, JsonValue>>(r.metadata, {})
+          delete restoredMeta.tombstone
+          const entry: MemoryEntry = {
+            id: r.id,
+            tier: (r.tier as MemoryTier | null) ?? (r.kind as MemoryTier | null) ?? 'episodic',
+            source: (r.source as MemorySource | null) ?? 'system',
+            title: r.title ?? r.content.slice(0, 80),
+            content: r.content,
+            tags: safeJsonParse<string[]>(r.tags, []),
+            graphLinks: safeJsonParse<string[]>(r.graph_links, []),
+            embedding: r.embedding
+              ? (safeJsonParse<number[] | null>(r.embedding, null) ?? undefined)
+              : undefined,
+            metadata: restoredMeta,
+            provenance: (r.provenance as ProvenanceLevel | null) ?? 'unverified',
+            confidence:
+              r.confidence ??
+              PROVENANCE_CONFIDENCE[(r.provenance as ProvenanceLevel | null) ?? 'unverified'],
+            sourceKind: (r.source_kind as SourceKind | null) ?? 'unknown',
+            sourceRef: r.source_ref ?? null,
+            createdBy: r.created_by ?? 'legacy',
+            evidence: safeJsonParse<EvidenceRef[]>(r.evidence, []),
+            derivedFrom: safeJsonParse<string[]>(r.derived_from, []),
+            lastVerifiedAt: r.last_verified_at ?? r.created_at,
+            createdAt: r.created_at,
+            updatedAt: Date.now(),
+            lastAccessedAt: r.last_accessed_at ?? r.updated_at ?? r.created_at,
+            accessCount: r.access_count ?? 0,
+            entities: safeJsonParse<string[]>(r.entities, []),
+          }
+          this.entries.set(entry.id, entry)
+          this.indexEntry(entry)
+          await this.persist(entry).catch(() => {})
+          return entry
+        }
+      } catch {}
+    }
+    const existing = this.entries.get(id)
+    if (!existing) return null
+    if (existing.metadata.tombstone === 1) {
+      const nextMeta = { ...existing.metadata }
+      delete nextMeta.tombstone
+      existing.metadata = nextMeta
+      existing.updatedAt = Date.now()
+      await this.persist(existing).catch(() => {})
+    }
+    return existing
   }
 
   get(id: string): MemoryEntry | undefined {

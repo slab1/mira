@@ -10,7 +10,7 @@ import type { MiraConfig } from '../types/index.js'
 import type { Gateway, GatewayChunk, GatewayMessage, StreamOptions, GatewayStats } from './types.js'
 import { ProviderError } from './errors.js'
 import { ProviderRegistry } from '../providers/registry.js'
-import { KeyRing, classifyError } from '../providers/auth.js'
+import { KeyRing, classifyError, chatCompletionsUrl } from '../providers/auth.js'
 import { liveOpenAIStream } from './stream.js'
 import { backoffWithJitter, parseRetryAfter } from './retry.js'
 import { summarizeWithFallback, extractiveFallback } from './summarize.js'
@@ -21,6 +21,7 @@ import { SubgatewayStatsCollector } from './stats.js'
 import { CircuitBreaker } from '../providers/circuit-breaker.js'
 import { priceFor } from '../providers/pricing.js'
 import { GlobalBus } from '../bus/index.js'
+import { isBlockedFetchUrl } from '../guardrails/index.js'
 
 export class SubgatewayError extends ProviderError {
   lane: string
@@ -66,6 +67,24 @@ export interface SubgatewayOptions {
 }
 
 type CircuitState = 'closed' | 'open' | 'half-open'
+
+async function readResponseTextWithTimeout(
+  response: Response,
+  timeout: Promise<never>,
+  onReader: (reader: ReadableStreamDefaultReader<Uint8Array>) => void,
+): Promise<string> {
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  onReader(reader)
+  const decoder = new TextDecoder()
+  let text = ''
+  while (true) {
+    const result = await Promise.race([reader.read(), timeout])
+    if (result.done) break
+    text += decoder.decode(result.value, { stream: true })
+  }
+  return text + decoder.decode()
+}
 
 /** Read the optional global costCap (not part of the base MiraConfig type). */
 function readGlobalCostCap(
@@ -380,13 +399,28 @@ export class Subgateway implements Gateway {
    */
   private qualifyWithLaneProvider(modelID: string): string {
     const laneProvider = this.subConfig.provider
-    if (!laneProvider) return modelID
     if (!modelID) return modelID
     // Already provider-qualified (e.g. "openai/gpt-4o") → leave it.
     if (modelID.includes('/')) {
       const prefix = modelID.split('/')[0].toLowerCase()
       if (this.registry.keys().some((k) => k.toLowerCase() === prefix)) return modelID
     }
+    // If another provider explicitly owns this unprefixed model (e.g. anthropic/claude-sonnet-4),
+    // prefer the owning provider instead of blindly prepending the lane provider (e.g. nvidia/).
+    const targetLower = modelID.toLowerCase()
+    const owners = this.registry.keys().filter((k) => {
+      const models = this.registry.getProvider(k)?.models
+      if (!models) return false
+      return (
+        Object.prototype.hasOwnProperty.call(models, modelID) ||
+        Object.keys(models).some((m) => m.toLowerCase() === targetLower)
+      )
+    })
+    if (owners.length > 0) {
+      const owner = owners.find((k) => this.registry.hasKey(k)) ?? owners[0]
+      return `${owner}/${modelID}`
+    }
+    if (!laneProvider) return modelID
     return `${laneProvider}/${modelID}`
   }
 
@@ -756,7 +790,9 @@ export class Subgateway implements Gateway {
         const isAbort = lastError instanceof SubgatewayError && lastError.code === 'ABORTED'
         const isAuthOrQuota =
           lastError instanceof ProviderError &&
-          (lastError.code === 'RATE_LIMITED' || lastError.code === 'UNAUTHORIZED')
+          (lastError.code === 'RATE_LIMITED' ||
+            lastError.code === 'UNAUTHORIZED' ||
+            lastError.code === 'NO_API_KEY')
         // `shouldFallback` reads only .status/.message/.code, so it classifies a
         // raw network Error correctly too (status 0 + message regex).
         const shouldAdvance =
@@ -862,9 +898,9 @@ export class Subgateway implements Gateway {
       output: opts.maxTokens ?? 1024,
     }
     this.checkCostCap(capEstimate.input, capEstimate.output, model, opts.sessionID)
-    let resolved: ReturnType<ProviderRegistry['resolve']>
+    let candidates: ReturnType<ProviderRegistry['resolveWithFallbacks']>
     try {
-      resolved = this.registry.resolve(model)
+      candidates = this.registry.resolveWithFallbacks(model)
     } catch (e) {
       if (e instanceof ProviderError)
         throw new SubgatewayError({
@@ -881,135 +917,194 @@ export class Subgateway implements Gateway {
         lane: this.lane,
       })
     }
-    if (!resolved.apiKey) {
-      throw new SubgatewayError({
-        message: `No API key configured for provider "${resolved.providerKey}" lane "${this.lane}"`,
-        code: 'NO_API_KEY',
-        provider: resolved.providerKey,
-        lane: this.lane,
-      })
-    }
-    // Charge the per-provider token bucket for this actual dispatch (resolve()
-    // only peeked, so this is the single debit).
-    if (!this.registry.consumeRateLimit(resolved.providerKey, resolved.modelID)) {
-      throw new SubgatewayError({
-        message: `Rate limited for "${resolved.providerKey}:${resolved.modelID}" — provider budget exhausted`,
-        code: 'RATE_LIMITED',
-        provider: resolved.providerKey,
-        lane: this.lane,
-        status: 429,
-        retryable: true,
-      })
-    }
-    const allKeys = this.registry.getAllKeys(resolved.providerKey)
-    const keysToTry = allKeys.length ? allKeys : [resolved.apiKey]
-    const timeout = this.subConfig.timeout ?? resolved.timeout
-    let lastErr: Error | null = null
-    for (const key of keysToTry) {
-      try {
-        const res = await fetch(`${resolved.baseURL.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
-            'HTTP-Referer': 'https://mira.ai',
-            'X-Title': 'Mira',
-            ...resolved.headers,
-          },
-          body: JSON.stringify({
-            model: resolved.modelID,
-            messages: [
-              ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
-              { role: 'user', content: opts.prompt },
-            ],
-            max_tokens: opts.maxTokens ?? 1024,
-          }),
-          signal: AbortSignal.timeout(timeout),
-        })
-        if (!res.ok) {
-          const txt = (await res.text()).slice(0, 500)
-          const status = res.status
-          if (
-            (status === 429 || status === 401) &&
-            keysToTry.length > 1 &&
-            key !== keysToTry[keysToTry.length - 1]
-          ) {
-            lastErr = new Error(`Gateway ${status}: ${txt}`)
-            continue
-          }
-          throw new SubgatewayError({
-            message: `complete() ${status}: ${txt}`,
-            code:
-              status === 429 ? 'RATE_LIMITED' : status === 401 ? 'UNAUTHORIZED' : 'PROVIDER_ERROR',
-            provider: resolved.providerKey,
-            lane: this.lane,
-            status,
-          })
-        }
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>
-          usage?: { prompt_tokens?: number; completion_tokens?: number }
-        }
-        const text = data.choices?.[0]?.message?.content ?? ''
-        this.statsCollector.record(
-          resolved.modelID,
-          data.usage?.prompt_tokens ?? 0,
-          data.usage?.completion_tokens ?? 0,
-          Date.now() - t0,
-        )
-        // Per-session cost tracking, matching stream(). Without this the
-        // session cost view silently omitted every complete() call.
-        if (opts.sessionID) {
-          const inTok = data.usage?.prompt_tokens ?? 0
-          const outTok = data.usage?.completion_tokens ?? 0
-          const [inputPrice, outputPrice] = priceFor(resolved.modelID)
-          const cost = (inTok * inputPrice + outTok * outputPrice) / 1_000_000
-          const sess = sessionCosts.get(opts.sessionID) ?? {
-            costUSD: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            requests: 0,
-          }
-          sess.costUSD += cost
-          sess.inputTokens += inTok
-          sess.outputTokens += outTok
-          sess.requests++
-          sessionCosts.set(opts.sessionID, sess)
-        }
-        this.recordSuccess()
-        this.recordProviderOutcome(resolved.providerKey, true, t0)
-        return {
-          text,
-          inputTokens: data.usage?.prompt_tokens,
-          outputTokens: data.usage?.completion_tokens,
-        }
-      } catch (e) {
-        lastErr = e as Error
-        if (
-          KeyRing.isRotatableError(undefined, (e as Error).message) &&
-          key !== keysToTry[keysToTry.length - 1]
-        )
-          continue
-        if (e instanceof SubgatewayError) throw e
-        if (e instanceof ProviderError)
-          throw new SubgatewayError({
-            message: e.message,
-            code: e.code,
-            provider: e.provider,
-            lane: this.lane,
-            status: e.status,
-          })
-        throw e
+
+    if (this.subConfig.fallback?.length) {
+      for (const fb of this.subConfig.fallback) {
+        try {
+          const r = this.registry.resolve(fb)
+          const key = `${r.providerKey}:${r.modelID}`
+          if (!candidates.some((c) => `${c.providerKey}:${c.modelID}` === key)) candidates.push(r)
+        } catch {}
       }
     }
+
+    let lastError: Error | null = null
+    for (const resolved of candidates) {
+      if (!resolved.apiKey) {
+        lastError = new SubgatewayError({
+          message: `No API key configured for provider "${resolved.providerKey}" lane "${this.lane}"`,
+          code: 'NO_API_KEY',
+          provider: resolved.providerKey,
+          lane: this.lane,
+        })
+        continue
+      }
+      if (!this.registry.consumeRateLimit(resolved.providerKey, resolved.modelID)) {
+        lastError = new SubgatewayError({
+          message: `Rate limited for "${resolved.providerKey}:${resolved.modelID}" — provider budget exhausted`,
+          code: 'RATE_LIMITED',
+          provider: resolved.providerKey,
+          lane: this.lane,
+          status: 429,
+          retryable: true,
+        })
+        continue
+      }
+      const allKeys = this.registry.getAllKeys(resolved.providerKey)
+      const keysToTry = allKeys.length ? allKeys : [resolved.apiKey]
+      const timeout = this.subConfig.timeout ?? resolved.timeout
+      for (const key of keysToTry) {
+        try {
+          const fetchUrl = chatCompletionsUrl(resolved.baseURL)
+          const ssrfBlock = isBlockedFetchUrl(fetchUrl)
+          if (ssrfBlock) {
+            throw new SubgatewayError({
+              message: `Gateway SSRF blocked: ${ssrfBlock}`,
+              code: 'PROVIDER_ERROR',
+              provider: resolved.providerKey,
+              lane: this.lane,
+              status: 403,
+            })
+          }
+          const controller = new AbortController()
+          let res: Response | undefined
+          let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+          let rejectTimeout!: (error: Error) => void
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            rejectTimeout = reject
+          })
+          const timer = setTimeout(() => {
+            rejectTimeout(new Error(`Provider request timed out after ${timeout}ms`))
+            controller.abort()
+            if (reader) void reader.cancel().catch(() => {})
+            else if (res?.body) void res.body.cancel().catch(() => {})
+          }, timeout)
+          try {
+            res = await Promise.race([
+              fetch(fetchUrl, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${key}`,
+                  'HTTP-Referer': 'https://mira.ai',
+                  'X-Title': 'Mira',
+                  ...resolved.headers,
+                },
+                body: JSON.stringify({
+                  model: resolved.modelID,
+                  messages: [
+                    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+                    { role: 'user', content: opts.prompt },
+                  ],
+                  max_tokens: opts.maxTokens ?? 1024,
+                }),
+                signal: controller.signal,
+              }),
+              timeoutPromise,
+            ])
+            const responseText = await readResponseTextWithTimeout(
+              res,
+              timeoutPromise,
+              (bodyReader) => {
+                reader = bodyReader
+              },
+            )
+            if (!res.ok) {
+              const txt = responseText.slice(0, 500)
+              const status = res.status
+              if (
+                (status === 429 || status === 401) &&
+                keysToTry.length > 1 &&
+                key !== keysToTry[keysToTry.length - 1]
+              ) {
+                lastError = new Error(`Gateway ${status}: ${txt}`)
+                continue
+              }
+              throw new SubgatewayError({
+                message: `complete() ${status}: ${txt}`,
+                code:
+                  status === 429
+                    ? 'RATE_LIMITED'
+                    : status === 401
+                      ? 'UNAUTHORIZED'
+                      : 'PROVIDER_ERROR',
+                provider: resolved.providerKey,
+                lane: this.lane,
+                status,
+              })
+            }
+            const data = JSON.parse(responseText) as {
+              choices?: Array<{ message?: { content?: string } }>
+              usage?: { prompt_tokens?: number; completion_tokens?: number }
+            }
+            const text = data.choices?.[0]?.message?.content ?? ''
+            this.statsCollector.record(
+              resolved.modelID,
+              data.usage?.prompt_tokens ?? 0,
+              data.usage?.completion_tokens ?? 0,
+              Date.now() - t0,
+            )
+            if (opts.sessionID) {
+              const inTok = data.usage?.prompt_tokens ?? 0
+              const outTok = data.usage?.completion_tokens ?? 0
+              const [inputPrice, outputPrice] = priceFor(resolved.modelID)
+              const cost = (inTok * inputPrice + outTok * outputPrice) / 1_000_000
+              const sess = sessionCosts.get(opts.sessionID) ?? {
+                costUSD: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                requests: 0,
+              }
+              sess.costUSD += cost
+              sess.inputTokens += inTok
+              sess.outputTokens += outTok
+              sess.requests++
+              sessionCosts.set(opts.sessionID, sess)
+            }
+            this.recordSuccess()
+            this.recordProviderOutcome(resolved.providerKey, true, t0)
+            return {
+              text,
+              inputTokens: data.usage?.prompt_tokens,
+              outputTokens: data.usage?.completion_tokens,
+            }
+          } finally {
+            clearTimeout(timer)
+            if (reader) {
+              try {
+                reader.releaseLock()
+              } catch {}
+            }
+          }
+        } catch (e) {
+          lastError = e as Error
+          if (
+            KeyRing.isRotatableError(undefined, (e as Error).message) &&
+            key !== keysToTry[keysToTry.length - 1]
+          )
+            continue
+        }
+      }
+      this.recordProviderOutcome(resolved.providerKey, false, t0)
+    }
+
     this.recordFailure()
-    this.recordProviderOutcome(resolved.providerKey, false, t0)
+    if (lastError instanceof ProviderError) {
+      if (lastError instanceof SubgatewayError) throw lastError
+      throw new SubgatewayError({
+        message: lastError.message,
+        code: lastError.code,
+        provider: lastError.provider,
+        lane: this.lane,
+        status: lastError.status,
+      })
+    }
     throw (
-      lastErr ??
+      lastError ??
       new SubgatewayError({
         message: 'complete() failed',
         code: 'PROVIDER_ERROR',
-        provider: resolved.providerKey,
+        provider: candidates[0]?.providerKey,
         lane: this.lane,
       })
     )

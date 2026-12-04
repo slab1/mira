@@ -530,8 +530,8 @@ describe('provenance enforcement (§5)', () => {
       sourceKind: string
       createdBy: string
     }
-    expect(body.provenance).toBe('human-verified')
-    expect(body.confidence).toBe(1)
+    expect(body.provenance).toBe('user-stated')
+    expect(body.confidence).toBe(0.75)
     expect(body.sourceKind).toBe('user-stated')
     expect(body.createdBy).toBe('user')
   })

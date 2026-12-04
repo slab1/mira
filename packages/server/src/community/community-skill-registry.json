@@ -110,5 +110,101 @@
     "stars": 68,
     "version": "1.0.0",
     "source": { "kind": "packaged" }
+  },
+  {
+    "name": "api-design",
+    "description": "REST/RPC contract design — resource modeling, versioning, validation, error semantics.",
+    "category": "architecture",
+    "stars": 112,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "architecture-diagram",
+    "description": "Create clear architecture diagrams for systems, data flow, and component interactions.",
+    "category": "architecture",
+    "stars": 85,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "ci-pipelines",
+    "description": "CI workflow authoring and repair — fast pipelines, cached deps, green-before-merge.",
+    "category": "devops",
+    "stars": 102,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "database-migrations",
+    "description": "Safe schema evolution — additive-first, expand/migrate/contract, reversible, tested.",
+    "category": "database",
+    "stars": 99,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "docker-deploy",
+    "description": "Container builds and deployment — multi-stage images, small layers, health checks, env config.",
+    "category": "devops",
+    "stars": 95,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "documentation-skeleton",
+    "description": "Standardized templates for README, CHANGELOG, API docs, and ADR.",
+    "category": "docs",
+    "stars": 74,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "agentic-security-review",
+    "description": "OWASP 2026 ASI security review for agentic systems — goal hijack, tool least-privilege, supply-chain pinning, and fail-closed isolation.",
+    "category": "security",
+    "stars": 118,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "autonomous-task-recovery",
+    "description": "Resilient autonomous execution — pre-mutation checkpoints, bounded retries, wave-failure isolation, and fail-closed escalation.",
+    "category": "execution",
+    "stars": 106,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "dependency-supply-chain",
+    "description": "Dependency and supply-chain hygiene — lockfile verification, version/hash pinning, minimal footprint, and CVE triage.",
+    "category": "security",
+    "stars": 101,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "eval-benchmark-design",
+    "description": "Measurable evaluation design — positive recall sets, false-activation negative sets, regression gates, and before/after telemetry.",
+    "category": "evaluation",
+    "stars": 104,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "evidence-synthesis",
+    "description": "Grounded research and technical synthesis — claim-to-citation mapping, contradicting source checks, and confidence labeling.",
+    "category": "research",
+    "stars": 109,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
+  },
+  {
+    "name": "incident-postmortem",
+    "description": "Structured incident postmortem — verified timeline, contributing factors, invariant gaps, and preventive regression tests.",
+    "category": "reliability",
+    "stars": 94,
+    "version": "1.0.0",
+    "source": { "kind": "packaged" }
   }
 ]

@@ -5,27 +5,23 @@
  * Server is source of truth; store mirrors it and drives optimistic UI.
  */
 
-import { createSignal, createEffect, onCleanup } from 'solid-js'
+import { createSignal, createEffect } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import {
   api,
+  addPermissionRule,
   ApiError,
   createSocket,
   type Session,
   type Message,
+  type Part,
+  type AttachmentPayload,
   type Todo,
   type Job,
   type BusEvent,
+  type PendingPermission,
 } from '../api/client'
-import {
-  createEvent,
-  deduplicate,
-  detectGaps,
-  isStale,
-  reconcile,
-  type ReconciledEvent,
-  type StateSource,
-} from '../state/reconciliation'
+import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
 
 type AppState = {
@@ -47,6 +43,8 @@ type AppState = {
       multiple?: boolean
     }>
   } | null
+  /** pending tool approval requests awaiting user allow/deny */
+  pendingPermissions: PendingPermission[]
   /** messages queued while agent streams — mirrored from server */
   queued: string[]
   /** gateway spend for this server process */
@@ -83,7 +81,10 @@ function uid() {
   return Math.random().toString(36).slice(2, 9)
 }
 
-export function createAppStore() {
+export function createAppStore(
+  apiClient: typeof api = api,
+  socketFactory: typeof createSocket = createSocket,
+) {
   const [state, setState] = createStore<AppState>({
     sessions: [],
     currentId: null,
@@ -95,6 +96,7 @@ export function createAppStore() {
     error: null,
     loading: false,
     pendingQuestion: null,
+    pendingPermissions: [],
     queued: [],
     cost: null,
     doomLoop: null,
@@ -122,6 +124,31 @@ export function createAppStore() {
   // Guard against concurrent session creates (race: user clicks "+" while
   // loadSessions auto-creates the first session, leading to two entries).
   let creating = false
+  // Monotonic sequence counter for selectSession so stale async fetches
+  // from a previously clicked session never overwrite a newer selection.
+  let selectSeq = 0
+  const CURRENT_SESSION_KEY = 'mira.currentSessionId'
+  const persistCurrentId = (id: string | null) => {
+    try {
+      if (id) localStorage.setItem(CURRENT_SESSION_KEY, id)
+      else localStorage.removeItem(CURRENT_SESSION_KEY)
+    } catch {}
+  }
+  const savedCurrentId = (): string | null => {
+    try {
+      return localStorage.getItem(CURRENT_SESSION_KEY) || null
+    } catch {
+      return null
+    }
+  }
+
+  type ActiveStream = {
+    controller: AbortController
+    text: string
+    events: AppState['liveStreamEvents']
+    assistantId: string
+  }
+  const streams = new Map<string, ActiveStream>()
 
   // ── WebSocket: GlobalBus subscription ────────────────────────────
   let reconnectAttempts = 0
@@ -140,7 +167,7 @@ export function createAppStore() {
     }, delay)
   }
 
-  const socket = createSocket({
+  const socket = socketFactory({
     open: () => {
       setState('connected', true)
       reconnectAttempts = 0
@@ -148,6 +175,7 @@ export function createAppStore() {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
       }
+      if (state.currentId) void loadPendingPermissions(state.currentId)
     },
     close: () => {
       setState('connected', false)
@@ -160,18 +188,73 @@ export function createAppStore() {
     event: (e: BusEvent) => handleBusEvent(e),
   })
 
+  function upsertPendingPermission(perm: PendingPermission) {
+    if (!perm?.toolCallID || !perm?.nonce) return
+    setState('pendingPermissions', (prev) => {
+      const filtered = prev.filter((p) => p.toolCallID !== perm.toolCallID)
+      return [...filtered, perm]
+    })
+  }
+
+  function removePendingPermission(toolCallID: string) {
+    if (!toolCallID) return
+    setState('pendingPermissions', (prev) => prev.filter((p) => p.toolCallID !== toolCallID))
+  }
+
+  async function loadPendingPermissions(sessionID?: string, expectedSeq?: number) {
+    try {
+      const res = await apiClient.listPendingPermissions?.(sessionID)
+      if (expectedSeq !== undefined && expectedSeq !== selectSeq) return
+      const list = Array.isArray(res?.pending) ? res.pending : []
+      if (!sessionID || sessionID === state.currentId) {
+        setState('pendingPermissions', list)
+      }
+    } catch {
+      // Older servers or transient errors — non-fatal
+    }
+  }
+
   function handleBusEvent(e: BusEvent) {
     // Reconciliation guard — flag stale events that may have been
     // out-of-sync across REST/WebSocket/polling sources.
     if (isStale(e.timestamp)) {
-      console.warn(
-        `[realtime] stale event '${e.type}' detected at timestamp ${e.timestamp}`,
-      )
+      console.warn(`[realtime] stale event '${e.type}' detected at timestamp ${e.timestamp}`)
     }
     switch (e.type) {
       case 'question.ask': {
+        if (e.sessionID && state.currentId && e.sessionID !== state.currentId) break
         const q = e.payload as AppState['pendingQuestion']
         if (q?.questionID) setState('pendingQuestion', q)
+        break
+      }
+      case 'permission.ask': {
+        const p = e.payload as Partial<PendingPermission> | null
+        const sid = p?.sessionID ?? e.sessionID ?? state.currentId ?? ''
+        if (p?.toolCallID && p?.nonce && (!state.currentId || !sid || sid === state.currentId)) {
+          upsertPendingPermission({
+            sessionID: sid,
+            toolCallID: p.toolCallID,
+            tool: p.tool ?? 'tool',
+            args: p.args,
+            nonce: p.nonce,
+            reason: p.reason,
+            risk: p.risk,
+            blastRadius: p.blastRadius,
+            canUndo: p.canUndo,
+            timeoutMs: p.timeoutMs,
+            expiresAt: p.expiresAt,
+          })
+        }
+        break
+      }
+      case 'permission.reply': {
+        const p = e.payload as { toolCallID?: string } | null
+        if (p?.toolCallID) removePendingPermission(p.toolCallID)
+        break
+      }
+      case 'permission.timeout': {
+        const p = e.payload as { toolCallID?: string; tool?: string } | null
+        if (p?.toolCallID) removePendingPermission(p.toolCallID)
         break
       }
       case 'session.created': {
@@ -179,11 +262,39 @@ export function createAppStore() {
         if (s?.id) setState('sessions', (prev) => [s, ...prev.filter((x) => x.id !== s.id)])
         break
       }
+      case 'session.updated': {
+        const s = e.payload as Session
+        if (s?.id) {
+          setState('sessions', (prev) =>
+            prev.some((x) => x.id === s.id)
+              ? prev.map((x) => (x.id === s.id ? { ...x, ...s } : x))
+              : [s, ...prev],
+          )
+        }
+        break
+      }
       case 'session.deleted': {
         const { id } = e.payload as { id: string }
-        setState('sessions', (prev) => prev.filter((s) => s.id !== id))
+        const remaining = state.sessions.filter((s) => s.id !== id)
+        setState('sessions', remaining)
         if (state.currentId === id) {
-          setState({ currentId: state.sessions[0]?.id ?? null, messages: [], todos: [] })
+          persistCurrentId(null)
+          const next = remaining[0]?.id ?? null
+          if (next) {
+            void selectSession(next)
+          } else {
+            setState({
+              currentId: null,
+              messages: [],
+              todos: [],
+              queued: [],
+              pendingQuestion: null,
+              pendingPermissions: [],
+              streamText: '',
+              streaming: false,
+              liveStreamEvents: [],
+            })
+          }
         }
         break
       }
@@ -302,17 +413,24 @@ export function createAppStore() {
     setState('loading', true)
     setState('error', null)
     try {
-      let sessions = await api.listSessions()
+      let sessions: Session[] = await apiClient.listSessions()
       // First-run UX: land straight into a usable chat.
       // Skip if a session was just created (race with createSession guard).
       if (sessions.length === 0 && !state.currentId && !creating) {
         await createSession('New chat')
-        sessions = await api.listSessions()
+        sessions = await apiClient.listSessions()
       }
       setState('sessions', sessions)
-      // auto-select first if none selected
-      if (!state.currentId && sessions.length > 0) {
-        await selectSession(sessions[0].id)
+      // Restore previously selected session if still present; otherwise fall back to first session
+      const currentValid = !!state.currentId && sessions.some((s) => s.id === state.currentId)
+      if (!currentValid && sessions.length > 0) {
+        const saved = savedCurrentId()
+        const target =
+          saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
+        await selectSession(target)
+      } else if (!currentValid && sessions.length === 0) {
+        persistCurrentId(null)
+        setState('currentId', null)
       }
     } catch (e) {
       setState('error', (e as Error).message)
@@ -323,7 +441,7 @@ export function createAppStore() {
 
   async function createSession(
     title?: string,
-    opts: { agent?: string; cwd?: string; projectId?: string } = {},
+    opts: { agent?: string; cwd?: string; projectId?: string; parentID?: string } = {},
   ) {
     if (creating) return null
     creating = true
@@ -334,7 +452,8 @@ export function createAppStore() {
       if (opts.agent) body.agent = opts.agent
       if (opts.cwd) body.cwd = opts.cwd
       if (opts.projectId) body.projectId = opts.projectId
-      const s = await api.createSession(body)
+      if (opts.parentID) body.parentID = opts.parentID
+      const s = await apiClient.createSession(body)
       setState('sessions', (prev) => [s, ...prev.filter((x) => x.id !== s.id)])
       await selectSession(s.id)
       return s
@@ -346,58 +465,126 @@ export function createAppStore() {
     }
   }
 
+  async function forkSession(
+    messageID?: string,
+    title?: string,
+    opts?: { branchKind?: string; hypothesisLabel?: string },
+  ) {
+    const id = state.currentId
+    if (!id) return null
+    try {
+      const res = await apiClient.forkSession(id, {
+        messageID,
+        title,
+        branchKind: opts?.branchKind,
+        hypothesisLabel: opts?.hypothesisLabel,
+      })
+      const forked = res.session
+      if (forked?.id) {
+        setState('sessions', (prev) => [forked, ...prev.filter((x) => x.id !== forked.id)])
+        await selectSession(forked.id)
+        return forked
+      }
+      await loadSessions()
+      if (res.id) await selectSession(res.id)
+      return null
+    } catch (e) {
+      setState('error', (e as Error).message)
+      throw e
+    }
+  }
+
   async function selectSession(id: string) {
+    if (!id) return
+    const seq = ++selectSeq
+    persistCurrentId(id)
+    const active = streams.get(id)
     setState({
       currentId: id,
       messages: [],
       todos: [],
-      streamText: '',
+      queued: [],
+      pendingQuestion: null,
+      streaming: Boolean(active),
+      streamText: active?.text ?? '',
       error: null,
       doomLoop: null,
+      budgetWarning: null,
       liveJobs: {},
+      liveStreamEvents: active?.events ?? [],
+      pendingPermissions: [],
     })
-    await Promise.all([loadMessages(id), loadTodos(id)])
+    await Promise.all([
+      loadMessages(id, seq),
+      loadTodos(id, seq),
+      loadPendingPermissions(id, seq),
+    ])
   }
 
   async function deleteSession(id: string) {
-    await api.deleteSession(id)
-    setState('sessions', (prev) => prev.filter((s) => s.id !== id))
+    await apiClient.deleteSession(id)
+    const remaining = state.sessions.filter((s) => s.id !== id)
+    setState('sessions', remaining)
     if (state.currentId === id) {
-      const next = state.sessions[0]?.id ?? null
-      setState({ currentId: next, messages: [], todos: [] })
-      if (next) await selectSession(next)
+      persistCurrentId(null)
+      const next = remaining[0]?.id ?? null
+      if (next) {
+        await selectSession(next)
+      } else {
+        setState({
+          currentId: null,
+          messages: [],
+          todos: [],
+          queued: [],
+          pendingQuestion: null,
+          pendingPermissions: [],
+          streamText: '',
+          streaming: false,
+          liveStreamEvents: [],
+        })
+      }
     }
   }
 
-  async function loadMessages(id: string) {
+  async function loadMessages(id: string, expectedSeq?: number) {
     try {
-      const msgs = await api.getMessages(id)
-      setState('messages', msgs)
+      const msgs = await apiClient.getMessages(id)
+      if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+      if (Array.isArray(msgs) && msgs.length > 0) {
+        setState('messages', msgs)
+      } else if (state.messages.length === 0 && Array.isArray(msgs)) {
+        setState('messages', msgs)
+      }
       // Reconcile queue with server truth (queued items drain as chained turns)
       try {
-        setState('queued', await api.getQueue(id))
+        const q = await apiClient.getQueue(id)
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        setState('queued', q)
       } catch {}
     } catch (e) {
+      if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
       // 404 = new session, ignore
-      if (!String((e as Error).message).includes('404')) setState('error', (e as Error).message)
+      if (!String((e as Error).message).includes('404')) {
+        setState('error', (e as Error).message)
+      }
     }
   }
 
   /** Refresh live spend from the gateway (called on mount, after turns, + interval) */
   async function loadCost() {
     try {
-      const dev = await api.devHealth()
+      const dev = await apiClient.devHealth()
       if (dev.gateway) setState('cost', dev.gateway)
     } catch {}
     // Also refresh per-session cost for current session + costCap from config
     try {
-      const cfg = await api.getConfig()
+      const cfg = await apiClient.getConfig()
       if (cfg.costCap) setState('costCap', cfg.costCap)
     } catch {}
     // Refresh current session's costUsd/tokens without full list reload
     if (state.currentId) {
       try {
-        const sess = await api.getSession(state.currentId)
+        const sess = await apiClient.getSession(state.currentId)
         if (sess) {
           setState('sessions', (prev) =>
             prev.map((s) =>
@@ -429,9 +616,10 @@ export function createAppStore() {
     document.addEventListener('visibilitychange', tick)
   }
 
-  async function loadTodos(id: string) {
+  async function loadTodos(id: string, expectedSeq?: number) {
     try {
-      const todos = await api.getTodos(id)
+      const todos = await apiClient.getTodos(id)
+      if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
       setState('todos', todos)
     } catch {
       // todos optional
@@ -446,26 +634,62 @@ export function createAppStore() {
     }
   })
 
-  let abort: AbortController | null = null
-
   /** Send a prompt — `model` is a per-message override for this send only. */
-  async function sendPrompt(text?: string, model?: string) {
+  async function sendPrompt(text?: string, model?: string, attachments?: AttachmentPayload[]) {
     const prompt = (text ?? input()).trim()
-    if (!prompt || !state.currentId) return
+    const cleanAttachments = (attachments ?? []).filter((a) => Boolean(a && a.name))
+    if (!prompt && cleanAttachments.length === 0) return
+    if (!state.currentId) {
+      try {
+        const newSess = await createSession('New Chat')
+        if (!newSess) return
+      } catch (e) {
+        toast.error(`Failed to create chat session: ${(e as Error).message}`)
+        return
+      }
+    }
+    const sessionId = state.currentId
+    if (!sessionId) return
     setInput('')
 
+    const displaySummary =
+      prompt ||
+      `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
+    const optimisticParts: Part[] = []
+    if (prompt) {
+      optimisticParts.push({ type: 'text', text: prompt })
+    }
+    for (const att of cleanAttachments) {
+      optimisticParts.push({
+        type: 'file',
+        name: att.name,
+        mimeType: att.mimeType,
+        size: att.size,
+        kind: att.kind,
+        ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+        ...(att.textContent !== undefined ? { text: att.textContent } : {}),
+      })
+    }
+
     // Agent busy → queue the message instead of dropping it (Mira-parity UX)
-    if (state.streaming) {
+    if (streams.has(sessionId)) {
+      const startSeq = selectSeq
       try {
-        const result = await api.queuePrompt(state.currentId, prompt)
-        setState('queued', (q) => [...q, prompt])
+        const result = await apiClient.queuePrompt(
+          sessionId,
+          prompt,
+          cleanAttachments.length > 0 ? cleanAttachments : undefined,
+        )
+        if (state.currentId !== sessionId || selectSeq !== startSeq) return
+        setState('queued', (q) => [...q, displaySummary])
         setState('messages', (m) => [
           ...m,
           {
             id: `tmp-${uid()}`,
-            sessionId: state.currentId!,
+            sessionId,
             role: 'user',
-            content: `${prompt}`,
+            content: displaySummary,
+            parts: optimisticParts,
             createdAt: new Date().toISOString(),
             queued: true,
           },
@@ -473,17 +697,20 @@ export function createAppStore() {
         toast.info(`Queued (#${result.position})`)
         // Reconcile queue with server in case server-side ordering differs
         try {
-          const serverQueue = await api.getQueue(state.currentId)
+          const serverQueue = await apiClient.getQueue(sessionId)
+          if (state.currentId !== sessionId || selectSeq !== startSeq) return
           setState('queued', serverQueue)
           // If our prompt didn't make it to the queue, surface the failure
-          if (!serverQueue.includes(prompt)) {
+          if (!serverQueue.includes(displaySummary)) {
             toast.warn('Queued message may not have been accepted by the server')
-            setInput(prompt) // restore so the user can retry
+            if (prompt) setInput(prompt) // restore so the user can retry
           }
         } catch {}
       } catch (e) {
-        setState('error', (e as Error).message)
-        setInput(prompt) // restore input on failure
+        if (state.currentId === sessionId) {
+          setState('error', (e as Error).message)
+          if (prompt) setInput(prompt) // restore input on failure
+        }
         toast.error(`Queue failed: ${(e as Error).message}`)
       }
       return
@@ -491,23 +718,25 @@ export function createAppStore() {
     // optimistic user message
     const userMsg: Message = {
       id: `tmp-${uid()}`,
-      sessionId: state.currentId,
+      sessionId,
       role: 'user',
       content: prompt,
+      parts: optimisticParts,
       createdAt: new Date().toISOString(),
     }
     setState('messages', (m) => [...m, userMsg])
     setState({ streaming: true, streamText: '', error: null, liveStreamEvents: [] })
-    abort?.abort()
-    abort = new AbortController()
+    const controller = new AbortController()
 
     // placeholder assistant message that we append to live
     const asstId = `asst-${uid()}`
+    const stream: ActiveStream = { controller, text: '', events: [], assistantId: asstId }
+    streams.set(sessionId, stream)
     setState('messages', (m) => [
       ...m,
       {
         id: asstId,
-        sessionId: state.currentId!,
+        sessionId,
         role: 'assistant',
         content: '',
         createdAt: new Date().toISOString(),
@@ -515,10 +744,14 @@ export function createAppStore() {
     ])
 
     try {
-      await api.streamPrompt(state.currentId, prompt, {
+      await apiClient.streamPrompt(sessionId, prompt, {
         model,
-        signal: abort.signal,
+        attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
+        signal: controller.signal,
         onChunk: (chunk) => {
+          if (streams.get(sessionId) !== stream) return
+          stream.text += chunk
+          if (state.currentId !== sessionId) return
           setState('streamText', (t) => t + chunk)
           // O(1) in-place update of the streaming assistant message (always last)
           const msgs = state.messages
@@ -529,15 +762,16 @@ export function createAppStore() {
           }
         },
         onEvent: (event) => {
+          if (streams.get(sessionId) !== stream) return
           // Push live streaming events for the activity panel
-          setState('liveStreamEvents', (prev) => [
-            ...prev,
-            {
-              type: event.type,
-              payload: event.payload as Record<string, unknown>,
-              timestamp: Date.now(),
-            },
-          ])
+          const streamEvent = {
+            type: event.type,
+            payload: event.payload as Record<string, unknown>,
+            timestamp: Date.now(),
+          }
+          stream.events = [...stream.events, streamEvent]
+          if (state.currentId !== sessionId) return
+          setState('liveStreamEvents', stream.events)
           if (event.type === 'error') {
             const raw = event.payload as unknown
             let msg: string
@@ -565,6 +799,30 @@ export function createAppStore() {
                 return { ...mm, content: cur ? `${cur}\n\n${banner}` : banner }
               }),
             )
+          } else if (event.type === 'permission_ask') {
+            const p = event.payload as Partial<PendingPermission> | null
+            if (p?.toolCallID && p?.nonce) {
+              upsertPendingPermission({
+                sessionID: p.sessionID ?? sessionId,
+                toolCallID: p.toolCallID,
+                tool: p.tool ?? 'tool',
+                args: p.args,
+                nonce: p.nonce,
+                reason: p.reason,
+                risk: p.risk,
+                blastRadius: p.blastRadius,
+                canUndo: p.canUndo,
+                timeoutMs: p.timeoutMs,
+                expiresAt: p.expiresAt,
+              })
+            }
+          } else if (event.type === 'permission_timeout') {
+            const p = event.payload as { toolCallID?: string; tool?: string } | null
+            if (p?.toolCallID) removePendingPermission(p.toolCallID)
+            toast.warn(`Permission request for "${p?.tool ?? 'tool'}" timed out`)
+          } else if (event.type === 'tool_result') {
+            const p = event.payload as { toolCallID?: string } | null
+            if (p?.toolCallID) removePendingPermission(p.toolCallID)
           } else if (event.type === 'doom_loop') {
             const p = event.payload as Record<string, unknown> | null
             if (!state.doomLoop) {
@@ -572,7 +830,7 @@ export function createAppStore() {
                 tool: (p?.tool as string) ?? 'unknown',
                 reason: (p?.reason as string) ?? 'repeating tool call',
                 pattern: p?.pattern as string[] | undefined,
-                sessionID: state.currentId ?? undefined,
+                sessionID: sessionId,
                 messageID: typeof p?.messageID === 'string' ? (p?.messageID as string) : undefined,
               })
             }
@@ -588,24 +846,44 @@ export function createAppStore() {
                 return { ...mm, content: cur ? `${cur}\n\n${banner}` : banner }
               }),
             )
+          } else if (event.type === 'doom_loop_adjusted') {
+            const p = event.payload as { tool?: string; reason?: string } | null
+            const tool = p?.tool ?? 'tool'
+            const reason = p?.reason ?? 'repeating pattern'
+            toast.info(`Loop detected (${reason}) on "${tool}" — agent adjusting strategy`)
           }
         },
       })
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') setState('error', (e as Error).message)
+      if (
+        streams.get(sessionId) === stream &&
+        state.currentId === sessionId &&
+        (e as Error).name !== 'AbortError'
+      )
+        setState('error', (e as Error).message)
     } finally {
-      setState({ streaming: false, streamText: '', liveStreamEvents: [] })
-      // final sync from server to get tool parts / persisted state + fresh spend
-      if (state.currentId) await loadMessages(state.currentId)
+      // Sync fresh messages from server first so parts and tool calls are populated in store before clearing liveStreamEvents
+      try {
+        await loadMessages(sessionId)
+      } catch (err) {
+        console.warn('Failed to sync messages on stream end:', err)
+      }
       void loadCost()
+      if (streams.get(sessionId) === stream) {
+        streams.delete(sessionId)
+        if (state.currentId === sessionId)
+          setState({ streaming: false, streamText: '', liveStreamEvents: [] })
+      }
     }
   }
 
   function stopStream() {
     const id = state.currentId
-    if (id) void api.abortPrompt(id).catch(() => {})
-    abort?.abort()
-    setState('streaming', false)
+    if (id) void apiClient.abortPrompt?.(id)?.catch(() => {})
+    const stream = id ? streams.get(id) : undefined
+    stream?.controller.abort()
+    if (id && stream) streams.delete(id)
+    setState({ streaming: false, streamText: '', liveStreamEvents: [] })
   }
 
   /** Answer a pending HITL question (question.ask → question.reply over WS) */
@@ -617,6 +895,34 @@ export function createAppStore() {
     setState('pendingQuestion', null)
   }
 
+  /** Answer a pending tool permission gate via WS + REST fallback */
+  async function answerPermission(
+    toolCallID: string,
+    nonce: string,
+    decision: 'allow' | 'deny',
+    opts?: { alwaysAllowTool?: string },
+  ) {
+    removePendingPermission(toolCallID)
+    socket.send({
+      type: 'permission.reply',
+      payload: { toolCallID, nonce, decision },
+      timestamp: Date.now(),
+    })
+    try {
+      await apiClient.replyPermission({ toolCallID, nonce, decision })
+    } catch {
+      // WS reply may have already resolved and cleared the waiter
+    }
+    if (decision === 'allow' && opts?.alwaysAllowTool) {
+      try {
+        await addPermissionRule(opts.alwaysAllowTool, '*', 'allow')
+        toast.success(`Always allowing "${opts.alwaysAllowTool}"`)
+      } catch (e) {
+        toast.warn(`Allowed once, but failed to persist rule: ${(e as Error).message}`)
+      }
+    }
+  }
+
   /** Undo the agent's most recent file mutation (snapshot restore) */
   async function undoLastMutation(messageID?: string) {
     const id = state.currentId
@@ -624,7 +930,7 @@ export function createAppStore() {
     try {
       // NOTE: req() throws ApiError on non-2xx, so a returned `!ok` is unreachable —
       // server 400s (e.g. unknown messageID) surface via the catch branch below.
-      const out = await api.revertSession(id, messageID)
+      const out = await apiClient.revertSession(id, messageID)
       if (out.ok && out.reverted > 0) {
         await loadMessages(id)
         const extra =
@@ -659,6 +965,19 @@ export function createAppStore() {
     clearDoomLoop()
   }
 
+  async function updateSession(
+    id: string,
+    patch: Partial<{ title: string; model: string; agent: string }>,
+  ) {
+    try {
+      const updated = await apiClient.updateSession(id, patch)
+      setState('sessions', (prev) => prev.map((s) => (s.id === id ? { ...s, ...updated } : s)))
+      return updated
+    } catch (e) {
+      toast.error(`Failed to update session: ${(e as Error).message}`)
+    }
+  }
+
   return {
     state,
     input,
@@ -674,13 +993,17 @@ export function createAppStore() {
     // actions
     loadSessions,
     createSession,
+    forkSession,
     selectSession,
+    updateSession,
     deleteSession,
     loadMessages,
     loadTodos,
     sendPrompt,
     stopStream,
     answerQuestion,
+    answerPermission,
+    loadPendingPermissions,
     undoLastMutation,
     clearDoomLoop,
     rewindDoomLoop,

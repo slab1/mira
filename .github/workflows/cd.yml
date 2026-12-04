@@ -15,6 +15,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PATH: ${{ github.workspace }}/bin:/usr/local/bin:/usr/bin:/bin
+
 jobs:
   build:
     name: build
@@ -26,9 +29,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Turborepo cache
@@ -61,7 +61,7 @@ jobs:
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -152,9 +152,10 @@ jobs:
         if: vars.DEPLOY_URL != ''
         env:
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
         run: |
           for i in 1 2 3 4 5; do
-            if curl -fsSL "$DEPLOY_URL/health" | grep -q ok; then
+            if curl -fsSL -H "Authorization: Bearer $DEPLOY_TOKEN" "$DEPLOY_URL/health" 2>/dev/null | grep -q ok || curl -fsSL "$DEPLOY_URL/healthz" 2>/dev/null | grep -q ok; then
               echo "Health check passed"
               exit 0
             fi
@@ -187,9 +188,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Semantic release

@@ -23,14 +23,40 @@ const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 // ── Session Stream Events (SSE) ─────────────────────────────────────
 
 export const streamEventTypeSchema = z.enum([
+  'text_delta',
   'text-delta',
+  'reasoning_delta',
+  'step_start',
+  'step_finish',
+  'tool_call',
   'tool-call',
+  'tool_execute',
+  'tool_result',
   'tool-result',
+  'permission_ask',
+  'permission_timeout',
+  'doom_loop',
+  'doom_loop_adjusted',
+  'compaction',
+  'workspace_escalated',
+  'stream_status',
   'finish',
+  'aborted',
   'error',
   'usage',
 ])
 export type StreamEventType = z.infer<typeof streamEventTypeSchema>
+
+export const durableStreamEnvelopeSchema = z.object({
+  conversation_id: z.string().optional(),
+  message_id: z.string().optional(),
+  stream_id: z.string().optional(),
+  event_id: z.string().optional(),
+  event_sequence: z.number().int().optional(),
+  created_at: z.number().int().optional(),
+  status: z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted']).optional(),
+})
+export type DurableStreamEnvelope = z.infer<typeof durableStreamEnvelopeSchema>
 
 export const streamEventSchema = z.object({
   type: streamEventTypeSchema,
@@ -40,6 +66,74 @@ export const streamEventSchema = z.object({
   timestamp: z.number().int(),
 })
 export type StreamEvent = z.infer<typeof streamEventSchema>
+
+export interface ParsedSseFrame {
+  id?: string
+  event: string
+  data: JsonValue
+  raw: string
+}
+
+/** Parse a single SSE frame with full support for id, event, comments, and multi-line data */
+export function parseSseFrame(frame: string): ParsedSseFrame | null {
+  const trimmed = frame.trim()
+  if (!trimmed) return null
+  let event = 'message'
+  let id: string | undefined
+  const dataLines: string[] = []
+
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith(':')) continue
+    if (line.startsWith('id:')) {
+      id = line.slice(3).trim()
+    } else if (line.startsWith('event:')) {
+      event = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      const data = line.slice(5)
+      dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
+    }
+  }
+
+  if (dataLines.length === 0 && !id && event === 'message') return null
+  const raw = dataLines.join('\n')
+  if (raw === '[DONE]') {
+    return { id, event: 'finish', data: { finishReason: 'done' }, raw }
+  }
+
+  let data: JsonValue = raw
+  try {
+    if (raw) {
+      data = JSON.parse(raw) as JsonValue
+    }
+  } catch {
+    data = raw
+  }
+
+  return { id, event, data, raw }
+}
+
+/** Create a chunk buffer parser for stream reading */
+export function createSseBufferParser(onEvent: (event: ParsedSseFrame) => void) {
+  let buffer = ''
+  return {
+    push(chunk: string) {
+      buffer += chunk
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        const parsed = parseSseFrame(frame)
+        if (parsed) onEvent(parsed)
+      }
+    },
+    flush() {
+      if (buffer.trim()) {
+        const parsed = parseSseFrame(buffer)
+        if (parsed) onEvent(parsed)
+        buffer = ''
+      }
+    },
+  }
+}
 
 // ── Diff Preview ────────────────────────────────────────────────────
 

@@ -13,11 +13,17 @@ import type { GatewayChunk, StreamOptions } from './types.js'
 import { createSSEParser } from './sse.js'
 import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
+import { chatCompletionsUrl } from '../providers/auth.js'
 
 interface ChatRequestMessage {
   role: string
-  content: string | Array<Record<string, JsonValue>>
+  content: string | Array<Record<string, JsonValue>> | null
   tool_call_id?: string
+  tool_calls?: Array<{
+    id: string
+    type: 'function'
+    function: { name: string; arguments: string }
+  }>
 }
 
 interface ChatCompletionRequest {
@@ -75,19 +81,111 @@ export async function liveOpenAIStream(ctx: {
       }
     : null
 
+  const wireMessages: ChatRequestMessage[] = []
+  if (systemMsg) wireMessages.push(systemMsg)
+
+  for (const m of opts.messages) {
+    const isContentArray = Array.isArray(m.content)
+    const contentStr =
+      typeof m.content === 'string'
+        ? m.content
+        : isContentArray
+          ? m.content
+              .map((p) => (p.type === 'text' ? p.text : '[image attachment]'))
+              .filter(Boolean)
+              .join('\n')
+          : JSON.stringify(m.content ?? '')
+    if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      wireMessages.push({
+        role: 'assistant',
+        content: contentStr,
+        tool_calls: m.toolCalls.map((tc, idx) => ({
+          id: typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : `call_${idx}`,
+          type: 'function' as const,
+          function: {
+            name: typeof tc.name === 'string' && tc.name.trim() ? tc.name.trim() : 'unknown',
+            arguments:
+              typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.args ?? {}),
+          },
+        })),
+      })
+      continue
+    }
+
+    if (m.role === 'tool') {
+      if (typeof m.toolCallID === 'string' && m.toolCallID.trim().length > 0) {
+        wireMessages.push({
+          role: 'tool',
+          tool_call_id: m.toolCallID.trim(),
+          content: contentStr,
+        })
+        continue
+      }
+
+      if (Array.isArray(m.toolResults) && m.toolResults.length > 0) {
+        let emitted = 0
+        for (const tr of m.toolResults) {
+          if (typeof tr?.toolCallID === 'string' && tr.toolCallID.trim().length > 0) {
+            wireMessages.push({
+              role: 'tool',
+              tool_call_id: tr.toolCallID.trim(),
+              content: JSON.stringify(tr.result ?? null),
+            })
+            emitted++
+          }
+        }
+        if (emitted > 0) continue
+      }
+
+      // Recover legacy serialized arrays/objects inside m.content if present
+      let recovered = false
+      try {
+        const parsed = JSON.parse(contentStr) as unknown
+        const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : []
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue
+          const rec = item as Record<string, unknown>
+          const cid =
+            typeof rec.toolCallID === 'string'
+              ? rec.toolCallID.trim()
+              : typeof rec.tool_call_id === 'string'
+                ? rec.tool_call_id.trim()
+                : ''
+          if (cid) {
+            wireMessages.push({
+              role: 'tool',
+              tool_call_id: cid,
+              content:
+                'result' in rec ? JSON.stringify(rec.result ?? null) : JSON.stringify(rec),
+            })
+            recovered = true
+          }
+        }
+      } catch {}
+      if (recovered) continue
+
+      // Never emit role='tool' without tool_call_id — downgrade orphaned output safely
+      wireMessages.push({
+        role: 'user',
+        content: `[Tool output]\n${contentStr}`,
+      })
+      continue
+    }
+
+    wireMessages.push({
+      role: m.role,
+      content: isContentArray
+        ? (m.content as unknown as Array<Record<string, JsonValue>>)
+        : contentStr,
+    })
+  }
+
   const body: ChatCompletionRequest = {
     model: modelID,
-    messages: [
-      ...(systemMsg ? [systemMsg] : []),
-      ...opts.messages.map((m) => ({
-        role: m.role === 'tool' ? 'tool' : m.role,
-        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-        ...(m.role === 'tool' ? { tool_call_id: m.toolCallID } : {}),
-      })),
-    ],
+    messages: wireMessages,
     stream: true,
     stream_options: { include_usage: true },
-    ...(opts.tools
+    ...(opts.tools && Object.keys(opts.tools).length > 0
       ? {
           tools: Object.entries(opts.tools).map(([name, def]) => ({
             type: 'function' as const,
@@ -104,7 +202,7 @@ export async function liveOpenAIStream(ctx: {
   const combinedSignal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal
 
   // SSRF protection: validate the full URL against private ranges before fetch
-  const fetchUrl = `${baseURL.replace(/\/$/, '')}/chat/completions`
+  const fetchUrl = chatCompletionsUrl(baseURL)
   const ssrfBlock = isBlockedFetchUrl(fetchUrl)
   if (ssrfBlock) {
     throw new ProviderError({
@@ -198,6 +296,9 @@ export async function liveOpenAIStream(ctx: {
 
     // SSE parser
     let sseDone = false
+    let finishEmitted = false
+    let hasEmittedText = false
+    let accumulatedReasoning = ''
     const pendingChunks: GatewayChunk[] = []
     let sseError: Error | null = null
 
@@ -210,17 +311,33 @@ export async function liveOpenAIStream(ctx: {
           return
         }
         try {
-          const json = JSON.parse(data) as ChatCompletionResponse
+          const json = JSON.parse(data) as ChatCompletionResponse & {
+            error?: string | { message?: string }
+          }
+          if (json.error) {
+            const errMsg =
+              typeof json.error === 'string'
+                ? json.error
+                : (json.error.message ?? JSON.stringify(json.error))
+            pendingChunks.push({ type: 'error', error: errMsg })
+            return
+          }
           if (json.usage) {
             lastUsage = {
               inputTokens: json.usage.prompt_tokens ?? 0,
               outputTokens: json.usage.completion_tokens ?? 0,
+            }
+            if (finishEmitted) {
+              pendingChunks.push({ type: 'usage-report', usage: lastUsage })
             }
           }
           const choice = json.choices?.[0] as
             | {
                 delta?: {
                   content?: string
+                  reasoning_content?: string
+                  reasoning?: string
+                  thought?: string
                   tool_calls?: Array<{
                     index?: number
                     id?: string
@@ -231,7 +348,16 @@ export async function liveOpenAIStream(ctx: {
               }
             | undefined
           if (!choice) return
+          const reasoningDelta =
+            choice.delta?.reasoning_content ??
+            choice.delta?.reasoning ??
+            choice.delta?.thought
+          if (reasoningDelta) {
+            accumulatedReasoning += reasoningDelta
+            pendingChunks.push({ type: 'reasoning-delta', text: reasoningDelta })
+          }
           if (choice.delta?.content) {
+            hasEmittedText = true
             pendingChunks.push({ type: 'text-delta', text: choice.delta.content })
           }
           if (choice.delta?.tool_calls) {
@@ -253,7 +379,7 @@ export async function liveOpenAIStream(ctx: {
               toolCallAccum.set(id, existing)
             }
           }
-          if (choice.finish_reason) {
+          if (choice.finish_reason && !finishEmitted) {
             // Flush tool calls — validate JSON once at flush
             for (const [id, acc] of [...toolCallAccum.entries()]) {
               const assembled = acc.argsFragments.join('')
@@ -270,12 +396,17 @@ export async function liveOpenAIStream(ctx: {
             }
             toolCallAccum.clear()
             indexToId.clear()
+            // If the model produced purely reasoning and no content at all, promote reasoning to text
+            if (!hasEmittedText && accumulatedReasoning.trim().length > 0 && pendingChunks.filter(c => c.type === 'tool-call').length === 0) {
+              hasEmittedText = true
+              pendingChunks.push({ type: 'text-delta', text: accumulatedReasoning })
+            }
             pendingChunks.push({
               type: 'finish',
               finishReason: choice.finish_reason === 'tool_calls' ? 'tool-calls' : 'stop',
               ...(lastUsage ? { usage: lastUsage } : {}),
             })
-            sseDone = true
+            finishEmitted = true
           }
         } catch (e) {
           // JSON parse error — ignore malformed chunk, don't crash stream
@@ -374,8 +505,15 @@ export async function liveOpenAIStream(ctx: {
         toolCallAccum.clear()
       }
 
+      // If no text was ever emitted, but reasoning was accumulated and no tool calls, promote reasoning to text
+      if (!hasEmittedText && accumulatedReasoning.trim().length > 0) {
+        hasEmittedText = true
+        yield { type: 'text-delta', text: accumulatedReasoning }
+      }
+
       // Ensure finish is always emitted
-      if (!sseDone) {
+      if (!finishEmitted) {
+        finishEmitted = true
         yield {
           type: 'finish',
           finishReason: 'stop' as const,

@@ -1,34 +1,29 @@
 # Trust & Provenance System — Design (provenance P0 #2 — shipped, see master-findings plan)
 
-**Status:** design only. Success criteria: _“provenance scores on ALL memories, evidence tracking.”_
-**Scope note:** `learning/knowledge.ts` carries an **uncommitted parallel-lane diff** that already adds
-`ProvenanceLevel`, `PROVENANCE_CONFIDENCE`, `provenance TEXT` and `confidence REAL` columns. This design
-**extends** that work — never reverts or renames it. Re-read every file at implementation time.
+**Status:** Implemented (M-01/M-03/M-04). Success criteria: _“provenance scores on ALL memories, evidence tracking, and clear separation of source authenticity from factual verification.”_
+**Scope note:** `learning/knowledge.ts` owns `ProvenanceLevel` and `PROVENANCE_CONFIDENCE` (6 levels including `'user-stated'` vs `'human-verified'`). This document reflects the implemented system.
 
 ---
 
 ## Implementation Status
 
-| Component                                                                                       | Status         | Notes                                                                                                     |
-| ----------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------- |
-| `ProvenanceLevel` enum + `PROVENANCE_CONFIDENCE` defaults                                       | Partial (lane) | Uncommitted parallel-lane diff in `learning/knowledge.ts`; 5-level enum, defaults `agent-generated/0.5`   |
-| `provenance` + `confidence` columns on `knowledge_entries`                                      | Partial (lane) | Nullable columns added by lane; design calls for `NOT NULL DEFAULT` + backfill                            |
-| `normalizeProvenance()` module                                                                  | Pending        | New `packages/server/src/memory/provenance.ts` — defaults, derived weakest-link, corroboration, staleness |
-| `sourceKind` / `sourceRef` / `createdBy` / `evidence` / `derivedFrom` / `lastVerifiedAt` fields | Pending        | 6 new columns + TypeScript interface extensions                                                           |
-| `EvidenceRef` type + `corroborate()` helper                                                     | Pending        | New module; cap 8 evidence refs, +0.05 per corroboration (cap 0.95)                                       |
-| Enforcement at `KnowledgeBase.store()`                                                          | Pending        | Normalization chokepoint — all KB writers funnel through here                                             |
-| Enforcement at `KnowledgeBase.persist()`                                                        | Pending        | Both INSERT variants must list provenance columns                                                         |
-| `memory_write` / `memory_search` provenance                                                     | Pending        | `memory_write` passes `sourceKind`/`sourceRef`/`createdBy`; `memory_search` returns provenance block      |
-| `MemoryController.store_experience()` / `store_fact()`                                          | Pending        | Fill defaults from `normalizeProvenance`                                                                  |
-| `POST /knowledge` → `user-stated` / `human-verified`                                            | Pending        | Route handler sets sourceKind and createdBy                                                               |
-| Finding promote → `derived` provenance                                                          | Pending        | Sets `sourceKind:'derived'`, `derivedFrom:['finding:'+id]`                                                |
-| `buildCognitivePacket` caution prefix                                                           | Pending        | One-line prefix with provenance level + confidence + caution flag                                         |
-| Backfill migration (8 columns + 6 UPDATEs)                                                      | Pending        | `storage/db.ts` addColumn block after line 254                                                            |
-| Enforcement test (sweep all write APIs)                                                         | Pending        | New `provenance.test.ts` — asserts zero NULL provenance columns                                           |
+| Component | Status | Notes |
+| --- | --- | --- |
+| `ProvenanceLevel` enum + `PROVENANCE_CONFIDENCE` defaults | Implemented | 6 levels in `learning/knowledge.ts`: `human-verified` (1.0), `ci-verified` (0.9), `benchmark-verified` (0.85), `user-stated` (0.75), `agent-generated` (0.5), `unverified` (0.2) |
+| `provenance` + `confidence` columns on `knowledge_entries` | Implemented | Columns + SQLite backfill migration shipped in `storage/db.ts` |
+| `normalizeProvenance()` + `provenanceDimensions()` | Implemented | `packages/server/src/memory/provenance.ts` — defaults, derived weakest-link, corroboration, staleness, authenticity vs claim truth |
+| `sourceKind` / `sourceRef` / `createdBy` / `evidence` / `derivedFrom` / `lastVerifiedAt` | Implemented | Columns + `MemoryEntry` interface extensions |
+| `EvidenceRef` type + `corroborate()` helper | Implemented | Cap 8 evidence refs, +0.05 per corroboration (cap 0.95) |
+| Enforcement at `KnowledgeBase.store()` & `persist()` | Implemented | All KB writers funnel through `normalizeProvenance()` and SQLite persistence |
+| `memory_write` / `memory_search` provenance | Implemented | `memory_write` sets origin metadata; `memory_search` returns full `provenance` block |
+| `MemoryController.store_experience()` / `store_fact()` | Implemented | Normalized via `normalizeProvenance` |
+| `POST /knowledge` → `sourceKind:'user-stated'` (`provenance:'user-stated'`, `confidence:0.75`) | Implemented | Separates user input authenticity from operator-reviewed `human-verified` (1.0) |
+| Finding promote → `derived` provenance | Implemented | Sets `sourceKind:'derived'`, `derivedFrom:['finding:'+id]` |
+| `buildCognitivePacket` caution prefix | Implemented | One-line prefix with provenance level + confidence + caution flag |
+| Memory eviction & reversible quarantine | Implemented | `packages/server/src/memory/eviction.ts` supports all 6 provenance levels, reason codes, and `mode:'quarantine'` + `restoreQuarantinedMemory()` |
+| Enforcement tests (`provenance.test.ts`, `knowledge.test.ts`, `eviction.test.ts`) | Implemented | Covers write chokepoints, raw SQL defaults, user-stated vs human-verified, quarantine & recovery |
 
-**Summary:** The lane has partially implemented the schema (enum + 2 columns). The full design —
-normalization module, 6 additional fields, enforcement at all chokepoints, evidence tracking, and
-consumer visibility — is **pending implementation** per the plan in §6.
+**Summary:** The full provenance lifecycle, source authenticity separation (`user-stated` vs `human-verified`), eviction/quarantine, and consumer visibility are implemented and test-backed.
 
 ---
 
@@ -142,18 +137,19 @@ export interface MemoryEntry {
 
 Reuse the lane’s five-level enum verbatim — one vocabulary, no parallel taxonomy:
 
-| Level                | Anchor | Meaning                                  | Initial assignment                                                      |
-| -------------------- | ------ | ---------------------------------------- | ----------------------------------------------------------------------- |
-| `human-verified`     | 1.0    | A human explicitly asserted/confirmed it | `sourceKind='user-stated'` (`POST /knowledge`)                          |
-| `ci-verified`        | 0.9    | Backed by a passing test/CI artifact     | `tool-output` + evidence `kind:'ci'`                                    |
-| `benchmark-verified` | 0.85   | Backed by a measured benchmark run       | `tool-output` + `kind:'benchmark'`, or `derived` from benchmark parents |
-| `agent-generated`    | 0.5    | Agent produced, no external artifact     | `agent-authored` / `imported` (URL-backed insights) / default           |
-| `unverified`         | 0.2    | No evidence of correctness               | backfill / explicit override                                            |
+| Level                | Anchor | Meaning                                    | Initial assignment                                                      |
+| -------------------- | ------ | ------------------------------------------ | ----------------------------------------------------------------------- |
+| `human-verified`     | 1.0    | A human operator explicitly reviewed/verified it | explicit operator review override                                  |
+| `ci-verified`        | 0.9    | Backed by a passing test/CI artifact       | `tool-output` + evidence `kind:'ci'`                                    |
+| `benchmark-verified` | 0.85   | Backed by a measured benchmark run         | `tool-output` + `kind:'benchmark'`, or `derived` from benchmark parents |
+| `user-stated`        | 0.75   | A user stated it; authentic origin, not independently verified | `sourceKind='user-stated'` (`POST /knowledge`)          |
+| `agent-generated`    | 0.5    | Agent produced, no external artifact       | `agent-authored` / `imported` (URL-backed insights) / default           |
+| `unverified`         | 0.2    | No evidence of correctness                 | backfill / explicit override                                            |
 
-**Default mapping in `normalizeProvenance()` (new module, §6):**
+**Default mapping in `normalizeProvenance()`:**
 
 ```
-user-stated                    → human-verified 1.0
+user-stated                    → user-stated 0.75
 tool-output + ci|benchmark ev. → ci-verified 0.9 / benchmark-verified 0.85
 tool-output without evidence   → agent-generated 0.5
 agent-authored                 → agent-generated 0.5

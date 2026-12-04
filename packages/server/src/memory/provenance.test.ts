@@ -11,6 +11,7 @@ import {
   effectiveConfidence,
   EVIDENCE_CAP,
   normalizeProvenance,
+  provenanceDimensions,
   STALE_AFTER_MS,
   STALE_CONFIDENCE_CAP,
   type EvidenceRef,
@@ -32,10 +33,10 @@ const NOW = 1_700_000_000_000
 // ── §3: default mapping per sourceKind ────────────────────────────────
 
 describe('normalizeProvenance — defaults per sourceKind (§3)', () => {
-  test('user-stated → human-verified 1.0', () => {
+  test('user-stated → user-stated 0.75 (authenticity separated from factual truth)', () => {
     const p = normalizeProvenance({ sourceKind: 'user-stated' })
-    expect(p.provenance).toBe('human-verified')
-    expect(p.confidence).toBe(1.0)
+    expect(p.provenance).toBe('user-stated')
+    expect(p.confidence).toBe(0.75)
   })
 
   test('tool-output + ci evidence → ci-verified 0.9; + benchmark evidence → benchmark-verified 0.85', () => {
@@ -363,5 +364,35 @@ describe('MemoryController file stores carry provenance (§6.4)', () => {
     expect(last.provenance).toBe('agent-generated')
     expect(last.confidence).toBe(0.5)
     expect(last.sourceKind).toBe('agent-authored')
+  })
+
+  test('provenanceDimensions separates user-stated authenticity from factual claimVerification', () => {
+    const userStmt = provenanceDimensions(
+      { provenance: 'user-stated', sourceKind: 'user-stated', confidence: 0.75, lastVerifiedAt: NOW },
+      NOW,
+    )
+    expect(userStmt.sourceAuthenticity).toBe('user-input')
+    expect(userStmt.claimVerification).toBe('uncorroborated')
+    expect(userStmt.effectiveConfidence).toBe(0.75)
+
+    const opStmt = provenanceDimensions(
+      { provenance: 'human-verified', sourceKind: 'user-stated', confidence: 1.0, lastVerifiedAt: NOW },
+      NOW,
+    )
+    expect(opStmt.sourceAuthenticity).toBe('human-operator')
+    expect(opStmt.claimVerification).toBe('verified')
+
+    const staleStmt = provenanceDimensions(
+      {
+        provenance: 'ci-verified',
+        sourceKind: 'tool-output',
+        confidence: 0.9,
+        lastVerifiedAt: NOW - STALE_AFTER_MS - DAY,
+      },
+      NOW,
+    )
+    expect(staleStmt.sourceAuthenticity).toBe('automated-verification')
+    expect(staleStmt.claimVerification).toBe('stale')
+    expect(staleStmt.effectiveConfidence).toBe(0.4)
   })
 })

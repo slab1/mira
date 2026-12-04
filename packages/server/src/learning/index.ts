@@ -74,6 +74,8 @@ import { diagnose } from '../evolution/diagnosis.js'
 import { writeFinding } from '../tools/findings.js'
 import { createPolicyEngine } from '../policy/engine.js'
 import { mountEvolutionProposalRoutes } from '../routes/evolution.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
 import type { Bus } from '../bus/index.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
@@ -83,8 +85,10 @@ export interface LearningSystemDeps {
   db?: MiraDB
   bus?: Bus
   gateway?: Gateway
-  /** override repo root for ImprovementEngine (default process.cwd()) */
+  /** override repo root for ImprovementEngine / Patching (default canonical Mira repo root) */
   rootDir?: string
+  /** Optional WorkspaceManager for unified candidate variant isolation */
+  workspaceManager?: WorkspaceManager
   /**
    * Late-bound accessor for the canary attribution LatencyTracker. When it
    * yields a tracker, the governance benchmark stage measures REAL routed
@@ -108,6 +112,7 @@ export interface LearningSystem {
   workspace: ReturnType<typeof createWorkspaceIntelligence>
   goals: GoalStore
   policyEngine: ReturnType<typeof createPolicyEngine>
+  rootDir: string
   gateway?: Gateway
   db?: MiraDB
   bus?: Bus
@@ -118,6 +123,7 @@ export interface LearningSystem {
  * Each module receives the same db/bus/gateway so they stay coordinated.
  */
 export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSystem {
+  const repoRoot = resolveMiraRepoRoot(deps.rootDir)
   const knowledge = new KnowledgeBase({ bus: deps.bus, db: deps.db })
 
   const online = new OnlineLearner({ bus: deps.bus, db: deps.db, gateway: deps.gateway })
@@ -126,7 +132,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
 
   const improvement = new ImprovementEngine(
     { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway },
-    { rootDir: deps.rootDir ?? process.cwd() },
+    { rootDir: repoRoot },
   )
 
   const agentMetrics = createAgentMetrics({ db: deps.db })
@@ -138,14 +144,18 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
   const policyEngine = createPolicyEngine({ db: deps.db, bus: deps.bus })
 
   // Create shared dependencies for governance pipeline
-  const variantWorkspace = new VariantWorkspace({ rootDir: deps.rootDir ?? process.cwd() })
+  const variantWorkspace = new VariantWorkspace({
+    rootDir: repoRoot,
+    db: deps.db,
+    workspaceManager: deps.workspaceManager,
+  })
   const variantRouter = getVariantRouter()
   const latencyTracker = deps.measurementTracker?.()
 
   const governance = createGovernanceGate({
     db: deps.db,
     bus: deps.bus,
-    rootDir: deps.rootDir ?? process.cwd(),
+    rootDir: repoRoot,
     // Promotion applies a real change, so it requires an authoritative human
     // approval bound to the exact diff. Content-addressed: the artifact is
     // hashed here and matched against approvals recorded by the ApprovalGate.
@@ -255,7 +265,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
               : [`stage=${p.stage ?? 'n/a'}`],
             alternatives: [`remain in ${p.from ?? 'prior state'}`],
           },
-          deps.rootDir,
+          repoRoot,
         )
       }
       // P1.4 — auto root-cause analysis on governance failures.
@@ -291,7 +301,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
 
   const patching = createPatchingSystem(
     { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway, governance },
-    { rootDir: deps.rootDir ?? process.cwd(), autoPatch: true },
+    { rootDir: repoRoot, autoPatch: true },
   )
 
   const scheduler = new LearningScheduler({
@@ -318,6 +328,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
     workspace,
     goals,
     policyEngine,
+    rootDir: repoRoot,
     gateway: deps.gateway,
     db: deps.db,
     bus: deps.bus,
@@ -328,6 +339,11 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
 export function mountLearningRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   system: LearningSystem,
+  auth?: {
+    resolveOwner?: (token: string) => string | undefined
+    resolveRole?: (token: string) => import('../auth/roles.js').Role
+    requireAuth?: boolean
+  },
 ): void {
   // Governance proposal routes (/evolution/proposals*) — wired to the
   // GovernanceGate created in createLearningSystem(). Idempotent: no-ops if
@@ -346,6 +362,9 @@ export function mountLearningRoutes(
     rollbackManager: new RollbackManager({ db: system.db, bus: system.bus }),
     resourceLimits,
     ledger,
+    resolveOwner: auth?.resolveOwner,
+    resolveRole: auth?.resolveRole,
+    requireAuth: auth?.requireAuth,
   })
 
   // Workspace items — persistent workspace awareness (issues, decisions, roadmap, tech-debt).
@@ -494,7 +513,7 @@ export function mountLearningRoutes(
       const limit = Math.min(Number(c.req.query('limit') ?? '200') || 200, 500)
       const since = c.req.query('since') ?? null
       const result = analyzeTimelineToWorkspace(
-        process.cwd(),
+        system.rootDir ?? resolveMiraRepoRoot(),
         mirror ? system.workspace : undefined,
         { limit, since },
       )

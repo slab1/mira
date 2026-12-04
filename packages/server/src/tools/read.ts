@@ -6,10 +6,12 @@ import { z } from "zod"
 import type { ToolDef } from "./registry.js"
 import { isAbsolute, join } from "node:path"
 
+import { confineToolPath } from "../workspace/permissions.js"
+
 const readSchema = z.object({
   path: z.string().describe("Absolute or relative path to file"),
-  offset: z.number().optional().describe("Line offset (1-indexed)"),
-  limit: z.number().optional().describe("Max lines to return (default 2000)"),
+  offset: z.coerce.number().int().positive().optional().describe("Line offset (1-indexed)"),
+  limit: z.coerce.number().int().positive().optional().describe("Max lines to return (default 2000)"),
 })
 
 export const readTool = {
@@ -18,8 +20,12 @@ export const readTool = {
   category: "file",
   schema: readSchema,
   async execute({ path, offset = 1, limit = 2000 }, ctx) {
-    const cwd = ctx.cwd ?? process.cwd()
-    const abs = isAbsolute(path) ? path : join(cwd, path)
+    const abs = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, path, "read").resolvedPath
+      : (() => {
+          const cwd = ctx.cwd ?? process.cwd()
+          return isAbsolute(path) ? path : join(cwd, path)
+        })()
     const file = Bun.file(abs)
     if (!(await file.exists())) throw new Error(`File not found: ${path}`)
 

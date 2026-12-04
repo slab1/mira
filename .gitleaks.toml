@@ -1,0 +1,34 @@
+title = "Mira Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic test fixture tokens in test suites and .env.example placeholder"
+condition = "AND"
+paths = [
+  '''\.(test|spec)\.[jt]sx?$''',
+  '''(^|/)\.env\.example$''',
+]
+regexTarget = "match"
+regexes = [
+  '''change-me-to-a-long-random-secret''',
+  '''secret-mira-token''',
+  '''secret-maintainer-token''',
+  '''sk-live-secret-openai-key''',
+  '''aws-super-secret''',
+  '''l5-closure-token''',
+  '''real-maint-token''',
+  '''test-maint-fixture''',
+]
+
+[[allowlists]]
+description = "Historical test fixture in core-protection-adversarial.test.ts prior to literal removal"
+condition = "AND"
+commits = [
+  "bde4f00797fe9f14d7a7a48046115fee193c0070",
+  "5ca16f3b6a959723a8de4fef1d57f95ab935cbe9",
+]
+paths = [
+  '''packages/server/src/workspace/core-protection-adversarial\.test\.ts$''',
+]

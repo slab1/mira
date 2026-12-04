@@ -5,9 +5,69 @@
  * Key rotation on 429/401
  */
 
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+export function readMiraEnv(): Record<string, string> {
+  const out: Record<string, string> = {}
+  try {
+    const cands = [
+      process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
+      process.env.XDG_CONFIG_HOME?.trim()
+        ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+        : null,
+      join(homedir(), '.mira', 'mira.env'),
+    ].filter(Boolean) as string[]
+    for (const p of cands) {
+      try {
+        if (!existsSync(p)) continue
+        for (const line of readFileSync(p, 'utf-8').split('\n')) {
+          const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+          const k = m?.[1]
+          if (k && !(k in out)) out[k] = (m?.[2] ?? '').replace(/^(['"])(.*)\1$/, '$2').trim()
+        }
+        if (Object.keys(out).length) break
+      } catch {}
+    }
+  } catch {}
+  for (const [k, v] of Object.entries(out)) {
+    if (v && !process.env[k]) {
+      process.env[k] = v
+    }
+  }
+  return out
+}
+
+export function writeMiraEnvKey(name: string, value: string): void {
+  process.env[name] = value
+  try {
+    const dir = process.env.MIRA_DIR?.trim() || join(homedir(), '.mira')
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true })
+    }
+    const envFile = join(dir, 'mira.env')
+    let content = ''
+    if (existsSync(envFile)) {
+      content = readFileSync(envFile, 'utf-8')
+    }
+    const regex = new RegExp(`^\\s*${name}\\s*=.*$`, 'm')
+    if (regex.test(content)) {
+      content = content.replace(regex, `${name}=${value}`)
+    } else {
+      content = content.trimEnd() + (content ? '\n' : '') + `${name}=${value}\n`
+    }
+    writeFileSync(envFile, content, { mode: 0o600 })
+  } catch {}
+}
+
 export function expandEnv(value: string): string {
   if (!value) return value
-  return value.replace(/\{env:([^}]+)\}/g, (_, name: string) => process.env[name] ?? '')
+  return value.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
+    if (process.env[name]) return process.env[name]!
+    const envs = readMiraEnv()
+    return envs[name] ?? process.env[name] ?? ''
+  })
 }
 
 export function expandEnvString(value: string | undefined): string {
@@ -55,8 +115,34 @@ export function expandHeaders(headers: Record<string, string> | undefined): Reco
   return out
 }
 
-export function expandApiKey(apiKey: string | string[] | undefined): string[] {
-  return expandEnvArray(apiKey)
+const PROVIDER_ENV_FALLBACKS: Record<string, string[]> = {
+  nvidia: ['NVIDIA_API_KEY', 'NVAPI_KEY', 'NIM_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  google: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  deepseek: ['DEEPSEEK_API_KEY'],
+  mistral: ['MISTRAL_API_KEY'],
+  groq: ['GROQ_API_KEY'],
+  together: ['TOGETHER_API_KEY'],
+  cohere: ['COHERE_API_KEY'],
+  fireworks: ['FIREWORKS_API_KEY'],
+  replicate: ['REPLICATE_API_KEY'],
+}
+
+export function expandApiKey(apiKey: string | string[] | undefined, providerId?: string): string[] {
+  const keys = expandEnvArray(apiKey)
+  if (keys.length > 0) return keys
+  if (providerId) {
+    const key = providerId.toLowerCase()
+    const envVars = PROVIDER_ENV_FALLBACKS[key] ?? [`${key.toUpperCase()}_API_KEY`]
+    for (const envVar of envVars) {
+      if (process.env[envVar]) return [process.env[envVar]!]
+      const envs = readMiraEnv()
+      if (envs[envVar]) return [envs[envVar]!]
+    }
+  }
+  return []
 }
 
 /**
@@ -66,8 +152,8 @@ export class KeyRing {
   private keys: string[]
   private index = 0
 
-  constructor(apiKey: string | string[] | undefined) {
-    this.keys = expandApiKey(apiKey).filter(Boolean)
+  constructor(apiKey: string | string[] | undefined, providerId?: string) {
+    this.keys = expandApiKey(apiKey, providerId).filter(Boolean)
   }
 
   get current(): string {
@@ -128,6 +214,16 @@ export function exponentialBackoff(baseMs: number, attempts: number, jitterMs: n
  * - 'none': request-level errors (400, 401, 404) — client mistake, do NOT retry or fallback
  */
 export function classifyError(status: number, message: string): 'retryable' | 'fallback' | 'none' {
+  // Deprecated / gone / model unavailable -> immediate fallback (do NOT retry dead model)
+  if (status === 410) return 'fallback'
+  if (
+    status === 404 &&
+    /end of life|no longer available|model.*not found|does not exist|deprecated|retired|gone|404 page not found|page not found|not found for account|function ['"][^'"]+['"]: not found/i.test(
+      message,
+    )
+  ) {
+    return 'fallback'
+  }
   // Request-level errors — client mistakes, do NOT retry or fallback
   if (status === 400 || status === 401 || status === 404) return 'none'
   // Rate-limited — retry same model with backoff first, then fallback
@@ -140,16 +236,36 @@ export function classifyError(status: number, message: string): 'retryable' | 'f
   return 'none'
 }
 
+/**
+ * Resolve the OpenAI-compatible `/chat/completions` URL for a provider baseURL.
+ * Google Generative AI configures `https://generativelanguage.googleapis.com/v1beta`
+ * for model discovery, whereas its OpenAI-compatible chat completions endpoint lives
+ * under `/v1beta/openai/chat/completions`.
+ */
+export function chatCompletionsUrl(baseURL: string): string {
+  const trimmed = baseURL.replace(/\/+$/, '')
+  if (
+    trimmed.includes('generativelanguage.googleapis.com') &&
+    !/\/openai$/i.test(trimmed)
+  ) {
+    return `${trimmed}/openai/chat/completions`
+  }
+  return `${trimmed}/chat/completions`
+}
+
 /** Expand a provider's raw options into resolved values */
-export function resolveProviderOptions(raw: {
-  baseURL?: string
-  apiKey?: string | string[]
-  headers?: Record<string, string>
-  timeout?: number
-}): { baseURL: string; apiKeys: string[]; headers: Record<string, string>; timeout: number } {
+export function resolveProviderOptions(
+  raw: {
+    baseURL?: string
+    apiKey?: string | string[]
+    headers?: Record<string, string>
+    timeout?: number
+  },
+  providerId?: string,
+): { baseURL: string; apiKeys: string[]; headers: Record<string, string>; timeout: number } {
   return {
     baseURL: expandEnvString(raw.baseURL),
-    apiKeys: expandApiKey(raw.apiKey),
+    apiKeys: expandApiKey(raw.apiKey, providerId),
     headers: expandHeaders(raw.headers),
     timeout: raw.timeout ?? 120_000,
   }

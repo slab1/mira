@@ -22,16 +22,16 @@ beforeEach(async () => {
   // marker session (the applier creates this via INSERT OR IGNORE)
   db.sqlite
     .prepare(
-      'INSERT OR IGNORE INTO sessions (id, title, model, provider, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO sessions (id, title, model, provider, created_at, updated_at, cwd) VALUES (?,?,?,?,?,?,?)',
     )
-    .run(EVOLUTION_SNAPSHOT_SESSION, 'evolution', 'm', 'p', Date.now(), Date.now())
+    .run(EVOLUTION_SNAPSHOT_SESSION, 'evolution', 'm', 'p', Date.now(), Date.now(), dir)
   // an unrelated user session with its own snapshots — the old LIKE heuristic
   // would sweep these into every rollback point
   db.sqlite
     .prepare(
-      'INSERT OR IGNORE INTO sessions (id, title, model, provider, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO sessions (id, title, model, provider, created_at, updated_at, cwd) VALUES (?,?,?,?,?,?,?)',
     )
-    .run('user-session-1', 'u', 'm', 'p', Date.now(), Date.now())
+    .run('user-session-1', 'u', 'm', 'p', Date.now(), Date.now(), dir)
 })
 
 afterEach(() => {
@@ -169,5 +169,75 @@ describe('applier records pre-images under the marker session', () => {
     mgr.rollback('prop_link')
     // exact pre-image restored — the appended note is gone
     expect(readFileSync(target, 'utf-8')).toBe('ORIGINAL')
+  })
+})
+
+describe('rollback verification, point preservation & concurrency locking (R-03/R-04)', () => {
+  test('preserves rollback point on verification failure and clears it once verified passes', async () => {
+    const target = join(dir, 'verified.ts')
+    writeFileSync(target, 'PATCHED', 'utf-8')
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, target, 'ORIGINAL', 'patch_v1')
+
+    let allowVerify = false
+    const mgr = new RollbackManager({
+      db,
+      bus: new Bus(),
+      verifyFn: async () => ({
+        buildPassed: allowVerify,
+        healthPassed: true,
+        regressionPassed: true,
+        errors: allowVerify ? [] : ['typecheck broken'],
+      }),
+    })
+    mgr.createRollbackPoint('prop_ver', ['patch_v1'])
+
+    const failed = await mgr.rollback('prop_ver', { verify: true, owner: 'alice' })
+    expect(failed.success).toBe(false)
+    expect(failed.escalated).toBe(true)
+    expect(failed.verification.buildPassed).toBe(false)
+    // Rollback point MUST still exist on disk & in memory after failure
+    const preservedRow = db.sqlite
+      .prepare('SELECT ledger_id FROM evolution_rollbacks WHERE ledger_id = ?')
+      .get('prop_ver') as { ledger_id: string } | undefined
+    expect(preservedRow?.ledger_id).toBe('prop_ver')
+
+    allowVerify = true
+    const ok = await mgr.rollback('prop_ver', {
+      verify: true,
+      owner: 'alice',
+      idempotencyKey: 'rb-key-1',
+    })
+    expect(ok.success).toBe(true)
+    expect(ok.escalated).toBe(false)
+
+    // Replay with the same idempotencyKey returns cached idempotent replay result
+    const replay = await mgr.rollback('prop_ver', {
+      verify: true,
+      owner: 'alice',
+      idempotencyKey: 'rb-key-1',
+    })
+    expect(replay.idempotentReplay).toBe(true)
+    expect(replay.success).toBe(true)
+  })
+
+  test('rejects concurrent rollback claims while an active claim holds the lock', async () => {
+    const target = join(dir, 'conc.ts')
+    writeFileSync(target, 'PATCHED', 'utf-8')
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, target, 'ORIGINAL', 'patch_c1')
+
+    const mgr = new RollbackManager({ db, bus: new Bus() })
+    mgr.createRollbackPoint('prop_conc', ['patch_c1'])
+
+    // Simulate an active in-progress claim from another worker
+    db.sqlite
+      .prepare(
+        `INSERT INTO evolution_rollback_claims (ledger_id, owner, claim_token, status, idempotency_key, claimed_at, expires_at) VALUES (?, ?, ?, 'in_progress', NULL, ?, ?)`,
+      )
+      .run('prop_conc', 'other-worker', 1, Date.now(), Date.now() + 60_000)
+
+    const blocked = await mgr.rollback('prop_conc', { owner: 'alice' })
+    expect(blocked.success).toBe(false)
+    expect(blocked.escalated).toBe(true)
+    expect(blocked.verification.errors[0]).toContain('concurrent rollback already in progress')
   })
 })

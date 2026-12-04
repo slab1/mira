@@ -149,6 +149,8 @@ export class ShadowMira {
        *  (shadow/variant-benchmark.ts) rather than trusting caller numbers —
        *  the measurement comes from executing the candidate. */
       variantDir?: string
+      /** Optional improvement category / affected engine selecting an EvaluationProfile. */
+      profile?: string
     },
   ): Promise<{
     shadowId: string
@@ -192,8 +194,19 @@ export class ShadowMira {
         const measured = await measureVariant({
           dir: candidate.variantDir,
           version: `${eng.version}+exp:${candidate.versionSuffix}`,
+          profile: candidate.profile ?? candidateEngineId,
         })
-        if (measured) candidateMeasurement = measured
+        if (measured) {
+          candidateMeasurement = {
+            version: measured.version,
+            latencyMs: measured.latencyMs,
+            successRate:
+              measured.profilePassed === false
+                ? Math.min(measured.successRate, measured.behavioralScore ?? 0.5, 0.5)
+                : measured.successRate,
+            costDelta: measured.costDelta,
+          }
+        }
       } catch {}
     }
     if (!candidateMeasurement && candidate) {

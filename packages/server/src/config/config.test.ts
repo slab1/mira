@@ -12,14 +12,27 @@ import {
   resetConfigCache,
 } from './index.js'
 
+import { envToConfigMap } from '../../../shared/src/schemas/config.js'
+
 let testDir: string
+let savedMappedEnv: Record<string, string | undefined> = {}
 
 beforeEach(() => {
+  savedMappedEnv = {}
+  for (const key of Object.keys(envToConfigMap)) {
+    savedMappedEnv[key] = process.env[key]
+    delete process.env[key]
+  }
   resetConfigCache()
   testDir = mkdtempSync(join(tmpdir(), 'mira-config-test-'))
 })
 
 afterEach(() => {
+  for (const [key, val] of Object.entries(savedMappedEnv)) {
+    if (val === undefined) delete process.env[key]
+    else process.env[key] = val
+  }
+  resetConfigCache()
   try {
     rmSync(testDir, { recursive: true, force: true })
   } catch {}
@@ -83,9 +96,9 @@ describe('loadConfig', () => {
       JSON.stringify({ provider: { openai: { options: { apiKey: 'sk-user' } } } }),
     )
     const config = await loadConfig(testDir)
-    expect(config.provider.openai.options.apiKey).toBe('sk-user')
-    expect(config.provider.openai.options.baseURL).toBe('https://api.openai.com/v1')
-    expect(config.provider.openai.options.timeout).toBe(120_000)
+    expect(config.provider.openai?.options?.apiKey).toBe('sk-user')
+    expect(config.provider.openai?.options?.baseURL).toBe('https://api.openai.com/v1')
+    expect(config.provider.openai?.options?.timeout).toBe(120_000)
   })
 
   test('partial provider override keeps other providers and the npm tag', async () => {
@@ -105,7 +118,7 @@ describe('loadConfig', () => {
       JSON.stringify({ provider: { google: { options: { apiKey: ['{env:ONE}', '{env:TWO}'] } } } }),
     )
     const config = await loadConfig(testDir)
-    expect(config.provider.google.options.apiKey).toEqual(['{env:ONE}', '{env:TWO}'])
+    expect(config.provider.google?.options?.apiKey).toEqual(['{env:ONE}', '{env:TWO}'])
   })
 
   test('partial routing override keeps aliases and fallbacks', async () => {
@@ -466,7 +479,7 @@ describe('auto-generate mira.json from example', () => {
     expect(config.model).toBeDefined()
     // Verify the generated file has the example content
     const written = JSON.parse(readFileSync(miraPath, 'utf-8'))
-    expect(written.model).toBe('nvidia/deepseek-ai/deepseek-v4-flash')
+    expect(written.model).toBe('nvidia/nvidia/nemotron-3.5-lightning-30b-a3b')
   })
 
   test('does not overwrite existing mira.json', async () => {
@@ -529,9 +542,9 @@ describe('env layer (MIRA_MODEL / provider keys)', () => {
     resetConfigCache()
     const config = await loadConfig(testDir)
     const openai = config.provider.openai
-    expect(String(openai.options.apiKey)).toContain('sk-from-env')
+    expect(String(openai?.options?.apiKey)).toContain('sk-from-env')
     // the deep merge must preserve siblings
-    expect(openai.options.baseURL).toBe('https://api.openai.com/v1')
+    expect(openai?.options?.baseURL).toBe('https://api.openai.com/v1')
   })
 
   test('no env vars → defaults are untouched', async () => {

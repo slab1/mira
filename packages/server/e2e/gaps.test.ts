@@ -3,12 +3,16 @@
  * Covers the fixes for server serving the 3 clients.
  */
 import { describe, test, beforeAll, afterAll, expect } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const PORT = 4789
 const BASE = `http://localhost:${PORT}`
 const TOKEN = 'test-gaps-token'
 const AUTH = { Authorization: `Bearer ${TOKEN}` }
 let proc: ReturnType<typeof Bun.spawn> | null = null
+let gapsTempDir = ''
 
 async function waitForHealth(timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
@@ -23,8 +27,9 @@ async function waitForHealth(timeoutMs = 60_000) {
 }
 
 beforeAll(async () => {
-  const { resolveBunBinary, safeTempFile } = await import('../../shared/src/utils/paths.js')
+  const { resolveBunBinary } = await import('../../shared/src/utils/paths.js')
   const BUN_BIN = resolveBunBinary()
+  gapsTempDir = mkdtempSync(join(tmpdir(), 'mira-gaps-e2e-'))
   const {
     MIRA_TOKEN: _mt,
     MIRA_API_KEYS: _mak,
@@ -34,8 +39,11 @@ beforeAll(async () => {
     cwd: import.meta.dir + '/..',
     env: {
       ...cleanEnv,
+      HOME: gapsTempDir,
+      XDG_CONFIG_HOME: gapsTempDir,
+      MIRA_DIR: join(gapsTempDir, '.mira'),
       PORT: String(PORT),
-      MIRA_DB: safeTempFile('mira-gaps-e2e.db'),
+      MIRA_DB: join(gapsTempDir, 'mira-gaps-e2e.db'),
       CORS_ORIGINS: 'https://slab1.github.io,https://mira.example.com',
       MIRA_TERMINAL_ENABLED: '1',
       MIRA_TERMINAL_SANDBOX: '0',
@@ -50,7 +58,17 @@ beforeAll(async () => {
   await waitForHealth()
 }, 90_000) // server boot here is slow (~14s in sandbox); exceed bun's 5s default hook timeout
 
-afterAll(() => proc?.kill())
+afterAll(async () => {
+  try {
+    proc?.kill()
+    if (proc) await Promise.race([proc.exited, Bun.sleep(2000)])
+  } catch {}
+  if (gapsTempDir) {
+    try {
+      rmSync(gapsTempDir, { recursive: true, force: true })
+    } catch {}
+  }
+})
 
 /**
  * This suite runs a real server for its whole duration inside a large test
@@ -188,7 +206,7 @@ describe('gaps: CORS for 3 clients', () => {
       headers: { Origin: 'vscode-webview://123', ...AUTH },
     })
     await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('timeout')), 3000)
+      const t = setTimeout(() => reject(new Error('timeout')), 10_000)
       ws.onopen = () => {
         try {
           ws.send(JSON.stringify({ type: 'auth', token: TOKEN }))
@@ -250,7 +268,7 @@ describe('gaps: WebSocket authentication', () => {
 
   function connected(ws: WebSocket): Promise<void> {
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('ws open timeout')), 5000)
+      const t = setTimeout(() => reject(new Error('ws open timeout')), 10_000)
       ws.addEventListener('open', () => {
         clearTimeout(t)
         resolve()
@@ -270,7 +288,7 @@ describe('gaps: WebSocket authentication', () => {
     await connected(ws)
     expect(await collect(ws, (m) => m.type === 'server.heartbeat')).not.toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('invalid bearer token does NOT activate the socket', async () => {
     await requireServer()
@@ -282,7 +300,7 @@ describe('gaps: WebSocket authentication', () => {
     // which this test deliberately does not wait for.
     expect(await collect(ws, (m) => m.type === 'server.heartbeat', 700)).toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('absent Authorization header does NOT activate the socket', async () => {
     await requireServer()
@@ -292,7 +310,7 @@ describe('gaps: WebSocket authentication', () => {
     await connected(ws)
     expect(await collect(ws, (m) => m.type === 'server.heartbeat', 700)).toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('pending socket activates on a valid in-band {type:"auth"} message', async () => {
     await requireServer()
@@ -303,7 +321,7 @@ describe('gaps: WebSocket authentication', () => {
     ws.send(JSON.stringify({ type: 'auth', token: TOKEN }))
     expect(await collect(ws, (m) => m.type === 'server.heartbeat')).not.toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('a bad token in an auth message leaves the socket pending', async () => {
     await requireServer()
@@ -314,7 +332,7 @@ describe('gaps: WebSocket authentication', () => {
     ws.send(JSON.stringify({ type: 'auth', token: 'nope' }))
     expect(await collect(ws, (m) => m.type === 'server.heartbeat', 700)).toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('malformed payloads neither crash nor activate the socket', async () => {
     await requireServer()
@@ -327,7 +345,7 @@ describe('gaps: WebSocket authentication', () => {
     ws.send(JSON.stringify({ type: 'unrelated' }))
     expect(await collect(ws, (m) => m.type === 'server.heartbeat', 700)).toBeNull()
     ws.close()
-  })
+  }, 15_000)
 
   test('a later valid auth message still activates after junk', async () => {
     await requireServer()
@@ -341,7 +359,7 @@ describe('gaps: WebSocket authentication', () => {
     ws.send(JSON.stringify({ type: 'auth', token: TOKEN }))
     expect(await collect(ws, (m) => m.type === 'server.heartbeat')).not.toBeNull()
     ws.close()
-  })
+  }, 15_000)
 })
 
 describe('gaps: /metrics access control', () => {

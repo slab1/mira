@@ -2,13 +2,15 @@
  * Tools: glob, grep, bash — File discovery & search
  */
 import { z } from "zod"
+import { resolve } from "node:path"
 import type { ToolDef } from "./registry.js"
 import { Glob } from "bun"
+import { confineToolPath, WorkspaceConfinementError } from "../workspace/permissions.js"
 
 const globSchema = z.object({
   pattern: z.string().describe("Glob pattern, e.g. **/*.ts"),
   cwd: z.string().optional().describe("Base directory (default cwd)"),
-  limit: z.number().optional().describe("Max results (default 100)"),
+  limit: z.coerce.number().int().positive().optional().describe("Max results (default 100)"),
 })
 
 export const globTool = {
@@ -17,7 +19,12 @@ export const globTool = {
   category: "file",
   schema: globSchema,
   async execute({ pattern, cwd, limit = 100 }, ctx) {
-    const base = cwd ?? ctx.cwd ?? process.cwd()
+    if (pattern.split(/[\\/]/).includes("..")) {
+      throw new WorkspaceConfinementError(`Glob pattern "${pattern}" cannot contain ".." traversal`)
+    }
+    const base = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, cwd ?? ".", "read").resolvedPath
+      : resolve(ctx.cwd ?? process.cwd(), cwd ?? ".")
     const glob = new Glob(pattern)
     const results: string[] = []
     for await (const file of glob.scan({ cwd: base, dot: false })) {
@@ -32,7 +39,7 @@ const grepSchema = z.object({
   pattern: z.string().describe("Regex pattern to search"),
   include: z.string().optional().describe("Glob filter, e.g. *.ts"),
   path: z.string().optional().describe("Directory to search (default cwd)"),
-  limit: z.number().optional().describe("Max matches (default 50)"),
+  limit: z.coerce.number().int().positive().optional().describe("Max matches (default 50)"),
 })
 
 export const grepTool = {
@@ -41,20 +48,28 @@ export const grepTool = {
   category: "file",
   schema: grepSchema,
   async execute({ pattern, include, path, limit = 50 }, ctx) {
-    const cwd = path ?? ctx.cwd ?? process.cwd()
+    const cwd = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, path ?? ".", "read").resolvedPath
+      : resolve(ctx.cwd ?? process.cwd(), path ?? ".")
     const args = ["-rn", "--color=never", pattern, cwd]
     if (include) args.splice(1, 0, `--include=${include}`)
     args.push("--max-count", String(limit))
 
     // Use ripgrep if available, fallback to grep
-    let proc = Bun.spawn(["rg", "-n", pattern, cwd, "--max-count", String(limit), ...(include ? ["-g", include] : [])], {
-      stdout: "pipe", stderr: "pipe",
-    })
-    let out = await new Response(proc.stdout).text()
-    let code = await proc.exited
+    let out = ""
+    let code = 1
+    try {
+      const proc = Bun.spawn(["rg", "-n", pattern, cwd, "--max-count", String(limit), ...(include ? ["-g", include] : [])], {
+        stdout: "pipe", stderr: "pipe",
+      })
+      out = await new Response(proc.stdout).text()
+      code = await proc.exited
+    } catch {
+      code = 1
+    }
     if (code !== 0 && !out) {
       // fallback to grep
-      proc = Bun.spawn(["grep", ...args], { stdout: "pipe", stderr: "pipe" })
+      const proc = Bun.spawn(["grep", ...args], { stdout: "pipe", stderr: "pipe" })
       out = await new Response(proc.stdout).text()
       await proc.exited
     }

@@ -11,9 +11,13 @@
  *  4. Fallback → syntax check via Bun transpiler
  */
 
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import type { Patch } from './patcher.js'
 import type { EvalReport } from '../eval/index.js'
 import { applyChange } from './apply-change.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -38,7 +42,7 @@ export class Verifier {
 
   constructor(config: VerifierConfig = {}) {
     this.config = {
-      rootDir: config.rootDir ?? process.cwd(),
+      rootDir: resolveMiraRepoRoot(config.rootDir),
       runTests: config.runTests ?? process.env.MIRA_SHADOW_RUN_TESTS === '1',
       runEval: config.runEval ?? false,
       timeoutMs: config.timeoutMs ?? 30_000,
@@ -53,18 +57,24 @@ export class Verifier {
     if (!patch.targetFile) {
       return { verified: false, reason: 'no targetFile — cannot verify file-less patch' }
     }
-    const abs = `${this.config.rootDir}/${patch.targetFile}`
+    const abs = safeWorkspacePath(
+      resolve(this.config.rootDir, patch.targetFile),
+      this.config.rootDir,
+    )
+    if (!abs) {
+      return { verified: false, reason: `target outside rootDir: ${patch.targetFile}` }
+    }
     const file = Bun.file(abs)
     if (!(await file.exists())) {
       return { verified: false, reason: `target not found: ${patch.targetFile}` }
     }
 
-    const tmpDir = `${this.config.rootDir}/.tmp_shadow_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
+    const tmpDir = join(tmpdir(), `mira-patch-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`)
     const { mkdirSync, rmSync, writeFileSync } = await import('node:fs')
     try {
       mkdirSync(tmpDir, { recursive: true })
       const original = await file.text()
-      const shadowPath = `${tmpDir}/shadow_${patch.targetFile.replace(/\//g, '_')}`
+      const shadowPath = join(tmpDir, `shadow_${patch.targetFile.replace(/\//g, '_')}`)
       const patched = applyChange(original, patch.change, patch.targetFile)
       writeFileSync(shadowPath, patched, 'utf-8')
 

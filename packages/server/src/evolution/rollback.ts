@@ -20,6 +20,7 @@
  */
 
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import { dirname, normalize } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
@@ -27,6 +28,13 @@ import type { ImprovementLedger } from './ledger.js'
 import { EVOLUTION_SNAPSHOT_SESSION } from '../patching/applier.js'
 import { createHash } from 'node:crypto'
 import { loadConfig } from '../config/store.js'
+import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import type { LoopGuard } from './loop-guard.js'
+import type {
+  SystemRollbackAdapters,
+  SystemRollbackExecution,
+  SystemRollbackManager,
+} from './system-rollback.js'
 
 export interface RollbackPoint {
   version: string // ledgerId + timestamp
@@ -43,6 +51,10 @@ export interface RollbackResult {
   restoredFiles: number
   failedFiles: Array<{ path: string; error: string }>
   configRestored: boolean
+  escalated?: boolean
+  claimToken?: number
+  idempotentReplay?: boolean
+  systemRollback?: SystemRollbackExecution
   verification: {
     buildPassed: boolean
     healthPassed: boolean
@@ -55,12 +67,33 @@ export class RollbackManager {
   protected db?: MiraDB
   private bus?: Bus
   private ledger?: ImprovementLedger
+  private loopGuard?: LoopGuard
+  private workspaceRoot?: string
+  private systemRollback?: SystemRollbackManager
+  private systemAdapters?: SystemRollbackAdapters
+  private verifyFn?: () => Promise<RollbackResult['verification']>
   private points = new Map<string, RollbackPoint>() // ledgerId → point
+  private activeInMemoryClaims = new Set<string>()
+  private completedIdempotencyKeys = new Map<string, RollbackResult>()
 
-  constructor(opts?: { db?: MiraDB; bus?: Bus; ledger?: ImprovementLedger }) {
+  constructor(opts?: {
+    db?: MiraDB
+    bus?: Bus
+    ledger?: ImprovementLedger
+    loopGuard?: LoopGuard
+    workspaceRoot?: string
+    systemRollback?: SystemRollbackManager
+    systemAdapters?: SystemRollbackAdapters
+    verifyFn?: () => Promise<RollbackResult['verification']>
+  }) {
     this.db = opts?.db
     this.bus = opts?.bus
     this.ledger = opts?.ledger
+    this.loopGuard = opts?.loopGuard
+    this.workspaceRoot = opts?.workspaceRoot
+    this.systemRollback = opts?.systemRollback
+    this.systemAdapters = opts?.systemAdapters
+    this.verifyFn = opts?.verifyFn
     this.ensureTable()
   }
 
@@ -76,7 +109,116 @@ export class RollbackManager {
           config_hash TEXT,
           created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS evolution_rollback_claims (
+          ledger_id TEXT PRIMARY KEY,
+          owner TEXT NOT NULL,
+          claim_token INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          idempotency_key TEXT,
+          claimed_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
       `)
+    } catch {}
+  }
+
+  /**
+   * Acquire an exclusive transactional rollback claim (R-04) so concurrent
+   * processes cannot restore conflicting versions for the same ledger entry.
+   */
+  private acquireRollbackClaim(
+    ledgerId: string,
+    owner: string,
+    idempotencyKey?: string,
+    ttlMs = 300_000,
+  ): { ok: true; claimToken: number } | { ok: false; reason: string; replay?: RollbackResult } {
+    if (idempotencyKey) {
+      const cached = this.completedIdempotencyKeys.get(`${ledgerId}:${idempotencyKey}`)
+      if (cached) return { ok: false, reason: 'idempotent replay', replay: cached }
+    }
+    const sqlite = this.db?.sqlite
+    if (!sqlite) {
+      if (this.activeInMemoryClaims.has(ledgerId)) {
+        return { ok: false, reason: `rollback already in progress for ${ledgerId}` }
+      }
+      this.activeInMemoryClaims.add(ledgerId)
+      return { ok: true, claimToken: Date.now() }
+    }
+
+    const now = Date.now()
+    let started = false
+    try {
+      sqlite.exec('BEGIN IMMEDIATE')
+      started = true
+      const existing = sqlite
+        .prepare(
+          `SELECT owner, claim_token, status, idempotency_key, expires_at FROM evolution_rollback_claims WHERE ledger_id = ?`,
+        )
+        .get(ledgerId) as
+        | {
+            owner: string
+            claim_token: number
+            status: string
+            idempotency_key: string | null
+            expires_at: number
+          }
+        | undefined
+
+      if (existing && existing.status === 'in_progress' && existing.expires_at > now) {
+        sqlite.exec('COMMIT')
+        started = false
+        return {
+          ok: false,
+          reason: `concurrent rollback already in progress for ${ledgerId} by "${existing.owner}" (token ${existing.claim_token})`,
+        }
+      }
+      if (
+        idempotencyKey &&
+        existing &&
+        existing.status === 'completed' &&
+        existing.idempotency_key === idempotencyKey
+      ) {
+        sqlite.exec('COMMIT')
+        started = false
+        return {
+          ok: false,
+          reason: `rollback already completed for idempotencyKey "${idempotencyKey}"`,
+        }
+      }
+
+      const nextToken = (existing?.claim_token ?? 0) + 1
+      sqlite
+        .prepare(
+          `INSERT OR REPLACE INTO evolution_rollback_claims (ledger_id, owner, claim_token, status, idempotency_key, claimed_at, expires_at) VALUES (?, ?, ?, 'in_progress', ?, ?, ?)`,
+        )
+        .run(ledgerId, owner, nextToken, idempotencyKey ?? null, now, now + ttlMs)
+      sqlite.exec('COMMIT')
+      started = false
+      return { ok: true, claimToken: nextToken }
+    } catch (err) {
+      if (started) {
+        try {
+          sqlite.exec('ROLLBACK')
+        } catch {}
+      }
+      return { ok: false, reason: `failed to acquire rollback claim: ${String(err)}` }
+    }
+  }
+
+  private finalizeRollbackClaim(
+    ledgerId: string,
+    claimToken: number,
+    status: 'completed' | 'failed',
+  ): void {
+    this.activeInMemoryClaims.delete(ledgerId)
+    const sqlite = this.db?.sqlite
+    if (!sqlite) return
+    try {
+      sqlite
+        .prepare(
+          `UPDATE evolution_rollback_claims SET status = ?, expires_at = ? WHERE ledger_id = ? AND claim_token = ?`,
+        )
+        .run(status, Date.now(), ledgerId, claimToken)
     } catch {}
   }
 
@@ -157,12 +299,47 @@ export class RollbackManager {
   }
 
   /**
-   * Execute rollback with optional verification.
-   * Default verify=false for backward compatibility; routes enable explicitly.
+   * Execute rollback with verification and transactional concurrency locking.
+   * Verification is mandatory in production regardless of `opts.verify`.
    */
-  async rollback(ledgerId: string, opts: { verify?: boolean } = {}): Promise<RollbackResult> {
-    const { verify = false } = opts
+  async rollback(
+    ledgerId: string,
+    opts: {
+      verify?: boolean
+      owner?: string
+      idempotencyKey?: string
+      systemAdapters?: SystemRollbackAdapters
+    } = {},
+  ): Promise<RollbackResult> {
+    const verify = process.env.NODE_ENV === 'production' ? true : (opts.verify ?? false)
     this.ensureTable()
+
+    const claim = this.acquireRollbackClaim(
+      ledgerId,
+      opts.owner ?? 'system',
+      opts.idempotencyKey,
+    )
+    if (!claim.ok) {
+      if (claim.replay) {
+        return { ...claim.replay, idempotentReplay: true }
+      }
+      const errMsg = claim.reason
+      return {
+        success: false,
+        ledgerId,
+        restoredFiles: 0,
+        failedFiles: [],
+        configRestored: false,
+        escalated: true,
+        verification: {
+          buildPassed: false,
+          healthPassed: false,
+          regressionPassed: false,
+          errors: [errMsg],
+        },
+      }
+    }
+
     const point = this.points.get(ledgerId) ?? this.loadPoint(ledgerId)
     const errors: string[] = []
     const failedFiles: Array<{ path: string; error: string }> = []
@@ -170,19 +347,25 @@ export class RollbackManager {
     let configRestored = false
 
     if (!point) {
-      // still attempt ledger-level rollback even without point: mark entry as rolledback
+      // still attempt ledger-level rollback even without point: mark entry as rolledback,
+      // and escalate loudly because no verified rollback point exists.
       this.markLedgerRolledBack(ledgerId)
+      const escalationErrors = ['no rollback point found']
+      this.emitEscalation(ledgerId, undefined, [], escalationErrors)
+      this.finalizeRollbackClaim(ledgerId, claim.claimToken, 'failed')
       return {
         success: false,
         ledgerId,
         restoredFiles: 0,
         failedFiles: [],
         configRestored: false,
+        escalated: true,
+        claimToken: claim.claimToken,
         verification: {
           buildPassed: false,
           healthPassed: false,
           regressionPassed: false,
-          errors: ['no rollback point found'],
+          errors: escalationErrors,
         },
       }
     }
@@ -195,19 +378,34 @@ export class RollbackManager {
           const row = sqlite
             .prepare(`SELECT path, content FROM file_snapshots WHERE id = ?`)
             .get(snapId) as { path: string; content: string | null } | undefined
-          if (!row) continue
+          if (!row) {
+            const msg = `missing rollback snapshot artifact: ${snapId}`
+            failedFiles.push({ path: snapId, error: msg })
+            errors.push(msg)
+            continue
+          }
+          const validatedPath = this.validateSnapshotPath(row.path)
+          if (!validatedPath) {
+            const msg = `unsafe or out-of-workspace snapshot path: ${row.path}`
+            failedFiles.push({ path: row.path, error: msg })
+            errors.push(msg)
+            continue
+          }
           if (row.content === null) {
             try {
-              unlinkSync(row.path)
+              unlinkSync(validatedPath)
               restoredFiles++
             } catch (e) {
-              failedFiles.push({ path: row.path, error: String(e) })
+              if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                restoredFiles++
+              } else {
+                failedFiles.push({ path: row.path, error: String(e) })
+              }
             }
           } else {
             try {
-              const dir = row.path.split('/').slice(0, -1).join('/') || '.'
-              mkdirSync(dir, { recursive: true })
-              writeFileSync(row.path, row.content, 'utf-8')
+              mkdirSync(dirname(validatedPath), { recursive: true })
+              writeFileSync(validatedPath, row.content, 'utf-8')
               restoredFiles++
             } catch (e) {
               failedFiles.push({ path: row.path, error: String(e) })
@@ -217,22 +415,43 @@ export class RollbackManager {
           errors.push(`snapshot ${snapId}: ${String(e)}`)
         }
       }
+    } else if (!sqlite && point.snapshotIds.length > 0) {
+      const msg = 'rollback database unavailable to resolve snapshot artifacts'
+      failedFiles.push({ path: point.snapshotIds[0]!, error: msg })
+      errors.push(msg)
     }
 
-    // DB rollback: ledger entry is authoritative — we mark verdict as rolledback
-    this.markLedgerRolledBack(ledgerId)
+    // Level 2 & 3 system-state rollback (engines, dependencies, config adapters, migration check)
+    let systemRollbackExec: SystemRollbackExecution | undefined
+    if (this.systemRollback) {
+      try {
+        systemRollbackExec = await this.systemRollback.executeRollback(
+          ledgerId,
+          opts.systemAdapters ?? this.systemAdapters,
+        )
+        if (!systemRollbackExec.success) {
+          errors.push(...systemRollbackExec.errors)
+        }
+      } catch (err) {
+        errors.push(`system rollback execution failed: ${String(err)}`)
+      }
+    }
 
-    // config rollback: restore mira.json from captured hash if it changed
+    // config rollback: verify mira.json matches captured hash (or was restored by systemRollback)
     if (point.configHash) {
       try {
         const currentConfig = loadConfig()
         const currentHash = createHash('sha256').update(JSON.stringify(currentConfig)).digest('hex')
         if (currentHash !== point.configHash) {
-          // Config has changed — we don't have the exact previous content, but we can
-          // signal that config restore is needed. For now, we note it.
-          // In a full implementation, we'd store the config content in the rollback point.
-          configRestored = false
-          errors.push('config changed but previous content not stored; manual restore required')
+          const configRestoredByAdapter = systemRollbackExec?.steps.some(
+            (s) => s.kind === 'config' && (s.status === 'restored' || s.status === 'verified'),
+          )
+          if (configRestoredByAdapter) {
+            configRestored = true
+          } else {
+            configRestored = false
+            errors.push('config changed but previous content not restored; manual restore required')
+          }
         } else {
           configRestored = true
         }
@@ -241,9 +460,9 @@ export class RollbackManager {
       }
     }
 
-    // Post-rollback verification
+    // Post-rollback verification (all 3 checks required when verify=true)
     const verification = verify
-      ? await this.runVerification()
+      ? await (this.verifyFn ? this.verifyFn() : this.runVerification())
       : {
           buildPassed: true,
           healthPassed: true,
@@ -251,13 +470,44 @@ export class RollbackManager {
           errors: [],
         }
 
-    // clean up point
-    this.points.delete(ledgerId)
-    try {
-      this.db?.sqlite.prepare(`DELETE FROM evolution_rollbacks WHERE ledger_id = ?`).run(ledgerId)
-    } catch {}
+    const verifiedOk =
+      verification.buildPassed &&
+      verification.healthPassed &&
+      verification.regressionPassed &&
+      verification.errors.length === 0
+    const success = failedFiles.length === 0 && errors.length === 0 && verifiedOk
+    const escalated = !success
 
-    const success = failedFiles.length === 0 && errors.length === 0 && verification.buildPassed
+    if (success) {
+      // Only mark ledger rolled back and release the rollback point once restoration is verified
+      this.markLedgerRolledBack(ledgerId)
+      this.points.delete(ledgerId)
+      try {
+        this.db?.sqlite.prepare(`DELETE FROM evolution_rollbacks WHERE ledger_id = ?`).run(ledgerId)
+      } catch {}
+    } else {
+      this.emitEscalation(ledgerId, point.version, failedFiles, [...errors, ...verification.errors])
+    }
+
+    this.finalizeRollbackClaim(ledgerId, claim.claimToken, success ? 'completed' : 'failed')
+
+    const result: RollbackResult = {
+      success,
+      ledgerId,
+      restoredFiles,
+      failedFiles,
+      configRestored,
+      escalated,
+      claimToken: claim.claimToken,
+      ...(systemRollbackExec ? { systemRollback: systemRollbackExec } : {}),
+      verification: {
+        ...verification,
+        errors: [...errors, ...verification.errors],
+      },
+    }
+    if (opts.idempotencyKey && success) {
+      this.completedIdempotencyKeys.set(`${ledgerId}:${opts.idempotencyKey}`, result)
+    }
 
     try {
       this.bus?.publish({
@@ -267,24 +517,55 @@ export class RollbackManager {
           ledgerId,
           version: point.version,
           success,
+          escalated,
           restoredFiles,
           failedFiles,
           configRestored,
-          verification,
+          claimToken: claim.claimToken,
+          verification: result.verification,
           timestamp: Date.now(),
         } as unknown as JsonValue,
         timestamp: Date.now(),
       } as unknown as import('../types/index.js').BusEvent)
     } catch {}
 
-    return {
-      success,
-      ledgerId,
-      restoredFiles,
-      failedFiles,
-      configRestored,
-      verification,
+    return result
+  }
+
+  private validateSnapshotPath(rawPath: string): string | null {
+    if (!rawPath || rawPath.includes('\0')) return null
+    const segments = rawPath.split(/[/\\]/)
+    if (segments.includes('..')) return null
+    if (this.workspaceRoot) {
+      return safeWorkspacePath(rawPath, this.workspaceRoot)
     }
+    return normalize(rawPath)
+  }
+
+  private emitEscalation(
+    ledgerId: string,
+    version: string | undefined,
+    failedFiles: Array<{ path: string; error: string }>,
+    errors: string[],
+  ): void {
+    try {
+      this.loopGuard?.check('rollback_failed', { ledgerId, failedFiles, errors })
+    } catch {}
+    try {
+      const now = Date.now()
+      this.bus?.publish({
+        type: 'evolution.loop_escalated' as unknown as import('../types/index.js').BusEventType,
+        payload: {
+          source: 'rollback',
+          ledgerId,
+          version: version ?? null,
+          failedFiles,
+          errors,
+          timestamp: now,
+        } as unknown as JsonValue,
+        timestamp: now,
+      } as unknown as import('../types/index.js').BusEvent)
+    } catch {}
   }
 
   /**
