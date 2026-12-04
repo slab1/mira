@@ -211,7 +211,7 @@ export class DurableBudgetStore {
           null,
           'reserved',
           null,
-          options.idempotencyKey,
+          options.idempotencyKey ?? null,
           Date.now(),
           null,
           expiresAt,
@@ -258,7 +258,7 @@ export class DurableBudgetStore {
         WHERE id = ? AND state = 'reserved'
       `,
         )
-        .run(reason, Date.now(), reservationId)
+        .run(reason ?? null, Date.now(), reservationId)
 
       return true
     } catch (e) {

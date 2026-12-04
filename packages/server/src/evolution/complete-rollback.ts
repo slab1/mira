@@ -184,7 +184,7 @@ export class CompleteRollbackManager extends RollbackManager {
       }
     }
 
-    const baseResult = super.rollback(ledgerId)
+    const baseResult = await super.rollback(ledgerId)
 
     let dependenciesRolledBack = 0
     let configsRestored = 0
@@ -233,7 +233,7 @@ export class CompleteRollbackManager extends RollbackManager {
       console.error('Error during complete rollback:', e)
     }
 
-    return {
+    const result: CompleteRollbackResult = {
       ...baseResult,
       dependenciesRolledBack,
       configsRestored,
@@ -241,6 +241,7 @@ export class CompleteRollbackManager extends RollbackManager {
       runtimeRestored,
       postRollbackHealth,
     }
+    return result
   }
 
   private restoreFile(change: FileChange): void {
