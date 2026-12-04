@@ -35,28 +35,6 @@ import {
 } from './generalization.js'
 import { measureVariant, resolveEvaluationProfile } from '../shadow/variant-benchmark.js'
 
-/**
- * Resolve the REAL TypeScript compiler.
- *
- * Bare `npx tsc` in a tree without node_modules resolves the unrelated `tsc`
- * placeholder npm package, which prints a warning and EXITS 0 — so a broken
- * candidate "passes". Same trap already fixed in shadow/variant-benchmark.ts;
- * the verifier had the same latent defect.
- */
-function resolveTsc(): string[] | null {
-  let dir = process.cwd()
-  const seen = new Set<string>()
-  for (let i = 0; i < 8 && dir; i++) {
-    if (seen.has(dir)) break
-    seen.add(dir)
-    const local = join(dir, 'node_modules', '.bin', 'tsc')
-    if (existsSync(local)) return [local, '--noEmit']
-    const parent = join(dir, '..')
-    dir = parent === dir ? '' : parent
-  }
-  return null
-}
-
 export interface BehavioralCheck {
   name: string
   run: () => Promise<boolean> | boolean
@@ -119,7 +97,9 @@ export async function verify(
     staticPassed = false
   }
 
-  // Static analysis against the CANDIDATE, not the repository.
+  // Static analysis against the CANDIDATE, not the repository. Reuse the
+  // variant runner so compiler resolution, subprocess execution, and fail-closed
+  // handling are identical to the candidate benchmark path.
   if (opts.runStatic) {
     const treeDir = opts.treeDir
     if (!treeDir) {
@@ -128,30 +108,28 @@ export async function verify(
       )
       staticPassed = false
     } else {
-      const tsc = resolveTsc()
-      if (!tsc) {
-        issues.push(
-          'static check skipped — no real TypeScript compiler resolvable; bare npx tsc is the deprecated placeholder package and exits 0',
-        )
-        staticPassed = false
-      } else {
-        try {
-          const proc = Bun.spawn(tsc, {
-            cwd: treeDir,
-            stdout: 'pipe',
-            stderr: 'pipe',
-            timeout: opts.timeoutMs ?? 60_000,
-          })
-          const code = await proc.exited
-          if (code !== 0) {
-            const err = await new Response(proc.stderr).text().catch(() => '')
-            issues.push(`candidate tree fails typecheck (code ${code}): ${err.slice(0, 400)}`)
-            staticPassed = false
-          }
-        } catch (e) {
-          issues.push(`static check failed to run: ${String(e).slice(0, 200)}`)
+      try {
+        const measurement = await measureVariant({
+          dir: treeDir,
+          version: `verification:${experiment.simulationId}`,
+          checks: ['typecheck'],
+          timeoutMs: opts.timeoutMs,
+        })
+        const typecheck = measurement?.checks.find((check) => check.name === 'typecheck')
+        if (typecheck?.outcome === 'fail') {
+          issues.push(
+            `candidate tree fails typecheck (code ${typecheck.exitCode ?? 'unknown'}): ${(typecheck.detail ?? '').slice(0, 400)}`,
+          )
+          staticPassed = false
+        } else if (typecheck?.outcome !== 'pass') {
+          issues.push(
+            `static check skipped — candidate typecheck produced no passing verdict${typecheck?.detail ? `: ${typecheck.detail}` : ''}`,
+          )
           staticPassed = false
         }
+      } catch (e) {
+        issues.push(`static check failed to run: ${String(e).slice(0, 200)}`)
+        staticPassed = false
       }
     }
   } else if (opts.treeDir) {
