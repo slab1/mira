@@ -148,7 +148,21 @@ export function mountSessionExtrasRoutes(
       }
       validAttachments = parsedAtt.data
     }
+    const lastEventId =
+      c.req.header('Last-Event-ID') ??
+      c.req.query('lastEventId') ??
+      (typeof rawBody.lastEventId === 'string' || typeof rawBody.lastEventId === 'number'
+        ? String(rawBody.lastEventId)
+        : undefined)
+
     if (!cleanText.trim() && validAttachments.length === 0) {
+      if (lastEventId !== undefined) {
+        if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+        const resumed = await prompt.resumeStreamResponse(id, lastEventId, {
+          signal: (c.req.raw as Request & { signal?: AbortSignal })?.signal,
+        })
+        if (resumed) return resumed
+      }
       return c.json({ error: 'empty prompt' }, 400)
     }
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
@@ -173,6 +187,29 @@ export function mountSessionExtrasRoutes(
       callerOwner,
     })
   })
+
+  // Resumable SSE chat stream — reconnect to live generation and replay missed events (CHT-02)
+  const handleStreamResume = async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'session not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+
+    const lastEventId =
+      c.req.header('Last-Event-ID') ??
+      c.req.query('lastEventId') ??
+      c.req.query('cursor') ??
+      null
+    const streamId = c.req.query('streamId') ?? undefined
+    const signal = (c.req.raw as Request & { signal?: AbortSignal })?.signal
+
+    const res = await prompt.resumeStreamResponse(id, lastEventId, { signal, streamId })
+    if (res) return res
+
+    return c.json({ error: 'no active or recent stream for session' }, 404)
+  }
+
+  app.get('/session/:id/stream', handleStreamResume)
+  app.get('/session/:id/prompt/resume', handleStreamResume)
 
   // Abort streaming prompt — actively stops running loops + notifies subscribers
   app.post('/session/:id/abort', async (c: Context) => {

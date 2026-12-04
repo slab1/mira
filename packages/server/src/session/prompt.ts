@@ -67,8 +67,17 @@ import {
   type FollowUpStatus,
 } from './follow-up-queue.js'
 
-// Import types and helpers from split files
-import type { AttachmentInput, LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
+import type {
+  AttachmentInput,
+  LoopMessage,
+  SessionPromptDeps,
+  LoopOptions,
+  StreamStatus,
+  StreamTerminalStatus,
+  SequencedStreamEvent,
+  StreamSubscriber,
+  ActiveStreamRecord,
+} from './types.js'
 import {
   pruneReasoning,
   summarizeToolTraces,
@@ -224,6 +233,9 @@ export class SessionPrompt {
 
   /** Active runLoop AbortControllers keyed by sessionID (for POST /session/:id/abort & deleteSession). */
   private activeLoops = new Map<string, Set<AbortController>>()
+  /** Durable stream registry (CHT-02: active and recent streams for event sequencing and replay). */
+  private activeStreams = new Map<string, ActiveStreamRecord>()
+  private sessionToActiveStream = new Map<string, string>()
   /** Mika-inspired live run inbox (interruption, redirection, cancellation). */
   readonly runInbox: RunInbox
   /** Mika-inspired durable follow-up work queue persisted in SQLite. */
@@ -239,6 +251,124 @@ export class SessionPrompt {
         if (ev.sessionID) this.abortSession(ev.sessionID)
       })
     }
+    void this.recoverInterruptedStreams()
+  }
+
+  private createSubscriber(writer: WritableStreamDefaultWriter<Uint8Array>): StreamSubscriber {
+    const encoder = new TextEncoder()
+    let closed = false
+    let writeQueue = Promise.resolve()
+    const MAX_QUEUE_SIZE = 250
+    let pendingWrites = 0
+    const subId = crypto.randomUUID()
+
+    const send = (line: string): Promise<void> => {
+      if (closed) return Promise.resolve()
+      if (pendingWrites >= MAX_QUEUE_SIZE) {
+        return Promise.resolve()
+      }
+      pendingWrites++
+      const chunk = encoder.encode(line)
+      writeQueue = writeQueue
+        .then(async () => {
+          if (closed) return
+          await writer.ready.catch(() => {})
+          if (closed) return
+          await writer.write(chunk).catch(() => {
+            closed = true
+          })
+        })
+        .finally(() => {
+          pendingWrites = Math.max(0, pendingWrites - 1)
+        })
+      return writeQueue
+    }
+
+    const close = () => {
+      if (closed) return
+      closed = true
+      try {
+        writer.close().catch(() => {})
+      } catch {}
+    }
+
+    return {
+      id: subId,
+      writer,
+      encoder,
+      send,
+      close,
+      isClosed: () => closed,
+    }
+  }
+
+  private handleSubscriberDisconnect(activeStream: ActiveStreamRecord) {
+    if (activeStream.subscribers.size === 0 && activeStream.status === 'running') {
+      if (!activeStream.disconnectTimer) {
+        activeStream.disconnectTimer = setTimeout(() => {
+          if (activeStream.subscribers.size === 0 && activeStream.status === 'running') {
+            activeStream.status = 'interrupted'
+            activeStream.closedAt = Date.now()
+            activeStream.loopAC.abort()
+            try {
+              this.deps.db.sqlite
+                .prepare(
+                  "UPDATE chat_streams SET status = 'interrupted', closed_at = ?, updated_at = ? WHERE id = ?",
+                )
+                .run(Date.now(), Date.now(), activeStream.streamId)
+            } catch {}
+          }
+        }, 60_000)
+      }
+    }
+  }
+
+  /**
+   * Recovers generations left in 'running' state from prior server runs.
+   * Marks them 'interrupted' in DB and appends notice to the assistant message.
+   */
+  async recoverInterruptedStreams(): Promise<void> {
+    try {
+      const running = this.deps.db.sqlite
+        .prepare("SELECT id, session_id, message_id FROM chat_streams WHERE status = 'running'")
+        .all() as Array<{ id: string; session_id: string; message_id: string }>
+
+      if (running && running.length > 0) {
+        const now = Date.now()
+        this.deps.db.sqlite
+          .prepare(
+            "UPDATE chat_streams SET status = 'interrupted', closed_at = ?, updated_at = ? WHERE status = 'running'",
+          )
+          .run(now, now)
+
+        for (const row of running) {
+          try {
+            const existing = await this.deps.db.query.parts.findFirst({
+              where: (p, { and, eq }) => and(eq(p.messageID, row.message_id), eq(p.type, 'text')),
+            })
+            const notice =
+              '\n\n[System: Generation interrupted due to server restart. Send "continue" or prompt to proceed.]'
+            if (existing) {
+              if (!existing.text?.includes('[System: Generation interrupted')) {
+                await this.deps.db
+                  .update(this.deps.db.schema.parts)
+                  .set({ text: (existing.text ?? '') + notice })
+                  .where(eq(this.deps.db.schema.parts.id, existing.id))
+              }
+            } else {
+              await this.deps.db.insert(this.deps.db.schema.parts).values({
+                id: crypto.randomUUID(),
+                messageID: row.message_id,
+                sessionID: row.session_id,
+                type: 'text',
+                text: '[System: Generation interrupted due to server restart. Send "continue" or prompt to proceed.]',
+                createdAt: now,
+              })
+            }
+          } catch {}
+        }
+      }
+    } catch {}
   }
 
   /** Deliver a live interruption, redirect, steer, or cancel signal to an active run. */
@@ -293,13 +423,55 @@ export class SessionPrompt {
 
   /** Abort all active prompt loops running in a session. Returns count aborted. */
   abortSession(sessionID: string): number {
-    const controllers = this.activeLoops.get(sessionID)
-    if (!controllers || controllers.size === 0) return 0
     let count = 0
-    for (const ac of [...controllers]) {
-      if (!ac.signal.aborted) {
-        ac.abort()
-        count++
+    const activeStreamId = this.sessionToActiveStream.get(sessionID)
+    if (activeStreamId) {
+      const stream = this.activeStreams.get(activeStreamId)
+      if (stream && stream.status === 'running') {
+        stream.status = 'cancelled'
+        stream.closedAt = Date.now()
+        if (stream.disconnectTimer) {
+          clearTimeout(stream.disconnectTimer)
+          stream.disconnectTimer = undefined
+        }
+        try {
+          this.deps.db.sqlite
+            .prepare(
+              "UPDATE chat_streams SET status = 'cancelled', closed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(Date.now(), Date.now(), stream.streamId)
+        } catch {}
+        const termSeq = ++stream.currentSequence
+        const termId = `${stream.streamId}:${termSeq}`
+        const termPayload = {
+          conversation_id: sessionID,
+          message_id: stream.assistantMessageID,
+          stream_id: stream.streamId,
+          event_id: termId,
+          event_sequence: termSeq,
+          status: 'cancelled',
+          created_at: Date.now(),
+        }
+        const termFrame = `id: ${termId}\nevent: aborted\ndata: ${JSON.stringify(termPayload)}\n\n`
+        for (const sub of stream.subscribers) {
+          void sub.send(termFrame).finally(() => sub.close())
+        }
+        stream.subscribers.clear()
+        if (!stream.loopAC.signal.aborted) {
+          stream.loopAC.abort()
+          count++
+        }
+      }
+      this.sessionToActiveStream.delete(sessionID)
+    }
+
+    const controllers = this.activeLoops.get(sessionID)
+    if (controllers && controllers.size > 0) {
+      for (const ac of [...controllers]) {
+        if (!ac.signal.aborted) {
+          ac.abort()
+          count++
+        }
       }
     }
     return count
@@ -1167,39 +1339,155 @@ export class SessionPrompt {
       id: assistantMessageID,
       sessionID,
       role: 'assistant',
-      createdAt: Date.now(),
+      createdAt: now,
     })
 
-    const { readable, writable } = new TransformStream()
-    const writer = writable.getWriter()
-    const encoder = new TextEncoder()
+    const streamId = crypto.randomUUID()
+    try {
+      this.deps.db.sqlite
+        .prepare(
+          'INSERT INTO chat_streams (id, session_id, message_id, status, last_sequence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(streamId, sessionID, assistantMessageID, 'running', 0, now, now)
+    } catch {}
 
-    // SSE heartbeat — tunnel intermediaries (zrok/Cloudflare) idle-timeout silent
-    // connections, killing long generations mid-stream. SSE comment lines keep
-    // bytes flowing and are ignored by every client-side parser.
-    let streamClosed = false
+    const loopAC = new AbortController()
+    const activeStream: ActiveStreamRecord = {
+      streamId,
+      sessionID,
+      assistantMessageID,
+      status: 'running',
+      currentSequence: 0,
+      events: [],
+      subscribers: new Set(),
+      createdAt: now,
+      updatedAt: now,
+      loopAC,
+    }
+    this.activeStreams.set(streamId, activeStream)
+    this.sessionToActiveStream.set(sessionID, streamId)
+
+    const { readable, writable } = new TransformStream()
+    const initialWriter = writable.getWriter()
+    const initialSubscriber = this.createSubscriber(initialWriter)
+    activeStream.subscribers.add(initialSubscriber)
+
+    // SSE heartbeat — tunnel intermediaries idle-timeout silent connections
     const HEARTBEAT_MS = 20_000
     const heartbeat = setInterval(() => {
-      if (streamClosed) return
-      writer.write(encoder.encode(': ping\n\n')).catch(() => {
-        streamClosed = true
+      if (activeStream.status !== 'running') {
         clearInterval(heartbeat)
-      })
+        return
+      }
+      for (const sub of activeStream.subscribers) {
+        if (sub.isClosed()) {
+          activeStream.subscribers.delete(sub)
+        } else {
+          void sub.send(': ping\n\n')
+        }
+      }
+      if (activeStream.subscribers.size === 0) {
+        this.handleSubscriberDisconnect(activeStream)
+      }
     }, HEARTBEAT_MS)
-    const finishStream = () => {
-      if (streamClosed) return
-      streamClosed = true
+
+    const onInitialDisconnect = () => {
+      initialSubscriber.close()
+      activeStream.subscribers.delete(initialSubscriber)
+      this.handleSubscriberDisconnect(activeStream)
+    }
+    if (options?.signal) {
+      if (options.signal.aborted) onInitialDisconnect()
+      else options.signal.addEventListener('abort', onInitialDisconnect, { once: true })
+    }
+
+    const finishStream = async (terminalStatus: StreamTerminalStatus = 'completed') => {
+      if (activeStream.status !== 'running') return
+      activeStream.status = terminalStatus
+      activeStream.closedAt = Date.now()
+      if (activeStream.disconnectTimer) {
+        clearTimeout(activeStream.disconnectTimer)
+        activeStream.disconnectTimer = undefined
+      }
       clearInterval(heartbeat)
+
+      try {
+        this.deps.db.sqlite
+          .prepare(
+            'UPDATE chat_streams SET status = ?, last_sequence = ?, closed_at = ?, updated_at = ? WHERE id = ?',
+          )
+          .run(terminalStatus, activeStream.currentSequence, Date.now(), Date.now(), streamId)
+      } catch {}
+
+      const termSeq = ++activeStream.currentSequence
+      const termId = `${streamId}:${termSeq}`
+      const termPayload = {
+        conversation_id: sessionID,
+        message_id: assistantMessageID,
+        stream_id: streamId,
+        event_id: termId,
+        event_sequence: termSeq,
+        status: terminalStatus,
+        created_at: Date.now(),
+      }
+      const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+      const promises: Promise<void>[] = []
+      for (const sub of activeStream.subscribers) {
+        promises.push(sub.send(termFrame).finally(() => sub.close()))
+      }
+      await Promise.all(promises).catch(() => {})
+      activeStream.subscribers.clear()
+
+      if (this.sessionToActiveStream.get(sessionID) === streamId) {
+        this.sessionToActiveStream.delete(sessionID)
+      }
+
+      setTimeout(() => {
+        this.activeStreams.delete(streamId)
+      }, 5 * 60_000)
     }
 
     const send = (event: string, data: JsonValue) => {
-      const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
-      // Backpressure: wait if the writer is not ready
-      if (!writer.ready) {
-        // Skip this chunk if the consumer is too slow — prevents unbounded buffering
-        return
+      if (activeStream.status !== 'running') return
+      const seq = ++activeStream.currentSequence
+      const eventId = `${streamId}:${seq}`
+      const payload =
+        typeof data === 'object' && data !== null && !Array.isArray(data)
+          ? {
+              ...data,
+              conversation_id: sessionID,
+              message_id: assistantMessageID,
+              stream_id: streamId,
+              event_id: eventId,
+              event_sequence: seq,
+              created_at: Date.now(),
+            }
+          : data
+
+      const seqEvent: SequencedStreamEvent = {
+        id: eventId,
+        sequence: seq,
+        event,
+        data: payload,
+        timestamp: Date.now(),
       }
-      writer.write(encoder.encode(line))
+      activeStream.events.push(seqEvent)
+      if (activeStream.events.length > 1000) {
+        activeStream.events.shift()
+      }
+      activeStream.updatedAt = Date.now()
+
+      const frame = `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+      for (const sub of activeStream.subscribers) {
+        if (sub.isClosed()) {
+          activeStream.subscribers.delete(sub)
+        } else {
+          void sub.send(frame)
+        }
+      }
+      if (activeStream.subscribers.size === 0) {
+        this.handleSubscriberDisconnect(activeStream)
+      }
     }
 
     // Run loop in background (don't block response headers)
@@ -1210,7 +1498,8 @@ export class SessionPrompt {
       model,
       systemPrompt,
       send,
-      writer,
+      writer: initialWriter,
+      loopAC,
       agent: effectiveAgent,
       maxSteps: options?.maxSteps,
       compactionThreshold: options?.compactionThreshold,
@@ -1219,10 +1508,7 @@ export class SessionPrompt {
     }).catch(async (err) => {
       console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
       send('error', { error: String(err) })
-      try {
-        await writer.close()
-      } catch {}
-      finishStream()
+      finishStream('failed')
     })
 
     return new Response(readable, {
@@ -1235,6 +1521,144 @@ export class SessionPrompt {
     })
   }
 
+  /**
+   * Resumes or reattaches to an active or recent chat stream.
+   * Replays missed events starting after `lastEventId` and streams live tail.
+   */
+  async resumeStreamResponse(
+    sessionID: string,
+    lastEventId?: string | number | null,
+    options?: { signal?: AbortSignal; streamId?: string },
+  ): Promise<Response | null> {
+    let stream: ActiveStreamRecord | undefined
+    if (options?.streamId) {
+      stream = this.activeStreams.get(options.streamId)
+    }
+    if (!stream) {
+      const activeStreamId = this.sessionToActiveStream.get(sessionID)
+      if (activeStreamId) {
+        stream = this.activeStreams.get(activeStreamId)
+      }
+    }
+    if (!stream) {
+      for (const s of this.activeStreams.values()) {
+        if (s.sessionID === sessionID) {
+          stream = s
+          break
+        }
+      }
+    }
+
+    let fromSeq = 0
+    if (lastEventId !== undefined && lastEventId !== null && lastEventId !== '') {
+      const parts = String(lastEventId).split(':')
+      const parsed = parseInt(parts[parts.length - 1], 10)
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        fromSeq = parsed
+      }
+    }
+
+    if (stream) {
+      if (stream.disconnectTimer) {
+        clearTimeout(stream.disconnectTimer)
+        stream.disconnectTimer = undefined
+      }
+
+      const { readable, writable } = new TransformStream()
+      const writer = writable.getWriter()
+      const subscriber = this.createSubscriber(writer)
+
+      // Replay missed events from buffer
+      for (const ev of stream.events) {
+        if (ev.sequence > fromSeq) {
+          const frame = `id: ${ev.id}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`
+          void subscriber.send(frame)
+        }
+      }
+
+      if (stream.status === 'running') {
+        stream.subscribers.add(subscriber)
+        const onDisconnect = () => {
+          subscriber.close()
+          stream.subscribers.delete(subscriber)
+          this.handleSubscriberDisconnect(stream)
+        }
+        if (options?.signal) {
+          if (options.signal.aborted) onDisconnect()
+          else options.signal.addEventListener('abort', onDisconnect, { once: true })
+        }
+      } else {
+        const termId = `${stream.streamId}:${stream.currentSequence}`
+        const termPayload = {
+          conversation_id: sessionID,
+          message_id: stream.assistantMessageID,
+          stream_id: stream.streamId,
+          event_id: termId,
+          event_sequence: stream.currentSequence,
+          status: stream.status,
+          created_at: stream.closedAt ?? Date.now(),
+        }
+        const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+        void subscriber.send(termFrame).finally(() => subscriber.close())
+      }
+
+      return new Response(readable, {
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      })
+    }
+
+    // Check DB for recent stream
+    try {
+      const row = this.deps.db.sqlite
+        .prepare(
+          'SELECT id, message_id, status, last_sequence, closed_at FROM chat_streams WHERE session_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(sessionID) as
+        | {
+            id: string
+            message_id: string
+            status: StreamStatus
+            last_sequence: number
+            closed_at?: number
+          }
+        | undefined
+
+      if (row) {
+        const { readable, writable } = new TransformStream()
+        const writer = writable.getWriter()
+        const subscriber = this.createSubscriber(writer)
+        const termId = `${row.id}:${row.last_sequence}`
+        const termPayload = {
+          conversation_id: sessionID,
+          message_id: row.message_id,
+          stream_id: row.id,
+          event_id: termId,
+          event_sequence: row.last_sequence,
+          status: row.status,
+          created_at: row.closed_at ?? Date.now(),
+        }
+        const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+        void subscriber.send(termFrame).finally(() => subscriber.close())
+
+        return new Response(readable, {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          },
+        })
+      }
+    } catch {}
+
+    return null
+  }
+
   private async runLoop(opts: {
     sessionID: string
     assistantMessageID: string
@@ -1243,10 +1667,11 @@ export class SessionPrompt {
     systemPrompt: string
     send: (event: string, data: JsonValue) => void
     writer: WritableStreamDefaultWriter<Uint8Array>
+    loopAC?: AbortController
     agent?: string | null
     maxSteps?: number
     compactionThreshold?: number
-    onStreamClosed?: () => void
+    onStreamClosed?: (status?: StreamTerminalStatus) => Promise<void> | void
     signal?: AbortSignal
   }) {
     // Validate agent name early — unknown agents are nullified
@@ -1260,7 +1685,7 @@ export class SessionPrompt {
     })
     const limits = getLoopLimits()
     const MAX_STEPS = opts.maxSteps ?? limits.maxSteps
-    const loopAC = new AbortController()
+    const loopAC = opts.loopAC ?? new AbortController()
     const onOuterAbort = () => loopAC.abort()
     if (opts.signal) {
       if (opts.signal.aborted) loopAC.abort()
@@ -1567,7 +1992,7 @@ export class SessionPrompt {
           : systemPrompt
       activeDoomGuidance = null
 
-      const maxStreamAttempts = 3
+      const maxStreamAttempts = 5
       let streamDone = false
       for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
         try {
@@ -1682,10 +2107,13 @@ export class SessionPrompt {
             } as JsonValue,
             timestamp: Date.now(),
           })
+          const isTimeout = errMsg.toLowerCase().includes('time') || errMsg.toLowerCase().includes('timeout')
           const notice =
             errCode === 'NO_API_KEY'
               ? `⚠️ ${errMsg}. Open Connect to configure a provider API key.`
-              : `⚠️ ${errMsg}`
+              : isTimeout
+                ? `⚠️ The upstream model request timed out. Please try your request again or send "continue".`
+                : `⚠️ ${errMsg}`
           accumulatedText = accumulatedText ? `${accumulatedText}\n\n${notice}` : notice
           await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
           lastPersistedLen = accumulatedText.length
@@ -2423,10 +2851,17 @@ export class SessionPrompt {
         }
       } catch {}
     }
+    const termStatus: StreamTerminalStatus = turnHadError
+      ? 'failed'
+      : loopSignal.aborted
+        ? 'cancelled'
+        : 'completed'
+    if (opts.onStreamClosed) {
+      await opts.onStreamClosed(termStatus)
+    }
     try {
       await writer.close()
     } catch {}
-    opts.onStreamClosed?.()
 
     // ── Drain queued messages or auto-dispatch FollowUpQueue items ──
     if (!turnHadError && !loopSignal.aborted) {
@@ -2816,7 +3251,16 @@ export class SessionPrompt {
 
 
 // Re-export types and helpers for backward compatibility
-export type { LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
+export type {
+  LoopMessage,
+  SessionPromptDeps,
+  LoopOptions,
+  StreamStatus,
+  StreamTerminalStatus,
+  SequencedStreamEvent,
+  StreamSubscriber,
+  ActiveStreamRecord,
+} from './types.js'
 export {
   pruneReasoning,
   summarizeToolTraces,

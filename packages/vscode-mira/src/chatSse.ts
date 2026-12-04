@@ -23,8 +23,8 @@ export function parseChatSseFrame(frame: string): ChatSseEvent | null {
     return null
   }
 
-  if (event === 'text_delta' && typeof payload.delta === 'string') {
-    return { type: 'delta', text: payload.delta }
+  if ((event === 'text_delta' || event === 'text-delta') && (typeof payload.delta === 'string' || typeof payload.text === 'string' || typeof payload.content === 'string')) {
+    return { type: 'delta', text: String(payload.delta ?? payload.text ?? payload.content) }
   }
   if (event === 'error')
     return { type: 'error', text: String(payload.error ?? 'Mira request failed') }

@@ -34,6 +34,41 @@ export interface LoopMessage {
   isExecutorContext?: boolean
 }
 
+export type StreamTerminalStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted'
+export type StreamStatus = 'running' | StreamTerminalStatus
+
+export interface SequencedStreamEvent {
+  id: string
+  sequence: number
+  event: string
+  data: JsonValue
+  timestamp: number
+}
+
+export interface StreamSubscriber {
+  id: string
+  writer: WritableStreamDefaultWriter<Uint8Array>
+  encoder: TextEncoder
+  send: (line: string) => Promise<void>
+  close: () => void
+  isClosed: () => boolean
+}
+
+export interface ActiveStreamRecord {
+  streamId: string
+  sessionID: string
+  assistantMessageID: string
+  status: StreamStatus
+  currentSequence: number
+  events: SequencedStreamEvent[]
+  subscribers: Set<StreamSubscriber>
+  createdAt: number
+  updatedAt: number
+  closedAt?: number
+  loopAC: AbortController
+  disconnectTimer?: ReturnType<typeof setTimeout>
+}
+
 /** Dependencies for SessionPrompt */
 export interface SessionPromptDeps {
   db: MiraDB

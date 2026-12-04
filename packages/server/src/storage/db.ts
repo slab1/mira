@@ -194,6 +194,19 @@ export async function migrate(db: MiraDB) {
     CREATE INDEX IF NOT EXISTS follow_up_queue_session_idx ON follow_up_queue(session_id, status);
     CREATE INDEX IF NOT EXISTS follow_up_queue_lease_idx ON follow_up_queue(lease_expires_at);
 
+    CREATE TABLE IF NOT EXISTS chat_streams (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'running',
+      last_sequence INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      closed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS chat_streams_session_idx ON chat_streams(session_id, status);
+    CREATE INDEX IF NOT EXISTS chat_streams_updated_idx ON chat_streams(updated_at);
+
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

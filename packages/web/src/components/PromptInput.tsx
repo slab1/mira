@@ -978,7 +978,7 @@ export function PromptInput(props: {
 
         if (chunks.length === 0) return
         const blob = new Blob(chunks, { type: recMime })
-        const wasSilent = hadSilenceSamples && recordedPeak < 0.002
+        const wasSilent = hadSilenceSamples && recordedPeak < 0.0003
         await transcribeAudioBlob(blob, recMime, wasSilent)
       }
       mediaRecorder.start(250)

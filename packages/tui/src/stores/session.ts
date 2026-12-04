@@ -354,13 +354,15 @@ export function createSessionStore() {
       loadMessagesTimer = null
       pendingLoadId = null
     }
+    const active = activeStreams.get(id)
     setState({
       currentId: id,
       messages: [],
       todos: [],
-      streamText: '',
-      streamStartAt: null,
-      streamEvents: [],
+      streaming: Boolean(active),
+      streamText: active?.streamText ?? '',
+      streamStartAt: active?.streamStartAt ?? null,
+      streamEvents: active ? [...active.streamEvents] : [],
       error: null,
       doomLoop: null,
     })
@@ -368,6 +370,12 @@ export function createSessionStore() {
   }
 
   async function deleteSession(id: string) {
+    const active = activeStreams.get(id)
+    if (active) {
+      active.abort.abort()
+      activeStreams.delete(id)
+      void rpc.abortPrompt(id).catch(() => {})
+    }
     await rpc.deleteSession(id)
     setState('sessions', (prev) => prev.filter((s) => s.id !== id))
     if (state.currentId === id) {
@@ -466,166 +474,223 @@ export function createSessionStore() {
 
   // ── Streaming prompt (SSE) ───────────────────────────────────────
 
-  let abort: AbortController | null = null
+  type ActiveStreamSession = {
+    sessionId: string
+    asstId: string
+    streamText: string
+    streamStartAt: number
+    streamEvents: StreamEvent[]
+    abort: AbortController
+  }
+
+  const activeStreams = new Map<string, ActiveStreamSession>()
 
   async function sendPrompt(text?: string, model?: string) {
     const prompt = (text ?? input()).trim()
     if (!prompt || !state.currentId) return
+    const targetSessionId = state.currentId
     setInput('')
-    // Agent busy → queue for chained-turn processing (Mira-parity UX)
-    if (state.streaming) {
+
+    // Agent busy in this session → queue for chained-turn processing (Mira-parity UX)
+    if (activeStreams.has(targetSessionId)) {
       try {
-        await rpc.queuePrompt(state.currentId, prompt)
-        setState('queued', (q) => [...q, prompt])
+        await rpc.queuePrompt(targetSessionId, prompt)
+        if (state.currentId === targetSessionId) {
+          setState('queued', (q) => [...q, prompt])
+        }
       } catch (e) {
-        setState('error', (e as Error).message)
-        setInput(prompt)
+        if (state.currentId === targetSessionId) {
+          setState('error', (e as Error).message)
+          setInput(prompt)
+        }
       }
       return
     }
+
+    const asstId = `asst-${uid()}`
+    const sessionAbort = new AbortController()
+    const streamSession: ActiveStreamSession = {
+      sessionId: targetSessionId,
+      asstId,
+      streamText: '',
+      streamStartAt: Date.now(),
+      streamEvents: [],
+      abort: sessionAbort,
+    }
+    activeStreams.set(targetSessionId, streamSession)
+
     const userMsg: Message = {
       id: `tmp-${uid()}`,
-      sessionID: state.currentId,
+      sessionID: targetSessionId,
       role: 'user',
       createdAt: Date.now(),
       parts: [
         {
           id: `p-${uid()}`,
           messageID: '',
-          sessionID: state.currentId,
+          sessionID: targetSessionId,
           type: 'text',
           text: prompt,
           createdAt: Date.now(),
         } as Part,
       ],
     }
-    setState('messages', (m) => [...m, userMsg])
-    setState({ streaming: true, streamText: '', streamStartAt: Date.now(), error: null })
-
-    abort?.abort()
-    abort = new AbortController()
-    const asstId = `asst-${uid()}`
     const asstMsg: Message = {
       id: asstId,
-      sessionID: state.currentId,
+      sessionID: targetSessionId,
       role: 'assistant',
       createdAt: Date.now(),
       parts: [
         {
           id: `p-${uid()}`,
           messageID: asstId,
-          sessionID: state.currentId,
+          sessionID: targetSessionId,
           type: 'text',
           text: '',
           createdAt: Date.now(),
         } as Part,
       ],
     }
-    setState('messages', (m) => [...m, asstMsg])
+
+    if (state.currentId === targetSessionId) {
+      setState('messages', (m) => [...m, userMsg, asstMsg])
+      setState({
+        streaming: true,
+        streamText: '',
+        streamStartAt: streamSession.streamStartAt,
+        streamEvents: [],
+        error: null,
+      })
+    }
 
     try {
-      await rpc.streamPrompt(state.currentId, prompt, {
+      await rpc.streamPrompt(targetSessionId, prompt, {
         model,
-        signal: abort.signal,
+        signal: sessionAbort.signal,
         onEvent: (event, data) => {
           const d = data as Record<string, JsonValue>
-          setState('streamEvents', (ev) => [...ev, { type: event, data, at: Date.now() }])
+          const eventItem: StreamEvent = { type: event, data, at: Date.now() }
+          streamSession.streamEvents.push(eventItem)
+
+          if (state.currentId === targetSessionId) {
+            setState('streamEvents', (ev) => [...ev, eventItem])
+          }
 
           if (event === 'text_delta') {
             const delta = (d.delta as string) ?? (d.text as string) ?? (d.content as string) ?? ''
             if (delta) {
-              setState('streamText', (t) => t + String(delta))
+              streamSession.streamText += String(delta)
+              if (state.currentId === targetSessionId) {
+                setState('streamText', streamSession.streamText)
+                setState('messages', (msgs) =>
+                  msgs.map((mm) =>
+                    mm.id === asstId
+                      ? {
+                          ...mm,
+                          parts: (mm.parts ?? []).map((p) =>
+                            p.type === 'text' ? { ...p, text: (p.text ?? '') + String(delta) } : p,
+                          ),
+                        }
+                      : mm,
+                  ),
+                )
+              }
+            }
+          } else if (event === 'tool_call' || event === 'tool_execute') {
+            const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
+            const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? uid()
+            if (state.currentId === targetSessionId) {
               setState('messages', (msgs) =>
                 msgs.map((mm) =>
                   mm.id === asstId
                     ? {
                         ...mm,
-                        parts: (mm.parts ?? []).map((p) =>
-                          p.type === 'text' ? { ...p, text: (p.text ?? '') + String(delta) } : p,
-                        ),
+                        parts: [
+                          ...(mm.parts ?? []),
+                          {
+                            id: `p-${uid()}`,
+                            messageID: asstId,
+                            sessionID: targetSessionId,
+                            type: 'tool-call',
+                            tool,
+                            toolCallID,
+                            args:
+                              (d.args as Record<string, JsonValue>) ??
+                              (d.input as Record<string, JsonValue>) ??
+                              {},
+                            createdAt: Date.now(),
+                          } as Part,
+                        ],
                       }
                     : mm,
                 ),
               )
             }
-          } else if (event === 'tool_call' || event === 'tool_execute') {
-            const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
-            const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? uid()
-            setState('messages', (msgs) =>
-              msgs.map((mm) =>
-                mm.id === asstId
-                  ? {
-                      ...mm,
-                      parts: [
-                        ...(mm.parts ?? []),
-                        {
-                          id: `p-${uid()}`,
-                          messageID: asstId,
-                          sessionID: state.currentId!,
-                          type: 'tool-call',
-                          tool,
-                          toolCallID,
-                          args:
-                            (d.args as Record<string, JsonValue>) ??
-                            (d.input as Record<string, JsonValue>) ??
-                            {},
-                          createdAt: Date.now(),
-                        } as Part,
-                      ],
-                    }
-                  : mm,
-              ),
-            )
           } else if (event === 'tool_result') {
             const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
             const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? ''
-            setState('messages', (msgs) =>
-              msgs.map((mm) =>
-                mm.id === asstId
-                  ? {
-                      ...mm,
-                      parts: [
-                        ...(mm.parts ?? []),
-                        {
-                          id: `p-${uid()}`,
-                          messageID: asstId,
-                          sessionID: state.currentId!,
-                          type: 'tool-result',
-                          tool,
-                          toolCallID,
-                          result: (d.result as JsonValue) ?? (d.output as JsonValue) ?? data,
-                          isError: Boolean(d.isError),
-                          createdAt: Date.now(),
-                        } as Part,
-                      ],
-                    }
-                  : mm,
-              ),
-            )
+            if (state.currentId === targetSessionId) {
+              setState('messages', (msgs) =>
+                msgs.map((mm) =>
+                  mm.id === asstId
+                    ? {
+                        ...mm,
+                        parts: [
+                          ...(mm.parts ?? []),
+                          {
+                            id: `p-${uid()}`,
+                            messageID: asstId,
+                            sessionID: targetSessionId,
+                            type: 'tool-result',
+                            tool,
+                            toolCallID,
+                            result: (d.result as JsonValue) ?? (d.output as JsonValue) ?? data,
+                            isError: Boolean(d.isError),
+                            createdAt: Date.now(),
+                          } as Part,
+                        ],
+                      }
+                    : mm,
+                ),
+              )
+            }
           } else if (event === 'permission_ask') {
-            setState('pendingPermission', {
-              toolCallID: (d.toolCallID as string) ?? (d.id as string) ?? uid(),
-              tool: (d.tool as string) ?? 'unknown',
-              args: (d.args as Record<string, JsonValue>) ?? {},
-              sessionID: state.currentId!,
-            })
+            if (state.currentId === targetSessionId) {
+              setState('pendingPermission', {
+                toolCallID: (d.toolCallID as string) ?? (d.id as string) ?? uid(),
+                tool: (d.tool as string) ?? 'unknown',
+                args: (d.args as Record<string, JsonValue>) ?? {},
+                sessionID: targetSessionId,
+              })
+            }
           }
         },
       })
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') setState('error', (e as Error).message)
+      if ((e as Error).name !== 'AbortError' && state.currentId === targetSessionId) {
+        setState('error', (e as Error).message)
+      }
     } finally {
-      setState({ streaming: false, streamText: '', streamStartAt: null })
-      if (state.currentId) await loadMessages(state.currentId)
+      activeStreams.delete(targetSessionId)
+      if (state.currentId === targetSessionId) {
+        setState({ streaming: false, streamText: '', streamStartAt: null })
+        await loadMessages(targetSessionId)
+      }
       void loadCost()
     }
   }
 
   function stopStream() {
     const id = state.currentId
-    if (id) void rpc.abortPrompt(id).catch(() => {})
-    abort?.abort()
-    setState({ streaming: false, streamStartAt: null })
+    if (id) {
+      const active = activeStreams.get(id)
+      if (active) {
+        active.abort.abort()
+        activeStreams.delete(id)
+      }
+      void rpc.abortPrompt(id).catch(() => {})
+      setState({ streaming: false, streamStartAt: null })
+    }
   }
 
   // ── Permission reply (WS → GlobalBus) ────────────────────────────

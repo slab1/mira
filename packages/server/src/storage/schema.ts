@@ -209,6 +209,33 @@ export const reviewCoverageManifests = sqliteTable(
   (t) => [index('review_coverage_session_updated_idx').on(t.sessionID, t.updatedAt)],
 )
 
+// Durable chat streams (CHT-02: resumable streams with event sequencing & terminal recovery)
+export const chatStreams = sqliteTable(
+  'chat_streams',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    messageID: text('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    status: text('status', {
+      enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted'],
+    })
+      .notNull()
+      .default('running'),
+    lastSequence: integer('last_sequence').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    closedAt: integer('closed_at'),
+  },
+  (t) => [
+    index('chat_streams_session_idx').on(t.sessionID, t.status),
+    index('chat_streams_updated_idx').on(t.updatedAt),
+  ],
+)
+
 // Durable online deep research runs (quick-grounded & deep-investigation)
 export const researchRuns = sqliteTable(
   'research_runs',
@@ -709,6 +736,7 @@ export const schema = {
   orgMembers,
   reviewCoverageManifests,
   researchRuns,
+  chatStreams,
   coordinationSequences,
   coordinationLeases,
   coordinationWrites,

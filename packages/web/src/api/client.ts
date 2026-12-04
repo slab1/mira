@@ -997,7 +997,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const bases = baseUrlCandidates()
   let lastErr: Error | null = null
   for (const base of bases) {
-    const timeoutMs = 100_000
+    const timeoutMs = 300_000
     const maxRetries = 3
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const controller = new AbortController()
@@ -2100,16 +2100,20 @@ export const api = {
       const { done, value } = await reader.read()
       if (done) break
       buf += decoder.decode(value, { stream: true })
-      // SSE frames: event: <type>\ndata: <json>\n\n
-      const frames = buf.split('\n\n')
+      // SSE frames: id: <id>\nevent: <type>\ndata: <json>\n\n
+      const frames = buf.split(/\r?\n\r?\n/)
       buf = frames.pop() || ''
       for (const f of frames) {
-        const allLines = f.split('\n')
+        const allLines = f.split(/\r?\n/)
         let eventType = ''
         const dataLines: string[] = []
         for (const l of allLines) {
+          if (l.startsWith(':')) continue
           if (l.startsWith('event:')) eventType = l.slice(6).trim()
-          else if (l.startsWith('data:')) dataLines.push(l.slice(5).trim())
+          else if (l.startsWith('data:')) {
+            const d = l.slice(5)
+            dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
+          }
         }
         if (dataLines.length === 0 && !eventType) continue
         const data = dataLines.join('\n')
@@ -2126,7 +2130,7 @@ export const api = {
         }
 
         // Backward-compat: still call onChunk for text deltas
-        if (!eventType || eventType === 'text_delta') {
+        if (!eventType || eventType === 'text_delta' || eventType === 'text-delta') {
           try {
             const j = JSON.parse(data) as {
               textDelta?: string
@@ -2151,8 +2155,15 @@ export const api = {
       }
     }
     if (buf.trim()) {
-      const m = buf.match(/data:\s*(.+)/)
-      if (m) opts.onChunk(m[1])
+      const dataLines: string[] = []
+      for (const l of buf.split(/\r?\n/)) {
+        if (l.startsWith(':')) continue
+        if (l.startsWith('data:')) {
+          const d = l.slice(5)
+          dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
+        }
+      }
+      if (dataLines.length > 0) opts.onChunk(dataLines.join('\n'))
     }
   },
 
