@@ -21,13 +21,13 @@ jobs:
         run: |
           # Use GitHub API to check branch protection
           response=$(gh api repos/slab1/mira/branches/main/protection 2>&1 || echo "")
-          
+
           if [ -z "$response" ] || echo "$response" | grep -q "Not Found"; then
             echo "::error::Branch protection not configured for main"
             echo "status=missing" >> $GITHUB_OUTPUT
             exit 1
           fi
-          
+
           # Check for required fields
           echo "$response" | grep -q '"required_status_checks"' || {
             echo "::error::required_status_checks not configured"
@@ -37,7 +37,7 @@ jobs:
             echo "::error::enforce_admins not enabled"
             exit 1
           }
-          
+
           echo "status=protected" >> $GITHUB_OUTPUT
           echo "✅ Branch protection verified for main"
         env:
