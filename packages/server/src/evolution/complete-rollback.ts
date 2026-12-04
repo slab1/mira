@@ -349,7 +349,7 @@ export class CompleteRollbackManager extends RollbackManager {
       }
 
       const output = result.stdout.toString()
-      const versionMatch = output.match(new RegExp(`${name}@([\d.]+)`))
+      const versionMatch = output.match(new RegExp(`${name}@([\\d.]+)`))
       const currentVersion = versionMatch ? versionMatch[1] : 'unknown'
 
       return {
