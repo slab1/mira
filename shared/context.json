@@ -536,6 +536,132 @@
       "by": "alice",
       "evidence": ["touches auth"],
       "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d824a_6pfc",
+      "decision": "approval:approved",
+      "context": "Proposal proposal_cand_prop_9_1796351367603 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:27.610Z",
+      "by": "alice",
+      "evidence": ["candidate change is eligible for promotion"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d824m_zdn9",
+      "decision": "approval:approved",
+      "context": "Proposal proposal_cand_prop_9_1796351367620 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:27.622Z",
+      "by": "alice",
+      "evidence": ["candidate change is eligible for promotion"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d83dd_49kk",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:29.233Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d83ds_fzsn",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:29.248Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d83e7_cnlh",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:29.263Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d83fj_yqz9",
+      "decision": "approval:denied",
+      "context": "Proposal prop_1 (level 1) denied by human operator alice",
+      "at": "2026-12-04T02:29:29.311Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d83gm_ddif",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:29:29.350Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d9zcx_vrty",
+      "decision": "approval:approved",
+      "context": "Proposal proposal_cand_prop_9_1796351457339 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:57.345Z",
+      "by": "alice",
+      "evidence": ["candidate change is eligible for promotion"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8d9zd9_hov9",
+      "decision": "approval:approved",
+      "context": "Proposal proposal_cand_prop_9_1796351457356 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:57.357Z",
+      "by": "alice",
+      "evidence": ["candidate change is eligible for promotion"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8da0lc_ggd6",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:58.944Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8da0lo_4ro7",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:58.956Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8da0m1_ep9v",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:58.969Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mx8da0nm_0ita",
+      "decision": "approval:denied",
+      "context": "Proposal prop_1 (level 1) denied by human operator alice",
+      "at": "2026-12-04T02:30:59.026Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
+    },
+    {
+      "id": "dec_mx8da0oh_le2x",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 1) approved by human operator alice",
+      "at": "2026-12-04T02:30:59.057Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     }
   ],
   "strategy_log": [
@@ -1601,7 +1727,7 @@
       "last_updated": "2026-10-13T23:02:24.043Z"
     }
   },
-  "last_updated": "2026-12-04T02:29:01.972Z",
+  "last_updated": "2026-12-04T02:30:59.057Z",
   "workflow_trace": [
     {
       "agent": "fixer",
