@@ -182,17 +182,24 @@ export const websearchTool = {
       }
     }
     // 4. Keyless fallback: DuckDuckGo HTML & Lite endpoints
-    const decodeEntities = (s: string) =>
-      s
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&#x27;|&#39;/g, "'")
-        .replace(/&quot;/g, '"')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/\s+/g, ' ')
-        .trim()
+    const decodeEntities = (s: string) => {
+      let current = s
+      let previous: string
+      do {
+        previous = current
+        current = current
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/&amp;/g, '&')
+          .replace(/&#x27;|&#39;/g, "'")
+          .replace(/&quot;/g, '"')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/\s+/g, ' ')
+          .trim()
+      } while (current !== previous)
+      return current
+    }
 
     const normalizeDdgHref = (rawHref: string): string | null => {
       let url = rawHref.replace(/&amp;/g, '&').trim()
