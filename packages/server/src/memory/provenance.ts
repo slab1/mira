@@ -96,7 +96,7 @@ function levelForEvidence(evidence: EvidenceRef[]): ProvenanceLevel | undefined 
 function levelForKind(sourceKind: SourceKind, evidence: EvidenceRef[]): ProvenanceLevel {
   switch (sourceKind) {
     case 'user-stated':
-      return 'human-verified'
+      return 'user-stated'
     case 'tool-output':
       // ci|benchmark evidence upgrades tool output; bare tool output stays agent-level
       return levelForEvidence(evidence) ?? 'agent-generated'
@@ -145,10 +145,10 @@ function sanitizeEvidence(refs: EvidenceRef[] | undefined, fallbackAt: number): 
  * so provenance/confidence/sourceKind/sourceRef/createdBy/evidence/
  * derivedFrom/lastVerifiedAt are never undefined.
  *
- * Default mapping (§3): user-stated→human-verified 1.0 · tool-output+ci/benchmark
- * evidence→ci-verified 0.9 / benchmark-verified 0.85 · tool-output w/o evidence,
- * agent-authored, imported→agent-generated 0.5 · unknown→unverified 0.2 ·
- * derived→weakest parent capped (≤0.7 / ≤benchmark-verified).
+ * Default mapping (§3): user-stated→user-stated 0.75 (operator human-verified
+ * is 1.0) · tool-output+ci/benchmark evidence→ci-verified 0.9 / benchmark-verified
+ * 0.85 · tool-output w/o evidence, agent-authored, imported→agent-generated 0.5 ·
+ * unknown→unverified 0.2 · derived→weakest parent capped (≤0.7 / ≤benchmark-verified).
  * Explicit `input.provenance`/`input.confidence` win (lane defaults are the
  * fallback) — except a derived record, which can never be lifted above its cap.
  */
@@ -242,6 +242,77 @@ export function corroborate<
   }
 }
 
+export interface ProvenanceDimensions {
+  /** Who/what authored or submitted the claim (origin authenticity, separate from truth). */
+  sourceAuthenticity:
+    | 'human-operator'
+    | 'user-input'
+    | 'automated-verification'
+    | 'agent-authored'
+    | 'unknown'
+  /** Factual verification posture derived from corroborating evidence and freshness. */
+  claimVerification: 'verified' | 'corroborated' | 'uncorroborated' | 'stale'
+  effectiveConfidence: number
+}
+
+/**
+ * Explicitly separate source authenticity (who stated/authored it) from factual
+ * claim verification (evidence, corroboration, staleness).
+ */
+export function provenanceDimensions(
+  entry: {
+    provenance?: ProvenanceLevel
+    sourceKind?: SourceKind
+    confidence?: number
+    evidence?: EvidenceRef[]
+    lastVerifiedAt?: number
+    createdAt?: number
+  },
+  now = Date.now(),
+): ProvenanceDimensions {
+  const eff = effectiveConfidence(entry, now)
+  const verifiedAt = entry.lastVerifiedAt ?? entry.createdAt ?? now
+  const stale = now - verifiedAt > STALE_AFTER_MS
+
+  let sourceAuthenticity: ProvenanceDimensions['sourceAuthenticity']
+  if (entry.provenance === 'human-verified') {
+    sourceAuthenticity = 'human-operator'
+  } else if (entry.provenance === 'user-stated' || entry.sourceKind === 'user-stated') {
+    sourceAuthenticity = 'user-input'
+  } else if (
+    entry.provenance === 'ci-verified' ||
+    entry.provenance === 'benchmark-verified' ||
+    entry.sourceKind === 'tool-output'
+  ) {
+    sourceAuthenticity = 'automated-verification'
+  } else if (entry.provenance === 'agent-generated' || entry.sourceKind === 'agent-authored' || entry.sourceKind === 'imported' || entry.sourceKind === 'derived') {
+    sourceAuthenticity = 'agent-authored'
+  } else {
+    sourceAuthenticity = 'unknown'
+  }
+
+  let claimVerification: ProvenanceDimensions['claimVerification']
+  if (stale) {
+    claimVerification = 'stale'
+  } else if (
+    entry.provenance === 'human-verified' ||
+    entry.provenance === 'ci-verified' ||
+    entry.provenance === 'benchmark-verified'
+  ) {
+    claimVerification = 'verified'
+  } else if ((entry.evidence?.length ?? 0) >= 2 && eff >= 0.6) {
+    claimVerification = 'corroborated'
+  } else {
+    claimVerification = 'uncorroborated'
+  }
+
+  return {
+    sourceAuthenticity,
+    claimVerification,
+    effectiveConfidence: eff,
+  }
+}
+
 /** §2.4 backfill at read time: legacy rows with `metadata.sourceUrls`/`url`
  *  but no evidence derive URL evidence and become `imported`. Persisted
  *  lazily on the next write — no bulk rewrite. */
@@ -267,3 +338,44 @@ export function backfillEvidence<
     evidence: urls.slice(0, EVIDENCE_CAP).map((u) => ({ kind: 'url', ref: u, at: entry.createdAt })),
   }
 }
+
+export interface UserQuoteValidationResult {
+  verified: boolean
+  matchedUtterance?: string
+  reason?: string
+}
+
+function normalizeQuoteText(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[\s\r\n]+/g, ' ')
+    .replace(/[“”"'`]/g, '')
+    .trim()
+}
+
+/**
+ * Mika-aligned evidence-of-origin guard (M-02 / §4):
+ * Ensures a claimed `user-stated` personal fact carries a supporting quote that
+ * actually appears in recorded user utterances rather than webpage/screen content.
+ */
+export function verifyUserQuoteOrigin(
+  userQuote: string | undefined | null,
+  recordedUtterances: readonly string[],
+): UserQuoteValidationResult {
+  const quote = normalizeQuoteText(userQuote ?? '')
+  if (!quote || quote.length < 3) {
+    return { verified: false, reason: 'Missing or empty user quote' }
+  }
+  if (!recordedUtterances.length) {
+    return { verified: false, reason: 'No recorded user utterances available to verify quote origin' }
+  }
+  for (const utt of recordedUtterances) {
+    const normUtt = normalizeQuoteText(utt)
+    if (!normUtt) continue
+    if (normUtt.includes(quote)) {
+      return { verified: true, matchedUtterance: utt }
+    }
+  }
+  return { verified: false, reason: 'Quote does not appear in recorded user utterances' }
+}
+

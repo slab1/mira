@@ -39,6 +39,9 @@ import {
   setAmbientMission,
   withAmbientMission,
 } from '../orchestration/mission-budget.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { existsSync } from 'node:fs'
+import * as path from 'node:path'
 
 // Re-export the job board from task.ts so callers have one surface for
 // polling/cancelling orchestrate-spawned jobs. Orchestrate rows live in the
@@ -155,6 +158,48 @@ export async function cancelOrchestrateJob(
     timestamp: Date.now(),
   })
   return cancelled
+}
+
+/**
+ * Cancel all running orchestrate jobs owned by a parent session (used on
+ * session deletion/abort so background DAG waves do not outlive their parent).
+ */
+export async function cancelOrchestrateJobsForParent(
+  db: MaybeDB,
+  parentSessionID: string,
+  bus?: Bus,
+): Promise<number> {
+  if (!db) return 0
+  const rows = await db
+    .select()
+    .from(jobs)
+    .where(and(eq(jobs.parentSessionID, parentSessionID), eq(jobs.status, 'running')))
+  let count = 0
+  for (const row of rows) {
+    if (orchestrateJobAborts.has(row.id)) {
+      orchestrateJobAborts.get(row.id)?.abort()
+      orchestrateJobAborts.delete(row.id)
+      count++
+    }
+  }
+  if (count > 0) {
+    await db
+      .update(jobs)
+      .set({ status: 'cancelled', updatedAt: Date.now() })
+      .where(and(eq(jobs.parentSessionID, parentSessionID), eq(jobs.status, 'running')))
+    if (bus) {
+      const ts = Date.now()
+      for (const row of rows) {
+        bus.publish({
+          type: 'job.cancelled',
+          sessionID: parentSessionID,
+          payload: { jobID: row.id, taskID: row.id, status: 'cancelled' } as JsonValue,
+          timestamp: ts,
+        })
+      }
+    }
+  }
+  return count
 }
 
 export function topologicalWaves(tasks: OrchestrateTask[]): {
@@ -556,17 +601,68 @@ export const orchestrateTool = {
         timestamp: Date.now(),
       })
 
-      // ── E2a: jobs persistence — one row per task before any spawn ─────
+      // ── E2a: workspace + jobs persistence — one isolated workspace & row per task ──
       const jobIDs = new Map<string, string>()
+      const taskWorkspaces = new Map<string, WorkspaceContext>()
+      const parentWs = ctx.workspaceContext
+      const baseRepo = parentWs?.repositoryPath ?? ctx.cwd
       const now = Date.now()
       for (const t of tasks) {
         const jobID = crypto.randomUUID()
         jobIDs.set(t.id, jobID)
+        const normalizedAgent = normalizeAgent(t.agent) ?? t.agent
+        let nodeWs: WorkspaceContext | undefined
+        if (ctx.workspaceManager && baseRepo && existsSync(baseRepo)) {
+          try {
+            const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
+              '../workspace/agent-capabilities.js'
+            )
+            const parentLevel = parentWs
+              ? parentWs.autonomyLevel ??
+                defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+              : 'L2'
+            const childLevel = clampChildAutonomy(parentLevel, normalizedAgent, {
+              allowL5: Boolean(parentWs?.isMiraCoreDev),
+            })
+            const rawChildPolicy = resolveRolePolicyForAgent(normalizedAgent)
+            const clampedPolicy =
+              childLevel === 'L0'
+                ? rawChildPolicy === 'review-snapshot'
+                  ? 'review-snapshot'
+                  : 'readonly'
+                : rawChildPolicy
+            const proj = ctx.workspaceManager.registerProject({
+              id: parentWs?.projectId,
+              name: parentWs?.projectName ?? (path.basename(baseRepo) || 'workspace'),
+              repoPath: baseRepo,
+              ownerId: parentWs?.ownerId ?? null,
+              orgId: parentWs?.orgId ?? null,
+              source: 'system',
+            })
+            nodeWs = ctx.workspaceManager.createWorkspace({
+              projectId: proj.id,
+              projectName: proj.name,
+              repositoryPath: proj.canonicalPath,
+              parentWorkspaceId: parentWs?.workspaceId ?? null,
+              parentSessionId: ctx.sessionID,
+              agentId: normalizedAgent,
+              missionId: mission.missionID,
+              rolePolicy: clampedPolicy,
+              autonomyLevel: childLevel,
+              ownerId: parentWs?.ownerId ?? null,
+              orgId: parentWs?.orgId ?? null,
+            })
+            taskWorkspaces.set(t.id, nodeWs)
+          } catch (err) {
+            console.warn(`[orchestrate] workspace allocation skipped for ${t.id}: ${String(err)}`)
+          }
+        }
         if (db) {
           try {
             await db.insert(jobs).values({
               id: jobID,
               parentSessionID: ctx.sessionID,
+              workspaceId: nodeWs?.workspaceId ?? null,
               agent: normalizeAgent(t.agent),
               prompt: `[${goal} :: ${t.id}] ${t.prompt}`,
               status: 'running',
@@ -583,6 +679,7 @@ export const orchestrateTool = {
             taskID: t.id,
             agent: normalizeAgent(t.agent),
             title: t.title ?? t.id,
+            workspaceId: nodeWs?.workspaceId ?? null,
           } as JsonValue,
           timestamp: Date.now(),
         })
@@ -672,6 +769,43 @@ export const orchestrateTool = {
                 : `[${goal} :: ${t.id}] ${t.prompt}`
               const ac = new AbortController()
               if (jobID) orchestrateJobAborts.set(jobID, ac)
+              const onParentAbort = () => ac.abort()
+              if (!background && ctx.signal) {
+                if (ctx.signal.aborted) ac.abort()
+                else ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+              }
+              let createdChildSessionID: string | undefined
+              const nodeWs = taskWorkspaces.get(t.id)
+              const onSessionCreated = async (childID: string) => {
+                createdChildSessionID = childID
+                if (nodeWs && ctx.workspaceManager) {
+                  try {
+                    ctx.workspaceManager.bindSession(nodeWs.workspaceId, childID)
+                  } catch {}
+                }
+                if (db && jobID) {
+                  try {
+                    await db
+                      .update(jobs)
+                      .set({ childSessionID: childID, updatedAt: Date.now() })
+                      .where(and(eq(jobs.id, jobID), eq(jobs.status, 'running')))
+                  } catch {}
+                }
+                if (jobID) {
+                  bus?.publish({
+                    type: 'job.updated',
+                    sessionID,
+                    payload: {
+                      jobID,
+                      taskID: t.id,
+                      status: 'running',
+                      childSessionID: childID,
+                      workspaceId: nodeWs?.workspaceId ?? null,
+                    } as JsonValue,
+                    timestamp: Date.now(),
+                  })
+                }
+              }
               const attempt = async (): Promise<NodeResult> => {
                 try {
                   const { sessionID: childID, text } = await runner({
@@ -679,30 +813,59 @@ export const orchestrateTool = {
                     parentID: sessionID,
                     agent,
                     title,
+                    cwd: nodeWs?.workingDirectory ?? ctx.cwd,
+                    workspaceId: nodeWs?.workspaceId,
                     signal: ac.signal,
+                    onSessionCreated,
                   })
                   return { id: t.id, agent, jobID, status: 'completed', sessionID: childID, text }
                 } catch (e) {
-                  return { id: t.id, agent, jobID, status: 'failed', error: String(e) }
-                }
-              }
-              let res = await attempt()
-              if (res.status === 'failed' && !ac.signal.aborted) {
-                // Retry once (doom-loop guard: exactly one retry, no replanning here)
-                // Charge retry against mission budget
-                const retryAdmission = mission.admitRetries(1)
-                if (!retryAdmission.allowed) {
                   return {
                     id: t.id,
                     agent,
                     jobID,
                     status: 'failed',
-                    error: `retry denied: ${retryAdmission.detail}`,
+                    ...(createdChildSessionID ? { sessionID: createdChildSessionID } : {}),
+                    error: String(e),
                   }
                 }
-                res = await attempt()
               }
-              if (jobID) orchestrateJobAborts.delete(jobID)
+              let res: NodeResult
+              let workspaceSettlementSource: NodeResult | undefined
+              try {
+                res = await attempt()
+                workspaceSettlementSource = res
+                if (res.status === 'failed' && !ac.signal.aborted) {
+                  // Retry once (doom-loop guard: exactly one retry, no replanning here)
+                  // Charge retry against mission budget
+                  const retryAdmission = mission.admitRetries(1)
+                  if (!retryAdmission.allowed) {
+                    return {
+                      id: t.id,
+                      agent,
+                      jobID,
+                      status: 'failed',
+                      error: `retry denied: ${retryAdmission.detail}`,
+                    }
+                  }
+                  res = await attempt()
+                  workspaceSettlementSource = res
+                }
+              } finally {
+                if (!background && ctx.signal) {
+                  ctx.signal.removeEventListener('abort', onParentAbort)
+                }
+                if (jobID) orchestrateJobAborts.delete(jobID)
+                if (nodeWs && ctx.workspaceManager) {
+                  try {
+                    const targetStatus =
+                      workspaceSettlementSource?.status === 'completed' ? 'completed' : 'failed'
+                    ctx.workspaceManager.updateStatus(nodeWs.workspaceId, targetStatus, {
+                      reason: workspaceSettlementSource?.error,
+                    })
+                  } catch {}
+                }
+              }
               // Stash full text in the job row; parent sees only the 600-char preview.
               // Verification settle (design §5 chokepoint 2 — inline terminal write,
               // NOT via finishJob): completed branch has res.sessionID → compute the
@@ -726,12 +889,13 @@ export const orchestrateTool = {
                       ? { state: patch.verificationState, at: patch.verificationUpdatedAt }
                       : undefined
                   } else if (res.status === 'failed') {
-                    // no child link (failure paths drop it) → stays UNVERIFIED (§3.1)
+                    // Failure/cancel stays UNVERIFIED (§3.1 / §5.3)
                     await db
                       .update(jobs)
                       .set({
                         status: ac.signal.aborted ? 'cancelled' : 'failed',
                         error: res.error,
+                        ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
                         updatedAt: Date.now(),
                       })
                       .where(and(eq(jobs.id, jobID), eq(jobs.status, 'running')))

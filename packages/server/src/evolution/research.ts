@@ -68,6 +68,8 @@ export interface ValidatedKnowledge {
   reason: string
   /** §10 multi-source corroboration: distinct sources agreeing on this claim. */
   corroboratedSources?: string[]
+  /** True when another validated claim on the same topic asserts conflicting polarity. */
+  contradicted?: boolean
   createdAt: number
 }
 
@@ -179,6 +181,29 @@ function jaccard(a: string, b: string): number {
   return inter / (A.size + B.size - inter)
 }
 
+/** Normalize a source label or URL into an independence/origin key so multiple
+ *  URLs on the same domain (or mirror prefixes) cannot count as independent
+ *  corroborating sources. */
+export function normalizeOriginKey(source: string): string {
+  const raw = String(source ?? 'unknown').trim().toLowerCase()
+  if (/^https?:\/\//.test(raw)) {
+    try {
+      const host = new URL(raw).hostname.replace(/^www\./, '')
+      if (host) return host
+    } catch {}
+  }
+  return raw.replace(/^(mirror:|cache:)/, '').trim() || 'unknown'
+}
+
+const NEGATIVE_POLARITY_RE = /\b(never|avoid|disable|do not|don't|forbid|must not|cannot|false)\b/i
+const POSITIVE_POLARITY_RE = /\b(always|enable|require|must|should|increase|raise|extend|true)\b/i
+
+function claimPolarity(claim: string): 'negative' | 'positive' | 'neutral' {
+  if (NEGATIVE_POLARITY_RE.test(claim)) return 'negative'
+  if (POSITIVE_POLARITY_RE.test(claim)) return 'positive'
+  return 'neutral'
+}
+
 /** Split sanitized content into candidate claims (sentence-ish segments). */
 function extractClaims(sanitized: string): string[] {
   return sanitized
@@ -274,22 +299,36 @@ export class ResearchGate {
     }
     const out: ValidatedKnowledge[] = []
     for (const group of groups.values()) {
-      const distinctSources = [...new Set(group.map((k) => k.source))]
-      const corroborated = distinctSources.length >= 2
+      const originToSource = new Map<string, string>()
       for (const k of group) {
-        out.push(
-          corroborated
-            ? {
-                ...k,
-                confidence: Math.min(
-                  MAX_CORROBORATED_CONFIDENCE,
-                  k.confidence + CORROBORATION_BONUS,
-                ),
-                corroboratedSources: distinctSources,
-                reason: `${k.reason} — corroborated by ${distinctSources.length} independent sources`,
-              }
-            : k,
-        )
+        const origin = normalizeOriginKey(k.source)
+        if (!originToSource.has(origin)) originToSource.set(origin, k.source)
+      }
+      const distinctOrigins = [...originToSource.keys()]
+      const distinctSources = [...originToSource.values()]
+      const polarities = new Set(group.map((k) => claimPolarity(k.claim)))
+      const hasContradiction = polarities.has('positive') && polarities.has('negative')
+      const corroborated = distinctOrigins.length >= 2 && !hasContradiction
+      for (const k of group) {
+        if (hasContradiction) {
+          out.push({
+            ...k,
+            contradicted: true,
+            reason: `${k.reason} — conflicting source assertions detected; corroboration withheld`,
+          })
+        } else if (corroborated) {
+          out.push({
+            ...k,
+            confidence: Math.min(
+              MAX_CORROBORATED_CONFIDENCE,
+              k.confidence + CORROBORATION_BONUS,
+            ),
+            corroboratedSources: distinctSources,
+            reason: `${k.reason} — corroborated by ${distinctOrigins.length} independent sources`,
+          })
+        } else {
+          out.push(k)
+        }
       }
     }
     return out

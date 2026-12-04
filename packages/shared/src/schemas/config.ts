@@ -61,9 +61,10 @@ export const providerModelSchema = z.object({
 })
 
 export const providerOptionsSchema = z.object({
-  baseURL: z.string().describe('API base URL (supports {env:VAR} expansion)'),
+  baseURL: z.string().optional().describe('API base URL (supports {env:VAR} expansion)'),
   apiKey: z
     .union([z.string(), z.array(z.string())])
+    .optional()
     .describe('API key or array of keys for rotation (supports {env:VAR} expansion)'),
   headers: z
     .record(z.string(), z.string())
@@ -80,12 +81,9 @@ export const providerOptionsSchema = z.object({
 export type ProviderOptions = z.infer<typeof providerOptionsSchema>
 
 export const providerConfigSchema = z.object({
-  // `npm` documents which provider SDK this entry maps to. The transport is raw
-  // HTTP (nothing loads the package today), but a value outside the known set is
-  // reported as a config issue so a typo is not silently ignored.
   npm: z.string().optional().describe('NPM package for provider SDK'),
-  name: z.string().describe('Display name'),
-  options: providerOptionsSchema,
+  name: z.string().optional().describe('Display name'),
+  options: providerOptionsSchema.default({}),
   models: z.record(z.string(), providerModelSchema).default({}),
 })
 export type ProviderConfig = z.infer<typeof providerConfigSchema>
@@ -124,6 +122,7 @@ export const loopConfigSchema = z.object({
   contextLimit: z.number().int().positive().optional(),
   compactionThreshold: z.number().min(0).max(1).optional(),
   smallModel: z.string().optional(),
+  permissionTimeoutMs: z.number().int().min(10_000).max(3_600_000).optional(),
 })
 export type LoopConfig = z.infer<typeof loopConfigSchema>
 
@@ -231,8 +230,8 @@ export type ToolsConfig = z.infer<typeof toolsConfigSchema>
 
 // ── MiraConfig (layer payload) ─────────────────────────────────────
 export const miraConfigSchema = z.object({
-  /** Primary model ref: "provider/model-id" or "openrouter/anthropic/claude-sonnet-4" */
-  model: z.string().min(1).default('openrouter/anthropic/claude-sonnet-4'),
+  /** Primary model ref: "provider/model-id" or "openrouter/google/gemini-2.5-flash" */
+  model: z.string().min(1).default('openrouter/google/gemini-2.5-flash'),
   /** Cheap/fast model for subtasks */
   smallModel: z.string().optional(),
   /** Agentic loop limits */
@@ -344,6 +343,12 @@ export function parseEnvConfig(
   for (const [key, path] of Object.entries(envToConfigMap)) {
     const value = env[key]
     if (value === undefined || value === '') continue
+    if (
+      (key === 'GOOGLE_API_KEY' || key === 'GOOGLE_GENERATIVE_AI_API_KEY') &&
+      value.trim().startsWith('AQ.')
+    ) {
+      continue
+    }
     const parts = path.split('.')
     let cursor = out as Record<string, unknown>
     for (let i = 0; i < parts.length - 1; i++) {
@@ -394,8 +399,8 @@ export function applyLayers(layers: PartialMiraConfig[]): MiraConfig {
 
 // ── Default config (layer 1) ───────────────────────────────────────
 export const DEFAULT_CONFIG: MiraConfig = miraConfigSchema.parse({
-  model: 'openrouter/anthropic/claude-sonnet-4',
-  smallModel: 'openrouter/deepseek/deepseek-v3.2-exp',
+  model: 'openrouter/google/gemini-2.5-flash',
+  smallModel: 'openrouter/google/gemini-2.0-flash',
   permission: {
     bash: 'ask',
     read: 'allow',
@@ -414,7 +419,7 @@ export const DEFAULT_CONFIG: MiraConfig = miraConfigSchema.parse({
       name: 'OpenRouter',
       options: {
         baseURL: 'https://openrouter.ai/api/v1',
-        apiKey: '',
+        apiKey: '{env:OPENROUTER_API_KEY}',
         headers: {},
         timeout: 120_000,
         kind: 'openrouter',
@@ -424,14 +429,14 @@ export const DEFAULT_CONFIG: MiraConfig = miraConfigSchema.parse({
   },
   routing: {
     aliases: {},
-    fallbacks: [],
+    fallbacks: ['openrouter/google/gemini-2.5-pro'],
     defaultProvider: 'openrouter',
   },
   subgateways: {
     default: {
       provider: 'openrouter',
-      model: 'openrouter/anthropic/claude-sonnet-4',
-      fallback: [],
+      model: 'openrouter/google/gemini-2.5-flash',
+      fallback: ['openrouter/google/gemini-2.5-pro'],
       rateLimit: { rps: 10, burst: 20 },
       retry: { maxAttempts: 3, baseMs: 500, maxMs: 10_000 },
       timeout: 120_000,

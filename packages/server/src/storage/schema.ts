@@ -4,7 +4,7 @@
  * Pragmatism: SQLite over Postgres, Drizzle over Prisma (Mira pattern)
  * Postgres+pgvector is for memory/knowledge-graph (separate DB in prod)
  */
-import { sqliteTable, text, integer, real, index } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, integer, real, index, primaryKey } from 'drizzle-orm/sqlite-core'
 import { relations } from 'drizzle-orm'
 import type { JsonValue } from '../types/index.js'
 // Task Verification States (docs/VERIFICATION_STATES_DESIGN.md §2.2) — type-only,
@@ -35,10 +35,19 @@ export const sessions = sqliteTable(
     costUsd: real('cost_usd'),
     cwd: text('cwd'),
     projectId: text('project_id'),
+    workspaceId: text('workspace_id'),
+    // Mira Branches metadata — distinguishes conversation forks, research spin-offs, and parallel fan-outs
+    branchKind: text('branch_kind', { enum: ['conversation', 'research', 'fanout'] }),
+    forkedFromMessageId: text('forked_from_message_id'),
+    hypothesisLabel: text('hypothesis_label'),
+    mergedIntoSessionId: text('merged_into_session_id'),
+    mergedAt: integer('merged_at'),
+    mergeSummary: text('merge_summary'),
   },
   (t) => [
     index('sessions_updated_idx').on(t.updatedAt),
     index('sessions_project_id_idx').on(t.projectId),
+    index('sessions_workspace_id_idx').on(t.workspaceId),
     index('sessions_org_idx').on(t.orgID),
   ],
 )
@@ -131,6 +140,7 @@ export const jobs = sqliteTable(
       .references(() => sessions.id, { onDelete: 'cascade' }),
     // No FK: child sessions are created by the runner and may be ephemeral
     childSessionID: text('child_session_id'),
+    workspaceId: text('workspace_id'),
     agent: text('agent'),
     prompt: text('prompt').notNull(),
     status: text('status', { enum: ['running', 'completed', 'failed', 'cancelled'] })
@@ -156,6 +166,7 @@ export const jobs = sqliteTable(
   (t) => [
     index('jobs_parent_session_idx').on(t.parentSessionID),
     index('jobs_status_idx').on(t.status),
+    index('jobs_workspace_idx').on(t.workspaceId),
   ],
 )
 
@@ -183,11 +194,97 @@ export const findings = sqliteTable(
   (t) => [index('findings_status_idx').on(t.status), index('findings_session_idx').on(t.sessionID)],
 )
 
+// Durable review completeness manifests (feat/review-completeness contract)
+export const reviewCoverageManifests = sqliteTable(
+  'review_coverage_manifests',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    manifestJson: text('manifest_json').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('review_coverage_session_updated_idx').on(t.sessionID, t.updatedAt)],
+)
+
+// Durable chat streams (CHT-02: resumable streams with event sequencing & terminal recovery)
+export const chatStreams = sqliteTable(
+  'chat_streams',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    messageID: text('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    status: text('status', {
+      enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted'],
+    })
+      .notNull()
+      .default('running'),
+    lastSequence: integer('last_sequence').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    closedAt: integer('closed_at'),
+  },
+  (t) => [
+    index('chat_streams_session_idx').on(t.sessionID, t.status),
+    index('chat_streams_updated_idx').on(t.updatedAt),
+  ],
+)
+
+// Durable online deep research runs (quick-grounded & deep-investigation)
+export const researchRuns = sqliteTable(
+  'research_runs',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+    branchSessionID: text('branch_session_id').references(() => sessions.id, {
+      onDelete: 'set null',
+    }),
+    ownerID: text('owner_id'),
+    orgID: text('org_id'),
+    mode: text('mode', { enum: ['quick-grounded', 'deep-investigation'] })
+      .notNull()
+      .default('deep-investigation'),
+    query: text('query').notNull(),
+    status: text('status', {
+      enum: ['planning', 'awaiting_approval', 'running', 'completed', 'failed', 'cancelled'],
+    })
+      .notNull()
+      .default('planning'),
+    planJson: text('plan_json'),
+    stepsJson: text('steps_json').notNull().default('[]'),
+    reportMarkdown: text('report_markdown'),
+    citationsJson: text('citations_json').notNull().default('[]'),
+    error: text('error'),
+    provider: text('provider'),
+    model: text('model'),
+    tokensIn: integer('tokens_in').default(0),
+    tokensOut: integer('tokens_out').default(0),
+    durationMs: integer('duration_ms').default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    completedAt: integer('completed_at'),
+  },
+  (t) => [
+    index('research_runs_session_idx').on(t.sessionID),
+    index('research_runs_branch_idx').on(t.branchSessionID),
+    index('research_runs_status_idx').on(t.status),
+    index('research_runs_updated_idx').on(t.updatedAt),
+  ],
+)
+
 // ── Relations (for db.query.*.findMany with: { parts: true }) ──────
 
 export const sessionsRelations = relations(sessions, ({ many }) => ({
   messages: many(messages),
   todos: many(todos),
+  reviewCoverageManifests: many(reviewCoverageManifests),
+  researchRuns: many(researchRuns),
 }))
 
 export const messagesRelations = relations(messages, ({ one, many }) => ({
@@ -339,12 +436,296 @@ export const orgMembers = sqliteTable(
   (t) => [index('org_members_org_idx').on(t.orgID)],
 )
 
+export const coordinationSequences = sqliteTable('coordination_sequences', {
+  resourceKey: text('resource_key').primaryKey(),
+  nextToken: integer('next_token').notNull().default(0),
+})
+
+export const coordinationLeases = sqliteTable(
+  'coordination_leases',
+  {
+    resourceKind: text('resource_kind', { enum: ['claim', 'lock'] }).notNull(),
+    resourceKey: text('resource_key').notNull(),
+    holderID: text('holder_id').notNull(),
+    fencingToken: integer('fencing_token').notNull(),
+    taskID: text('task_id'),
+    expiresAt: integer('expires_at').notNull(),
+    acquiredAt: integer('acquired_at').notNull(),
+    payload: text('payload'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.resourceKind, t.resourceKey] }),
+    index('coordination_leases_expires_idx').on(t.expiresAt),
+    index('coordination_leases_holder_idx').on(t.holderID),
+  ],
+)
+
+export const coordinationWrites = sqliteTable('coordination_writes', {
+  path: text('path').primaryKey(),
+  hash: text('hash').notNull(),
+  holderID: text('holder_id').notNull(),
+  fencingToken: integer('fencing_token').notNull().default(0),
+  updatedAt: integer('updated_at').notNull(),
+})
+
+// ── Unified Workspace Execution Model ───────────────────────────────────────
+
+export const workspaceProjects = sqliteTable(
+  'workspace_projects',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    repoPath: text('repo_path').notNull(),
+    canonicalPath: text('canonical_path').notNull(),
+    gitRemote: text('git_remote'),
+    defaultBranch: text('default_branch').notNull().default('main'),
+    ownerID: text('owner_id'),
+    orgID: text('org_id'),
+    status: text('status', { enum: ['active', 'archived'] })
+      .notNull()
+      .default('active'),
+    source: text('source', { enum: ['user', 'env', 'system'] })
+      .notNull()
+      .default('user'),
+    metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown> | null>(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    archivedAt: integer('archived_at'),
+  },
+  (t) => [
+    index('workspace_projects_canonical_idx').on(t.canonicalPath),
+    index('workspace_projects_owner_idx').on(t.ownerID),
+    index('workspace_projects_org_idx').on(t.orgID),
+    index('workspace_projects_status_idx').on(t.status),
+  ],
+)
+
+export const agentWorkspaces = sqliteTable(
+  'agent_workspaces',
+  {
+    workspaceId: text('workspace_id').primaryKey(),
+    projectId: text('project_id').notNull(),
+    projectName: text('project_name').notNull(),
+    parentWorkspaceId: text('parent_workspace_id'),
+    sessionId: text('session_id'),
+    parentSessionId: text('parent_session_id'),
+    agentId: text('agent_id'),
+    missionId: text('mission_id'),
+    ownerId: text('owner_id'),
+    orgId: text('org_id'),
+    repositoryPath: text('repository_path').notNull(),
+    workingDirectory: text('working_directory').notNull(),
+    branch: text('branch').notNull(),
+    commitHash: text('commit_hash').notNull(),
+    sourceHash: text('source_hash').notNull(),
+    evaluatedSourceHash: text('evaluated_source_hash'),
+    isolationMode: text('isolation_mode', {
+      enum: ['worktree', 'copy', 'shared-readonly', 'sandbox'],
+    }).notNull(),
+    rolePolicy: text('role_policy', {
+      enum: ['readonly', 'writable', 'review-snapshot', 'candidate'],
+    }).notNull(),
+    autonomyLevel: text('autonomy_level').default('L2'),
+    trustClass: text('trust_class').default('trusted-local'),
+    isMiraCoreDev: integer('is_mira_core_dev', { mode: 'boolean' }).notNull().default(false),
+    l5LeaseId: text('l5_lease_id'),
+    executionProfile: text('execution_profile').notNull().default('trusted-local'),
+    sandboxVerified: integer('sandbox_verified', { mode: 'boolean' }).notNull().default(false),
+    status: text('status').notNull().default('requested'),
+    cleanupStatus: text('cleanup_status', {
+      enum: ['none', 'pending', 'failed', 'completed'],
+    })
+      .notNull()
+      .default('none'),
+    cleanupAttempts: integer('cleanup_attempts').notNull().default(0),
+    cleanupError: text('cleanup_error'),
+    expiresAt: integer('expires_at'),
+    failureReason: text('failure_reason'),
+    metadata: text('metadata', { mode: 'json' }).$type<Record<string, unknown> | null>(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    archivedAt: integer('archived_at'),
+  },
+  (t) => [
+    index('agent_workspaces_project_idx').on(t.projectId),
+    index('agent_workspaces_session_idx').on(t.sessionId),
+    index('agent_workspaces_mission_idx').on(t.missionId),
+    index('agent_workspaces_status_idx').on(t.status),
+    index('agent_workspaces_owner_idx').on(t.ownerId),
+    index('agent_workspaces_expires_idx').on(t.expiresAt),
+  ],
+)
+
+export const workspaceProvenance = sqliteTable(
+  'workspace_provenance',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    projectId: text('project_id').notNull(),
+    eventType: text('event_type').notNull(),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status'),
+    actorId: text('actor_id'),
+    commitHash: text('commit_hash'),
+    sourceHash: text('source_hash'),
+    patchHash: text('patch_hash'),
+    evidence: text('evidence', { mode: 'json' }).$type<Record<string, unknown> | null>(),
+    note: text('note'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('workspace_provenance_ws_idx').on(t.workspaceId),
+    index('workspace_provenance_proj_idx').on(t.projectId),
+  ],
+)
+
+export const variantCandidates = sqliteTable(
+  'variant_candidates',
+  {
+    proposalId: text('proposal_id').primaryKey(),
+    workspaceId: text('workspace_id'),
+    rootDir: text('root_dir').notNull(),
+    dir: text('dir').notNull(),
+    origin: text('origin', { enum: ['git-worktree', 'copy'] }).notNull(),
+    sourceHash: text('source_hash'),
+    status: text('status', { enum: ['active', 'disposed', 'cleanup_failed', 'expired'] })
+      .notNull()
+      .default('active'),
+    expiresAt: integer('expires_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('variant_candidates_status_idx').on(t.status),
+    index('variant_candidates_expires_idx').on(t.expiresAt),
+  ],
+)
+
+export const workspaceItems = sqliteTable(
+  'workspace_items',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id'),
+    projectId: text('project_id'),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    status: text('status').notNull().default('open'),
+    priority: text('priority').notNull().default('medium'),
+    metadata: text('metadata').notNull().default('{}'),
+    provenance: text('provenance').notNull().default('system'),
+    freshnessAt: integer('freshness_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('workspace_items_kind_idx').on(t.kind),
+    index('workspace_items_status_idx').on(t.status),
+    index('workspace_items_ws_idx').on(t.workspaceId),
+    index('workspace_items_proj_idx').on(t.projectId),
+  ],
+)
+
+export const sessionCheckpoints = sqliteTable(
+  'session_checkpoints',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    messageID: text('message_id'),
+    label: text('label').notNull(),
+    note: text('note'),
+    kind: text('kind', { enum: ['manual', 'auto', 'pre-restore'] })
+      .notNull()
+      .default('manual'),
+    messageCount: integer('message_count').notNull().default(0),
+    todosJson: text('todos_json').notNull().default('[]'),
+    filesJson: text('files_json').notNull().default('[]'),
+    gitHead: text('git_head'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('session_checkpoints_session_idx').on(t.sessionID, t.createdAt),
+  ],
+)
+
+export const checkpointBlobs = sqliteTable('checkpoint_blobs', {
+  sha256: text('sha256').primaryKey(),
+  content: text('content').notNull(),
+  bytes: integer('bytes').notNull(),
+  createdAt: integer('created_at').notNull(),
+})
+
+export const runInbox = sqliteTable(
+  'run_inbox',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id').notNull(),
+    runID: text('run_id'),
+    kind: text('kind', { enum: ['redirect', 'steer', 'cancel', 'note'] }).notNull(),
+    text: text('text').notNull().default(''),
+    reason: text('reason'),
+    sender: text('sender').notNull().default('user'),
+    priority: integer('priority').notNull().default(0),
+    status: text('status', { enum: ['pending', 'delivered', 'cancelled'] })
+      .notNull()
+      .default('pending'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: integer('created_at').notNull(),
+    deliveredAt: integer('delivered_at'),
+  },
+  (t) => [
+    index('run_inbox_session_status_idx').on(t.sessionID, t.status, t.createdAt),
+    index('run_inbox_run_status_idx').on(t.runID, t.status),
+  ],
+)
+
+export const followUpQueue = sqliteTable(
+  'follow_up_queue',
+  {
+    id: text('id').primaryKey(),
+    sessionID: text('session_id').notNull(),
+    parentRunID: text('parent_run_id'),
+    parentJobID: text('parent_job_id'),
+    workspaceId: text('workspace_id'),
+    title: text('title'),
+    prompt: text('prompt').notNull(),
+    priority: integer('priority').notNull().default(0),
+    status: text('status', {
+      enum: ['pending', 'claimed', 'completed', 'failed', 'cancelled'],
+    })
+      .notNull()
+      .default('pending'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: integer('lease_expires_at'),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    runAfter: integer('run_after').notNull(),
+    result: text('result'),
+    lastError: text('last_error'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    completedAt: integer('completed_at'),
+  },
+  (t) => [
+    index('follow_up_queue_ready_idx').on(t.status, t.priority, t.runAfter, t.createdAt),
+    index('follow_up_queue_session_idx').on(t.sessionID, t.status),
+    index('follow_up_queue_lease_idx').on(t.leaseExpiresAt),
+  ],
+)
+
 export const schema = {
   sessions,
   messages,
   parts,
   todos,
   fileSnapshots,
+  sessionCheckpoints,
+  checkpointBlobs,
+  runInbox,
+  followUpQueue,
   jobs,
   findings,
   knowledgeEntries,
@@ -353,6 +734,17 @@ export const schema = {
   users,
   orgs,
   orgMembers,
+  reviewCoverageManifests,
+  researchRuns,
+  chatStreams,
+  coordinationSequences,
+  coordinationLeases,
+  coordinationWrites,
+  workspaceProjects,
+  agentWorkspaces,
+  workspaceProvenance,
+  variantCandidates,
+  workspaceItems,
   sessionsRelations,
   messagesRelations,
   partsRelations,
@@ -360,3 +752,4 @@ export const schema = {
   jobsRelations,
   findingsRelations,
 }
+

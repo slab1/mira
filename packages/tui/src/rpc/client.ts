@@ -367,15 +367,19 @@ const API_URL_KEY = 'mira_api_url'
 function getEnvBase(): string {
   try {
     const env = (import.meta as { env?: Record<string, string> }).env
-    if (env?.VITE_API_URL) return env.VITE_API_URL
+    const v = env?.VITE_API_URL?.trim().replace(/\/+$/, '')
+    if (v) return v
   } catch {}
   try {
-    const envUrl =
+    const envUrl = (
       (typeof process !== 'undefined' &&
         (process as { env?: Record<string, string> }).env?.MIRA_API_URL) ||
       (typeof process !== 'undefined' &&
         (process as { env?: Record<string, string> }).env?.VITE_API_URL) ||
       ''
+    )
+      .trim()
+      .replace(/\/+$/, '')
     if (envUrl) return envUrl
   } catch {}
   return ''
@@ -929,17 +933,22 @@ export const rpc = {
       const { done, value } = await reader.read()
       if (done) break
       buf += decoder.decode(value, { stream: true })
-      const frames = buf.split('\n\n')
+      const frames = buf.split(/\r?\n\r?\n/)
       buf = frames.pop() || ''
       for (const frame of frames) {
         if (!frame.trim()) continue
         let event = 'message'
-        let dataStr = ''
-        for (const line of frame.split('\n')) {
+        const dataLines: string[] = []
+        for (const line of frame.split(/\r?\n/)) {
+          if (line.startsWith(':')) continue
           if (line.startsWith('event:')) event = line.slice(6).trim()
-          else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+          else if (line.startsWith('data:')) {
+            const data = line.slice(5)
+            dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
+          }
         }
-        if (!dataStr) continue
+        if (dataLines.length === 0) continue
+        const dataStr = dataLines.join('\n')
         if (dataStr === '[DONE]') return
         try {
           const data = JSON.parse(dataStr) as JsonValue
@@ -950,12 +959,22 @@ export const rpc = {
       }
     }
     if (buf.trim()) {
-      const m = buf.match(/event:\s*(\w+)\s*\ndata:\s*(.+)/)
-      if (m) {
+      const dataLines: string[] = []
+      let event = 'message'
+      for (const line of buf.split(/\r?\n/)) {
+        if (line.startsWith(':')) continue
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) {
+          const data = line.slice(5)
+          dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
+        }
+      }
+      if (dataLines.length > 0) {
+        const dataStr = dataLines.join('\n')
         try {
-          opts.onEvent(m[1], JSON.parse(m[2]) as JsonValue)
+          opts.onEvent(event, JSON.parse(dataStr) as JsonValue)
         } catch {
-          opts.onEvent(m[1], m[2] as JsonValue)
+          opts.onEvent(event, dataStr as JsonValue)
         }
       }
     }

@@ -51,7 +51,39 @@ const importSessionSchema = z
   })
   .passthrough()
 
-const queuePushSchema = z.object({ prompt: z.string().min(1).max(20000) })
+const attachmentSchema = z.object({
+  id: z.string().max(80).optional(),
+  name: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(120),
+  size: z.number().int().min(0).max(4_500_000),
+  kind: z.enum(['image', 'text', 'file']).optional(),
+  textContent: z.string().max(300_000).optional(),
+  dataUrl: z
+    .string()
+    .max(4_500_000)
+    .regex(/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i, 'invalid image dataUrl')
+    .optional(),
+})
+
+const MAX_TOTAL_ATTACHMENT_CHARS = 4_500_000
+
+function attachmentsPayloadSize(
+  attachments: Array<{ dataUrl?: string; textContent?: string }>,
+): number {
+  return attachments.reduce(
+    (sum, a) => sum + (a.dataUrl?.length ?? 0) + (a.textContent?.length ?? 0),
+    0,
+  )
+}
+
+const queuePushSchema = z
+  .object({
+    prompt: z.string().max(20000).optional().default(''),
+    attachments: z.array(attachmentSchema).max(10).optional(),
+  })
+  .refine((v) => v.prompt.trim().length > 0 || (v.attachments?.length ?? 0) > 0, {
+    message: 'prompt or attachments required',
+  })
 
 const todoSchema = z.array(
   z.object({
@@ -90,13 +122,49 @@ export function mountSessionExtrasRoutes(
   app.post('/session/:id/prompt', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'session not found' }, 404)
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, JsonValue>
     const {
       prompt: text,
       model,
       agent,
       maxSteps,
-    } = await c.req.json().catch(() => ({}) as Record<string, JsonValue>)
-    if (!text?.trim?.()) return c.json({ error: 'empty prompt' }, 400)
+      attachments: rawAttachments,
+    } = rawBody
+    const cleanText = typeof text === 'string' ? text : ''
+    let validAttachments: Array<z.infer<typeof attachmentSchema>> = []
+    if (rawAttachments !== undefined) {
+      const parsedAtt = z.array(attachmentSchema).max(10).safeParse(rawAttachments)
+      if (!parsedAtt.success) {
+        return c.json(
+          {
+            error: 'invalid attachments',
+            issues: parsedAtt.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+          },
+          400,
+        )
+      }
+      if (attachmentsPayloadSize(parsedAtt.data) > MAX_TOTAL_ATTACHMENT_CHARS) {
+        return c.json({ error: 'attachments exceed maximum allowed size' }, 413)
+      }
+      validAttachments = parsedAtt.data
+    }
+    const lastEventId =
+      c.req.header('Last-Event-ID') ??
+      c.req.query('lastEventId') ??
+      (typeof rawBody.lastEventId === 'string' || typeof rawBody.lastEventId === 'number'
+        ? String(rawBody.lastEventId)
+        : undefined)
+
+    if (!cleanText.trim() && validAttachments.length === 0) {
+      if (lastEventId !== undefined) {
+        if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+        const resumed = await prompt.resumeStreamResponse(id, lastEventId, {
+          signal: (c.req.raw as Request & { signal?: AbortSignal })?.signal,
+        })
+        if (resumed) return resumed
+      }
+      return c.json({ error: 'empty prompt' }, 400)
+    }
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
     if (
       agent !== undefined &&
@@ -110,25 +178,47 @@ export function mountSessionExtrasRoutes(
     const signal = (c.req.raw as Request & { signal?: AbortSignal })?.signal
     // Who is present (P3.3): the driving owner may be a same-org member, not
     // the session's creator — agents address whoever is actually here.
-    const callerOwner =
-      deps.API_KEY_OWNERS.size > 0
-        ? (deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? null)
-        : null
-    return prompt.streamResponse(id, text as string, model as string | undefined, {
+    const callerOwner = deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? null
+    return prompt.streamResponse(id, cleanText, model as string | undefined, {
       maxSteps: maxSteps as number | undefined,
-      agent: (agent as string | undefined) ?? null,
+      agent: (agent as string | undefined) ?? undefined,
+      attachments: validAttachments.length > 0 ? validAttachments : undefined,
       signal,
       callerOwner,
     })
   })
 
-  // Abort streaming prompt — client fire-and-forget (actual abort via SSE signal)
+  // Resumable SSE chat stream — reconnect to live generation and replay missed events (CHT-02)
+  const handleStreamResume = async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'session not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+
+    const lastEventId =
+      c.req.header('Last-Event-ID') ??
+      c.req.query('lastEventId') ??
+      c.req.query('cursor') ??
+      null
+    const streamId = c.req.query('streamId') ?? undefined
+    const signal = (c.req.raw as Request & { signal?: AbortSignal })?.signal
+
+    const res = await prompt.resumeStreamResponse(id, lastEventId, { signal, streamId })
+    if (res) return res
+
+    return c.json({ error: 'no active or recent stream for session' }, 404)
+  }
+
+  app.get('/session/:id/stream', handleStreamResume)
+  app.get('/session/:id/prompt/resume', handleStreamResume)
+
+  // Abort streaming prompt — actively stops running loops + notifies subscribers
   app.post('/session/:id/abort', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
-    bus.publish({ type: 'session.abort', sessionID: id, payload: {}, timestamp: Date.now() })
-    return c.json({ ok: true })
+    const aborted = prompt.abortSession(id)
+    bus.publish({ type: 'session.abort', sessionID: id, payload: { aborted }, timestamp: Date.now() })
+    return c.json({ ok: true, aborted })
   })
 
   // Messages & parts
@@ -164,7 +254,14 @@ export function mountSessionExtrasRoutes(
       lines.push(`## ${role}`)
       for (const p of m.parts ?? []) {
         if (p.type === 'text' && p.text) lines.push(p.text)
-        else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
+        else if (p.type === 'file') {
+          const meta = (p.args && typeof p.args === 'object' ? p.args : {}) as Record<string, unknown>
+          const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
+          const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : ''
+          const size = typeof meta.size === 'number' ? meta.size : undefined
+          const details = [mime, size !== undefined ? `${size} bytes` : ''].filter(Boolean).join(', ')
+          lines.push(`> 📎 Attachment: \`${name}\`${details ? ` (${details})` : ''}`)
+        } else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
         else if (p.type === 'tool-result') lines.push(p.isError ? `> ⚠️ tool error` : `> ✓ result`)
       }
       lines.push('')
@@ -217,6 +314,7 @@ export function mountSessionExtrasRoutes(
       agent,
       ownerID: owner,
       orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
+      emitEvent: false,
     })
     const msgs = body.messages ?? []
     let copiedMessages = 0
@@ -317,15 +415,22 @@ export function mountSessionExtrasRoutes(
         },
         400,
       )
-    const text = parsed.data.prompt
+    if (
+      parsed.data.attachments &&
+      attachmentsPayloadSize(parsed.data.attachments) > MAX_TOTAL_ATTACHMENT_CHARS
+    ) {
+      return c.json({ error: 'attachments exceed maximum allowed size' }, 413)
+    }
+    const text = parsed.data.prompt.trim()
     const id = requireId(c)
     if (!id) return c.json({ error: 'session not found' }, 404)
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
-    return c.json(prompt.queueMessage(id, String(text).trim()))
+    return c.json(prompt.queueMessage(id, text, parsed.data.attachments))
   })
-  app.get('/session/:id/queue', (c: Context) => {
+  app.get('/session/:id/queue', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     return c.json(prompt.getQueue(id))
   })
 
@@ -333,6 +438,7 @@ export function mountSessionExtrasRoutes(
   app.get('/session/:id/queue/items', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     try {
       const items = db.sqlite
         .prepare(
@@ -345,17 +451,19 @@ export function mountSessionExtrasRoutes(
     }
   })
 
-  app.delete('/session/:id/queue', (c: Context) => {
+  app.delete('/session/:id/queue', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     return c.json({ cleared: prompt.clearQueue(id) })
   })
 
   // H3-E: DELETE /session/:id/queue/:itemId — remove a queued item by ID
-  app.delete('/session/:id/queue/:itemId', (c: Context) => {
+  app.delete('/session/:id/queue/:itemId', async (c: Context) => {
     const id = requireId(c)
     const itemId = c.req.param('itemId')
     if (!id || !itemId) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     try {
       const result = db.sqlite
         .prepare('DELETE FROM message_queue WHERE session_id = ? AND id = ?')
@@ -370,6 +478,7 @@ export function mountSessionExtrasRoutes(
   app.delete('/session/:id/queue/item', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     const body = await c.req.json().catch(() => null)
     const text = body?.text
     if (!text) return c.json({ error: 'text required' }, 400)
@@ -385,6 +494,7 @@ export function mountSessionExtrasRoutes(
   app.post('/session/:id/queue/reorder', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     const body = await c.req.json().catch(() => null)
     if (!body || !Array.isArray(body.texts)) return c.json({ error: 'texts array required' }, 400)
     const texts = body.texts as string[]

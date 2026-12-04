@@ -26,6 +26,7 @@ import type { Insight, InsightCategory } from './online.js'
 import { DEFAULT_TOPICS } from './online.js'
 import { buildDynamicTopicsFromAnalysis } from './online.js'
 import { writeFinding } from '../tools/findings.js'
+import { draftSkillScaffold } from './improvement.js'
 import type { Bus } from '../bus/index.js'
 import type { OnlineLearner } from './online.js'
 import type { UsageLearner } from './usage.js'
@@ -216,7 +217,7 @@ export class LearningScheduler {
       if (insights.length > 0 && this.shouldRunImprovementAfterOnline()) {
         try {
           await this.runImprovement()
-          await this.promoteSkillsToFile()
+          await this.stageSkillDraftsFromKnowledge()
           await this.writeKnowledgeChangelog()
         } catch (e) {
           console.warn('[learning:scheduler] post-online improvement failed:', String(e))
@@ -330,54 +331,89 @@ export class LearningScheduler {
     return json
   }
 
-  /** Promote high-utility knowledge entries to .mira/skills/<slug>.md (loaded by the skills loader). */
-  private async promoteSkillsToFile(): Promise<void> {
+  /**
+   * Stage high-utility online knowledge entries through the fail-closed
+   * `draftSkillScaffold()` + shadow-eval gate workflow rather than writing
+   * unverified executable skills directly into `.mira/skills/`.
+   */
+  private async stageSkillDraftsFromKnowledge(): Promise<void> {
     const threshold = Number(process.env.MIRA_SKILL_PROMOTE_UTILITY ?? '8')
     const all = this.deps.knowledge.list({ source: 'online', limit: 100 })
     if (!all.length) return
-    const promoted: string[] = []
-    const skillsDir = `${process.cwd()}/.mira/skills`
-    try {
-      const { mkdir, writeFile } = await import('node:fs/promises')
-      await mkdir(skillsDir, { recursive: true })
-      for (const e of all) {
-        const utility = (e.metadata.utility as number) ?? 0
-        if (utility < threshold) continue
-        const slug = e.title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .slice(0, 40)
-          .replace(/-+$/, '')
-        const file = `${skillsDir}/learned-${slug}.md`
-        const body = [
-          `---`,
-          `name: learned-${slug}`,
-          `description: ${e.title.slice(0, 120)}`,
-          `triggers:`,
-          `  - ${slug}`,
-          `---`,
-          ``,
-          `<!-- Auto-promoted by Mira learning (utility ${utility}). Delete or edit to override. -->`,
-          ``,
-          `# ${e.title}`,
-          ``,
-          e.content,
-          ``,
-          `Source: ${e.metadata.url ?? 'internal'}`,
-        ].join('\n')
-        await writeFile(file, body, 'utf-8')
-        promoted.push(slug)
+
+    const staged: Array<{
+      name: string
+      status: string
+      evalGate: { required: boolean; status: string; command: string; detail?: string }
+    }> = []
+
+    for (const e of all) {
+      const utility = (e.metadata.utility as number) ?? 0
+      if (utility < threshold) continue
+
+      const draft = draftSkillScaffold(
+        `${e.title}: ${e.content.slice(0, 600)}`,
+        `Draft skill candidate from online learning (utility=${utility})`,
+      )
+
+      let evalGate: { required: boolean; status: string; command: string; detail?: string } = {
+        ...draft.evalGate,
       }
-    } catch (e) {
-      console.warn('[learning:scheduler] skill promotion failed:', String(e))
+      try {
+        const vr = await this.deps.improvement.verify({
+          id: `skill_learn_${Date.now().toString(36)}`,
+          targetFile: null,
+          reason: `online knowledge candidate → skill draft ${draft.name} (utility ${utility})`,
+          proposedChange: draft.scaffold.slice(0, 500),
+          kind: 'skill',
+          source: 'online',
+          verification: 'shadow eval gate (MIRA_EVAL_GATE=1)',
+          createdAt: Date.now(),
+        })
+        evalGate = {
+          required: true,
+          status: vr.verified ? 'verified' : 'pending-shadow-eval',
+          command: draft.evalGate.command,
+          detail: vr.reason.slice(0, 300),
+        }
+      } catch (err) {
+        evalGate = {
+          required: true,
+          status: 'pending-shadow-eval',
+          command: draft.evalGate.command,
+          detail: `gate error (fail-closed): ${String(err).slice(0, 200)}`,
+        }
+      }
+
+      try {
+        await writeFinding(this.deps.db, {
+          title: `Staged skill draft candidate: ${draft.name}`,
+          severity: 'info',
+          evidence:
+            `${draft.status} [${draft.name}] (utility=${utility}, source=${String(e.metadata.url ?? 'internal')})\n` +
+            `--- scaffold ---\n${draft.scaffold.slice(0, 1500)}\n` +
+            `--- miraPatch (STAGED ONLY, never applied) ---\n${JSON.stringify(draft.miraPatch).slice(0, 800)}\n` +
+            `--- evalGate ---\n${evalGate.status}: ${evalGate.detail ?? evalGate.command}`.slice(
+              0,
+              4000,
+            ),
+          source: 'agent',
+        })
+      } catch (err) {
+        console.warn('[learning:scheduler] skill draft finding write failed:', String(err))
+      }
+
+      staged.push({ name: draft.name, status: draft.status, evalGate })
     }
-    if (promoted.length > 0) {
+
+    if (staged.length > 0) {
       this.deps.bus?.publish({
         type: 'learning.updated',
         payload: {
-          kind: 'learning.skills.promoted',
-          count: promoted.length,
-          slugs: promoted.slice(0, 5),
+          kind: 'learning.skills.staged',
+          count: staged.length,
+          slugs: staged.slice(0, 5).map((s) => s.name),
+          status: 'UNVERIFIED-DO-NOT-USE',
         } as JsonValue,
         timestamp: Date.now(),
       })

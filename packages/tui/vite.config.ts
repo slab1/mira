@@ -1,8 +1,28 @@
-import { defineConfig } from 'vite'
+import { defineConfig, createLogger } from 'vite'
 import solid from 'vite-plugin-solid'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
+
+const logger = createLogger()
+const originalLoggerError = logger.error.bind(logger)
+logger.error = (msg, options) => {
+  const errMsg = String((options?.error as Error | undefined)?.message ?? '')
+  const errCode = (options?.error as { code?: string } | undefined)?.code ?? ''
+  const text = `${msg} ${errMsg} ${errCode}`
+  if (
+    (text.includes('ws proxy socket error') ||
+      text.includes('ws proxy error') ||
+      text.includes('http proxy error')) &&
+    (text.includes('ECONNRESET') ||
+      text.includes('ECONNREFUSED') ||
+      text.includes('EPIPE') ||
+      text.includes('writeAfterFIN'))
+  ) {
+    return
+  }
+  originalLoggerError(msg, options)
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(__dirname, '../..')
@@ -44,25 +64,57 @@ function miraPortFallback(): string {
 
 // Dev-server API target: MIRA_DEV_API (full URL) or MIRA_DEV_PORT (port only).
 const API_TARGET =
-  process.env.MIRA_DEV_API ?? `http://localhost:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
+  process.env.MIRA_DEV_API ?? `http://127.0.0.1:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
+
+const IS_HOSTED_PREVIEW = Boolean(
+  process.env.DISABLE_HMR === 'true' ||
+    process.env.GOOGLE_RUNTIME ||
+    process.env.K_SERVICE ||
+    process.env.NG_ALLOWED_HOSTS ||
+    process.env.CLOUD_RUN_TIMEOUT_SECONDS,
+)
+
+const HMR_CONFIG = IS_HOSTED_PREVIEW
+  ? false
+  : process.env.MIRA_HMR_HOST || process.env.MIRA_TUI_HMR_PORT
+    ? {
+        ...(process.env.MIRA_HMR_HOST ? { host: process.env.MIRA_HMR_HOST } : {}),
+        ...(process.env.MIRA_TUI_HMR_PORT ? { port: Number(process.env.MIRA_TUI_HMR_PORT) } : {}),
+      }
+    : true
+
+const disableHmrClientPlugin = {
+  name: 'mira-disable-hmr-client-connect',
+  apply: 'serve' as const,
+  enforce: 'post' as const,
+  transform(code: string, id: string) {
+    if (HMR_CONFIG !== false) return null
+    if (!id.endsWith('/client/client.mjs') && !id.endsWith('\\client\\client.mjs')) return null
+    const needle = 'transport.connect(createHMRHandler(handleMessage));'
+    if (!code.includes(needle)) return null
+    return {
+      code: code.replace(needle, '/* hmr disabled in hosted preview */ void 0;'),
+      map: null,
+    }
+  },
+}
 
 export default defineConfig({
-  plugins: [solid()],
+  customLogger: logger,
+  plugins: [solid(), disableHmrClientPlugin],
   server: {
     port: Number(process.env.MIRA_TUI_PORT ?? 3002),
     host: true,
     strictPort: false,
     cors: true,
-    hmr: {
-      host: process.env.MIRA_HMR_HOST ?? 'localhost',
-      port: Number(process.env.MIRA_TUI_HMR_PORT ?? 24679),
-    },
+    hmr: HMR_CONFIG,
     // Allow Cloudflare tunnel hosts — Vite ServerOptions allows boolean true
     allowedHosts: true,
     proxy: {
       // Proxy to the Mira server (Bun Hono) — same target as web.
       // changeOrigin: true forwards the Origin/Authorization headers
       // so the server's auth gate sees the bearer token.
+      '/me': { target: API_TARGET, changeOrigin: true },
       '/session': { target: API_TARGET, changeOrigin: true },
       '/tools': { target: API_TARGET, changeOrigin: true },
       '/permission': { target: API_TARGET, changeOrigin: true },
@@ -84,13 +136,19 @@ export default defineConfig({
       '/workspace': { target: API_TARGET, changeOrigin: true },
       '/complete': { target: API_TARGET, changeOrigin: true },
       '/autocomplete': { target: API_TARGET, changeOrigin: true },
-      '/terminal': { target: API_TARGET, changeOrigin: true },
+      '/terminal': { target: API_TARGET, changeOrigin: true, ws: true, rewriteWsOrigin: true },
       '/metrics': { target: API_TARGET, changeOrigin: true },
       // WebSocket (GlobalBus + terminal) — catch-all must be last; HMR WS isolated on 24679 so it never hits this proxy
       '/': {
         target: API_TARGET,
         ws: true,
         changeOrigin: true,
+        rewriteWsOrigin: true,
+        bypass: (req) => {
+          const upgrade = (req.headers?.upgrade || '').toLowerCase()
+          if (upgrade === 'websocket') return null
+          return req.url
+        },
         configure: (proxy) => {
           // Ignore restart/rotation noise (see web vite.config.ts): the API
           // target is frozen at startup and the server may still be starting

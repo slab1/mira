@@ -23,9 +23,13 @@
 import type { Hono } from 'hono'
 import type { ShadowMira } from '../shadow/shadow.js'
 import { VariantWorkspace } from '../patching/governance/variant.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 
 export interface ShadowRouteDeps {
   shadow: ShadowMira
+  repoRoot?: string
+  workspaceManager?: WorkspaceManager
 }
 
 export function mountShadowRoutes(
@@ -94,7 +98,10 @@ export function mountShadowRoutes(
     const patch = body?.['patch']
     if (patch && typeof patch === 'object') {
       try {
-        const ws = new VariantWorkspace()
+        const ws = new VariantWorkspace({
+          rootDir: resolveMiraRepoRoot(deps.repoRoot),
+          workspaceManager: deps.workspaceManager,
+        })
         const proposalId = `${candidateEngineId}_shadow_${Date.now().toString(36)}`
         const mat = await ws.materialize(proposalId, patch as never)
         if (mat.candidate) {

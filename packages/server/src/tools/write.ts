@@ -7,6 +7,8 @@ import type { ToolDef } from "./registry.js"
 import { mkdir } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 
+import { confineToolPath } from "../workspace/permissions.js"
+
 const writeSchema = z.object({
   path: z.string().describe("File path to write"),
   content: z.string().describe("File content"),
@@ -19,8 +21,12 @@ export const writeTool = {
   needsPermission: true,
   schema: writeSchema,
   async execute({ path, content }, ctx) {
-    const cwd = ctx.cwd ?? process.cwd()
-    const abs = isAbsolute(path) ? path : join(cwd, path)
+    const abs = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, path, "write").resolvedPath
+      : (() => {
+          const cwd = ctx.cwd ?? process.cwd()
+          return isAbsolute(path) ? path : join(cwd, path)
+        })()
     await mkdir(dirname(abs), { recursive: true })
     await Bun.write(abs, content)
     return { ok: true, path, bytes: Buffer.byteLength(content, "utf8") }

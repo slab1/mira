@@ -40,6 +40,8 @@ import {
   type VerticalSpec,
 } from './registry.js'
 import { planVertical } from './verticals.js'
+import { parseFrontmatter } from '../skills/loader.js'
+import { isValidSemver, scanSkillContent } from '../skills/scanner.js'
 
 /** Where a project's own published catalogs live. */
 export function publishedDir(cwd: string): string {
@@ -207,11 +209,16 @@ export function buildPublishEntry(cwd: string, req: PublishRequest): BuildResult
   const category = req.category?.trim() || 'community'
   if (category.length > 64) return fail(400, 'category exceeds 64 chars')
 
+  const version = req.version?.trim() || '1.0.0'
+  if (!isValidSemver(version)) {
+    return fail(400, `invalid version "${version}": semver required (e.g. 1.0.0)`)
+  }
+
   const base = {
     name: req.name,
     description: req.description.trim(),
     category,
-    version: req.version?.trim() || '1.0.0',
+    version,
     // `stars` is deliberately unset: a locally published entry starts at the
     // popularity floor instead of claiming curated traction.
     ...(req.author?.trim() ? { author: req.author.trim() } : {}),
@@ -222,6 +229,31 @@ export function buildPublishEntry(cwd: string, req: PublishRequest): BuildResult
       if (!str(req.content)) return fail(400, 'skill content required')
       if (req.content.length > SKILL_MAX)
         return fail(400, `skill content exceeds ${SKILL_MAX} chars`)
+      const parsed = parseFrontmatter(req.content)
+      const triggers = Array.isArray(parsed.data.triggers)
+        ? parsed.data.triggers
+        : typeof parsed.data.triggers === 'string'
+          ? [parsed.data.triggers]
+          : []
+      const scan = scanSkillContent({
+        name: req.name,
+        description: base.description,
+        triggers,
+        instructions: parsed.body,
+        rawFrontmatter: parsed.data,
+        sourceKind: 'community-installed',
+        declaredTrustTier:
+          typeof parsed.data.trustTier === 'string' ? parsed.data.trustTier : undefined,
+      })
+      const blocking = scan.findings.filter(
+        (f) => f.severity === 'critical' || f.severity === 'high',
+      )
+      if (blocking.length > 0) {
+        return fail(
+          400,
+          `skill failed security validation (${blocking[0]!.asi}): ${blocking[0]!.message}`,
+        )
+      }
       return { ok: true, entry: { ...base, source: { kind: 'inline', content: req.content } } }
     }
     case 'agent': {

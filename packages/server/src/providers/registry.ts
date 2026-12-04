@@ -17,6 +17,7 @@ import {
 import {
   expandEnv,
   expandEnvArray,
+  expandApiKey,
   expandHeaders,
   KeyRing,
   exponentialBackoff,
@@ -48,6 +49,9 @@ const PROVIDER_CAPABILITIES: Record<string, Capability[]> = {
   google: ['vision', 'cost_optimized'],
   openrouter: ['coding', 'reasoning', 'vision', 'speed', 'cost_optimized'],
   nvidia: ['coding', 'speed'],
+  groq: ['speed', 'cost_optimized'],
+  mistral: ['coding', 'reasoning', 'speed'],
+  together: ['coding', 'speed', 'cost_optimized'],
 }
 
 export interface RegistryOptions {
@@ -85,7 +89,7 @@ export class ProviderRegistry {
   constructor(providerMap: Record<string, ProviderConfig>, opts?: RegistryOptions) {
     for (const [k, v] of Object.entries(providerMap)) {
       this.providers.set(k, v)
-      this.keyRings.set(k, new KeyRing(v.options.apiKey as string | string[]))
+      this.keyRings.set(k, new KeyRing(v.options.apiKey as string | string[], k))
     }
     this.aliases = opts?.aliases ?? {}
     this.fallbacks = opts?.fallbacks ?? []
@@ -131,17 +135,41 @@ export class ProviderRegistry {
       }
       if (expandedLower.startsWith(keyLower + '/')) {
         providerKey = key
-        modelID = expanded.slice(key.length + 1)
+        const rest = expanded.slice(key.length + 1)
+        const cfgModels = this.providers.get(key)?.models
+        const isNvidia = keyLower === 'nvidia' || this.providers.get(key)?.options?.kind === 'nvidia'
+        const hasExactCatalogKey =
+          isNvidia &&
+          cfgModels &&
+          (Object.prototype.hasOwnProperty.call(cfgModels, expanded) ||
+            Object.keys(cfgModels).some((m) => m.toLowerCase() === expandedLower))
+        modelID = hasExactCatalogKey && !rest.includes('/') ? expanded : rest
         break
       }
     }
 
-    // No prefix matched → use default provider
+    // No prefix matched → check if any registered provider explicitly owns this model
     if (!providerKey) {
-      providerKey = this.defaultProvider
-      if (!this.providers.has(providerKey)) {
-        if (this.providers.has('openrouter')) providerKey = 'openrouter'
-        else providerKey = sortedKeys[0] ?? 'openrouter'
+      const targetLower = expandedLower
+      const owners: string[] = []
+      for (const [k, cfg] of this.providers.entries()) {
+        const models = cfg.models
+        if (!models) continue
+        if (
+          Object.prototype.hasOwnProperty.call(models, expanded) ||
+          Object.keys(models).some((m) => m.toLowerCase() === targetLower)
+        ) {
+          owners.push(k)
+        }
+      }
+      if (owners.length > 0) {
+        providerKey = owners.find((k) => this.hasKey(k)) ?? owners[0]
+      } else {
+        providerKey = this.defaultProvider
+        if (!this.providers.has(providerKey)) {
+          if (this.providers.has('openrouter')) providerKey = 'openrouter'
+          else providerKey = sortedKeys[0] ?? 'openrouter'
+        }
       }
       modelID = expanded
     }
@@ -191,7 +219,8 @@ export class ProviderRegistry {
     // behaves like (see capabilitiesOf). Defaults to the key itself.
     const kind = (cfg.options.kind ?? providerKey) as ProviderKind
     const ring = this.keyRings.get(providerKey)
-    const apiKey = ring?.current ?? expandEnvArray(cfg.options.apiKey as string | string[])[0] ?? ''
+    const apiKey =
+      ring?.current || expandApiKey(cfg.options.apiKey as string | string[], providerKey)[0] || ''
 
     if (!apiKey) {
       throw new ProviderError({
@@ -303,10 +332,10 @@ export class ProviderRegistry {
   static shouldFallback(error: ProviderError): boolean {
     const status = error.status ?? 0
     const cls = classifyError(status, error.message)
-    // retryable errors should fallback after retries exhausted
-    if (cls === 'retryable') return true
+    // retryable errors and dead/gone model errors (410) should fall back to next candidate
+    if (cls === 'retryable' || cls === 'fallback') return true
     // also check explicit codes
-    if (error.code === 'RATE_LIMITED' || error.code === 'TIMEOUT') return true
+    if (error.code === 'RATE_LIMITED' || error.code === 'TIMEOUT' || error.code === 'NO_API_KEY') return true
     return false
   }
 
@@ -337,8 +366,9 @@ export class ProviderRegistry {
         const error =
           err instanceof ProviderError ? err : new ProviderError({ message: String(err) })
 
-        // Only retry on retryable errors — 400/401/404 should NOT retry
-        if (!ProviderRegistry.shouldFallback(error)) {
+        // Only retry on transient retryable errors — 400/401/404/410 should NOT retry the same model
+        const cls = classifyError(error.status ?? 0, error.message)
+        if (cls !== 'retryable' && error.code !== 'RATE_LIMITED' && error.code !== 'TIMEOUT') {
           this.emitTrace('retry_skip', providerKey, modelID, 0, 0, error.message)
           throw error
         }
@@ -588,6 +618,20 @@ export class ProviderRegistry {
     }
 
     if (results.length === 0) {
+      // Find any configured provider in the registry with a valid key
+      for (const [pKey, pConfig] of this.providers.entries()) {
+        if (this.hasKey(pKey) && this.isHealthy(pKey)) {
+          try {
+            const models = Object.keys(pConfig.models ?? {})
+            const firstModel = models[0] ? `${pKey}/${models[0]}` : pKey
+            tryAdd(firstModel)
+            if (results.length > 0) break
+          } catch {}
+        }
+      }
+    }
+
+    if (results.length === 0) {
       // Every candidate was skipped. Surface the primary's real reason rather
       // than a bare resolve() error that hides the cause.
       return [this.resolve(modelStr)]
@@ -609,10 +653,10 @@ export class ProviderRegistry {
   /** Check if provider has valid key */
   hasKey(providerKey: string): boolean {
     const ring = this.keyRings.get(providerKey)
-    if (ring) return ring.hasKey
+    if (ring && ring.hasKey) return true
     const cfg = this.providers.get(providerKey)
     if (!cfg) return false
-    return expandEnvArray(cfg.options.apiKey as string | string[]).some(Boolean)
+    return expandApiKey(cfg.options.apiKey as string | string[], providerKey).some(Boolean)
   }
 
   /** Rotate key for provider on 429/401, return new key or null */
@@ -625,25 +669,25 @@ export class ProviderRegistry {
   /** Get current key for provider */
   getKey(providerKey: string): string {
     const ring = this.keyRings.get(providerKey)
-    if (ring) return ring.current
+    if (ring && ring.current) return ring.current
     const cfg = this.providers.get(providerKey)
     if (!cfg) return ''
-    return expandEnvArray(cfg.options.apiKey as string | string[])[0] ?? ''
+    return expandApiKey(cfg.options.apiKey as string | string[], providerKey)[0] ?? ''
   }
 
   /** Get all keys for provider */
   getAllKeys(providerKey: string): string[] {
     const ring = this.keyRings.get(providerKey)
-    if (ring) return ring.all
+    if (ring && ring.size > 0) return ring.all
     const cfg = this.providers.get(providerKey)
     if (!cfg) return []
-    return expandEnvArray(cfg.options.apiKey as string | string[])
+    return expandApiKey(cfg.options.apiKey as string | string[], providerKey)
   }
 
   /** Update provider config (for runtime changes) */
   setProvider(key: string, cfg: ProviderConfig): void {
     this.providers.set(key, cfg)
-    this.keyRings.set(key, new KeyRing(cfg.options.apiKey as string | string[]))
+    this.keyRings.set(key, new KeyRing(cfg.options.apiKey as string | string[], key))
   }
 
   /** Get headers for provider (expanded) */

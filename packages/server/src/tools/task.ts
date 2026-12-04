@@ -16,6 +16,9 @@ import { isKnownAgent } from '../agents/templates.js'
 import { jobs } from '../storage/schema.js'
 import { buildVerificationPatch } from '../verification.js'
 import { linkTaskGoal, recordTaskOutcome } from '../agents/layers.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { existsSync } from 'node:fs'
+import * as path from 'node:path'
 
 export type Job = typeof jobs.$inferSelect
 type JobStatus = Job['status']
@@ -108,6 +111,46 @@ export async function cancelJob(db: MaybeDB, jobID: string): Promise<Job | undef
     .set({ status: 'cancelled' as JobStatus, updatedAt: Date.now() })
     .where(and(eq(jobs.id, jobID), eq(jobs.status, 'running')))
   return getJob(db, jobID)
+}
+
+/**
+ * Cancel all running task jobs owned by a parent session (used on session
+ * delete/abort so orphaned background subagents do not keep running).
+ */
+export async function cancelJobsForParent(
+  db: MaybeDB,
+  parentSessionID: string,
+  bus?: Bus,
+): Promise<number> {
+  if (!db) return 0
+  const rows = await db
+    .select()
+    .from(jobs)
+    .where(and(eq(jobs.parentSessionID, parentSessionID), eq(jobs.status, 'running')))
+  let count = 0
+  for (const row of rows) {
+    jobAborts.get(row.id)?.abort()
+    jobAborts.delete(row.id)
+    count++
+  }
+  if (rows.length > 0) {
+    await db
+      .update(jobs)
+      .set({ status: 'cancelled' as JobStatus, updatedAt: Date.now() })
+      .where(and(eq(jobs.parentSessionID, parentSessionID), eq(jobs.status, 'running')))
+    if (bus) {
+      const ts = Date.now()
+      for (const row of rows) {
+        bus.publish({
+          type: 'job.cancelled',
+          sessionID: parentSessionID,
+          payload: { jobID: row.id },
+          timestamp: ts,
+        })
+      }
+    }
+  }
+  return count
 }
 
 /**
@@ -225,6 +268,61 @@ export const taskTool = {
           ? subagent_type
           : undefined
 
+    // Allocate isolated workspace for subagent if workspaceManager is wired
+    let childWorkspace: WorkspaceContext | undefined
+    const parentWs = ctx.workspaceContext
+    const repoPath = parentWs
+      ? resolveRolePolicyForAgent(agent) === 'review-snapshot'
+        ? parentWs.workingDirectory
+        : parentWs.repositoryPath
+      : ctx.cwd
+    if (ctx.workspaceManager && repoPath && existsSync(repoPath)) {
+      try {
+        const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
+          '../workspace/agent-capabilities.js'
+        )
+        const parentLevel = parentWs
+          ? parentWs.autonomyLevel ??
+            defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+          : 'L2'
+        const targetAgent = agent ?? subagent_type
+        const childLevel = clampChildAutonomy(parentLevel, targetAgent, {
+          allowL5: Boolean(parentWs?.isMiraCoreDev),
+        })
+        const rawChildPolicy = resolveRolePolicyForAgent(targetAgent)
+        const clampedPolicy =
+          childLevel === 'L0'
+            ? rawChildPolicy === 'review-snapshot'
+              ? 'review-snapshot'
+              : 'readonly'
+            : rawChildPolicy
+        const proj = ctx.workspaceManager.registerProject({
+          id: parentWs?.projectId,
+          name: parentWs?.projectName ?? (path.basename(repoPath) || 'workspace'),
+          repoPath,
+          ownerId: parentWs?.ownerId ?? null,
+          orgId: parentWs?.orgId ?? null,
+          source: 'system',
+        })
+        childWorkspace = ctx.workspaceManager.createWorkspace({
+          projectId: proj.id,
+          projectName: proj.name,
+          repositoryPath: proj.canonicalPath,
+          parentWorkspaceId: parentWs?.workspaceId ?? null,
+          parentSessionId: ctx.sessionID,
+          agentId: targetAgent,
+          missionId: parentWs?.missionId ?? undefined,
+          rolePolicy: clampedPolicy,
+          autonomyLevel: childLevel,
+          ownerId: parentWs?.ownerId ?? null,
+          orgId: parentWs?.orgId ?? null,
+        })
+      } catch (err) {
+        console.warn(`[task] workspace allocation skipped: ${String(err)}`)
+      }
+    }
+    const targetCwd = childWorkspace?.workingDirectory ?? ctx.cwd
+
     // Persist the job BEFORE spawning so it is pollable immediately
     const jobID = crypto.randomUUID()
     const now = Date.now()
@@ -232,12 +330,66 @@ export const taskTool = {
       await db.insert(jobs).values({
         id: jobID,
         parentSessionID: ctx.sessionID,
+        workspaceId: childWorkspace?.workspaceId ?? null,
         agent,
         prompt,
         status: 'running',
         createdAt: now,
         updatedAt: now,
       })
+    }
+    bus?.publish({
+      type: 'job.created',
+      sessionID: ctx.sessionID,
+      payload: {
+        jobID,
+        taskID,
+        agent: agent ?? null,
+        title: description,
+        workspaceId: childWorkspace?.workspaceId ?? null,
+      },
+      timestamp: now,
+    })
+
+    let createdChildSessionID: string | undefined
+    const onSessionCreated = async (childID: string) => {
+      createdChildSessionID = childID
+      if (childWorkspace && ctx.workspaceManager) {
+        try {
+          ctx.workspaceManager.bindSession(childWorkspace.workspaceId, childID)
+        } catch {}
+      }
+      if (db) {
+        try {
+          await db
+            .update(jobs)
+            .set({ childSessionID: childID, updatedAt: Date.now() })
+            .where(and(eq(jobs.id, jobID), eq(jobs.status, 'running')))
+        } catch {}
+      }
+      bus?.publish({
+        type: 'job.updated',
+        sessionID: ctx.sessionID,
+        payload: {
+          jobID,
+          taskID,
+          status: 'running',
+          childSessionID: childID,
+          workspaceId: childWorkspace?.workspaceId ?? null,
+        },
+        timestamp: Date.now(),
+      })
+    }
+
+    const settleChildWorkspace = (ok: boolean, reason?: string) => {
+      if (!childWorkspace || !ctx.workspaceManager) return
+      try {
+        ctx.workspaceManager.updateStatus(
+          childWorkspace.workspaceId,
+          ok ? 'completed' : 'failed',
+          { reason },
+        )
+      } catch {}
     }
 
     if (background) {
@@ -250,10 +402,15 @@ export const taskTool = {
           prompt: `[${description}] ${prompt}`,
           parentID: ctx.sessionID,
           agent,
+          title: description,
+          cwd: targetCwd,
+          workspaceId: childWorkspace?.workspaceId,
           signal: ac.signal,
+          onSessionCreated,
         })
           .then(({ sessionID, text }) => {
             const wasCancelled = ac.signal.aborted
+            settleChildWorkspace(!wasCancelled, wasCancelled ? 'Subagent cancelled' : undefined)
             jobAborts.delete(jobID)
             return finishJob(
               db,
@@ -270,6 +427,18 @@ export const taskTool = {
                 goalId,
                 status: wasCancelled ? 'cancelled' : 'completed',
                 verificationState: row?.verificationState,
+              })
+              bus?.publish({
+                type: 'job.updated',
+                sessionID: ctx.sessionID,
+                payload: {
+                  jobID,
+                  taskID,
+                  status: wasCancelled ? 'cancelled' : 'completed',
+                  childSessionID: sessionID,
+                  preview: text.slice(0, 600),
+                },
+                timestamp: Date.now(),
               })
               bus?.publish({
                 type: 'message.updated',
@@ -289,13 +458,22 @@ export const taskTool = {
           })
           .catch((err) => {
             const wasCancelled = ac.signal.aborted
+            settleChildWorkspace(false, String(err))
             jobAborts.delete(jobID)
             return finishJob(
               db,
               jobID,
               wasCancelled
-                ? { status: 'cancelled', error: 'Subagent cancelled' }
-                : { status: 'failed', error: String(err) },
+                ? {
+                    status: 'cancelled',
+                    error: 'Subagent cancelled',
+                    ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
+                  }
+                : {
+                    status: 'failed',
+                    error: String(err),
+                    ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
+                  },
               { bus, sessionID: ctx.sessionID, taskID },
             ).then((row) => {
               recordTaskOutcome({
@@ -304,6 +482,18 @@ export const taskTool = {
                 goalId,
                 status: wasCancelled ? 'cancelled' : 'failed',
                 verificationState: row?.verificationState,
+              })
+              bus?.publish({
+                type: wasCancelled ? 'job.cancelled' : 'job.updated',
+                sessionID: ctx.sessionID,
+                payload: {
+                  jobID,
+                  taskID,
+                  status: wasCancelled ? 'cancelled' : 'failed',
+                  ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
+                  preview: String(err).slice(0, 600),
+                },
+                timestamp: Date.now(),
               })
               bus?.publish({
                 type: 'message.updated',
@@ -337,7 +527,13 @@ export const taskTool = {
         prompt: `[${description}] ${prompt}`,
         parentID: ctx.sessionID,
         agent,
+        title: description,
+        cwd: targetCwd,
+        workspaceId: childWorkspace?.workspaceId,
+        signal: ctx.signal,
+        onSessionCreated,
       })
+      settleChildWorkspace(true)
       const row = await finishJob(
         db,
         jobID,
@@ -351,6 +547,18 @@ export const taskTool = {
         status: 'completed',
         verificationState: row?.verificationState,
       })
+      bus?.publish({
+        type: 'job.updated',
+        sessionID: ctx.sessionID,
+        payload: {
+          jobID,
+          taskID,
+          status: 'completed',
+          childSessionID,
+          preview: text.slice(0, 600),
+        },
+        timestamp: Date.now(),
+      })
       return {
         taskID,
         jobID,
@@ -362,8 +570,35 @@ export const taskTool = {
         verification: verificationView(row),
       }
     } catch (err) {
-      await finishJob(db, jobID, { status: 'failed', error: String(err) })
-      recordTaskOutcome({ taskID, agent, goalId, status: 'failed' })
+      settleChildWorkspace(false, String(err))
+      await finishJob(
+        db,
+        jobID,
+        {
+          status: ctx.signal?.aborted ? 'cancelled' : 'failed',
+          error: String(err),
+          ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
+        },
+        { bus, sessionID: ctx.sessionID, taskID },
+      )
+      bus?.publish({
+        type: ctx.signal?.aborted ? 'job.cancelled' : 'job.updated',
+        sessionID: ctx.sessionID,
+        payload: {
+          jobID,
+          taskID,
+          status: ctx.signal?.aborted ? 'cancelled' : 'failed',
+          ...(createdChildSessionID ? { childSessionID: createdChildSessionID } : {}),
+          preview: String(err).slice(0, 600),
+        },
+        timestamp: Date.now(),
+      })
+      recordTaskOutcome({
+        taskID,
+        agent,
+        goalId,
+        status: ctx.signal?.aborted ? 'cancelled' : 'failed',
+      })
       throw err
     }
   },

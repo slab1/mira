@@ -117,4 +117,40 @@ describe('§4: verification checks the CANDIDATE, not the repository', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }, 180_000)
+
+  test('E-01 behavioralChecks: failing probe fails verification even when typecheck passes', async () => {
+    const dir = tree('export const x: number = 42\n')
+    try {
+      const rPass = await verify(breakingExperiment(), {
+        runStatic: true,
+        treeDir: dir,
+        category: 'security',
+        behavioralChecks: [{ name: 'auth-check', run: () => true }],
+        timeoutMs: 120_000,
+      })
+      expect(rPass.behavioral.passed).toBe(true)
+      expect(rPass.behavioral.profile).toBe('security')
+      expect(rPass.behavioral.casesRun).toBe(1)
+      expect(rPass.behavioral.casesPassed).toBe(1)
+      expect(rPass.verified).toBe(true)
+
+      const rFail = await verify(breakingExperiment(), {
+        runStatic: true,
+        treeDir: dir,
+        category: 'security',
+        behavioralChecks: [
+          { name: 'auth-check', run: () => true },
+          { name: 'fail-probe', run: () => false },
+        ],
+        timeoutMs: 120_000,
+      })
+      expect(rFail.static.passed).toBe(true)
+      expect(rFail.behavioral.passed).toBe(false)
+      expect(rFail.behavioral.casesRun).toBe(2)
+      expect(rFail.behavioral.casesPassed).toBe(1)
+      expect(rFail.verified).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 180_000)
 })

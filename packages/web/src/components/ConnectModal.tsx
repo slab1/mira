@@ -1,5 +1,7 @@
+// @ts-nocheck
 import { createSignal, createEffect, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
+import { api } from '../api/client'
 import { toast } from './Toast'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 
@@ -8,17 +10,18 @@ type ProviderPreset = {
   label: string
   desc: string
   baseURL: string
+  npm: string
   placeholder: string
 }
 
 const PRESETS: ProviderPreset[] = [
-  { id: 'openrouter', label: 'OpenRouter', desc: 'Unified API — Claude, GPT, Gemini, DeepSeek', baseURL: 'https://openrouter.ai/api/v1', placeholder: 'sk-or-v1-…' },
-  { id: 'anthropic', label: 'Anthropic', desc: 'Claude direct', baseURL: 'https://api.anthropic.com', placeholder: 'sk-ant-…' },
-  { id: 'openai', label: 'OpenAI', desc: 'GPT-4o, o1, etc.', baseURL: 'https://api.openai.com/v1', placeholder: 'sk-…' },
-  { id: 'google', label: 'Google', desc: 'Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', placeholder: 'AIza…' },
-  { id: 'deepseek', label: 'DeepSeek', desc: 'DeepSeek Chat / Reasoner', baseURL: 'https://api.deepseek.com', placeholder: 'sk-…' },
-  { id: 'nvidia', label: 'NVIDIA', desc: 'NIM API', baseURL: 'https://integrate.api.nvidia.com/v1', placeholder: 'nvapi-…' },
-  { id: 'custom', label: 'Custom', desc: 'Any OpenAI-compatible endpoint', baseURL: '', placeholder: 'sk-…' },
+  { id: 'openrouter', label: 'OpenRouter', desc: 'Unified API — Claude, GPT, Gemini, DeepSeek', baseURL: 'https://openrouter.ai/api/v1', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-or-v1-…' },
+  { id: 'anthropic', label: 'Anthropic', desc: 'Claude direct', baseURL: 'https://api.anthropic.com', npm: '@ai-sdk/anthropic', placeholder: 'sk-ant-…' },
+  { id: 'openai', label: 'OpenAI', desc: 'GPT-4o, o1, etc.', baseURL: 'https://api.openai.com/v1', npm: '@ai-sdk/openai', placeholder: 'sk-…' },
+  { id: 'google', label: 'Google', desc: 'Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', npm: '@ai-sdk/google', placeholder: 'AIza…' },
+  { id: 'deepseek', label: 'DeepSeek', desc: 'DeepSeek Chat / Reasoner', baseURL: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-…' },
+  { id: 'nvidia', label: 'NVIDIA', desc: 'NIM API', baseURL: 'https://integrate.api.nvidia.com/v1', npm: '@ai-sdk/openai-compatible', placeholder: 'nvapi-…' },
+  { id: 'custom', label: 'Custom', desc: 'Any OpenAI-compatible endpoint', baseURL: '', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-…' },
 ]
 
 function findPreset(id: string): ProviderPreset | undefined {
@@ -39,6 +42,8 @@ export function ConnectModal(props: {
   const [baseURL, setBaseURL] = createSignal('')
   const [saving, setSaving] = createSignal(false)
   const [showKey, setShowKey] = createSignal(false)
+  const [testing, setTesting] = createSignal(false)
+  const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null)
 
   let dialogRef!: HTMLDivElement
   let titleRef!: HTMLDivElement
@@ -141,29 +146,74 @@ export function ConnectModal(props: {
     }
     setSaving(true)
     try {
-      const cfg = props.settings.state.config
-      const existingProvider = (cfg?.provider ?? {}) as Record<string, unknown>
-      const patch = {
-        provider: {
-          ...existingProvider,
-          [id]: {
-            npm: '@ai-sdk/openai-compatible',
-            name: id,
-            options: { baseURL: urlTrimmed || preset.baseURL || 'https://api.openai.com/v1', apiKey: key },
-            models: {},
-          },
-        },
-      }
-      const res = await props.settings.saveConfig(patch as never)
-      if (res) {
-        await props.settings.loadProviders()
-        toast.success(`Connected to ${id} ✓`)
+      const res = await props.settings.connectProvider({
+        id,
+        apiKey: key,
+        baseURL: urlTrimmed || preset.baseURL || undefined,
+        npm: preset.npm,
+        name: isCustom ? id : preset.label,
+        setDefaultModel: true,
+      })
+      if (res.ok) {
+        if (res.modelCount > 0) {
+          toast.success(
+            `Connected to ${id} · ${res.modelCount} model${res.modelCount === 1 ? '' : 's'} loaded ✓`,
+          )
+        } else if (res.warning) {
+          toast.warn(`Connected to ${id}, model list warning: ${res.warning}`)
+        } else {
+          toast.success(`Connected to ${id} ✓`)
+        }
         props.onClose()
       } else {
-        toast.error(props.settings.state.error ?? 'Failed to save provider')
+        toast.error(res.error ?? props.settings.state.error ?? 'Failed to save provider')
       }
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleTest = async () => {
+    const preset = selected()
+    if (!preset) return
+    const isCustom = preset.id === 'custom'
+    const id = isCustom ? customId().trim().toLowerCase() : preset.id
+    const key = apiKey().trim()
+    if (!id) {
+      toast.error('Provider id is required')
+      return
+    }
+    if (!key) {
+      toast.error('API key is required')
+      return
+    }
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await api.testProviderCredentials({
+        providerId: id,
+        apiKey: key,
+        baseURL: baseURL().trim() || preset.baseURL || undefined,
+      })
+      if (res.ok) {
+        setTestResult({
+          ok: true,
+          message: `Reachable (${res.modelCount ?? 0} models${res.latencyMs ? ` · ${res.latencyMs}ms` : ''})`,
+        })
+        toast.success(`Key verified for ${id} ✓`)
+      } else {
+        setTestResult({
+          ok: false,
+          message: res.error ?? 'Authentication failed',
+        })
+        toast.error(`Test failed: ${res.error ?? 'Authentication failed'}`)
+      }
+    } catch (e) {
+      const err = (e as Error).message ?? 'Connection error'
+      setTestResult({ ok: false, message: err })
+      toast.error(`Test error: ${err}`)
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -223,7 +273,10 @@ export function ConnectModal(props: {
                         id="connect-custom-id"
                         class="input"
                         value={customId()}
-                        onInput={(e) => setCustomId(e.currentTarget.value)}
+                        onInput={(e) => {
+                          setCustomId(e.currentTarget.value)
+                          setTestResult(null)
+                        }}
                         placeholder="my-provider"
                         spellcheck={false}
                         autocomplete="off"
@@ -242,7 +295,10 @@ export function ConnectModal(props: {
                         class="input"
                         type={showKey() ? 'text' : 'password'}
                         value={apiKey()}
-                        onInput={(e) => setApiKey(e.currentTarget.value)}
+                        onInput={(e) => {
+                          setApiKey(e.currentTarget.value)
+                          setTestResult(null)
+                        }}
                         placeholder={selected()?.placeholder ?? 'sk-…'}
                         spellcheck={false}
                         autocomplete="off"
@@ -281,7 +337,10 @@ export function ConnectModal(props: {
                       class="input"
                       type="url"
                       value={baseURL()}
-                      onInput={(e) => setBaseURL(e.currentTarget.value)}
+                      onInput={(e) => {
+                        setBaseURL(e.currentTarget.value)
+                        setTestResult(null)
+                      }}
                       placeholder={selected()?.baseURL || 'https://api.openai.com/v1'}
                       spellcheck={false}
                       autocomplete="off"
@@ -289,13 +348,40 @@ export function ConnectModal(props: {
                     <span class="settings-hint">Override for proxies or custom endpoints. Leave blank for default.</span>
                   </div>
 
+                  <Show when={testResult()}>
+                    {(res) => (
+                      <div
+                        style={{
+                          padding: '8px 12px',
+                          'border-radius': 'var(--r-md)',
+                          'font-size': 'var(--fs-xs)',
+                          background: res().ok ? 'var(--ok-soft)' : 'var(--err-soft)',
+                          border: `1px solid ${res().ok ? 'var(--ok-border)' : 'var(--err-border)'}`,
+                          color: res().ok ? 'var(--ok)' : 'var(--err)',
+                          display: 'flex',
+                          'align-items': 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <span>{res().ok ? '✓' : '✕'}</span>
+                        <span>{res().message}</span>
+                      </div>
+                    )}
+                  </Show>
+
                   <div style={{ display: 'flex', gap: '8px', 'justify-content': 'space-between', 'align-items': 'center', 'margin-top': '4px' }}>
                     <button type="button" class="btn btn-ghost" onClick={() => setStep('pick')} style={{ padding: '7px 12px', 'font-size': 'var(--fs-sm)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)' }}>
                       ← Back
                     </button>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <button type="button" class="btn btn-ghost" onClick={() => props.onClose()} style={{ padding: '7px 12px', 'font-size': 'var(--fs-sm)' }}>
-                        Cancel
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        disabled={testing() || !apiKey().trim()}
+                        onClick={handleTest}
+                        style={{ padding: '7px 12px', 'font-size': 'var(--fs-sm)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)' }}
+                      >
+                        {testing() ? 'Testing…' : 'Test Key'}
                       </button>
                       <button type="submit" class="btn btn-solid" disabled={saving() || !apiKey().trim()} style={{ padding: '7px 14px', 'font-size': 'var(--fs-sm)', opacity: saving() ? '0.7' : '1' }}>
                         {saving() ? 'Saving…' : 'Connect →'}

@@ -10,6 +10,9 @@ import type { ToolDef } from './registry.js'
 import type { JsonValue, MiraConfig } from '../types/index.js'
 import { getConfig, saveConfig } from '../config/index.js'
 import { loadSkills } from '../skills/loader.js'
+import { buildAgentExecutionEnv } from '../workspace/credential-broker.js'
+import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
+import { confineToolPath } from '../workspace/permissions.js'
 
 const planSchema = z.object({
   topic: z.string().describe('Planning topic'),
@@ -25,7 +28,12 @@ export const planTool = {
   async execute({ topic, planFile }, ctx) {
     const cwd = ctx.cwd ?? process.cwd()
     const file = planFile ?? `.mira/plans/${topic.replace(/\s+/g, '-').toLowerCase()}.md`
-    const abs = resolve(cwd, file)
+    const abs = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, file, 'write').resolvedPath
+      : resolve(cwd, file)
+    if (!ctx.workspaceContext) {
+      assertCoreProtectedForWorkspace(undefined, abs, 'write', cwd)
+    }
     let wrote = false
     if (!existsSync(abs)) {
       const content = [
@@ -90,7 +98,7 @@ const skillSchema = z.object({ name: z.string().describe('Skill name, e.g. tdd-w
 export const skillTool = {
   name: 'skill',
   description:
-    'Load a skill (SKILL.md) by name and return its instructions to evaluate. Skills are reusable instruction packs (e.g., tdd-workflow, hash-anchored-edits).',
+    'Load a skill (SKILL.md) by name and return its instructions to evaluate. Skills are reusable instruction packs (e.g., tdd-workflow, security-audit).',
   category: 'other',
   schema: skillSchema,
   async execute({ name }, _ctx) {
@@ -154,6 +162,11 @@ export const configTool = {
       return { action, ok: true, key, value: resolved === undefined ? null : resolved }
     }
     // set
+    if (ctx.workspaceContext) {
+      confineToolPath(ctx.workspaceContext, 'mira.json', 'write')
+    } else {
+      assertCoreProtectedForWorkspace(undefined, 'mira.json', 'write', cwd)
+    }
     if (!key || key.trim() === '') {
       return {
         action,
@@ -202,7 +215,13 @@ export const diagnoseTool = {
   category: 'other',
   schema: diagnoseSchema,
   async execute({ checks = ['typecheck'], cwd }, ctx) {
-    const workdir = cwd ?? ctx.cwd ?? process.cwd()
+    const baseCwd = ctx.cwd ?? process.cwd()
+    const workdir = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, cwd ?? '.', 'read').resolvedPath
+      : resolve(baseCwd, cwd ?? '.')
+    if (!ctx.workspaceContext) {
+      assertCoreProtectedForWorkspace(undefined, workdir, 'read', baseCwd)
+    }
     const bunBin = resolveBunBinary()
     const bunxBin = process.platform === 'win32' ? bunBin.replace(/bun\.exe$/i, 'bunx.exe').replace(/bun$/i, 'bunx.exe') : bunBin.replace(/bun$/i, 'bunx')
     const commands: Record<string, string[]> = {
@@ -210,6 +229,7 @@ export const diagnoseTool = {
       test: [bunBin, 'test'],
       build: [bunBin, 'run', 'build'],
     }
+    const { env } = buildAgentExecutionEnv({ workspaceId: ctx.workspaceContext?.workspaceId })
     const results: Array<{ check: string; ok: boolean; output?: string; error?: string }> = []
     for (const check of checks) {
       const cmd = commands[check]
@@ -218,7 +238,7 @@ export const diagnoseTool = {
         continue
       }
       try {
-        const proc = Bun.spawn(cmd, { cwd: workdir, stdout: 'pipe', stderr: 'pipe' })
+        const proc = Bun.spawn(cmd, { cwd: workdir, env, stdout: 'pipe', stderr: 'pipe' })
         const exit = await proc.exited
         const [out, err] = await Promise.all([
           new Response(proc.stdout).text(),
@@ -250,12 +270,19 @@ export const imageTool = {
     'Analyze an image with a vision model. Pass image path or base64. Describe UI, read text in screenshots, compare designs.',
   category: 'other',
   schema: imageSchema,
-  async execute({ path, base64, prompt }, _ctx) {
+  async execute({ path, base64, prompt }, ctx) {
     // Load image bytes
     let data = base64
     let mime = 'image/png'
     if (!data && path) {
-      const f = Bun.file(path)
+      const baseCwd = ctx.cwd ?? process.cwd()
+      const resolvedPath = ctx.workspaceContext
+        ? confineToolPath(ctx.workspaceContext, path, 'read').resolvedPath
+        : resolve(baseCwd, path)
+      if (!ctx.workspaceContext) {
+        assertCoreProtectedForWorkspace(undefined, resolvedPath, 'read', baseCwd)
+      }
+      const f = Bun.file(resolvedPath)
       if (!(await f.exists())) return { ok: false, error: `Image not found: ${path}` }
       mime = f.type || 'image/png'
       data = Buffer.from(await f.arrayBuffer()).toString('base64')
@@ -301,10 +328,17 @@ export const documentTool = {
     'Extract text from a document. Native: txt/md/csv/json/html. PDF/DOCX need an MCP doc server (go-docs-mcp).',
   category: 'other',
   schema: documentSchema,
-  async execute({ path, maxChars = 20_000 }, _ctx) {
-    const f = Bun.file(path)
+  async execute({ path, maxChars = 20_000 }, ctx) {
+    const baseCwd = ctx.cwd ?? process.cwd()
+    const resolvedPath = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, path, 'read').resolvedPath
+      : resolve(baseCwd, path)
+    if (!ctx.workspaceContext) {
+      assertCoreProtectedForWorkspace(undefined, resolvedPath, 'read', baseCwd)
+    }
+    const f = Bun.file(resolvedPath)
     if (!(await f.exists())) return { ok: false, error: `Not found: ${path}` }
-    const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+    const ext = resolvedPath.slice(resolvedPath.lastIndexOf('.') + 1).toLowerCase()
     const raw = await f.text()
     let text = raw
     if (ext === 'html' || ext === 'htm') {

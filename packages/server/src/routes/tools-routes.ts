@@ -3,6 +3,7 @@ import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
 import type { Gateway } from '../gateway/index.js'
+import { GlobalBus, type Bus } from '../bus/index.js'
 import { getAgentTemplates, AGENT_TEMPLATES } from '../agents/templates.js'
 import type { JsonValue, MiraConfig } from '../types/index.js'
 import { getConfig } from '../config/index.js'
@@ -28,14 +29,77 @@ export function mountToolsRoutes(
     permissions: PermissionManager
     guardrails: GuardrailsManager
     gateway: Gateway
+    bus?: Bus
   },
 ) {
   const { tools, permissions, guardrails, gateway } = deps
+  const bus = deps.bus ?? GlobalBus
 
   // Skills — [{ name, description }] (web client also accepts legacy string[])
   app.get('/skills', async (c: Context) => {
     const { listSkillIndex } = await import('../skills/loader.js')
     return c.json(await listSkillIndex())
+  })
+
+  // Skill loader diagnostics — provenance, trustTier, SHA-256 contentHash, warnings, quarantined packs
+  // (raw server filesystem sourcePath is omitted to avoid leaking host paths)
+  app.get('/skills/diagnostics', async (c: Context) => {
+    const rawCwd = c.req.query('cwd')?.trim()
+    let targetCwd = process.cwd()
+    if (rawCwd) {
+      const { resolveWorkspaceCwd } = await import('../workspace/permissions.js')
+      const resolved = resolveWorkspaceCwd(rawCwd)
+      if (!resolved.ok) {
+        return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)
+      }
+      targetCwd = resolved.cwdReal
+    }
+
+    const { loadSkillsWithDiagnostics } = await import('../skills/loader.js')
+    const diag = await loadSkillsWithDiagnostics(targetCwd)
+
+    const skills = Object.values(diag.skills)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((pack) => ({
+        name: pack.name,
+        description: pack.description,
+        version: pack.version,
+        trustTier: pack.trustTier,
+        origin: pack.provenance.origin,
+        sourceKind: pack.provenance.sourceKind,
+        contentHash: pack.contentHash,
+        triggers: pack.triggers,
+        dependsOn: pack.dependsOn,
+        conflictsWith: pack.conflictsWith,
+        scanPassed: pack.scanReport.passed,
+        findingsCount: pack.scanReport.findings.length,
+      }))
+
+    const quarantined = diag.quarantined.map((q) => ({
+      name: q.name,
+      reasons: q.reasons,
+      findings: q.scanReport.findings.map((f) => ({
+        ruleId: f.ruleId,
+        asi: f.asi,
+        severity: f.severity,
+        message: f.message,
+      })),
+    }))
+
+    const warnings = diag.warnings.map((w) => ({
+      skillName: w.skillName,
+      code: w.code,
+      ...(w.asi ? { asi: w.asi } : {}),
+      severity: w.severity,
+      message: w.message,
+    }))
+
+    return c.json({
+      skills,
+      quarantined,
+      warnings,
+      loadedAt: diag.loadedAt,
+    })
   })
 
   app.get('/commands', async (c: Context) => {
@@ -131,6 +195,37 @@ export function mountToolsRoutes(
         })
     }
     return c.json(decision)
+  })
+
+  // Pending permission prompts (reconcile on reconnect / reload)
+  app.get('/permission/pending', (c: Context) => {
+    const sessionID = c.req.query('sessionID') || undefined
+    return c.json({ pending: bus.listPendingPermissions(sessionID) })
+  })
+
+  // Reply to a pending permission prompt over REST (paired with WS permission.reply)
+  app.post('/permission/reply', async (c: Context) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      toolCallID?: string
+      nonce?: string
+      decision?: string
+      action?: string
+    } | null
+    const toolCallID = typeof body?.toolCallID === 'string' ? body.toolCallID.trim() : ''
+    const nonce = typeof body?.nonce === 'string' ? body.nonce.trim() : ''
+    const rawDecision = body?.decision ?? body?.action
+    const decision = rawDecision === 'allow' ? 'allow' : rawDecision === 'deny' ? 'deny' : null
+    if (!toolCallID || !nonce || !decision) {
+      return c.json({ ok: false, error: 'toolCallID, nonce, and decision ("allow"|"deny") required' }, 400)
+    }
+    const result = bus.resolvePermissionReply({ toolCallID, nonce, decision })
+    if (!result.ok) {
+      return c.json(
+        { ok: false, status: result.status, error: result.status === 'nonce_mismatch' ? 'Invalid nonce' : 'Permission request not found or already resolved' },
+        result.status === 'nonce_mismatch' ? 403 : 404,
+      )
+    }
+    return c.json({ ok: true, status: 'resolved', decision })
   })
 
   // Guardrails audit preview (dry-run)

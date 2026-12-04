@@ -77,7 +77,7 @@ export class PolicyEngine {
       if (!sanitized.ok) {
         return { action: 'deny', reason: `guardrails: ${sanitized.reason}`, layer: 'guardrails' }
       }
-      if (!isPathAllowed(sanitized.sanitized ?? req.args.path, roots)) {
+      if (!isPathAllowed(sanitized.sanitized ?? req.args.path, roots, req.cwd)) {
         return {
           action: 'deny',
           reason: 'guardrails: path outside allowed roots',

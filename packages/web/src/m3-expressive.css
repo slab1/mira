@@ -1,0 +1,147 @@
+/* ===========================================================================
+   Mira Web — Unified Material 3 Expressive Token Aliases
+   ---------------------------------------------------------------------------
+   All M3 tokens map directly to canonical Obsidian & Gold tokens in index.css
+   so light/dark theme switching and single-elevation borders stay consistent.
+   =========================================================================== */
+
+:root {
+  --m3-primary-40: var(--accent);
+  --m3-primary-80: var(--accent-strong);
+  --m3-secondary-container: var(--accent-soft);
+  --m3-on-secondary-container: var(--accent);
+  --m3-outline: var(--border-strong);
+
+  --m3-surface-dim: var(--bg-app);
+  --m3-surface-bright: var(--bg-active);
+  --m3-surface-container-lowest: var(--bg-app);
+  --m3-surface-container-low: var(--bg-canvas);
+  --m3-surface-container: var(--bg-surface);
+  --m3-surface-container-high: var(--bg-hover);
+  --m3-surface-container-highest: var(--bg-active);
+
+  --m3-on-surface: var(--fg);
+  --m3-on-surface-variant: var(--fg-subtle);
+  --m3-on-primary: var(--on-accent);
+  --m3-on-primary-container: var(--accent);
+  --m3-error-40: var(--danger);
+
+  --m3-shape-corner-extra-small: var(--r-sm);
+  --m3-shape-corner-small: var(--r-sm);
+  --m3-shape-corner-medium: var(--r-md);
+  --m3-shape-corner-large: var(--r-lg);
+  --m3-shape-corner-extra-large: var(--m3-shape-xl, 28px);
+  --m3-shape-corner-full: var(--r-full);
+
+  --m3-elevation-0: none;
+  --m3-elevation-1: var(--shadow-card);
+  --m3-elevation-2: var(--shadow-card);
+}
+
+/* Navigation Rail */
+.m3-navigation-rail {
+  display: flex;
+  flex-direction: column;
+  width: 72px;
+  min-height: 100vh;
+  background: var(--m3-surface-container-low);
+  border-right: 1px solid var(--border);
+  padding: 8px 0;
+  gap: 8px;
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 100;
+}
+
+.m3-rail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 8px;
+  border-radius: var(--m3-shape-corner-small);
+  color: var(--m3-on-surface-variant);
+  text-decoration: none;
+  min-height: 64px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.m3-rail-item:hover {
+  background: var(--m3-surface-container-high);
+  color: var(--m3-on-surface);
+}
+
+.m3-rail-item[aria-selected='true'] {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-secondary-container);
+}
+
+/* Top App Bar */
+.m3-top-app-bar {
+  display: flex;
+  align-items: center;
+  height: 64px;
+  padding: 0 24px;
+  background: var(--m3-surface-container-low);
+  border-bottom: 1px solid var(--border);
+  gap: 16px;
+}
+
+.m3-app-bar-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--m3-on-surface);
+}
+
+/* Single-elevation flat surface cards */
+.m3-card {
+  background: var(--m3-surface-container);
+  border: 1px solid var(--border);
+  border-radius: var(--m3-shape-corner-medium);
+  padding: 16px;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.m3-card:hover {
+  border-color: var(--border-strong);
+}
+
+/* Buttons */
+.m3-filled-button {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: var(--m3-shape-corner-medium);
+  background: var(--accent);
+  color: var(--on-accent);
+  border: none;
+  font-weight: 600;
+  font-size: 13.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.m3-filled-button:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.m3-outlined-button {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: var(--m3-shape-corner-medium);
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
+  font-size: 13.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.m3-outlined-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}

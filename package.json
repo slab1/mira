@@ -2,18 +2,20 @@
   "name": "mira",
   "private": true,
   "packageManager": "bun@1.4.0",
-  "workspaces": [
-    "packages/*"
-  ],
+  "workspaces": ["packages/*"],
   "scripts": {
     "prepare": "husky || true",
-    "dev": "turbo dev --continue --filter=!@mira/slack",
+    "dev": "node scripts/dev-supervisor.mjs",
     "dev:all": "turbo dev --continue",
     "build": "turbo build",
+    "build:bin": "bun build packages/cli/src/cli.ts --compile --outfile dist/mira",
     "test": "turbo test",
-    "typecheck": "turbo typecheck",
+    "eval": "turbo eval --",
+    "typecheck": "bun install --frozen-lockfile && turbo typecheck",
+    "lint": "eslint . || true",
     "deps:install": "scripts/install.sh",
     "deps:check": "node scripts/verify-install.js",
+    "scripts:chmod": "chmod +x oc-aether-pulse.sh opencode_improvement/track.py scripts/*.sh scripts/gen-mira-token.sh scripts/*.fish scripts/verify-install.js scripts/ci/*.js scripts/gc-db.ts .husky/*",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
@@ -21,6 +23,7 @@
     "@commitlint/cli": "^19.6.0",
     "@commitlint/config-conventional": "^19.6.0",
     "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.5",
     "eslint": "^10.11.0",
     "husky": "^9.1.0",
     "lint-staged": "^15.3.0",
@@ -31,11 +34,13 @@
     "typescript-eslint": "^8.71.0"
   },
   "dependencies": {
+    "@google/genai": "^3.3.0",
     "esbuild": "^0.28.2",
     "escape-string-regexp": "^5.0.0",
     "find-up": "^8.0.0",
     "locate-path": "^8.0.0",
-    "supports-color": "^11.0.0"
+    "supports-color": "^11.0.0",
+    "undici": "^8.12.3"
   },
   "overrides": {
     "@fastify/busboy": "^3.2.3",

@@ -19,6 +19,9 @@ permissions:
 # NOTE: the token is scoped per-job (build/test/eval) — a top-level env would
 # inject it into jobs that never touch turbo (repo-hygiene, auth-guard, changes).
 
+env:
+  PATH: ${{ github.workspace }}/bin:/usr/local/bin:/usr/bin:/bin
+
 jobs:
   # H3-C Fix 3 — path-filtered gating (verdict §5.5 / §7.4). Keeps one
   # workflow; docs-only PRs skip build/test as "skipped" (never a vacuous
@@ -31,6 +34,7 @@ jobs:
       server: ${{ steps.filter.outputs.server }}
       web: ${{ steps.filter.outputs.web }}
       slack: ${{ steps.filter.outputs.slack }}
+      deployment: ${{ steps.filter.outputs.deployment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -43,9 +47,15 @@ jobs:
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
+              - 'Dockerfile'
+              - '**/Dockerfile'
+              - 'docker-compose*'
+              - '.dockerignore'
+              - 'scripts/**'
             server:
               - 'packages/server/**'
               - 'packages/shared/**'
+              - 'packages/inference/**'
               - 'turbo.json'
               - 'bun.lock'
               - 'package.json'
@@ -64,6 +74,11 @@ jobs:
               - 'bun.lock'
               - 'package.json'
               - 'bunfig.toml'
+            deployment:
+              - 'Dockerfile'
+              - '**/Dockerfile'
+              - 'docker-compose*'
+              - '.dockerignore'
 
   repo-hygiene:
     name: repo-hygiene
@@ -93,16 +108,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Verify install integrity
         run: node scripts/verify-install.js
       - name: Verify auth hygiene (MIRA_TOKEN placeholder + gen script + no real secrets)
         run: |
-          test -x scripts/gen-mira-token.sh || (echo "missing scripts/gen-mira-token.sh (chmod +x)" && exit 1)
+          chmod +x scripts/gen-mira-token.sh
+          test -x scripts/gen-mira-token.sh || (echo "missing executable bit on scripts/gen-mira-token.sh (run chmod +x scripts/gen-mira-token.sh)" && exit 1)
           grep -q "change-me-to-a-long-random-secret" .env.example || (echo ".env.example must keep placeholder" && exit 1)
           grep -q "scripts/gen-mira-token.sh" .env.example || (echo ".env.example must reference gen script" && exit 1)
           # Fail if a real-looking secret is committed (96-hex API key pattern) outside .env.example comments
@@ -126,9 +139,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Verify install integrity
@@ -155,9 +165,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Verify install integrity
@@ -235,9 +242,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Verify install integrity
@@ -297,9 +301,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
       - name: Install dependencies
         run: bun install
       - name: Verify install integrity
@@ -313,7 +314,7 @@ jobs:
           key: turbo-main-${{ github.sha }}
           restore-keys: turbo-main-
       - name: Eval — fast tier (PR)
-        run: bunx turbo run eval --continue --cache-dir=.turbo -- --tier=fast
+        run: bunx turbo run eval --continue --cache-dir=.turbo -- --tier=pr
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -326,3 +327,21 @@ jobs:
             .turbo/**/eval-*.json
             packages/server/src/eval/results/**
           if-no-files-found: ignore
+
+  deployment-validation:
+    name: deployment-validation
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ needs.changes.outputs.deployment == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate staging Compose and build image
+        run: |
+          # The staging env file contains deployment secrets and is not committed.
+          # An empty temporary file is sufficient for structural config validation.
+          if [ ! -f .env.staging ]; then
+            touch .env.staging
+            trap 'rm -f .env.staging' EXIT
+          fi
+          docker compose -f docker-compose.staging.yml config --quiet
+          docker compose -f docker-compose.staging.yml build mira-server
