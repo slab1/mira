@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
 /* ============================================================================
    Mira Web — Design System
    ----------------------------------------------------------------------------
@@ -12,32 +14,31 @@
 
 /* ── 1. Tokens ─────────────────────────────────────────────────────────── */
 :root {
-  /* Surfaces — zinc dark ramp. App chrome darkest, canvas slightly lifted
-     so the chat stage reads as primary; surfaces raise interactive cards. */
-  --bg-app: #09090b;
-  --bg-canvas: #0d0d10;
-  --bg-surface: #15151a;
-  --bg-hover: #1b1b21;
-  --bg-active: #232329;
+  /* Surfaces — deep obsidian luxury dark ramp */
+  --bg-app: #07090E;
+  --bg-canvas: #0B0E17;
+  --bg-surface: #101522;
+  --bg-hover: #161D2F;
+  --bg-active: #1D263D;
 
-  --border: #232329;
-  --border-strong: #34343c;
+  --border: #1E253A;
+  --border-strong: #2B3552;
+  --border-gold: rgba(229, 184, 66, 0.3);
 
   /* Text */
-  --fg: #f4f4f5;
-  --fg-muted: #a1a1aa;
-  --fg-subtle: #82828c;
-  --fg-faint: #7a7a85;
+  --fg: #F1F3FA;
+  --fg-muted: #A0A9C0;
+  --fg-subtle: #7A859E;
+  --fg-faint: #56617A;
 
-  /* Accents — violet is THE brand/interactive color. Emerald = live/success,
-     amber = attention/streaming/queued. Red reserved for errors/destructive.
-     Every accent ships a -soft fill and -border for tinted surfaces. */
-  --accent: #8b5cf6;
-  --accent-strong: #7c3aed;
-  --accent-soft: rgba(139, 92, 246, 0.13);
-  --accent-border: rgba(139, 92, 246, 0.45);
-  --on-accent: #ffffff;
-  --grad-brand: linear-gradient(135deg, #8b5cf6, #6366f1);
+  /* Accents — Metallic Gold is THE primary brand/interactive color */
+  --accent: #E5B842;
+  --accent-strong: #D4AF37;
+  --accent-soft: rgba(229, 184, 66, 0.14);
+  --accent-border: rgba(229, 184, 66, 0.45);
+  --on-accent: #07090E;
+  --grad-brand: linear-gradient(135deg, #F5D061 0%, #D4AF37 100%);
+  --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(229, 184, 66, 0.25), transparent 70%);
 
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.12);
@@ -67,8 +68,8 @@
   --r-full: 999px;
 
   /* Type */
-  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --fs-2xs: 10.5px;
   --fs-xs: 11.5px;
   --fs-sm: 12.5px;
@@ -79,7 +80,7 @@
   /* Elevation & focus */
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4);
-  --ring: 0 0 0 3px rgba(139, 92, 246, 0.35);
+  --ring: 0 0 0 3px rgba(229, 184, 66, 0.35);
 
   /* Motion */
   --dur-fast: 110ms;
@@ -119,6 +120,23 @@
   --confidence-low: var(--danger);
   --stream-caret: var(--accent);
   --stream-typing-dot: var(--accent);
+
+  /* Material Design 3 (M3 / Material You) Alignment Tokens */
+  --m3-surface: var(--bg-surface);
+  --m3-surface-container: var(--bg-hover);
+  --m3-surface-container-high: var(--bg-active);
+  --m3-surface-container-highest: var(--border-strong);
+  --m3-primary: var(--accent);
+  --m3-primary-container: var(--accent-soft);
+  --m3-on-primary: var(--on-accent);
+  --m3-shape-xs: 6px;
+  --m3-shape-sm: 10px;
+  --m3-shape-md: 14px;
+  --m3-shape-lg: 20px;
+  --m3-shape-xl: 28px;
+  --m3-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --m3-elevation-2: 0 4px 8px rgba(0, 0, 0, 0.4);
+  --m3-elevation-3: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
 /* Light theme — overrides when data-theme="light" (resolved from system or user choice) */
@@ -137,15 +155,23 @@
   --fg-subtle: #71717a;
   --fg-faint: #a1a1aa;
 
-  --accent-soft: rgba(139, 92, 246, 0.09);
-  --accent-border: rgba(139, 92, 246, 0.32);
-  --ok-soft: rgba(16, 185, 129, 0.1);
-  --warn-soft: rgba(245, 158, 11, 0.1);
-  --danger-soft: rgba(239, 68, 68, 0.08);
+  --accent: #9a7409;
+  --accent-strong: #7c5b03;
+  --accent-soft: rgba(212, 175, 55, 0.12);
+  --accent-border: rgba(154, 116, 9, 0.35);
+  --ok: #15803d;
+  --ok-soft: rgba(21, 128, 61, 0.1);
+  --ok-border: rgba(21, 128, 61, 0.32);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, 0.1);
+  --warn-border: rgba(180, 83, 9, 0.32);
+  --danger: #b91c1c;
+  --danger-soft: rgba(185, 28, 28, 0.08);
+  --danger-border: rgba(185, 28, 28, 0.32);
 
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08);
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
-  --ring: 0 0 0 3px rgba(139, 92, 246, 0.22);
+  --ring: 0 0 0 3px rgba(212, 175, 55, 0.28);
 }
 
 /* System preference fallback — only when no explicit data-theme is set */
@@ -162,6 +188,17 @@
     --fg-muted: #52525b;
     --fg-subtle: #71717a;
     --fg-faint: #a1a1aa;
+    --accent: #9a7409;
+    --accent-strong: #7c5b03;
+    --accent-soft: rgba(212, 175, 55, 0.12);
+    --accent-border: rgba(154, 116, 9, 0.35);
+    --ok: #15803d;
+    --ok-soft: rgba(21, 128, 61, 0.1);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.1);
+    --danger: #b91c1c;
+    --danger-soft: rgba(185, 28, 28, 0.08);
+    --ring: 0 0 0 3px rgba(212, 175, 55, 0.28);
   }
 }
 
@@ -179,6 +216,15 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overscroll-behavior: none;
+}
+
+table,
+th,
+td,
+code,
+pre,
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 #root {
@@ -423,11 +469,57 @@ input:focus-visible,
   padding-bottom: 5px;
 }
 
-/* Card / alert / skeleton */
+/* Card / alert / skeleton — enforce single-elevation flat boundaries */
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
+}
+
+.card .card {
+  box-shadow: none;
+  background: var(--bg-app);
+}
+
+.flat-row {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flat-row:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.meta-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-2xs);
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.m3-card {
+  background: var(--m3-surface-container);
+  border: 1px solid var(--border);
+  border-radius: var(--m3-shape-md);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.m3-card:hover {
+  border-color: var(--border-strong);
+}
+
+.m3-tonal-container {
+  background: var(--m3-primary-container);
+  color: var(--m3-primary);
+  border-radius: var(--m3-shape-lg);
+  padding: 16px;
 }
 
 .alert {
@@ -610,7 +702,7 @@ input:focus-visible,
   color: inherit;
   font-family: inherit;
   cursor: pointer;
-  padding: 9px 30px 9px 12px;
+  padding: 9px 92px 9px 12px;
   border-radius: inherit;
 }
 .session-del {
@@ -618,8 +710,8 @@ input:focus-visible,
   top: 50%;
   right: 6px;
   transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   border: none;
@@ -628,6 +720,7 @@ input:focus-visible,
   border-radius: var(--r-sm);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   font-size: 13px;
   line-height: 1;
   transition:
@@ -638,6 +731,7 @@ input:focus-visible,
 .session-row:hover .session-del,
 .session-row:focus-within .session-del {
   opacity: 1;
+  pointer-events: auto;
 }
 .session-del:hover {
   color: var(--danger);
@@ -646,6 +740,7 @@ input:focus-visible,
 @media (hover: none) {
   .session-del {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -1613,7 +1708,6 @@ input:focus-visible,
   display: flex;
   gap: 10px;
   padding: 6px 0;
-  animation: activity-slide-in 0.18s ease-out;
 }
 .activity-entry-line {
   display: flex;
@@ -1934,6 +2028,7 @@ input:focus-visible,
   border-radius: var(--r-sm);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   font-size: 13px;
   line-height: 1;
   transition:
@@ -1944,6 +2039,7 @@ input:focus-visible,
 .session-row:hover .session-export-btn,
 .session-row:focus-within .session-export-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 .session-export-btn:hover {
   color: var(--accent);
@@ -1952,6 +2048,7 @@ input:focus-visible,
 @media (hover: none) {
   .session-export-btn {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .session-export-scrim {
@@ -2370,9 +2467,16 @@ html {
       100% 8px;
     background-attachment: local, local, scroll, scroll;
   }
-  /* Header: allow the right-side actions to scroll instead of overflowing.
-     Add scroll-shadow hint so users discover there are more controls. */
-  header {
+  /* Allow SessionList inside MiraGoldLayout mobile drawer to flow naturally */
+  .mira-gold-drawer-sessions .mira-sidebar {
+    position: relative !important;
+    inset: auto !important;
+    z-index: 1 !important;
+    transform: none !important;
+    height: 100% !important;
+  }
+  /* Header: allow right-side actions to scroll in legacy AppLayout without clipping MiraGoldLayout header. */
+  header:not(.mira-gold-header) {
     gap: var(--sp-2);
     overflow-x: auto;
     overflow-y: hidden;
@@ -2385,7 +2489,7 @@ html {
       transparent 100%
     );
   }
-  header > * {
+  header:not(.mira-gold-header) > * {
     flex-shrink: 0;
   }
 }
@@ -2617,3 +2721,104 @@ html {
     max-height: 46vh;
   }
 }
+
+/* ── Zeriq-Inspired Lifecycle Stepper Component ── */
+.mira-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--m3-shape-lg);
+  padding: 6px 10px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mira-stepper::-webkit-scrollbar {
+  display: none;
+}
+
+.mira-step-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--fg-muted);
+  padding: 4px 8px;
+  border-radius: var(--m3-shape-sm);
+  transition: all var(--dur-fast) var(--ease);
+  white-space: nowrap;
+}
+.mira-step-item.active {
+  color: var(--m3-primary);
+  background: var(--m3-primary-container);
+  font-weight: 600;
+}
+.mira-step-item.completed {
+  color: var(--fg);
+}
+.mira-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-full);
+  background: var(--border-strong);
+}
+.mira-step-item.active .mira-step-dot {
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+}
+.mira-step-item.completed .mira-step-dot {
+  background: var(--ok);
+}
+.mira-step-connector {
+  width: 12px;
+  height: 1px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+/* ── Multi-Agent Workspace Status Bar ── */
+.mira-agent-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+.mira-agent-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-full);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+/* ── Utility Classes & Accessible Focus ── */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-brand {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+

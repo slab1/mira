@@ -5,7 +5,12 @@
  */
 import { describe, test, expect, beforeEach } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { shouldEvict, evictStaleMemories, previewEviction } from './eviction.js'
+import {
+  shouldEvict,
+  evictStaleMemories,
+  previewEviction,
+  restoreQuarantinedMemory,
+} from './eviction.js'
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -220,5 +225,47 @@ describe('previewEviction', () => {
       deleted_at: number | null
     }
     expect(row.deleted_at).toBeNull()
+  })
+})
+
+describe('quarantine mode & user-stated provenance (M-02)', () => {
+  test('keeps fresh user-stated memories and quarantines low-confidence memories with reason codes', () => {
+    const db = createTestDb()
+    insertEntry(db, {
+      id: 'user-fresh',
+      kind: 'semantic',
+      confidence: 0.75,
+      lastVerifiedAt: NOW,
+      createdAt: NOW,
+      provenance: 'user-stated',
+    })
+    insertEntry(db, {
+      id: 'low-conf',
+      kind: 'episodic',
+      confidence: 0.15,
+      lastVerifiedAt: NOW,
+      createdAt: NOW,
+      provenance: 'agent-generated',
+    })
+
+    const report = evictStaleMemories(db, { mode: 'quarantine' })
+    expect(report.quarantined).toBe(1)
+    expect(report.evicted).toBe(0)
+    expect(report.kept).toBe(1)
+    expect(report.evictedIds).toEqual(['low-conf'])
+    expect(report.reasons['low-conf']).toBe('low_confidence')
+
+    const qRow = db.prepare('SELECT quarantined_at, deleted_at FROM knowledge WHERE id = ?').get('low-conf') as {
+      quarantined_at: number | null
+      deleted_at: number | null
+    }
+    expect(qRow.quarantined_at).not.toBeNull()
+    expect(qRow.deleted_at).toBeNull()
+
+    expect(restoreQuarantinedMemory(db, 'low-conf')).toBe(true)
+    const restored = db.prepare('SELECT quarantined_at FROM knowledge WHERE id = ?').get('low-conf') as {
+      quarantined_at: number | null
+    }
+    expect(restored.quarantined_at).toBeNull()
   })
 })

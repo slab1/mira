@@ -54,10 +54,13 @@ import { ComplexityTracker, type ComplexityMetrics } from '../evolution/complexi
 import {
   SystemRollbackManager,
   createSqliteSystemRollbackStore,
+  type SystemRollbackAdapters,
   type SystemRollbackCollectors,
 } from '../evolution/system-rollback.js'
 import { buildCandidatePatch } from '../evolution/candidate.js'
 import { VariantWorkspace } from '../patching/governance/variant.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import {
   checkSelfModificationGate,
   gateByConfidence,
@@ -67,6 +70,10 @@ import { isProposalState, type ProposalState } from '../patching/governance/type
 import { getConfig } from '../config/store.js'
 import type { GovernanceGateLike } from '../patching/governance/index.js'
 import { ShadowComparison } from '../shadow/comparison.js'
+import { GeneralizationGate } from '../evolution/generalization.js'
+import { BoundedLoopContextManager } from '../evolution/context-budget.js'
+import { EvolutionLineageStore, type GenerationStatus } from '../evolution/lineage.js'
+import { BanditSearchEngine, type SearchStepOptions } from '../evolution/bandit.js'
 
 export interface EvolutionRouteDeps {
   db: MiraDB
@@ -102,8 +109,16 @@ export interface EvolutionRouteDeps {
   /** §6 system-state collectors (component versions, dependency versions,
    *  config paths) for system-level rollback metadata. */
   systemRollbackCollectors?: SystemRollbackCollectors
-  /** Repository root candidates resolve against (default process.cwd()). */
+  /** §6 system rollback manager override (e.g. for tests). */
+  systemRollback?: SystemRollbackManager
+  /** §6 runtime restoration adapters (engine/config/dependency/migration). */
+  systemAdapters?: SystemRollbackAdapters
+  /** Repository root candidates resolve against (default canonical Mira repo root). */
   repoRoot?: string
+  /** Optional WorkspaceManager for unified candidate variant isolation. */
+  workspaceManager?: WorkspaceManager
+  /** Require bearer authentication across mutating evolution endpoints. */
+  requireAuth?: boolean
 }
 
 /** Normalized shadow outcome recorded in ledger evidence + observe response.
@@ -363,7 +378,8 @@ export function mountEvolutionRoutes(
             : {}),
           ...(cfgApprovals?.agingMs !== undefined ? { agingMs: cfgApprovals.agingMs } : {}),
         })
-      } catch {
+      } catch (err) {
+        if (process.env.NODE_ENV === 'production') throw err
         return new ApprovalGate({ bus })
       }
     })()
@@ -373,16 +389,16 @@ export function mountEvolutionRoutes(
   if (!signingEnabled()) warn(WARNING_SIGNING_DISABLED)
   const resourceLimits = deps.resourceLimits ?? new ResourceLimits({ bus, db })
   const securityValidator = deps.securityValidator ?? new SecurityValidator({ bus })
-  const rollbackManager = deps.rollbackManager ?? new RollbackManager({ db, bus, ledger })
   // ── §10 + §11 + §20 controls ─────────────────────────────────────
   const researchGate = new ResearchGate()
   // §11 durability: persist loop state so a restart cannot bypass the
   // attempt cap (a doom-looping agent must not escape by crashing/restarting).
-  // Fail-soft to the in-memory guard if the DB handle is unavailable.
+  // Fail-soft to the in-memory guard if the DB handle is unavailable outside production.
   const loopGuard = (() => {
     try {
       return new LoopGuard({ store: createSqliteLoopGuardStore(db) })
-    } catch {
+    } catch (err) {
+      if (process.env.NODE_ENV === 'production') throw err
       return new LoopGuard()
     }
   })()
@@ -392,14 +408,102 @@ export function mountEvolutionRoutes(
     complexityTracker.registerProvider(k as keyof ComplexityMetrics, fn)
   }
   // §6 durability: rollback metadata must outlive the process — a rollback
-  // point that vanishes on restart is not a rollback point. Fail-soft.
-  const systemRollback = (() => {
+  // point that vanishes on restart is not a rollback point.
+  const systemAdapters: SystemRollbackAdapters = deps.systemAdapters ?? {
+    engineRollback: async (engineId: string) => {
+      const reg = (
+        globalThis as unknown as {
+          __miraEngineRegistry?: { rollback?: (id: string) => Promise<unknown> | unknown }
+        }
+      ).__miraEngineRegistry
+      if (!reg?.rollback) {
+        throw new Error(`engine registry unavailable to rollback engine "${engineId}"`)
+      }
+      await reg.rollback(engineId)
+    },
+  }
+  const systemRollback =
+    deps.systemRollback ??
+    (() => {
+      try {
+        return new SystemRollbackManager(deps.systemRollbackCollectors ?? {}, {
+          store: createSqliteSystemRollbackStore(db),
+          adapters: systemAdapters,
+        })
+      } catch (err) {
+        if (process.env.NODE_ENV === 'production') throw err
+        return new SystemRollbackManager(deps.systemRollbackCollectors ?? {}, {
+          adapters: systemAdapters,
+        })
+      }
+    })()
+  const rollbackManager =
+    deps.rollbackManager ??
+    new RollbackManager({ db, bus, ledger, loopGuard, systemRollback, systemAdapters })
+
+  const strictAuth = Boolean(deps.requireAuth || process.env.NODE_ENV === 'production')
+  const enforceEvolutionAuth = (
+    c: {
+      req: { header: (name: string) => string | undefined }
+      json: (body: unknown, status?: number) => Response
+    },
+    mutating: boolean,
+    reason: string,
+  ): { owner: string } | Response => {
+    const authHeader = c.req.header('authorization') ?? ''
+    const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    if (strictAuth) {
+      const owner = bearerTok && deps.resolveOwner ? deps.resolveOwner(bearerTok) : undefined
+      if (!owner) {
+        return c.json({ error: `${reason} requires an authenticated caller` }, 401)
+      }
+      if (mutating && deps.resolveRole?.(bearerTok) === 'viewer') {
+        return c.json({ error: `forbidden: viewer role cannot ${reason}` }, 403)
+      }
+      return { owner }
+    }
+    if (bearerTok && deps.resolveOwner) {
+      const owner = deps.resolveOwner(bearerTok)
+      if (!owner) {
+        return c.json({ error: 'invalid or expired authentication token' }, 401)
+      }
+      if (mutating && deps.resolveRole?.(bearerTok) === 'viewer') {
+        return c.json({ error: `forbidden: viewer role cannot ${reason}` }, 403)
+      }
+      return { owner }
+    }
+    return { owner: 'operator' }
+  }
+
+  // ── AIDE² Recursive Self-Improvement subsystems ──────────────────
+  const generalizationGate = new GeneralizationGate()
+  const contextManager = new BoundedLoopContextManager()
+  const lineageStore = (() => {
     try {
-      return new SystemRollbackManager(deps.systemRollbackCollectors ?? {}, {
-        store: createSqliteSystemRollbackStore(db),
+      return new EvolutionLineageStore(db, bus)
+    } catch {
+      return new EvolutionLineageStore(null, bus)
+    }
+  })()
+  const banditSearch = (() => {
+    try {
+      return new BanditSearchEngine({
+        db,
+        lineage: lineageStore,
+        generalization: generalizationGate,
+        contextManager,
+        loopGuard,
+        bus,
       })
     } catch {
-      return new SystemRollbackManager(deps.systemRollbackCollectors ?? {})
+      return new BanditSearchEngine({
+        db: null,
+        lineage: lineageStore,
+        generalization: generalizationGate,
+        contextManager,
+        loopGuard,
+        bus,
+      })
     }
   })()
 
@@ -417,7 +521,7 @@ export function mountEvolutionRoutes(
       ledger: ledger.health(),
       risk: 'RiskEngine wired',
       autonomy: 'AutonomyLevels 0-5 wired',
-      approval: 'ApprovalGate wired (mock human, emits evolution.approval)',
+      approval: 'ApprovalGate wired (authenticated hash-bound operator gate, emits evolution.approval)',
       resources: 'ResourceLimits wired (per-task/per-agent/per-mission/daily)',
       security: 'SecurityValidator wired',
       rollback: 'RollbackManager wired',
@@ -446,9 +550,18 @@ export function mountEvolutionRoutes(
         'POST /evolution/proposals/:id/advance',
         'POST /evolution/proposals/:id/promote',
         'POST /evolution/proposals/:id/rollback',
+        'GET /evolution/lineage',
+        'POST /evolution/search/step',
+        'POST /evolution/generations/:id/promote',
+        'POST /evolution/generations/:id/reject',
       ],
-      canary: 'Target (Phase 5)',
-      shadow: 'Target (Phase 4)',
+      aide2: {
+        generalization: generalizationGate.health(),
+        lineage: lineageStore.summary(),
+        banditArms: banditSearch.listArms().length,
+      },
+      canary: 'Implemented (Phase 5)',
+      shadow: 'Implemented (Phase 4)',
       timestamp: Date.now(),
     })
   })
@@ -456,6 +569,29 @@ export function mountEvolutionRoutes(
   // ── POST /evolution/observe ──────────────────────────────────────
   // Body: { failure: string, evidence?: JsonValue, sessionID?: string, changedFiles?: string[], patch?: string, permissionScope?: string, cost?: number, research?: { source: string, title?: string, content: string } | Array<same> }
   app.post('/evolution/observe', async (c) => {
+    const authHeaderPre = c.req.header('authorization') ?? ''
+    const bearerTokPre = authHeaderPre.startsWith('Bearer ') ? authHeaderPre.slice(7).trim() : ''
+    const strictAuth = Boolean(deps.requireAuth || process.env.NODE_ENV === 'production')
+    if (strictAuth) {
+      if (!deps.resolveOwner || !bearerTokPre) {
+        return c.json({ error: 'evolution observe requires an authenticated caller' }, 401)
+      }
+      const ownerPre = deps.resolveOwner(bearerTokPre)
+      if (!ownerPre) {
+        return c.json({ error: 'invalid or expired authentication token' }, 401)
+      }
+      if (deps.resolveRole?.(bearerTokPre) === 'viewer') {
+        return c.json({ error: 'forbidden: viewer role cannot submit evolution observations' }, 403)
+      }
+    } else if (bearerTokPre && deps.resolveOwner) {
+      const ownerPre = deps.resolveOwner(bearerTokPre)
+      if (!ownerPre) {
+        return c.json({ error: 'invalid or expired authentication token' }, 401)
+      }
+      if (deps.resolveRole?.(bearerTokPre) === 'viewer') {
+        return c.json({ error: 'forbidden: viewer role cannot submit evolution observations' }, 403)
+      }
+    }
     let body: {
       failure?: unknown
       evidence?: unknown
@@ -555,9 +691,22 @@ export function mountEvolutionRoutes(
       })
     }
 
+    // Authenticated caller or session origin bound immutably to proposal.createdBy
+    const authHeader = c.req.header('authorization') ?? ''
+    const bearerTok = authHeader.replace(/^Bearer\s+/i, '').trim()
+    const resolvedOwner = bearerTok && deps.resolveOwner ? deps.resolveOwner(bearerTok) : undefined
+    if (bearerTok && deps.resolveOwner && !resolvedOwner) {
+      return c.json({ error: 'invalid or expired authentication token' }, 401)
+    }
+    const callerIdentity = resolvedOwner
+      ? resolvedOwner
+      : sessionID
+        ? `session:${sessionID}`
+        : 'system'
+
     // Pipeline: Diagnosis → Proposal
     const diagnosis = diagnose(observed)
-    const proposal = propose(diagnosis)
+    const proposal = propose(diagnosis, callerIdentity)
 
     // ── §10 research trust boundary — Research → Validate → advisory evidence ──
     // body.research is untrusted web content (single object or array for
@@ -627,6 +776,7 @@ export function mountEvolutionRoutes(
     // in-repo file the proposal claims to touch. Otherwise this is an
     // investigation: no patch is fabricated, and the shadow stage reports a
     // parity benchmark instead of pretending a candidate exists.
+    const repoRoot = resolveMiraRepoRoot(deps.repoRoot)
     const candidate =
       patch !== undefined
         ? buildCandidatePatch({
@@ -635,7 +785,7 @@ export function mountEvolutionRoutes(
             claimedFiles: changedFiles,
             // Candidates resolve against the same root the patcher applies to,
             // so a candidate that materializes is a change to THIS repo.
-            repoRoot: deps.repoRoot ?? process.cwd(),
+            repoRoot,
           })
         : null
     const experiment = createExperiment(
@@ -655,7 +805,11 @@ export function mountEvolutionRoutes(
       try {
         // Same root the candidate validated against — the tree must be a copy
         // of the repo the diff actually applies to.
-        variantWorkspace = new VariantWorkspace({ rootDir: deps.repoRoot ?? process.cwd() })
+        variantWorkspace = new VariantWorkspace({
+          rootDir: repoRoot,
+          db: deps.db,
+          workspaceManager: deps.workspaceManager,
+        })
         const mat = await variantWorkspace.materialize(proposal.id, candidate.patch)
         if (mat.candidate) variantDir = mat.candidate.dir
       } catch {}
@@ -702,8 +856,11 @@ export function mountEvolutionRoutes(
       proposal.id, // idempotencyKey = proposal ID
     )
 
-    // Security validation — no secrets / no permission escalation (§8)
-    const securityPre = securityValidator.validate(patch ?? experiment.patch)
+    // Security validation — no secrets / no permission escalation / no control-plane tampering (§8)
+    const securityPre = securityValidator.validate(
+      patch ?? experiment.patch,
+      changedFiles ?? (experiment.virtualDiff ? [experiment.virtualDiff.file] : undefined),
+    )
 
     // Create rollback point before verifier (so we can revert even if verifier fails)
     // Coarse safety point at observe time (patch is raw TEXT here — no id yet).
@@ -755,6 +912,13 @@ export function mountEvolutionRoutes(
         regression: false,
         security: { passed: securityPre.passed, issues: securityPre.findings },
         static: { passed: false, issues: gatedReason },
+        behavioral: {
+          passed: false,
+          profile: proposal.affectedEngine,
+          casesRun: 0,
+          casesPassed: 0,
+          issues: gatedReason,
+        },
         benchmark: { latencyMs: 0, successRate: 0, costDelta: 0 },
         details: {
           blocked: true,
@@ -792,6 +956,7 @@ export function mountEvolutionRoutes(
       // than passing on a check that never looked at the patch.
       verification = await verify(experiment, {
         runStatic: Boolean(variantDir),
+        category: proposal.affectedEngine,
         ...(variantDir ? { treeDir: variantDir } : {}),
       })
       // Longitudinal evaluation (§16): use an evidence-based baseline derived
@@ -824,6 +989,7 @@ export function mountEvolutionRoutes(
             latencyMs: verification.benchmark?.latencyMs ?? 0,
             successRate: verification.benchmark?.successRate ?? 0.9,
             costDelta: verification.benchmark?.costDelta ?? 0,
+            profile: proposal.affectedEngine,
             // A real materialized candidate tree, when the proposal carried one:
             // the shadow then measures the candidate BY EXECUTING checks inside
             // that tree instead of trusting these numbers.
@@ -957,6 +1123,8 @@ export function mountEvolutionRoutes(
           validationPassed: evaluation.decision === 'accept',
           rollbackAvailable: !!rollbackPoint,
           riskLevel: risk.level,
+          protectedControlPlane: Boolean(risk.protectedControlPlane),
+          humanAuthorized: Boolean(approval.approved && approval.authoritative),
         },
         DEFAULT_CONFIDENCE_THRESHOLD,
       )
@@ -1295,6 +1463,8 @@ export function mountEvolutionRoutes(
   // Body: { fingerprint?: string } — clears escalation state (human or
   // higher-level agent decision per §11 RECOVERY FAILED → ESCALATE).
   app.post('/evolution/loop/acknowledge', async (c) => {
+    const auth = enforceEvolutionAuth(c, true, 'acknowledge loop escalation')
+    if (auth instanceof Response) return auth
     let body: { fingerprint?: unknown } | null = null
     try {
       body = (await c.req.json()) as unknown as { fingerprint?: unknown }
@@ -1348,7 +1518,17 @@ export function mountEvolutionRoutes(
     // unauthenticated caller enumerate which proposal ids are real.
     const entry = ledger.get(id)
     if (!entry) return c.json({ error: 'not found', id }, 404)
-    const result = approvalGate.approve(id, identity)
+    let approveBody: { expectedHash?: unknown } | null = null
+    try {
+      approveBody = (await c.req.json()) as { expectedHash?: unknown }
+    } catch {
+      approveBody = null
+    }
+    const expectedHash =
+      typeof approveBody?.expectedHash === 'string' && approveBody.expectedHash.trim()
+        ? approveBody.expectedHash.trim()
+        : undefined
+    const result = approvalGate.approve(id, identity, expectedHash ? { expectedHash } : undefined)
     // P0 fix: only update ledger verdict when approval is confirmed AND authoritative
     // A denied, non-authoritative, or policy/mock approval must NOT be recorded as verified
     const isAuthoritativeApproval = result.approved === true && result.authoritative !== false
@@ -1369,7 +1549,16 @@ export function mountEvolutionRoutes(
             } as unknown as JsonValue,
           })
         }
-      } catch {}
+      } catch (err) {
+        return c.json(
+          {
+            error: 'approval decision persisted on gate, but failed to record in evolution ledger',
+            id,
+            detail: String(err).slice(0, 300),
+          },
+          500,
+        )
+      }
     }
     return c.json({
       ok: true,
@@ -1387,6 +1576,8 @@ export function mountEvolutionRoutes(
   // approve/deny still require the operator's authenticated credentials.
   // Reading the queue is also the aging-notification tick.
   app.get('/evolution/approvals', (c) => {
+    const auth = enforceEvolutionAuth(c, false, 'read approval queue')
+    if (auth instanceof Response) return auth
     const agingEmitted = approvalGate.checkAging()
     const pending = approvalGate.listPending()
     return c.json({
@@ -1518,7 +1709,16 @@ export function mountEvolutionRoutes(
           denier: result.approver ?? identity.owner,
         } as unknown as JsonValue,
       })
-    } catch {}
+    } catch (err) {
+      return c.json(
+        {
+          error: 'denial decision recorded on gate, but failed to update evolution ledger',
+          id,
+          detail: String(err).slice(0, 300),
+        },
+        500,
+      )
+    }
     return c.json({
       ok: true,
       id,
@@ -1531,23 +1731,61 @@ export function mountEvolutionRoutes(
 
   // ── POST /evolution/rollback/:id ─────────────────────────────────
   app.post('/evolution/rollback/:id', async (c) => {
+    const auth = enforceEvolutionAuth(c, true, 'trigger rollback')
+    if (auth instanceof Response) return auth
     const id = c.req.param('id')
     const entry = ledger.get(id)
     if (!entry) return c.json({ error: 'not found', id }, 404)
-    // In production, verify; in tests, skip for speed
-    const verify = process.env.NODE_ENV !== 'test'
-    const result = await rollbackManager.rollback(id, { verify })
-    const after = ledger.get(id)
-    return c.json({
-      ok: result.success,
-      id,
-      rolledBack: true,
-      verdict: after?.verdict ?? 'rolledback',
-      restoredFiles: result.restoredFiles,
-      failedFiles: result.failedFiles,
-      configRestored: result.configRestored,
-      verification: result.verification,
+    let rbBody: { idempotencyKey?: unknown } | null = null
+    try {
+      rbBody = (await c.req.json()) as { idempotencyKey?: unknown }
+    } catch {
+      rbBody = null
+    }
+    const idempotencyKeyRaw =
+      typeof rbBody?.idempotencyKey === 'string'
+        ? rbBody.idempotencyKey
+        : c.req.header('idempotency-key')
+    const idempotencyKey = idempotencyKeyRaw?.trim() ? idempotencyKeyRaw.trim().slice(0, 128) : undefined
+    // Production MUST always verify rollback regardless of env flags; tests may skip for speed
+    const isTest =
+      process.env.NODE_ENV !== 'production' &&
+      (process.env.NODE_ENV === 'test' ||
+        typeof (globalThis as unknown as { describe?: unknown }).describe === 'function' ||
+        Boolean(
+          process.env.BUN_TEST ||
+            process.env.VITEST ||
+            process.env.JEST_WORKER_ID ||
+            process.env.MIRA_SKIP_ROLLBACK_VERIFY,
+        ) ||
+        (typeof Bun !== 'undefined' &&
+          typeof Bun.main === 'string' &&
+          /\.(test|spec)\.[cm]?[jt]sx?$/.test(Bun.main)) ||
+        process.argv.some((a) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(a)))
+    const verify = process.env.NODE_ENV === 'production' ? true : !isTest
+    const result = await rollbackManager.rollback(id, {
+      verify,
+      owner: auth.owner,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     })
+    const after = ledger.get(id)
+    return c.json(
+      {
+        ok: result.success,
+        id,
+        rolledBack: result.success,
+        escalated: result.escalated ?? !result.success,
+        verdict: after?.verdict ?? (result.success ? 'rolledback' : entry.verdict),
+        restoredFiles: result.restoredFiles,
+        failedFiles: result.failedFiles,
+        configRestored: result.configRestored,
+        claimToken: result.claimToken,
+        idempotentReplay: result.idempotentReplay,
+        systemRollback: result.systemRollback,
+        verification: result.verification,
+      },
+      result.success ? 200 : 500,
+    )
   })
 
   // ── GET /evolution/rollback/:id/metadata — §6 system rollback metadata ──
@@ -1562,6 +1800,157 @@ export function mountEvolutionRoutes(
     })
   })
 
+  // ── GET /evolution/lineage — AIDE² generation tree & bandit telemetry ──
+  app.get('/evolution/lineage', (c) => {
+    const statusParam = c.req.query('status') as GenerationStatus | undefined
+    const limitRaw = c.req.query('limit')
+    const limit = limitRaw ? Math.min(250, Math.max(1, Number(limitRaw) || 100)) : 100
+    const generations = lineageStore.list(limit, statusParam || undefined)
+    const activeBase = lineageStore.getActiveBase()
+    const banditArms = banditSearch.listArms()
+    const contextStats = banditSearch.getContextStats()
+    return c.json({
+      ok: true,
+      activeBase,
+      generations,
+      banditArms,
+      contextStats,
+      summary: lineageStore.summary(),
+      timestamp: Date.now(),
+    })
+  })
+
+  // ── POST /evolution/search/step — UCB1 multi-candidate exploration ──
+  app.post('/evolution/search/step', async (c) => {
+    const auth = enforceEvolutionAuth(c, true, 'run evolution search step')
+    if (auth instanceof Response) return auth
+    let body: SearchStepOptions | null = null
+    try {
+      body = (await c.req.json()) as unknown as SearchStepOptions
+    } catch {
+      body = null
+    }
+    const stepResult = banditSearch.runSearchStep({
+      k: typeof body?.k === 'number' ? Math.min(5, Math.max(1, body.k)) : 3,
+      budgetTokens:
+        typeof body?.budgetTokens === 'number' ? Math.max(128, body.budgetTokens) : undefined,
+      strategyArm: typeof body?.strategyArm === 'string' ? body.strategyArm : undefined,
+      candidates: Array.isArray(body?.candidates) ? body.candidates : undefined,
+    })
+    return c.json({
+      ok: true,
+      stepResult,
+      activeBase: lineageStore.getActiveBase(),
+      generations: lineageStore.list(100),
+      banditArms: banditSearch.listArms(),
+      contextStats: stepResult.contextStats,
+      summary: lineageStore.summary(),
+    })
+  })
+
+  // ── POST /evolution/generations/:id/promote — human-gated baseline step ──
+  app.post('/evolution/generations/:id/promote', async (c) => {
+    const id = c.req.param('id')
+    const bearer = c.req.header('authorization')?.startsWith('Bearer ')
+      ? c.req.header('authorization')!.slice(7)
+      : ''
+
+    let approver = 'operator'
+    if (strictAuth || deps.resolveOwner) {
+      const owner = deps.resolveOwner?.(bearer)
+      if (!owner) {
+        return c.json(
+          { ok: false, error: 'generation promotion requires an authenticated caller', id },
+          401,
+        )
+      }
+      const role = deps.resolveRole?.(bearer)
+      if (role === 'viewer') {
+        return c.json(
+          { ok: false, error: 'viewer role cannot promote a baseline generation', id },
+          403,
+        )
+      }
+      approver = owner
+    }
+
+    let body: { expectedHash?: unknown } | null = null
+    try {
+      body = (await c.req.json()) as unknown as { expectedHash?: unknown }
+    } catch {
+      body = null
+    }
+    const expectedHash = typeof body?.expectedHash === 'string' ? body.expectedHash : undefined
+
+    const existing = lineageStore.get(id)
+    if (!existing) return c.json({ ok: false, error: 'generation not found', id }, 404)
+
+    const res = lineageStore.promoteGeneration(id, { approver, expectedHash })
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.reason ?? 'promotion rejected', id }, 400)
+    }
+
+    return c.json({
+      ok: true,
+      generation: res.node,
+      previousBaseId: res.previousBaseId,
+      activeBase: lineageStore.getActiveBase(),
+      summary: lineageStore.summary(),
+    })
+  })
+
+  // ── POST /evolution/generations/:id/reject — reject candidate generation ──
+  app.post('/evolution/generations/:id/reject', async (c) => {
+    const id = c.req.param('id')
+    const bearer = c.req.header('authorization')?.startsWith('Bearer ')
+      ? c.req.header('authorization')!.slice(7)
+      : ''
+
+    let actor = 'operator'
+    if (strictAuth || deps.resolveOwner) {
+      const owner = deps.resolveOwner?.(bearer)
+      if (!owner) {
+        return c.json(
+          { ok: false, error: 'generation rejection requires an authenticated caller', id },
+          401,
+        )
+      }
+      const role = deps.resolveRole?.(bearer)
+      if (role === 'viewer') {
+        return c.json(
+          { ok: false, error: 'viewer role cannot reject a generation', id },
+          403,
+        )
+      }
+      actor = owner
+    }
+
+    let body: { reason?: unknown } | null = null
+    try {
+      body = (await c.req.json()) as unknown as { reason?: unknown }
+    } catch {
+      body = null
+    }
+    const reason =
+      typeof body?.reason === 'string' && body.reason.trim()
+        ? body.reason.trim().slice(0, 300)
+        : 'Rejected by human operator'
+
+    const existing = lineageStore.get(id)
+    if (!existing) return c.json({ ok: false, error: 'generation not found', id }, 404)
+
+    const res = lineageStore.rejectGeneration(id, { reason, actor })
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.reason ?? 'rejection failed', id }, 400)
+    }
+    return c.json({
+      ok: true,
+      generation: res.node,
+      activeBase: lineageStore.getActiveBase(),
+      summary: lineageStore.summary(),
+    })
+  })
+
   // Governance pipeline (patch proposals) — only when a gate was passed in;
   // mountLearningRoutes mounts the same routes with learning's gate instance.
   if (deps.governance)
@@ -1571,6 +1960,9 @@ export function mountEvolutionRoutes(
       canaryStart: deps.canaryStart,
       resourceLimits,
       ledger,
+      resolveOwner: deps.resolveOwner,
+      resolveRole: deps.resolveRole,
+      requireAuth: deps.requireAuth,
     })
 }
 
@@ -1595,14 +1987,37 @@ export function mountEvolutionProposalRoutes(
     resourceLimits?: ResourceLimits
     /** Ledger for reading budget reservation evidence */
     ledger?: ImprovementLedger
+    resolveOwner?: (token: string) => string | undefined
+    resolveRole?: (token: string) => Role
+    requireAuth?: boolean
   },
 ): void {
   if (proposalRoutesMounted.has(app)) return
   proposalRoutesMounted.add(app)
   const governance = deps.governance
 
+  const enforceProposalAuth = (
+    c: { req: { header: (name: string) => string | undefined }; json: (body: unknown, status?: number) => Response },
+    mutating: boolean,
+  ): Response | null => {
+    const enforce = Boolean(deps.requireAuth || deps.resolveOwner || process.env.NODE_ENV === 'production')
+    if (!enforce) return null
+    const authHeader = c.req.header('authorization') ?? ''
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    const owner = bearer && deps.resolveOwner ? deps.resolveOwner(bearer) : undefined
+    if (!owner) {
+      return c.json({ error: 'Authentication required' }, 401)
+    }
+    if (mutating && deps.resolveRole?.(bearer) === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    return null
+  }
+
   // ── GET /evolution/proposals?state=<s> ───────────────────────────
   app.get('/evolution/proposals', async (c) => {
+    const authErr = enforceProposalAuth(c, false)
+    if (authErr) return authErr
     const state = c.req.query('state')
     if (state !== undefined && state !== '' && !isProposalState(state)) {
       return c.json({ error: `invalid state: ${state.slice(0, 40)}` }, 400)
@@ -1616,6 +2031,8 @@ export function mountEvolutionProposalRoutes(
   // ── POST /evolution/proposals/:id/advance ────────────────────────
   // Runs exactly one pipeline stage (benchmark → security → canary).
   app.post('/evolution/proposals/:id/advance', async (c) => {
+    const authErr = enforceProposalAuth(c, true)
+    if (authErr) return authErr
     const id = c.req.param('id')
     const proposal = await governance.advance(id)
     if (!proposal) return c.json({ error: 'not found', id }, 404)
@@ -1624,6 +2041,8 @@ export function mountEvolutionProposalRoutes(
 
   // ── POST /evolution/proposals/:id/promote ────────────────────────
   app.post('/evolution/proposals/:id/promote', async (c) => {
+    const authErr = enforceProposalAuth(c, true)
+    if (authErr) return authErr
     const id = c.req.param('id')
     const exists = await governance.get(id)
     if (!exists) return c.json({ error: 'not found', id }, 404)
@@ -1671,6 +2090,8 @@ export function mountEvolutionProposalRoutes(
 
   // ── POST /evolution/proposals/:id/rollback  body: { reason } ─────
   app.post('/evolution/proposals/:id/rollback', async (c) => {
+    const authErr = enforceProposalAuth(c, true)
+    if (authErr) return authErr
     const id = c.req.param('id')
     let body: { reason?: unknown } | null = null
     try {
@@ -1694,12 +2115,38 @@ export function mountEvolutionProposalRoutes(
         }
       } catch {}
     }
+    const priorState = exists.state
     await governance.rollback(id, reason)
     // Also trigger the unified rollback for file/config restore + verification
     if (deps.rollbackManager) {
       try {
-        await deps.rollbackManager.rollback(id, { verify: process.env.NODE_ENV !== 'test' })
-      } catch {}
+        const isProposalTest =
+          process.env.NODE_ENV !== 'production' &&
+          (process.env.NODE_ENV === 'test' ||
+            typeof (globalThis as unknown as { describe?: unknown }).describe === 'function' ||
+            Boolean(
+              process.env.BUN_TEST ||
+                process.env.VITEST ||
+                process.env.JEST_WORKER_ID ||
+                process.env.MIRA_SKIP_ROLLBACK_VERIFY,
+            ) ||
+            (typeof Bun !== 'undefined' &&
+              typeof Bun.main === 'string' &&
+              /\.(test|spec)\.[cm]?[jt]sx?$/.test(Bun.main)) ||
+            process.argv.some((a) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(a)))
+        const rb = await deps.rollbackManager.rollback(id, {
+          verify: process.env.NODE_ENV === 'production' ? true : !isProposalTest,
+        })
+        const onlyMissingPointBeforePromote =
+          priorState === 'PROPOSED' &&
+          rb.verification.errors.length === 1 &&
+          rb.verification.errors[0] === 'no rollback point found'
+        if (!rb.success && !onlyMissingPointBeforePromote) {
+          return c.json({ ok: false, rollback: rb }, 500)
+        }
+      } catch (err) {
+        return c.json({ ok: false, error: String(err) }, 500)
+      }
     }
     return c.json({ ok: true })
   })

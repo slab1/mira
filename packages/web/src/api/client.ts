@@ -78,11 +78,21 @@ export type Message = {
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
+export type AttachmentPayload = {
+  id?: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'text' | 'file'
+  textContent?: string
+  dataUrl?: string
+}
+
 export type Part = {
   /** Client/SSE spellings are snake_case; persisted rows from
    *  `GET /session/:id/message` use `tool-call` / `tool-result`. Normalize
    *  with normalizeMessages() in pages/Missions.tsx before rendering. */
-  type: 'text' | 'tool_call' | 'tool_result' | 'reasoning'
+  type: 'text' | 'tool_call' | 'tool_result' | 'reasoning' | 'file'
   text?: string
   tool?: string
   input?: JsonValue
@@ -92,6 +102,12 @@ export type Part = {
   reason?: string
   matchedPattern?: string
   lane?: string
+  // ── Attachment metadata (optimistic client / DB persisted rows) ────
+  name?: string
+  mimeType?: string
+  size?: number
+  kind?: 'image' | 'text' | 'file'
+  dataUrl?: string
   // ── Wire aliases persisted by the server (parts table) ──────────────
   args?: JsonValue
   result?: JsonValue
@@ -173,6 +189,23 @@ export type Job = {
   updatedAt: number
 }
 
+export type MeProfile = {
+  id: string
+  owner: string
+  name: string
+  profile?: {
+    bio?: string
+    avatar?: string
+    theme?: string
+    locale?: string
+    [key: string]: unknown
+  } | null
+  role?: 'viewer' | 'operator' | 'admin'
+  org?: { id: string; name: string; role: string } | null
+  createdAt: number
+  updatedAt: number
+}
+
 export type BusEvent = {
   type: string
   payload?: JsonValue
@@ -243,6 +276,96 @@ export type PatchProposal = {
   canaryConfig?: CanaryConfig
 }
 
+export type GenerationStatus =
+  | 'candidate'
+  | 'verifying'
+  | 'promoted_pending_approval'
+  | 'promoted'
+  | 'rejected'
+  | 'pruned'
+
+export type GenerationNodeDTO = {
+  id: string
+  parentId: string | null
+  depth: number
+  proposalId: string | null
+  strategyArm: string
+  title: string
+  targetFile: string | null
+  patch: string
+  patchHash: string
+  summary: string
+  status: GenerationStatus
+  isActiveBase: boolean
+  trainScore: number
+  heldOutScore: number
+  generalizationGap: number
+  rewardHackingScore: number
+  hackingFindings: Array<{
+    id: string
+    category: string
+    severity: string
+    penalty: number
+    detail: string
+  }>
+  suiteBreakdown: Array<{
+    domain: string
+    score: number
+    passed: boolean
+    reason: string
+  }>
+  contextTokensUsed: number
+  approvedBy: string | null
+  rejectedReason: string | null
+  createdAt: number
+  updatedAt: number
+  promotedAt: number | null
+}
+
+export type BanditArmDTO = {
+  armId: string
+  label: string
+  description: string
+  pulls: number
+  successes: number
+  totalReward: number
+  meanReward: number
+  lastUcbScore: number
+  avgHeldOutDelta: number
+  hackingBlockedCount: number
+  updatedAt: number
+}
+
+export type BoundedContextStatsDTO = {
+  budgetTokens: number
+  usedTokens: number
+  utilizationPct: number
+  retainedCount: number
+  compactedCount: number
+  truncatedCount: number
+  prunedDeadEnds: number
+  compactedDigest: string
+}
+
+export type LineageResponseDTO = {
+  ok: boolean
+  activeBase: GenerationNodeDTO
+  generations: GenerationNodeDTO[]
+  banditArms: BanditArmDTO[]
+  contextStats: BoundedContextStatsDTO
+  summary: {
+    totalGenerations: number
+    maxDepth: number
+    pendingApprovalCount: number
+    promotedCount: number
+    rejectedCount: number
+    hackingBlockedCount: number
+    activeBaseId: string
+    activeBaseDepth: number
+    activeBaseHeldOutScore: number
+  }
+}
+
 // ── Settings types ─────────────────────────────────────────────────
 export type ThemeChoice = 'light' | 'dark' | 'system'
 
@@ -270,10 +393,40 @@ export type MiraConfig = {
     contextLimit?: number
     compactionThreshold?: number
     smallModel?: string
+    permissionTimeoutMs?: number
   }
   features?: Record<string, boolean>
   tools?: Record<string, JsonValue>
   costCap?: { perSession?: number; perTask?: number }
+}
+
+export type PendingPermission = {
+  sessionID: string
+  toolCallID: string
+  tool: string
+  args?: Record<string, JsonValue>
+  nonce: string
+  reason?: string
+  risk?: 'low' | 'medium' | 'high' | 'critical'
+  blastRadius?: string
+  canUndo?: boolean
+  timeoutMs?: number
+  expiresAt?: number
+}
+
+export type VoiceStatus = {
+  available: boolean
+  provider: 'gemini' | 'openai' | null
+  model: string | null
+}
+
+export type VoiceTranscribeResponse = {
+  ok: boolean
+  text?: string
+  provider?: string
+  model?: string
+  error?: string
+  code?: string
 }
 
 export type MCPServerConfig = {
@@ -287,6 +440,7 @@ export type MCPServerConfig = {
 
 export type ProviderConfig = {
   npm?: string
+  kind?: string
   name: string
   options: { baseURL: string; apiKey: string }
   models: Record<string, { name: string; limit: { context: number; output: number } }>
@@ -360,6 +514,53 @@ export type CommandEntry = {
 export type SkillEntry = {
   name: string
   description: string
+}
+
+export type SkillTrustTier =
+  | 'packaged-core'
+  | 'project-verified'
+  | 'community-installed'
+  | 'unverified'
+
+export type SkillDiagnosticsEntry = {
+  name: string
+  description: string
+  version: string
+  trustTier: SkillTrustTier
+  origin: 'builtin' | 'workspace' | 'community'
+  sourceKind: 'packaged' | 'seeded-fallback' | 'local-project' | 'community-installed'
+  contentHash: string
+  triggers: string[]
+  dependsOn: string[]
+  conflictsWith: string[]
+  scanPassed: boolean
+  findingsCount: number
+}
+
+export type SkillDiagnosticWarning = {
+  skillName: string
+  code: string
+  asi?: string
+  severity: 'critical' | 'high' | 'medium' | 'low'
+  message: string
+}
+
+export type QuarantinedSkillSummary = {
+  name: string
+  reasons: string[]
+  findings: Array<{
+    ruleId: string
+    asi: string
+    severity: 'critical' | 'high' | 'medium' | 'low'
+    message: string
+  }>
+}
+
+export type SkillsDiagnosticsResponse = {
+  skills: SkillDiagnosticsEntry[]
+  quarantined: QuarantinedSkillSummary[]
+  warnings: SkillDiagnosticWarning[]
+  loadedAt: number
 }
 
 /** Community registry entry (P3.4) — skills, agents and knowledge modules. */
@@ -455,7 +656,7 @@ const API_URL_KEY = 'mira_api_url'
 function getEnvBase(): string {
   try {
     const env = (import.meta as { env?: Record<string, string> }).env
-    return env?.VITE_API_URL ?? ''
+    return (env?.VITE_API_URL ?? '').trim().replace(/\/+$/, '')
   } catch {
     return ''
   }
@@ -466,7 +667,22 @@ function getRuntimeApiUrl(): string {
   try {
     // 1. Explicit user override (survives rebuilds, fixes ephemeral trycloudflare URL without redeploy)
     const stored = typeof window !== 'undefined' ? window.localStorage.getItem(API_URL_KEY) : null
-    if (stored && stored.trim()) return stored.trim().replace(/\/$/, '')
+    if (stored && stored.trim()) {
+      const trimmed = stored.trim().replace(/\/$/, '')
+      // Safety: If the page is accessed remotely (e.g. Cloud Run, tunnel, preview),
+      // a stored loopback address (localhost/127.0.0.1) cannot reach the server container.
+      if (
+        typeof window !== 'undefined' &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1'
+      ) {
+        if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(trimmed)) {
+          window.localStorage.removeItem(API_URL_KEY)
+          return ''
+        }
+      }
+      return trimmed
+    }
     // 2. URL query param ?api=https://... (shareable link) — validated (P3-6: only localhost or https)
     if (typeof window !== 'undefined') {
       const q = new URLSearchParams(window.location.search).get('api')
@@ -511,6 +727,20 @@ export function getApiUrl(): string {
   return getRuntimeApiUrl() || getEnvBase()
 }
 
+export function resolveServerHost(fallback = 'unknown'): string {
+  try {
+    const u = getApiUrl()
+    const winHost = typeof window !== 'undefined' ? window.location.host : ''
+    if (u) {
+      const origin = typeof window !== 'undefined' ? window.location.origin : undefined
+      return new URL(u, origin).host || winHost || 'localhost'
+    }
+    return winHost || 'localhost'
+  } catch {
+    return (typeof window !== 'undefined' && window.location.host) || fallback
+  }
+}
+
 export function setApiUrl(url: string): void {
   try {
     const trimmed = url.trim().replace(/\/$/, '')
@@ -547,9 +777,9 @@ function baseUrl(): string {
   if (runtime) return runtime
   const raw = getEnvBase()
   if (raw) return raw.replace(/\/$/, '')
-  // dev proxy: relative urls go through Vite proxy to :4096
-  // prod: same origin unless VITE_API_URL set
-  if (typeof window !== 'undefined' && window.location.port === '3000') return ''
+  // In any standard browser environment without an explicit API URL override, use relative URLs ("")
+  // so requests stay on the same origin/protocol and flow cleanly through Vite/Nginx proxies.
+  if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) return ''
   return defaultApiUrl()
 }
 
@@ -593,6 +823,16 @@ const TOKEN_KEY = 'mira_token'
 // gate can never escape "Invalid token".
 const TOKEN_CLEARED_KEY = 'mira_token_cleared'
 
+function tokenWasCleared(): boolean {
+  try {
+    if (sessionStorage.getItem(TOKEN_CLEARED_KEY) === '1') return true
+  } catch {}
+  try {
+    if (localStorage.getItem(TOKEN_CLEARED_KEY) === '1') return true
+  } catch {}
+  return false
+}
+
 export class ApiError extends Error {
   status: number
   body: string
@@ -604,18 +844,42 @@ export class ApiError extends Error {
   }
 }
 
+export async function ensureToken(): Promise<string> {
+  const t = getToken()
+  if (t && t !== 'dev-local-token-not-secret') return t
+  try {
+    const res = await fetch('/auth/token')
+      .then((r) => r.json())
+      .catch(() => null)
+    if (res?.token && res.token !== 'dev-local-token-not-secret') {
+      setToken(res.token)
+      return res.token
+    }
+  } catch {}
+  try {
+    const res = await fetch('/__mira/token')
+      .then((r) => r.json())
+      .catch(() => null)
+    if (res?.token && res.token !== 'dev-local-token-not-secret') {
+      setToken(res.token)
+      return res.token
+    }
+  } catch {}
+  const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
+  if (envToken && envToken !== 'dev-local-token-not-secret') {
+    setToken(envToken)
+    return envToken
+  }
+  return t || ''
+}
+
 export function getToken(): string {
   try {
-    const stored = sessionStorage.getItem(TOKEN_KEY)
-    if (stored) return stored
-    // Explicitly cleared (empty submit or 401) — don't resurrect the baked fallback.
-    // BUT: if VITE_MIRA_TOKEN is explicitly set (dev env), it takes precedence
-    // over the cleared flag — the user configured a token, so clear the flag.
-    const envToken = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
-    try {
-      if (sessionStorage.getItem(TOKEN_CLEARED_KEY) === '1' && !envToken) return ''
-    } catch {}
-    return envToken
+    const stored = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY)
+    if (stored && stored !== 'dev-local-token-not-secret') return stored
+    const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
+    if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
+    return stored || ''
   } catch {
     return ''
   }
@@ -626,12 +890,24 @@ export function setToken(token: string): void {
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token)
       try {
+        localStorage.setItem(TOKEN_KEY, token)
+      } catch {}
+      try {
         sessionStorage.removeItem(TOKEN_CLEARED_KEY)
+      } catch {}
+      try {
+        localStorage.removeItem(TOKEN_CLEARED_KEY)
       } catch {}
     } else {
       sessionStorage.removeItem(TOKEN_KEY)
       try {
+        localStorage.removeItem(TOKEN_KEY)
+      } catch {}
+      try {
         sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
+      } catch {}
+      try {
+        localStorage.setItem(TOKEN_CLEARED_KEY, '1')
       } catch {}
     }
     // notify same-tab listeners (storage event only fires cross-tab)
@@ -644,11 +920,12 @@ export function setToken(token: string): void {
 export function clearTokenOn401(): void {
   try {
     sessionStorage.removeItem(TOKEN_KEY)
-    // Mark cleared so a stale baked VITE_MIRA_TOKEN isn't silently retried —
-    // the user must paste the current token (fixes the "Invalid token" loop
-    // after server token rotation).
+    try {
+      localStorage.removeItem(TOKEN_KEY)
+    } catch {}
     try {
       sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
+      localStorage.setItem(TOKEN_CLEARED_KEY, '1')
     } catch {}
   } catch {}
   try {
@@ -662,6 +939,7 @@ export async function validateToken(): Promise<boolean> {
   // LOUD — returning false here is what mislabels every outage as
   // "Invalid token". (Message keeps the 'Failed to fetch' marker so the
   // AuthGate's unreachable branch renders "Cannot reach server…".)
+  await ensureToken().catch(() => '')
   try {
     await req('/healthz')
   } catch (e) {
@@ -806,7 +1084,9 @@ const TOOL_CACHE_TTL = 30_000
 let toolCache: { data: ToolInfo[]; ts: number } | null = null
 
 async function listToolsRaw(): Promise<ToolInfo[]> {
-  return req<ToolInfo[]>('/tools')
+  return req<ToolInfo[] | { tools: ToolInfo[] }>('/tools').then((r) =>
+    Array.isArray(r) ? r : ((r as any)?.tools ?? []),
+  )
 }
 
 async function listToolsCached(): Promise<ToolInfo[]> {
@@ -820,6 +1100,251 @@ function invalidateToolCache(): void {
   toolCache = null
 }
 
+// ── Online Deep Research DTOs ──────────────────────────────────────
+export type ResearchMode = 'quick-grounded' | 'deep-investigation'
+export type ResearchStatus =
+  | 'planning'
+  | 'awaiting_approval'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export type ResearchPlanTrack = {
+  id: string
+  title: string
+  query: string
+  focus: string
+}
+
+export type ResearchStep = {
+  id: string
+  kind: 'thought' | 'search_query' | 'url_read' | 'synthesis' | 'error'
+  title: string
+  detail?: string
+  url?: string
+  at: number
+}
+
+export type ResearchCitation = {
+  index: number
+  title: string
+  url: string
+  domain: string
+  snippet?: string
+}
+
+export type ResearchRunDTO = {
+  id: string
+  sessionID: string | null
+  branchSessionID: string | null
+  query: string
+  mode: ResearchMode
+  status: ResearchStatus
+  provider: string
+  plan: ResearchPlanTrack[]
+  steps: ResearchStep[]
+  citations: ResearchCitation[]
+  reportMarkdown: string
+  error: string | null
+  promotedMemoryId: string | null
+  createdAt: number
+  updatedAt: number
+  completedAt: number | null
+}
+
+export type ResearchStreamEvent = {
+  type: 'snapshot' | 'step' | 'citation' | 'status' | 'report' | 'done' | 'error'
+  run: ResearchRunDTO
+  payload?: unknown
+}
+
+// ── Mira Branches DTOs ─────────────────────────────────────────────
+export type BranchNodeDTO = {
+  id: string
+  parentID: string | null
+  title: string
+  model: string
+  branchKind: string
+  forkedFromMessageId: string | null
+  hypothesisLabel: string | null
+  mergedIntoSessionId: string | null
+  mergedAt: number | null
+  messageCount: number
+  verificationState: string | null
+  researchRun: {
+    id: string
+    mode: ResearchMode
+    status: ResearchStatus
+    citationCount: number
+    stepCount: number
+  } | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type BranchTreeResponse = {
+  ok: boolean
+  rootId: string
+  activeId: string
+  nodes: BranchNodeDTO[]
+}
+
+export type BranchCompareSide = {
+  id: string
+  title: string
+  branchKind: string
+  hypothesisLabel: string | null
+  mergedAt: number | null
+  messageCount: number
+  verificationState: string
+  costUsd: number
+  tokensIn: number
+  tokensOut: number
+  conclusionPreview: string
+  citationCount: number
+}
+
+export type BranchCompareResponse = {
+  ok: boolean
+  divergence: {
+    sharedParentID: string | null
+    leftForkedFromMessageId: string | null
+    rightForkedFromMessageId: string | null
+  }
+  left: BranchCompareSide
+  right: BranchCompareSide
+  citations: {
+    shared: ResearchCitation[]
+    leftOnly: ResearchCitation[]
+    rightOnly: ResearchCitation[]
+  }
+  files: {
+    shared: string[]
+    leftOnly: string[]
+    rightOnly: string[]
+  }
+}
+
+// ── Session Checkpoints DTOs ───────────────────────────────────────
+export type CheckpointKind = 'manual' | 'auto' | 'pre-restore'
+
+export type CheckpointFileSummary = {
+  path: string
+  existed: boolean
+  sha256: string | null
+  bytes: number
+}
+
+export type CheckpointDTO = {
+  id: string
+  sessionID: string
+  messageID: string | null
+  label: string
+  note: string | null
+  kind: CheckpointKind
+  messageCount: number
+  fileCount: number
+  todoCount: number
+  gitHead: string | null
+  files: CheckpointFileSummary[]
+  createdAt: number
+}
+
+export type CheckpointDiffItem = {
+  path: string
+  status: 'unchanged' | 'modified' | 'deleted' | 'created_since'
+  existedAtCheckpoint: boolean
+  existsNow: boolean
+  checkpointContent: string | null
+  currentContent: string | null
+}
+
+export type CheckpointDetailDTO = Omit<CheckpointDTO, 'files'> & {
+  files: Array<CheckpointFileSummary & { content: string | null }>
+  todos: Todo[]
+}
+
+export type RestoreCheckpointResponse = {
+  ok: boolean
+  checkpoint: CheckpointDTO
+  safetyCheckpoint: CheckpointDTO | null
+  restoredFiles: string[]
+  removedFiles: string[]
+  messagesDeleted: number
+  todosRestored: number
+}
+
+// ── Review Completeness Manifest DTOs ──────────────────────────────
+export type ReviewSectionId =
+  | 'changed_files'
+  | 'callers_dependents'
+  | 'tool_event_registrations'
+  | 'adapters_hooks'
+  | 'configuration_schema_migrations'
+  | 'expected_tests'
+  | 'analysis_limitations'
+
+export type ReviewDisposition =
+  | 'pending'
+  | 'inspected'
+  | 'tested'
+  | 'not_applicable'
+  | 'unresolved'
+
+export type ReviewCoverageManifest = {
+  version: 1
+  id: string
+  sessionID: string
+  baseRef: string
+  baseSha: string
+  headRef: string
+  headSha: string
+  candidateHash?: string
+  generatedAt: number
+  updatedAt: number
+  state: 'in_progress' | 'complete' | 'blocked'
+  diff: {
+    changedFiles: Array<{ path: string; status: string }>
+    truncated: boolean
+  }
+  graph: {
+    complete: boolean
+    indexedFiles: number
+    discoveredSourceFiles: number
+    truncated: boolean
+    caveats: string[]
+  }
+  sections: Array<{
+    id: ReviewSectionId
+    candidatePaths: string[]
+    disposition: ReviewDisposition
+    evidenceRefs: string[]
+    reason?: string
+    testCommand?: string
+  }>
+  items: Array<{
+    id: string
+    kind: 'changed_file' | 'dependent'
+    path: string
+    sourcePath?: string
+    provenance?: string
+    detail?: string
+    disposition: ReviewDisposition
+    evidenceRefs: string[]
+    reason?: string
+    testCommand?: string
+  }>
+  findings: Array<{
+    id: string
+    title: string
+    severity: string
+    disposition: string
+    rationale?: string
+  }>
+  blockers: string[]
+}
+
 // ── REST ─────────────────────────────────────────────────────────────
 export const api = {
   health: () =>
@@ -831,14 +1356,37 @@ export const api = {
       colibri?: { ok: boolean; baseURL: string; latencyMs?: number; error?: string }
     }>('/health'),
 
-  listSessions: () => req<Session[]>('/session'),
+  listSessions: () =>
+    req<Session[] | { sessions: Session[] }>('/session').then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.sessions ?? []),
+    ),
   createSession: (body: Partial<Session> = {}) =>
     req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => req<Session>(`/session/${id}`),
+  listChildren: (id: string) =>
+    req<Session[] | { sessions: Session[] }>(`/session/${id}/children`).then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.sessions ?? []),
+    ),
+  forkSession: (
+    id: string,
+    body: { messageID?: string; title?: string; branchKind?: string; hypothesisLabel?: string } = {},
+  ) =>
+    req<{ id: string; session: Session | null; copiedMessages: number }>(
+      `/session/${id}/fork`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  updateSession: (id: string, patch: Partial<{ title: string; model: string; agent: string }>) =>
+    req<Session>(`/session/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/session/${id}`, { method: 'DELETE' }),
 
-  getMessages: (id: string) => req<Message[]>(`/session/${id}/message`),
-  getTodos: (id: string) => req<Todo[]>(`/session/${id}/todo`),
+  getMessages: (id: string) =>
+    req<Message[] | { messages: Message[] }>(`/session/${id}/message`).then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.messages ?? []),
+    ),
+  getTodos: (id: string) =>
+    req<Todo[] | { todos: Todo[] }>(`/session/${id}/todo`).then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.todos ?? []),
+    ),
   setTodos: (id: string, todos: Todo[]) =>
     req<Todo[]>(`/session/${id}/todo`, { method: 'POST', body: JSON.stringify(todos) }),
 
@@ -861,10 +1409,13 @@ export const api = {
     }>('/dev/health'),
 
   /** Queue a message while the agent is streaming (processed after current turn) */
-  queuePrompt: (id: string, prompt: string) =>
+  queuePrompt: (id: string, prompt: string, attachments?: AttachmentPayload[]) =>
     req<{ position: number }>(`/session/${id}/queue`, {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({
+        prompt,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      }),
     }),
   getQueue: (id: string) => req<string[]>(`/session/${id}/queue`),
   clearQueue: (id: string) =>
@@ -903,7 +1454,10 @@ export const api = {
   resolveFinding: (id: string) =>
     req<Finding>(`/finding/${encodeURIComponent(id)}/resolve`, { method: 'POST' }),
 
-  listJobs: (sessionId: string) => req<Job[]>(`/session/${encodeURIComponent(sessionId)}/jobs`),
+  listJobs: (sessionId: string) =>
+    req<Job[] | { jobs: Job[] }>(`/session/${encodeURIComponent(sessionId)}/jobs`).then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.jobs ?? []),
+    ),
   getJob: (id: string) => req<Job>(`/job/${encodeURIComponent(id)}`),
   cancelJob: (id: string) => req<Job>(`/job/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
 
@@ -978,6 +1532,30 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  listPendingPermissions: (sessionID?: string) =>
+    req<{ pending: PendingPermission[] }>(
+      sessionID ? `/permission/pending?sessionID=${encodeURIComponent(sessionID)}` : '/permission/pending',
+    ),
+
+  replyPermission: (body: { toolCallID: string; nonce: string; decision: 'allow' | 'deny' }) =>
+    req<{ ok: boolean; status: string; decision: string }>('/permission/reply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  voiceStatus: () => req<VoiceStatus>('/voice/status'),
+
+  transcribeVoice: (body: {
+    audioBase64: string
+    mimeType?: string
+    language?: string
+    filename?: string
+  }) =>
+    req<VoiceTranscribeResponse>('/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   checkGuardrails: (body: { tool: string; args?: Record<string, JsonValue>; sessionID?: string }) =>
     req<{ decision: 'allow' | 'deny' | 'warn'; reason?: string; tool: string; sessionID: string }>(
       '/guardrails/check',
@@ -995,6 +1573,14 @@ export const api = {
       blocked: string[]
       allowlist: string[]
     }>(`/agents/${encodeURIComponent(name)}/preview`),
+
+  // ── Identity (/me) ───────────────────────────────────────────────
+  getMe: () => req<MeProfile>('/me'),
+  updateMe: (patch: { name?: string; profile?: Record<string, unknown> | null }) =>
+    req<MeProfile>('/me', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
 
   // ── Settings ─────────────────────────────────────────────────────
   getConfig: (cwd?: string) =>
@@ -1111,10 +1697,18 @@ export const api = {
       `/providers/${encodeURIComponent(id)}/test`,
       { method: 'POST' },
     ),
-  listProviderModels: (id: string) =>
-    req<{ ok: boolean; models?: { id: string; name?: string }[]; error?: string }>(
-      `/providers/${encodeURIComponent(id)}/models`,
-    ),
+  testProviderCredentials: (body: { providerId: string; apiKey: string; baseURL?: string }) =>
+    req<{
+      ok: boolean
+      providerId?: string
+      modelCount?: number
+      latencyMs?: number
+      error?: string
+    }>('/providers/test-credentials', { method: 'POST', body: JSON.stringify(body) }),
+   listProviderModels: (id: string, refresh = false) =>
+     req<{ ok: boolean; models?: { id: string; name?: string }[]; warning?: string; error?: string }>(
+       `/providers/${encodeURIComponent(id)}/models${refresh ? '?refresh=1' : ''}`
+     ),
   removeProvider: (id: string) =>
     req<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -1208,9 +1802,22 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  listAgents: () => req<AgentEntry[]>('/agents'),
-  listCommands: () => req<CommandEntry[] | string[]>('/commands'),
-  listSkills: () => req<SkillEntry[] | string[]>('/skills'),
+  listAgents: () =>
+    req<AgentEntry[] | { agents: AgentEntry[] }>('/agents').then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.agents ?? []),
+    ),
+  listCommands: () =>
+    req<CommandEntry[] | string[] | { commands: CommandEntry[] | string[] }>('/commands').then(
+      (r) => (Array.isArray(r) ? r : ((r as any)?.commands ?? [])),
+    ),
+  listSkills: () =>
+    req<SkillEntry[] | string[] | { skills: SkillEntry[] | string[] }>('/skills').then((r) =>
+      Array.isArray(r) ? r : ((r as any)?.skills ?? []),
+    ),
+  getSkillsDiagnostics: (cwd?: string) =>
+    req<SkillsDiagnosticsResponse>(
+      `/skills/diagnostics${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`,
+    ),
 
   // ── Audit trail (P3.2) — admin-only query + export ───────────────
   listAuditTrail: (params: AuditTrailParams = {}) => {
@@ -1256,6 +1863,74 @@ export const api = {
       if (!Array.isArray(files)) return []
       return files.map((f) => (typeof f === 'string' ? f : f.path))
     }),
+  getWorkspaceTreePage: (opts?: {
+    cwd?: string
+    cursor?: string | null
+    limit?: number
+    includeDirs?: boolean
+  }) => {
+    const params = new URLSearchParams()
+    if (opts?.cwd) params.set('cwd', opts.cwd)
+    if (opts?.cursor) params.set('cursor', opts.cursor)
+    if (opts?.limit) params.set('limit', String(opts.limit))
+    if (opts?.includeDirs !== false) params.set('includeDirs', 'true')
+    const qs = params.toString()
+    return req<{
+      files: Array<{ path: string; isDir: boolean; size: number; mtime: number }>
+      truncated: boolean
+      cwd: string
+      nextCursor: string | null
+    }>(qs ? `/workspace/tree?${qs}` : '/workspace/tree')
+  },
+  readWorkspaceFile: (path: string, cwd?: string) => {
+    const params = new URLSearchParams({ path })
+    if (cwd) params.set('cwd', cwd)
+    return req<{
+      ok: boolean
+      path: string
+      cwd: string
+      size: number
+      mtime: number
+      binary: boolean
+      tooLarge: boolean
+      content: string | null
+      lines: number
+    }>(`/workspace/file?${params.toString()}`)
+  },
+  writeWorkspaceFile: (body: {
+    path: string
+    content: string
+    cwd?: string
+    sessionId?: string
+    createOnly?: boolean
+  }) =>
+    req<{
+      ok: boolean
+      path: string
+      cwd: string
+      size: number
+      mtime: number
+      created: boolean
+      snapshotId: string | null
+    }>('/workspace/file', {
+      method: body.createOnly ? 'POST' : 'PUT',
+      body: JSON.stringify({
+        path: body.path,
+        content: body.content,
+        ...(body.cwd ? { cwd: body.cwd } : {}),
+        ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+      }),
+    }),
+  getWorkspaceGitStatus: (cwd?: string) => {
+    const params = new URLSearchParams()
+    if (cwd) params.set('cwd', cwd)
+    const qs = params.toString()
+    return req<{
+      isGitRepo: boolean
+      branch: string | null
+      files: Record<string, string>
+    }>(qs ? `/workspace/git-status?${qs}` : '/workspace/git-status')
+  },
   getPermission: (cwd?: string) =>
     req<PermissionMatrix>(cwd ? `/permission?cwd=${encodeURIComponent(cwd)}` : '/permission'),
 
@@ -1377,6 +2052,7 @@ export const api = {
     prompt: string,
     opts: {
       model?: string
+      attachments?: AttachmentPayload[]
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
       signal?: AbortSignal
@@ -1390,7 +2066,13 @@ export const api = {
       method: 'POST',
       mode: 'cors',
       headers,
-      body: JSON.stringify({ prompt, model: opts.model }),
+      body: JSON.stringify({
+        prompt,
+        model: opts.model,
+        ...(opts.attachments && opts.attachments.length > 0
+          ? { attachments: opts.attachments }
+          : {}),
+      }),
       signal: opts.signal,
     })
     if (res.status === 401) {
@@ -1521,6 +2203,292 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
+
+  // ── AIDE² Recursive Lineage & Bandit Search ───────────────────
+  getEvolutionLineage: (status?: string) =>
+    req<LineageResponseDTO>(
+      status ? `/evolution/lineage?status=${encodeURIComponent(status)}` : '/evolution/lineage',
+    ),
+
+  runBanditSearchStep: (opts?: { k?: number; budgetTokens?: number; strategyArm?: string }) =>
+    req<LineageResponseDTO & { stepResult: { stepId: string; bestCandidateId: string | null } }>(
+      '/evolution/search/step',
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? {}),
+      },
+    ),
+
+  promoteGeneration: (id: string, expectedHash?: string) =>
+    req<{ ok: boolean; generation: GenerationNodeDTO; activeBase: GenerationNodeDTO }>(
+      `/evolution/generations/${encodeURIComponent(id)}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(expectedHash ? { expectedHash } : {}),
+      },
+    ),
+
+  rejectGeneration: (id: string, reason?: string) =>
+    req<{ ok: boolean; generation: GenerationNodeDTO; activeBase: GenerationNodeDTO }>(
+      `/evolution/generations/${encodeURIComponent(id)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(reason ? { reason } : {}),
+      },
+    ),
+
+  // ── Online Deep Research ───────────────────────────────────────────
+  researchStatus: () =>
+    req<{
+      ok: boolean
+      modes: ResearchMode[]
+      groundingProvider: string
+      geminiConfigured: boolean
+    }>('/research/status'),
+
+  listResearchRuns: (sessionId?: string) =>
+    req<{ ok: boolean; runs: ResearchRunDTO[] }>(
+      sessionId
+        ? `/research/runs?sessionId=${encodeURIComponent(sessionId)}`
+        : '/research/runs',
+    ).then((r) => r.runs ?? []),
+
+  getResearchRun: (id: string) =>
+    req<{ ok: boolean; run: ResearchRunDTO }>(`/research/runs/${encodeURIComponent(id)}`).then(
+      (r) => r.run,
+    ),
+
+  startResearchRun: (body: {
+    query: string
+    mode?: ResearchMode
+    autoRun?: boolean
+    sessionID?: string | null
+    branchSessionID?: string | null
+  }) =>
+    req<{ ok: boolean; run: ResearchRunDTO }>('/research/runs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then((r) => r.run),
+
+  approveResearchRun: (id: string, plan?: ResearchPlanTrack[]) =>
+    req<{ ok: boolean; run: ResearchRunDTO }>(
+      `/research/runs/${encodeURIComponent(id)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(plan ? { plan } : {}),
+      },
+    ).then((r) => r.run),
+
+  cancelResearchRun: (id: string) =>
+    req<{ ok: boolean; run: ResearchRunDTO }>(
+      `/research/runs/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ).then((r) => r.run),
+
+  promoteResearchToMemory: (id: string, title?: string) =>
+    req<{ ok: boolean; entry: { id: string; title: string } }>(
+      `/research/runs/${encodeURIComponent(id)}/promote-memory`,
+      {
+        method: 'POST',
+        body: JSON.stringify(title ? { title } : {}),
+      },
+    ),
+
+  streamResearchRun: async (
+    id: string,
+    onEvent: (ev: ResearchStreamEvent) => void,
+    signal?: AbortSignal,
+  ) => {
+    const res = await fetch(`${baseUrl()}/research/runs/${encodeURIComponent(id)}/stream`, {
+      method: 'GET',
+      mode: 'cors',
+      headers: authHeaders({ Accept: 'text/event-stream' }),
+      signal,
+    })
+    if (res.status === 401) {
+      clearTokenOn401()
+      throw new ApiError(401, 'unauthorized')
+    }
+    if (!res.ok || !res.body) {
+      const txt = await res.text().catch(() => '')
+      throw new ApiError(res.status, txt || `Failed to stream research run ${id}`)
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    const dispatchFrame = (frame: string) => {
+      const dataLines: string[] = []
+      for (const l of frame.split('\n')) {
+        if (l.startsWith('data:')) dataLines.push(l.slice(5).trim())
+      }
+      if (dataLines.length === 0) return
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as ResearchStreamEvent
+        onEvent(parsed)
+      } catch {}
+    }
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buf += decoder.decode()
+        if (buf.trim()) {
+          for (const f of buf.replace(/\r\n/g, '\n').split('\n\n')) {
+            if (f.trim()) dispatchFrame(f)
+          }
+        }
+        break
+      }
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      const frames = buf.split('\n\n')
+      buf = frames.pop() || ''
+      for (const f of frames) {
+        dispatchFrame(f)
+      }
+    }
+  },
+
+  // ── Mira Branches (Tree, Fan-Out, Compare, Merge) ──────────────────
+  getSessionTree: (id: string) =>
+    req<BranchTreeResponse>(`/session/${encodeURIComponent(id)}/tree`),
+
+  fanoutSession: (
+    id: string,
+    body: {
+      messageID?: string
+      mode?: 'research' | 'chat'
+      researchTier?: ResearchMode
+      autoRun?: boolean
+      hypotheses: Array<{ label: string; query: string }>
+    },
+  ) =>
+    req<{
+      ok: boolean
+      parentSessionId: string
+      branches: Array<{ sessionId: string; label: string; researchRunId?: string }>
+    }>(`/session/${encodeURIComponent(id)}/fanout`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  compareBranches: (left: string, right: string) =>
+    req<BranchCompareResponse>(
+      `/session/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`,
+    ),
+
+  mergeBranch: (
+    id: string,
+    body: { targetSessionId?: string; summary?: string; promoteToMemory?: boolean } = {},
+  ) =>
+    req<{ ok: boolean; mergedInto: string; messageId: string; memoryEntryId: string | null }>(
+      `/session/${encodeURIComponent(id)}/merge`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // ── Session Checkpoints (Savepoints, Diff & Restore) ────────────────
+  listCheckpoints: (id: string) =>
+    req<{ ok: boolean; checkpoints: CheckpointDTO[] }>(
+      `/session/${encodeURIComponent(id)}/checkpoints`,
+    ).then((r) => r.checkpoints ?? []),
+
+  createCheckpoint: (
+    id: string,
+    body: { label?: string; note?: string; messageID?: string; kind?: 'manual' | 'auto'; paths?: string[] } = {},
+  ) =>
+    req<{ ok: boolean; checkpoint: CheckpointDTO }>(
+      `/session/${encodeURIComponent(id)}/checkpoints`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ).then((r) => r.checkpoint),
+
+  getCheckpoint: (id: string, checkpointId: string, includeDiff = true) =>
+    req<{ ok: boolean; checkpoint: CheckpointDetailDTO; diffs: CheckpointDiffItem[] }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}?diff=${includeDiff ? '1' : '0'}`,
+    ),
+
+  restoreCheckpoint: (
+    id: string,
+    checkpointId: string,
+    body: { restoreFiles?: boolean; restoreConversation?: boolean; createSafetyCheckpoint?: boolean } = {},
+  ) =>
+    req<RestoreCheckpointResponse>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  branchFromCheckpoint: (
+    id: string,
+    checkpointId: string,
+    body: { title?: string; hypothesisLabel?: string } = {},
+  ) =>
+    req<{ ok: boolean; id: string; session: Session | null; copiedMessages: number; checkpointId: string }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/branch`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  deleteCheckpoint: (id: string, checkpointId: string) =>
+    req<{ ok: boolean }>(
+      `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}`,
+      { method: 'DELETE' },
+    ),
+
+  // ── Review Completeness Manifests ──────────────────────────────────
+  listReviewManifests: (sessionId?: string) =>
+    req<{ ok: boolean; manifests: ReviewCoverageManifest[] }>(
+      sessionId
+        ? `/review/coverage?sessionId=${encodeURIComponent(sessionId)}`
+        : '/review/coverage',
+    ).then((r) => r.manifests ?? []),
+
+  getSessionReviewManifest: (sessionId: string) =>
+    req<{ ok: boolean; latest: ReviewCoverageManifest | null; manifests: ReviewCoverageManifest[] }>(
+      `/review/coverage/session/${encodeURIComponent(sessionId)}`,
+    ),
+
+  generateReviewManifest: (
+    sessionID: string,
+    opts?: { baseRef?: string; headRef?: string },
+  ) =>
+    req<{ ok: boolean; manifest: ReviewCoverageManifest }>('/review/coverage/generate', {
+      method: 'POST',
+      body: JSON.stringify({ sessionID, ...opts }),
+    }).then((r) => r.manifest),
+
+  updateReviewManifest: (
+    id: string,
+    patch: {
+      section?: {
+        id: ReviewSectionId
+        disposition: ReviewDisposition
+        reason?: string
+        evidenceRefs?: string[]
+      }
+      item?: {
+        id: string
+        disposition: ReviewDisposition
+        reason?: string
+        evidenceRefs?: string[]
+        testCommand?: string
+      }
+    },
+  ) =>
+    req<{ ok: boolean; manifest: ReviewCoverageManifest }>(
+      `/review/coverage/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ).then((r) => r.manifest),
 }
 
 /** Add or update a permission rule for a tool pattern */
@@ -1541,6 +2509,135 @@ export type WSEvents = {
   error: (err: Event) => void
 }
 
+export function getWsUrl(): string {
+  const base = baseUrl()
+  if (!base) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${window.location.host}/ws`
+  }
+  try {
+    const u = new URL(base)
+    const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${u.host}/ws`
+  } catch {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${window.location.host}/ws`
+  }
+}
+
+export function getTerminalWsUrl(): string {
+  const base = baseUrl()
+  const rawToken = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
+  const token = rawToken === 'dev-local-token-not-secret' ? '' : rawToken
+  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
+  if (!base) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${window.location.host}/terminal${tokenQuery}`
+  }
+  try {
+    const u = new URL(base)
+    const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${u.host}/terminal${tokenQuery}`
+  } catch {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${window.location.host}/terminal${tokenQuery}`
+  }
+}
+
+export type TerminalWSEvents = {
+  open: () => void
+  data: (data: string) => void
+  connected: (info: {
+    cwd?: string
+    pty?: boolean
+    sandbox?: boolean
+    platform?: string
+    env?: Record<string, string>
+  }) => void
+  exit: (code: number) => void
+  close: (info?: { code?: number; reason?: string }) => void
+  error: (err: Event) => void
+}
+
+export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): {
+  connect: () => WebSocket
+  disconnect: () => void
+  sendInput: (data: string) => void
+  sendSignal: (signal: string) => void
+  resize: (cols: number, rows: number) => void
+  get ws(): WebSocket | null
+} {
+  let ws: WebSocket | null = null
+
+  function doConnect(): WebSocket {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return ws
+    ws = new WebSocket(getTerminalWsUrl())
+    ws.onopen = async () => {
+      let t = getToken()
+      if (!t || t === 'dev-local-token-not-secret') {
+        const fetched = await ensureToken().catch(() => '')
+        if (fetched) t = fetched
+      }
+      if (!t) {
+        t = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
+      }
+      if (t && t !== 'dev-local-token-not-secret') {
+        try {
+          ws?.send(JSON.stringify({ type: 'auth', token: t }))
+        } catch {}
+      }
+      handlers.open?.()
+    }
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data))
+        if (msg.type === 'terminal.output' || msg.type === 'output' || msg.type === 'data') {
+          const text = msg.payload?.data ?? msg.data ?? msg.text ?? ''
+          if (text) handlers.data?.(String(text))
+        } else if (msg.type === 'terminal.connected') {
+          handlers.connected?.(msg.payload ?? msg)
+        } else if (msg.type === 'terminal.exit') {
+          handlers.exit?.(msg.payload?.code ?? msg.code ?? 0)
+        } else if (msg.type === 'terminal.error') {
+          const errMsg = msg.payload?.error ?? msg.error ?? ''
+          if (errMsg) handlers.data?.(`\r\n[error] ${String(errMsg)}\r\n`)
+        }
+      } catch {
+        if (typeof ev.data === 'string') {
+          handlers.data?.(ev.data)
+        }
+      }
+    }
+    ws.onclose = (ev) => handlers.close?.({ code: ev.code, reason: ev.reason })
+    ws.onerror = (e) => handlers.error?.(e as Event)
+    return ws
+  }
+
+  return {
+    get ws() { return ws },
+    connect: doConnect,
+    disconnect() {
+      try { ws?.close() } catch {}
+      ws = null
+    },
+    sendInput(data: string) {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'terminal.input', data }))
+      }
+    },
+    sendSignal(signal: string) {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'terminal.signal', signal }))
+      }
+    },
+    resize(cols: number, rows: number) {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'terminal.resize', cols, rows }))
+      }
+    }
+  }
+}
+
 export function createSocket(handlers: Partial<WSEvents> = {}): {
   connect: () => WebSocket
   disconnect: () => void
@@ -1551,28 +2648,25 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
   let ws: WebSocket | null = null
 
   function wsUrl(): string {
-    const base = baseUrl()
-    if (!base) {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      return `${proto}//${window.location.host}/`
-    }
-    const u = new URL(base)
-    // If the page is served over HTTPS, the WS connection must also be WSS —
-    // browsers block mixed content (ws:// on https:// pages). Upgrade ws:// → wss://
-    // when the page protocol is HTTPS, regardless of the base URL protocol.
-    const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${u.host}/`
+    return getWsUrl()
   }
 
   function doConnect(): WebSocket {
     if (ws && ws.readyState === WebSocket.OPEN) return ws
     // fresh baseUrl + token on each connect (handles VITE_API_URL watchdog redeploy)
     ws = new WebSocket(wsUrl())
-    ws.onopen = () => {
+    ws.onopen = async () => {
       // Servers with auth enabled close unauthenticated sockets after 5s —
       // browsers cannot set WS headers, so authenticate via first message.
-      const t = getToken()
-      if (t) ws?.send(JSON.stringify({ type: 'auth', token: t }))
+      let t = getToken()
+      if (!t || t === 'dev-local-token-not-secret') {
+        t = await ensureToken().catch(() => '')
+      }
+      if (t && ws?.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'auth', token: t }))
+        } catch {}
+      }
       handlers.open?.()
     }
     ws.onmessage = (ev) => {

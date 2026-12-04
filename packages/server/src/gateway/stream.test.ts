@@ -163,6 +163,20 @@ describe('request shape', () => {
     expect(tools[0]!.type).toBe('function')
     expect(tools[0]!.function.name).toBe('read_file')
   })
+
+  test('empty tools object omitted from request body so providers do not reject empty array', async () => {
+    const { captured, restore } = stubFetch('data: [DONE]\n\n')
+    await drain(
+      await liveOpenAIStream({
+        baseURL: BASE,
+        apiKey: 'k',
+        modelID: 'm',
+        opts: makeOpts({ tools: {} }),
+      }),
+    )
+    restore()
+    expect(captured[0].body.tools).toBeUndefined()
+  })
 })
 
 describe('SSE parsing', () => {
@@ -196,6 +210,25 @@ describe('SSE parsing', () => {
     expect(finish?.usage?.outputTokens).toBe(7)
   })
 
+  test('trailing usage chunk after finish_reason emits usage-report', async () => {
+    const sse =
+      event({ choices: [{ delta: { content: 'x' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] }) +
+      event({ choices: [], usage: { prompt_tokens: 21, completion_tokens: 9 } }) +
+      'data: [DONE]\n\n'
+    const { restore } = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    restore()
+    expect(chunks.some((c) => c.type === 'finish')).toBe(true)
+    const report = chunks.find((c) => c.type === 'usage-report') as
+      | { type: 'usage-report'; usage: { inputTokens: number; outputTokens: number } }
+      | undefined
+    expect(report?.usage.inputTokens).toBe(21)
+    expect(report?.usage.outputTokens).toBe(9)
+  })
+
   test('malformed JSON event survived by next event', async () => {
     const sse =
       'data: {not json\n\n' +
@@ -222,6 +255,38 @@ describe('SSE parsing', () => {
     restore()
     const text = textOf(chunks)
     expect(text).toBe('before')
+  })
+
+  test('promotes reasoning_content to text when content is empty', async () => {
+    const sse =
+      event({ choices: [{ delta: { reasoning_content: 'Thought process here' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+    const { restore } = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    restore()
+    const reasoningChunk = chunks.find((c) => c.type === 'reasoning-delta')
+    expect(reasoningChunk).toBeDefined()
+    expect((reasoningChunk as { text?: string }).text).toBe('Thought process here')
+    const text = textOf(chunks)
+    expect(text).toBe('Thought process here')
+    expect(chunks.some((c) => c.type === 'finish')).toBe(true)
+  })
+
+  test('guarantees finish chunk is emitted when stream ends on [DONE] without finish_reason', async () => {
+    const sse =
+      event({ choices: [{ delta: { content: 'hello' } }] }) +
+      'data: [DONE]\n\n'
+    const { restore } = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    restore()
+    const text = textOf(chunks)
+    expect(text).toBe('hello')
+    const finish = chunks.find((c) => c.type === 'finish')
+    expect(finish).toBeDefined()
   })
 })
 
@@ -352,3 +417,126 @@ describe('error mapping', () => {
     expect(err!.message).toContain('upstream error')
   })
 })
+
+describe('tool message wire serialization', () => {
+  test('serializes assistant tool_calls and expands batched toolResults into individual tool_call_id messages', async () => {
+    const { captured, restore } = stubFetch('data: [DONE]\n\n')
+    await drain(
+      await liveOpenAIStream({
+        baseURL: BASE,
+        apiKey: 'k',
+        modelID: 'm',
+        opts: makeOpts({
+          messages: [
+            { role: 'user', content: 'run two tools' },
+            {
+              role: 'assistant',
+              content: '',
+              toolCalls: [
+                { id: 'call_1', name: 'read', args: { path: 'a.ts' } },
+                { id: 'call_2', name: 'bash', args: { command: 'ls' } },
+              ],
+            },
+            {
+              role: 'tool',
+              content: JSON.stringify([
+                { toolCallID: 'call_1', name: 'read', result: 'ok-1', isError: false },
+                { toolCallID: 'call_2', name: 'bash', result: 'ok-2', isError: false },
+              ]),
+              toolResults: [
+                { toolCallID: 'call_1', name: 'read', result: 'ok-1', isError: false },
+                { toolCallID: 'call_2', name: 'bash', result: 'ok-2', isError: false },
+              ],
+            },
+          ],
+        }),
+      }),
+    )
+    restore()
+
+    const msgs = captured[0].body.messages as Array<{
+      role: string
+      content: string
+      tool_call_id?: string
+      tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>
+    }>
+    expect(msgs).toHaveLength(4)
+    expect(msgs[1]?.role).toBe('assistant')
+    expect(msgs[1]?.tool_calls?.map((t) => t.id)).toEqual(['call_1', 'call_2'])
+    expect(msgs[2]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: '"ok-1"' })
+    expect(msgs[3]).toEqual({ role: 'tool', tool_call_id: 'call_2', content: '"ok-2"' })
+  })
+
+  test('downgrades unattributable role=tool message without tool_call_id so gateway never receives invalid tool role', async () => {
+    const { captured, restore } = stubFetch('data: [DONE]\n\n')
+    await drain(
+      await liveOpenAIStream({
+        baseURL: BASE,
+        apiKey: 'k',
+        modelID: 'm',
+        opts: makeOpts({
+          messages: [
+            { role: 'user', content: 'hello' },
+            { role: 'tool', content: 'orphaned output' },
+          ],
+        }),
+      }),
+    )
+    restore()
+
+    const msgs = captured[0].body.messages as Array<{
+      role: string
+      content: string
+      tool_call_id?: string
+    }>
+    const toolMsgsWithoutId = msgs.filter((m) => m.role === 'tool' && !m.tool_call_id)
+    expect(toolMsgsWithoutId).toHaveLength(0)
+    expect(msgs[1]?.role).toBe('user')
+    expect(msgs[1]?.content).toContain('orphaned output')
+  })
+})
+
+describe('chatCompletionsUrl', () => {
+  test('rewrites Google Gemini /v1beta baseURL to /v1beta/openai/chat/completions', async () => {
+    const { chatCompletionsUrl } = await import('../providers/auth.js')
+    expect(chatCompletionsUrl('https://generativelanguage.googleapis.com/v1beta')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    )
+    expect(chatCompletionsUrl('https://generativelanguage.googleapis.com/v1beta/openai')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    )
+    expect(chatCompletionsUrl('https://integrate.api.nvidia.com/v1')).toBe(
+      'https://integrate.api.nvidia.com/v1/chat/completions',
+    )
+  })
+
+  test('liveOpenAIStream posts to /v1beta/openai/chat/completions for Google Gemini', async () => {
+    const urls: string[] = []
+    const orig = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      urls.push(url)
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }) as typeof fetch
+    try {
+      await drain(
+        await liveOpenAIStream({
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+          apiKey: 'gk-1',
+          modelID: 'gemini-2.5-flash',
+          opts: makeOpts(),
+        }),
+      )
+    } finally {
+      globalThis.fetch = orig
+    }
+    expect(urls).toEqual([
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    ])
+  })
+})
+
+

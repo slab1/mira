@@ -1,0 +1,25 @@
+/**
+ * Unified Workspace Domain Exports
+ */
+
+export * from './context.js'
+export * from './errors.js'
+export * from './agent-capabilities.js'
+export * from './project-identity.js'
+export * from './isolation-audit.js'
+export * from './isolation-policy.js'
+export * from './network-policy.js'
+export * from './integrity-monitor.js'
+export * from './credential-broker.js'
+export * from './mount-manager.js'
+export * from './change-gate.js'
+export * from './execution-boundary.js'
+export * from './provenance.js'
+export * from './permissions.js'
+export * from './isolation.js'
+export * from './registry.js'
+export * from './allocator.js'
+export * from './recovery.js'
+export * from './integration.js'
+export * from './manager.js'
+export * from './intelligence.js'

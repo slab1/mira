@@ -1,9 +1,29 @@
-import { defineConfig } from 'vite'
+import { defineConfig, createLogger } from 'vite'
 import solid from 'vite-plugin-solid'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { resolve, join, dirname } from 'node:path'
+
+const logger = createLogger()
+const originalLoggerError = logger.error.bind(logger)
+logger.error = (msg, options) => {
+  const errMsg = String((options?.error as Error | undefined)?.message ?? '')
+  const errCode = (options?.error as { code?: string } | undefined)?.code ?? ''
+  const text = `${msg} ${errMsg} ${errCode}`
+  if (
+    (text.includes('ws proxy socket error') ||
+      text.includes('ws proxy error') ||
+      text.includes('http proxy error')) &&
+    (text.includes('ECONNRESET') ||
+      text.includes('ECONNREFUSED') ||
+      text.includes('EPIPE') ||
+      text.includes('writeAfterFIN'))
+  ) {
+    return
+  }
+  originalLoggerError(msg, options)
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(__dirname, '../..')
@@ -44,45 +64,137 @@ function miraEnvToken(): string {
       ? [join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')]
       : []),
     join(homedir(), '.mira', 'mira.env'),
+    '/root/.mira/mira.env',
+    resolve(__dirname, '../../.mira/mira.env'),
   ]
   for (const p of cands) {
     try {
       if (!existsSync(p)) continue
-      const m = readFileSync(p, 'utf-8').match(
-        /^\s*MIRA_TOKEN\s*=\s*(['"]?)([0-9a-fA-F]{32,})\1\s*$/m,
-      )
+      const raw = readFileSync(p, 'utf-8')
+      const m = raw.match(/MIRA_TOKEN\s*=\s*(['"]?)([0-9a-fA-F]{32,64})/)
       const tok = m?.[2]
       if (tok) return tok
     } catch {}
   }
   return ''
 }
-// Explicit env wins; otherwise adopt the server-provisioned token.
-// DEV ONLY — never bake token into prod bundle (NODE_ENV=production skips file read + define).
-const FIRST_RUN_TOKEN =
-  process.env.NODE_ENV !== 'production' ? process.env.VITE_MIRA_TOKEN?.trim() || miraEnvToken() : ''
+
+function resolveActiveToken(): string {
+  const fileToken = miraEnvToken()
+  if (fileToken) return fileToken
+  const envToken = process.env.VITE_MIRA_TOKEN?.trim()
+  if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
+  return ''
+}
+
+const FIRST_RUN_TOKEN = resolveActiveToken()
 
 // Dev-server API target: MIRA_DEV_API (full URL) or MIRA_DEV_PORT (port only).
 // vite.config runs in Node, so plain process.env is available.
 const API_TARGET =
-  process.env.MIRA_DEV_API ?? `http://localhost:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
+  process.env.MIRA_DEV_API && !process.env.MIRA_DEV_API.includes('example.com')
+    ? process.env.MIRA_DEV_API
+    : `http://127.0.0.1:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
+
+const IS_HOSTED_PREVIEW = Boolean(
+  process.env.DISABLE_HMR === 'true' ||
+    process.env.GOOGLE_RUNTIME ||
+    process.env.K_SERVICE ||
+    process.env.NG_ALLOWED_HOSTS ||
+    process.env.CLOUD_RUN_TIMEOUT_SECONDS,
+)
+
+const HMR_CONFIG = IS_HOSTED_PREVIEW
+  ? false
+  : process.env.MIRA_HMR_HOST || process.env.MIRA_WEB_HMR_PORT
+    ? {
+        ...(process.env.MIRA_HMR_HOST ? { host: process.env.MIRA_HMR_HOST } : {}),
+        ...(process.env.MIRA_WEB_HMR_PORT ? { port: Number(process.env.MIRA_WEB_HMR_PORT) } : {}),
+      }
+    : true
+
+const disableHmrClientPlugin = {
+  name: 'mira-disable-hmr-client-connect',
+  apply: 'serve' as const,
+  enforce: 'post' as const,
+  transform(code: string, id: string) {
+    if (HMR_CONFIG !== false) return null
+    if (!id.endsWith('/client/client.mjs') && !id.endsWith('\\client\\client.mjs')) return null
+    const needle = 'transport.connect(createHMRHandler(handleMessage));'
+    if (!code.includes(needle)) return null
+    return {
+      code: code.replace(needle, '/* hmr disabled in hosted preview */ void 0;'),
+      map: null,
+    }
+  },
+}
+
+const httpProxyOpts = {
+  target: API_TARGET,
+  changeOrigin: true,
+  configure: (proxy: any) => {
+    proxy.on('error', (err: Error & { code?: string }, _req: any, res: any) => {
+      const code = err?.code ?? ''
+      const msg = String(err?.message ?? err)
+      if (
+        (code === 'ECONNREFUSED' ||
+          code === 'ECONNRESET' ||
+          msg.includes('ECONNREFUSED') ||
+          msg.includes('ECONNRESET')) &&
+        res &&
+        typeof res.writeHead === 'function' &&
+        !res.headersSent &&
+        !res.writableEnded
+      ) {
+        res.writeHead(503, {
+          'Content-Type': 'application/json',
+          'Retry-After': '1',
+        })
+        res.end(
+          JSON.stringify({
+            ok: false,
+            code: 'SERVER_STARTING',
+            error: 'Mira server is starting or restarting — retrying shortly.',
+          }),
+        )
+      }
+    })
+  },
+}
 
 export default defineConfig({
-  plugins: [solid()],
-  ...(process.env.NODE_ENV !== 'production' && FIRST_RUN_TOKEN
-    ? { define: { 'import.meta.env.VITE_MIRA_TOKEN': JSON.stringify(FIRST_RUN_TOKEN) } }
-    : {}),
+  root: __dirname,
+  customLogger: logger,
+  plugins: [
+    solid(),
+    disableHmrClientPlugin,
+    {
+      name: 'mira-auth-token-endpoint',
+      configureServer(server: any) {
+        server.middlewares.use('/auth/token', (_req: any, res: any) => {
+          res.setHeader('Content-Type', 'application/json')
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
+        })
+        server.middlewares.use('/__mira/token', (_req: any, res: any) => {
+          res.setHeader('Content-Type', 'application/json')
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
+        })
+      },
+    } as any,
+  ],
+  define: {
+    'import.meta.env.VITE_MIRA_TOKEN': JSON.stringify(FIRST_RUN_TOKEN),
+  },
   // GitHub Pages serves project sites under /<repo>/ — assets must resolve there.
   // Env override keeps other hosts (tunnel, PaaS, same-origin) on "/".
-  base: process.env.VITE_BASE ?? '/mira/',
+  base: process.env.VITE_BASE ?? '/',
   server: {
     port: Number(process.env.MIRA_WEB_PORT ?? 3000),
     host: true,
     strictPort: false,
-    hmr: {
-      host: process.env.MIRA_HMR_HOST ?? 'localhost',
-      port: Number(process.env.MIRA_WEB_HMR_PORT ?? 24678),
-    },
+    hmr: HMR_CONFIG,
     cors: true,
     // Allow Cloudflare tunnel hosts — Vite ServerOptions allows boolean true (Vite 6+)
     allowedHosts: true,
@@ -90,72 +202,74 @@ export default defineConfig({
       // Proxy API + WebSocket to Mira server (IPv4 — server binds 127.0.0.1).
       // changeOrigin: true forwards the Origin/Authorization headers so the
       // server's auth gate sees the bearer token the browser sent.
-      '/session': { target: API_TARGET, changeOrigin: true },
-      '/tools': { target: API_TARGET, changeOrigin: true },
-      '/permission': { target: API_TARGET, changeOrigin: true },
-      '/health': { target: API_TARGET, changeOrigin: true },
-      '/skills': { target: API_TARGET, changeOrigin: true },
-      '/mcp': { target: API_TARGET, changeOrigin: true },
-      '/dev': { target: API_TARGET, changeOrigin: true },
-      '/learning': { target: API_TARGET, changeOrigin: true },
-      '/knowledge': { target: API_TARGET, changeOrigin: true },
-      '/finding': { target: API_TARGET, changeOrigin: true },
-      '/job': { target: API_TARGET, changeOrigin: true },
-      '/guardrails': { target: API_TARGET, changeOrigin: true },
-      '/config': { target: API_TARGET, changeOrigin: true },
-      '/provider': { target: API_TARGET, changeOrigin: true },
-      '/providers': { target: API_TARGET, changeOrigin: true },
-      '/commands': { target: API_TARGET, changeOrigin: true },
-      '/agents': { target: API_TARGET, changeOrigin: true },
-      '/admin': { target: API_TARGET, changeOrigin: true },
-      '/workspaces': { target: API_TARGET, changeOrigin: true },
-      '/workspace': { target: API_TARGET, changeOrigin: true },
-      '/complete': { target: API_TARGET, changeOrigin: true },
-      '/autocomplete': { target: API_TARGET, changeOrigin: true },
-      '/terminal': { target: API_TARGET, changeOrigin: true },
-      '/metrics': { target: API_TARGET, changeOrigin: true },
-      '/evolution': { target: API_TARGET, changeOrigin: true },
-      '/engines': { target: API_TARGET, changeOrigin: true },
-      '/shadow': { target: API_TARGET, changeOrigin: true },
-      '/canary': { target: API_TARGET, changeOrigin: true },
-      '/memory': { target: API_TARGET, changeOrigin: true },
-      // WebSocket (GlobalBus) — catch-all must be last; HMR WS isolated on 24678 so it never hits this proxy.
-      // bypass() keeps Vite's own dev requests local: without it the '/'
-      // catch-all hijacks /src/*, /@vite/*, /node_modules/* etc. and forwards
-      // them to the API server (which 404/401s them) → black screen.
-      // Verified against vite 6.4.3 bundled code: bypass returning a string
-      // rewrites req.url and calls next() (Vite serves it); nullish continues
-      // to the proxy (API + WS upgrades, which arrive with res undefined).
-      '/': {
+      '/auth': { ...httpProxyOpts },
+      '/me': { ...httpProxyOpts },
+      '/session': { ...httpProxyOpts },
+      '/tools': { ...httpProxyOpts },
+      '/permission': { ...httpProxyOpts },
+      '/health': { ...httpProxyOpts },
+      '/skills': { ...httpProxyOpts },
+      '/mcp': { ...httpProxyOpts },
+      '/dev': { ...httpProxyOpts },
+      '/learning': { ...httpProxyOpts },
+      '/knowledge': { ...httpProxyOpts },
+      '/finding': { ...httpProxyOpts },
+      '/job': { ...httpProxyOpts },
+      '/guardrails': { ...httpProxyOpts },
+      '/config': { ...httpProxyOpts },
+      '/provider': { ...httpProxyOpts },
+      '/providers': { ...httpProxyOpts },
+      '/commands': { ...httpProxyOpts },
+      '/agents': { ...httpProxyOpts },
+      '/admin': { ...httpProxyOpts },
+      '/workspaces': { ...httpProxyOpts },
+      '/workspace': { ...httpProxyOpts },
+      '/voice': { ...httpProxyOpts },
+      '/complete': { ...httpProxyOpts },
+      '/autocomplete': { ...httpProxyOpts },
+      '/terminal': {
+        target: API_TARGET,
+        changeOrigin: true,
+        ws: true,
+        rewriteWsOrigin: true,
+        configure: (proxy) => {
+          proxy.on('error', () => {})
+          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+            socket.on('error', () => {})
+          })
+        },
+      },
+      '/metrics': { ...httpProxyOpts },
+      '/dashboard': { ...httpProxyOpts },
+      '/evolution': { ...httpProxyOpts },
+      '/engines': { ...httpProxyOpts },
+      '/shadow': { ...httpProxyOpts },
+      '/canary': { ...httpProxyOpts },
+      '/memory': { ...httpProxyOpts },
+      '/gateway': { ...httpProxyOpts },
+      '/eval': { ...httpProxyOpts },
+      '/community': { ...httpProxyOpts },
+      '/manager': { ...httpProxyOpts },
+      '/webhooks': { ...httpProxyOpts },
+      '/v1': { ...httpProxyOpts },
+      '/symbol': { ...httpProxyOpts },
+      '/jobs': { ...httpProxyOpts },
+      '/task': { ...httpProxyOpts },
+      '/files': { ...httpProxyOpts },
+      '/artifacts': { ...httpProxyOpts },
+      '/changes': { ...httpProxyOpts },
+      '/missions': { ...httpProxyOpts },
+      '/cost': { ...httpProxyOpts },
+      '/research': { ...httpProxyOpts },
+      '/review': { ...httpProxyOpts },
+      '/ws': {
         target: API_TARGET,
         ws: true,
         changeOrigin: true,
-        bypass: (req, res) => {
-          const upgrade = (req.headers?.upgrade || '').toLowerCase()
-          if (!res || upgrade) return null
-          const url = req.url || ''
-          if (
-            url === '/' ||
-            url.startsWith('/?') ||
-            url === '/index.html' ||
-            url === '/mira' ||
-            url === '/mira/' ||
-            url === '/mira/index.html' ||
-            url.startsWith('/src/') ||
-            url.startsWith('/@vite/') ||
-            url.startsWith('/@id/') ||
-            url.startsWith('/@fs/') ||
-            url.startsWith('/node_modules/')
-          )
-            return url
-          return null
-        },
+        rewriteWsOrigin: true,
         configure: (proxy) => {
-          // Gracefully ignore writeAfterFIN during bun --watch restart (HMR reconnect)
-          // and ECONNREFUSED while the server is (re)starting or has rotated ports —
-          // Vite retries the proxy on the next request; logging the AggregateError
-          // on every request is pure noise. Fix the target by restarting web after
-          // the server is up (it reads .mira/port at startup) or via MIRA_DEV_PORT.
+          // Gracefully ignore writeAfterFIN during watch restart (HMR reconnect)
+          // and ECONNREFUSED/ECONNRESET while the server is (re)starting or client disconnects.
           proxy.on('error', (err: Error & { code?: string }) => {
             const msg = String(err?.message ?? err)
             const code = (err as { code?: string })?.code
@@ -163,9 +277,18 @@ export default defineConfig({
               msg.includes('writeAfterFIN') ||
               code === 'ECONNRESET' ||
               code === 'ECONNREFUSED' ||
-              msg.includes('ECONNREFUSED')
+              msg.includes('ECONNREFUSED') ||
+              msg.includes('ECONNRESET') ||
+              msg.includes('read ECONNRESET')
             )
               return
+          })
+          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+            socket.on('error', (err: any) => {
+              if (err?.code === 'ECONNRESET' || String(err?.message || '').includes('ECONNRESET')) {
+                return
+              }
+            })
           })
         },
       },

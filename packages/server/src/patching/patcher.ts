@@ -13,11 +13,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PainPoint, PainPointId } from './detector.js'
 import { synthesizeAppendDiff } from './diff.js'
+import { resolveMiraRepoRoot, resolveRepoTargetFile } from '../util/repo-root.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
 export type PatchKind = 'agent-prompt' | 'tool' | 'engine' | 'config' | 'security' | 'latency'
-export type PatchTarget = string // relative path from server root, e.g. "src/tools/bash.ts"
+export type PatchTarget = string // relative path from Mira repo root, e.g. "packages/server/src/tools/bash.ts"
 
 export interface Patch {
   id: string
@@ -67,7 +68,7 @@ const RECIPES: Record<PainPointId, PatchRecipe> = {
   },
   'token-cost': {
     kind: 'engine',
-    targetFile: 'src/session/prompt.ts',
+    targetFile: 'packages/server/src/session/prompt.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Reduce token cost: summarize tool results >500 chars, compact at 60% window, batch reads. Evidence: ${p.evidence.join('; ').slice(0, 180)}`,
@@ -81,42 +82,42 @@ const RECIPES: Record<PainPointId, PatchRecipe> = {
   },
   'context-overload': {
     kind: 'engine',
-    targetFile: 'src/session/prompt.ts',
+    targetFile: 'packages/server/src/session/prompt.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Fix context overload: retrieve relevant memory instead of loading all context; token-budget reads. Evidence: ${p.evidence.join('; ').slice(0, 180)}`,
   },
   'false-positives': {
     kind: 'config',
-    targetFile: 'src/patching/detector.ts',
+    targetFile: 'packages/server/src/patching/detector.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Tune false positives: raise detector thresholds by 0.1; require 2 corroborating signals before flagging. Evidence: ${p.evidence.join('; ').slice(0, 180)}`,
   },
   'debugging-harder': {
     kind: 'engine',
-    targetFile: 'src/eval/tracing.ts',
+    targetFile: 'packages/server/src/eval/tracing.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Improve debuggability: add trace IDs to every tool-call; log patch decisions with reason. Evidence: ${p.evidence.join('; ').slice(0, 180)}`,
   },
   'eval-risk': {
     kind: 'config',
-    targetFile: 'src/eval/tiers.ts',
+    targetFile: 'packages/server/src/eval/tiers.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Reduce eval risk: require PR tier to pass before applying patches; gate on evalReport.passed. Evidence: ${p.evidence.join('; ').slice(0, 180)}`,
   },
   latency: {
     kind: 'latency',
-    targetFile: 'src/patching/latency.ts',
+    targetFile: 'packages/server/src/patching/latency.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Optimize latency: ${p.evidence.join('; ').slice(0, 180)} — suggestions: parallelize tool calls, stream early, add per-tool timeout 15s`,
   },
   security: {
     kind: 'security',
-    targetFile: 'src/patching/security.ts',
+    targetFile: 'packages/server/src/patching/security.ts',
     verification: 'tsc --noEmit',
     changeFor: (p) =>
       `Harden security: ${p.evidence.join('; ').slice(0, 180)} — add injection guard + secrets scan + path sandbox`,
@@ -142,7 +143,7 @@ export class Patcher {
 
   constructor(config: PatcherConfig = {}) {
     this.config = {
-      rootDir: config.rootDir ?? process.cwd(),
+      rootDir: resolveMiraRepoRoot(config.rootDir),
       maxPatchesPerCycle: config.maxPatchesPerCycle ?? 6,
     }
   }
@@ -159,19 +160,27 @@ export class Patcher {
     for (const pp of active) {
       const recipe = RECIPES[pp.id]
       if (!recipe) continue
+      const targetFile =
+        recipe.targetFile.startsWith('packages/server/src/')
+          ? resolveRepoTargetFile(
+              this.config.rootDir,
+              recipe.targetFile,
+              recipe.targetFile.slice('packages/server/'.length),
+            )
+          : recipe.targetFile
       // Dedupe by targetFile — one patch per file per cycle
-      if (seenTarget.has(recipe.targetFile)) continue
-      seenTarget.add(recipe.targetFile)
+      if (seenTarget.has(targetFile)) continue
+      seenTarget.add(targetFile)
 
       const change = recipe.changeFor(pp)
-      const oldContent = readTarget(this.config.rootDir, recipe.targetFile)
-      const synthesized = synthesizeAppendDiff(recipe.targetFile, oldContent, change)
+      const oldContent = readTarget(this.config.rootDir, targetFile)
+      const synthesized = synthesizeAppendDiff(targetFile, oldContent, change)
 
       out.push({
         id: `patch_${pp.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
         painPointId: pp.id,
         kind: recipe.kind,
-        targetFile: recipe.targetFile,
+        targetFile,
         reason: `${pp.label} [${pp.severity}/${pp.score}] — ${pp.evidence.join('; ').slice(0, 200)}`,
         change,
         verification: recipe.verification,

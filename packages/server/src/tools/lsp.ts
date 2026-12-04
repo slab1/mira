@@ -11,6 +11,7 @@ import { guardEdit } from "../symbols/semantic.js"
 import { resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import { clientForFile, type LSPClient } from "../lsp/client.js"
+import { confineToolPath } from "../workspace/permissions.js"
 
 const LANG_BY_EXT: Record<string, string> = {
   go: "go", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
@@ -61,10 +62,16 @@ export const lspTool = {
   category: "file",
   schema: lspSchema,
   async execute({ operation, file, line, character, symbol, newName }, ctx) {
-    const root = ctx.cwd ?? process.cwd();
+    const mode = operation === "rename" ? "write" : "read";
+    const resolvedFile = ctx.workspaceContext
+      ? confineToolPath(ctx.workspaceContext, file, mode).resolvedPath
+      : file;
+    const root = ctx.workspaceContext
+      ? ctx.workspaceContext.workingDirectory
+      : (ctx.cwd ?? process.cwd());
 
     // ── Real LSP first (gopls etc.); heuristic fallback when unavailable ──
-    const real = await withRealLSP(file, root, async (client, uri) => {
+    const real = await withRealLSP(resolvedFile, root, async (client, uri) => {
       const pos = { line: Math.max(0, (line ?? 1) - 1), character: character ?? 0 }
       switch (operation) {
         case "hover":

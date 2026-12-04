@@ -168,12 +168,50 @@ function sha256(content: string): string {
   return createHash('sha256').update(content).digest('hex').slice(0, 16)
 }
 
-/** Diff two snapshots — changed components/deps/config names. */
+export interface SystemRollbackAdapters {
+  engineRollback?: (engineId: string, targetVersion?: string) => Promise<void> | void
+  configRestore?: (configPath: string, expectedHash: string) => Promise<boolean> | boolean
+  dependencyRestore?: (dep: string, targetVersion: string | undefined) => Promise<boolean> | boolean
+  migrationRecover?: (
+    beforeState: Record<string, string>,
+    afterState: Record<string, string>,
+  ) => Promise<{ ok: boolean; detail?: string }> | { ok: boolean; detail?: string }
+}
+
+export interface RollbackStepEvidence {
+  kind: 'engine' | 'config' | 'dependency' | 'migration'
+  target: string
+  status: 'restored' | 'verified' | 'failed' | 'unrecoverable'
+  detail: string
+}
+
+export interface SystemRollbackExecution {
+  proposalId: string
+  recorded: boolean
+  success: boolean
+  steps: RollbackStepEvidence[]
+  errors: string[]
+  executedAt: number
+}
+
+/** Diff two snapshots — changed components/deps/config names and migration state. */
 export function diffSnapshots(
   before: SystemStateSnapshot,
   after: SystemStateSnapshot | null,
-): { changedComponents: string[]; changedDependencies: string[]; changedConfig: string[] } {
-  if (!after) return { changedComponents: [], changedDependencies: [], changedConfig: [] }
+): {
+  changedComponents: string[]
+  changedDependencies: string[]
+  changedConfig: string[]
+  migrationChanged: boolean
+} {
+  if (!after) {
+    return {
+      changedComponents: [],
+      changedDependencies: [],
+      changedConfig: [],
+      migrationChanged: false,
+    }
+  }
   const changedComponents = Object.keys(after.components).filter(
     (k) => before.components[k]?.version !== after.components[k]?.version,
   )
@@ -183,11 +221,16 @@ export function diffSnapshots(
   )
   const configs = new Set([...Object.keys(before.configHashes), ...Object.keys(after.configHashes)])
   const changedConfig = [...configs].filter((k) => before.configHashes[k] !== after.configHashes[k])
-  return { changedComponents, changedDependencies, changedConfig }
+  const beforeMig = before.migrationState ?? {}
+  const afterMig = after.migrationState ?? {}
+  const migKeys = new Set([...Object.keys(beforeMig), ...Object.keys(afterMig)])
+  const migrationChanged = [...migKeys].some((k) => beforeMig[k] !== afterMig[k])
+  return { changedComponents, changedDependencies, changedConfig, migrationChanged }
 }
 
 export class SystemRollbackManager {
   private collectors: SystemRollbackCollectors
+  private adapters: SystemRollbackAdapters
   private candidates = new Map<
     string,
     {
@@ -201,9 +244,10 @@ export class SystemRollbackManager {
 
   constructor(
     collectors: SystemRollbackCollectors = {},
-    opts: { maxEntries?: number; store?: SystemRollbackStore } = {},
+    opts: { maxEntries?: number; store?: SystemRollbackStore; adapters?: SystemRollbackAdapters } = {},
   ) {
     this.collectors = collectors
+    this.adapters = opts.adapters ?? {}
     this.maxEntries = opts.maxEntries ?? envInt('MIRA_SYSTEM_ROLLBACK_MAX', 200)
     if (opts.store) {
       this.store = opts.store
@@ -271,6 +315,9 @@ export class SystemRollbackManager {
     if (d.changedDependencies.length > 0) {
       steps.push(`revert dependency changes: ${d.changedDependencies.join(', ')}`)
     }
+    if (d.migrationChanged) {
+      steps.push('verify or recover database migration compatibility before marking rollback complete')
+    }
     if (steps.length === 0) steps.push('no system-level changes recorded — file snapshots suffice')
 
     const metadata: SystemRollbackMetadata = {
@@ -310,6 +357,189 @@ export class SystemRollbackManager {
       }
     }
     return metadata
+  }
+
+  /**
+   * Execute Level 2 / Level 3 system rollback against registered restoration
+   * adapters, returning verifiable step-level evidence. Fails closed whenever
+   * recorded component, config, dependency, or schema-migration changes cannot
+   * be restored or verified.
+   */
+  async executeRollback(
+    proposalId: string,
+    adapters: SystemRollbackAdapters = {},
+  ): Promise<SystemRollbackExecution> {
+    const executedAt = Date.now()
+    const record = this.candidates.get(proposalId)
+    if (!record) {
+      return {
+        proposalId,
+        recorded: false,
+        success: true,
+        steps: [],
+        errors: [],
+        executedAt,
+      }
+    }
+
+    const merged: SystemRollbackAdapters = { ...this.adapters, ...adapters }
+    const { before, after, metadata } = record
+    const steps: RollbackStepEvidence[] = []
+    const errors: string[] = []
+
+    // 1. Engine / component rollback
+    for (const engineId of metadata.changedComponents) {
+      const targetVersion = before.components[engineId]?.version
+      if (!merged.engineRollback) {
+        const msg = `no engineRollback adapter configured to restore component "${engineId}" to ${targetVersion ?? 'prior'}`
+        steps.push({ kind: 'engine', target: engineId, status: 'failed', detail: msg })
+        errors.push(msg)
+        continue
+      }
+      try {
+        await merged.engineRollback(engineId, targetVersion)
+        steps.push({
+          kind: 'engine',
+          target: engineId,
+          status: 'restored',
+          detail: `rolled back component "${engineId}" toward ${targetVersion ?? 'prior'}`,
+        })
+      } catch (err) {
+        const msg = `engineRollback failed for "${engineId}": ${String(err)}`
+        steps.push({ kind: 'engine', target: engineId, status: 'failed', detail: msg })
+        errors.push(msg)
+      }
+    }
+
+    // 2. Config restoration / verification against pre-change sha256 hash
+    for (const cfgPath of metadata.changedConfig) {
+      const expectedHash = before.configHashes[cfgPath] ?? ''
+      if (merged.configRestore) {
+        try {
+          const ok = await merged.configRestore(cfgPath, expectedHash)
+          if (ok) {
+            steps.push({
+              kind: 'config',
+              target: cfgPath,
+              status: 'restored',
+              detail: `restored config "${cfgPath}" (expected hash ${expectedHash})`,
+            })
+          } else {
+            const msg = `configRestore declined or failed for "${cfgPath}"`
+            steps.push({ kind: 'config', target: cfgPath, status: 'failed', detail: msg })
+            errors.push(msg)
+          }
+        } catch (err) {
+          const msg = `configRestore threw for "${cfgPath}": ${String(err)}`
+          steps.push({ kind: 'config', target: cfgPath, status: 'failed', detail: msg })
+          errors.push(msg)
+        }
+      } else if (expectedHash && existsSync(cfgPath)) {
+        const currentHash = sha256(readFileSync(cfgPath, 'utf-8'))
+        if (currentHash === expectedHash) {
+          steps.push({
+            kind: 'config',
+            target: cfgPath,
+            status: 'verified',
+            detail: `config "${cfgPath}" hash matches pre-change snapshot (${expectedHash})`,
+          })
+        } else {
+          const msg = `config "${cfgPath}" hash mismatch (expected ${expectedHash}, got ${currentHash}) and no configRestore adapter`
+          steps.push({ kind: 'config', target: cfgPath, status: 'failed', detail: msg })
+          errors.push(msg)
+        }
+      } else {
+        const msg = `config "${cfgPath}" changed and no configRestore adapter is available`
+        steps.push({ kind: 'config', target: cfgPath, status: 'failed', detail: msg })
+        errors.push(msg)
+      }
+    }
+
+    // 3. Dependency restoration
+    for (const dep of metadata.changedDependencies) {
+      const targetVersion = before.dependencies[dep]
+      if (!merged.dependencyRestore) {
+        const msg = `dependency "${dep}" changed (target=${targetVersion ?? 'absent'}) and no dependencyRestore adapter is configured`
+        steps.push({ kind: 'dependency', target: dep, status: 'failed', detail: msg })
+        errors.push(msg)
+        continue
+      }
+      try {
+        const ok = await merged.dependencyRestore(dep, targetVersion)
+        if (ok) {
+          steps.push({
+            kind: 'dependency',
+            target: dep,
+            status: 'restored',
+            detail: `restored dependency "${dep}" to ${targetVersion ?? 'absent'}`,
+          })
+        } else {
+          const msg = `dependencyRestore failed for "${dep}"`
+          steps.push({ kind: 'dependency', target: dep, status: 'failed', detail: msg })
+          errors.push(msg)
+        }
+      } catch (err) {
+        const msg = `dependencyRestore threw for "${dep}": ${String(err)}`
+        steps.push({ kind: 'dependency', target: dep, status: 'failed', detail: msg })
+        errors.push(msg)
+      }
+    }
+
+    // 4. Migration state compatibility / recovery check (R-02)
+    const beforeMig = before.migrationState ?? {}
+    const liveMig = (() => {
+      try {
+        return this.collectors.migrationState?.()
+      } catch {
+        return undefined
+      }
+    })()
+    const currentMig = liveMig ?? after?.migrationState ?? beforeMig
+    const migKeys = new Set([...Object.keys(beforeMig), ...Object.keys(currentMig)])
+    const migrationDiffers = [...migKeys].some((k) => beforeMig[k] !== currentMig[k])
+    if (migrationDiffers) {
+      if (!merged.migrationRecover) {
+        const msg = 'database migration state diverged from pre-change snapshot and no migrationRecover adapter is configured'
+        steps.push({ kind: 'migration', target: 'schema', status: 'unrecoverable', detail: msg })
+        errors.push(msg)
+      } else {
+        try {
+          const migRes = await merged.migrationRecover(beforeMig, currentMig)
+          if (migRes.ok) {
+            steps.push({
+              kind: 'migration',
+              target: 'schema',
+              status: 'restored',
+              detail: migRes.detail ?? 'migration state verified/recovered',
+            })
+          } else {
+            const msg = migRes.detail ?? 'migration recovery failed — schema state incompatible'
+            steps.push({ kind: 'migration', target: 'schema', status: 'unrecoverable', detail: msg })
+            errors.push(msg)
+          }
+        } catch (err) {
+          const msg = `migrationRecover threw: ${String(err)}`
+          steps.push({ kind: 'migration', target: 'schema', status: 'unrecoverable', detail: msg })
+          errors.push(msg)
+        }
+      }
+    } else if (Object.keys(beforeMig).length > 0) {
+      steps.push({
+        kind: 'migration',
+        target: 'schema',
+        status: 'verified',
+        detail: 'schema migration fingerprint matches pre-change snapshot',
+      })
+    }
+
+    return {
+      proposalId,
+      recorded: true,
+      success: errors.length === 0,
+      steps,
+      errors,
+      executedAt,
+    }
   }
 
   metadata(proposalId: string): SystemRollbackMetadata | undefined {

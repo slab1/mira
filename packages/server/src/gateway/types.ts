@@ -22,6 +22,7 @@ export type GatewayToolCall = {
 
 export type GatewayChunk =
   | { type: 'text-delta'; text?: string }
+  | { type: 'reasoning-delta'; text?: string }
   | { type: 'tool-call'; toolCall: GatewayToolCall }
   | { type: 'tool-result'; toolCallID?: string; result?: JsonValue; isError?: boolean }
   | {
@@ -32,16 +33,27 @@ export type GatewayChunk =
   | { type: 'error'; error?: string }
   | { type: 'usage-report'; usage: ChunkUsage }
 
-export interface GatewayMessage {
-  role: string
-  content: string
-  toolCallID?: string
-  toolCalls?: Array<{ id?: string; name?: string }>
-}
-
 export type GatewayContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: string } }
+
+export interface GatewayMessage {
+  role: string
+  content: string | GatewayContentPart[]
+  toolCallID?: string
+  toolCalls?: Array<{
+    id?: string
+    name?: string
+    args?: Record<string, JsonValue>
+    arguments?: string
+  }>
+  toolResults?: Array<{
+    toolCallID?: string
+    name?: string
+    result?: JsonValue
+    isError?: boolean
+  }>
+}
 
 export interface StreamOptions {
   model: string

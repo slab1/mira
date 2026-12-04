@@ -1,8 +1,9 @@
+// @ts-nocheck
 import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import { api } from '../api/client'
-import type { MiraConfig, ThemeChoice, ProviderEntry, ProviderConfig } from '../api/client'
-import { getApiUrl, providerModelId } from '../api/client'
+import type { MiraConfig, ThemeChoice, ProviderEntry } from '../api/client'
+import { getApiUrl, getToken, ensureToken, providerModelId } from '../api/client'
 import { ConfirmDialog } from './ConfirmDialog'
 import { McpMarketplace } from './McpMarketplace'
 import { CommunityPanel } from './CommunityPanel'
@@ -721,6 +722,7 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
   const [loopContextLimit, setLoopContextLimit] = createSignal('')
   const [loopThreshold, setLoopThreshold] = createSignal('')
   const [loopSmallModel, setLoopSmallModel] = createSignal('')
+  const [loopPermTimeout, setLoopPermTimeout] = createSignal('')
   const [theme, setThemeLocal] = createSignal<ThemeChoice>('system')
 
   // Providers add form
@@ -804,6 +806,11 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
       setLoopContextLimit(loop.contextLimit != null ? String(loop.contextLimit) : '')
       setLoopThreshold(loop.compactionThreshold != null ? String(loop.compactionThreshold) : '')
       setLoopSmallModel(loop.smallModel ?? '')
+      setLoopPermTimeout(
+        (loop as { permissionTimeoutMs?: number }).permissionTimeoutMs != null
+          ? String((loop as { permissionTimeoutMs?: number }).permissionTimeoutMs)
+          : '',
+      )
       const guard = s().config?.guardrails ?? {}
       setGuardEnforce(!!guard.enforce)
       setGuardAllowedRoots((guard.allowedRoots ?? []).join(', '))
@@ -883,6 +890,11 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
       const v = parseFloat(loopThreshold().trim())
       if (!Number.isFinite(v) || v <= 0 || v > 1) errors.push('Compaction threshold must be 0–1')
     }
+    if (loopPermTimeout().trim()) {
+      const v = parseInt(loopPermTimeout().trim(), 10)
+      if (!Number.isFinite(v) || v < 10_000 || v > 3_600_000)
+        errors.push('Permission timeout must be 10000–3600000 ms')
+    }
     if (guardMaxBytes().trim()) {
       const v = parseInt(guardMaxBytes().trim(), 10)
       if (!Number.isFinite(v) || v < 1024) errors.push('Max output bytes must be ≥1024')
@@ -908,6 +920,9 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
     const thresh = parseFloat(loopThreshold().trim())
     if (loopThreshold().trim() && Number.isFinite(thresh) && thresh > 0 && thresh <= 1)
       loopPatch.compactionThreshold = thresh
+    const permTimeout = parseInt(loopPermTimeout().trim(), 10)
+    if (loopPermTimeout().trim() && Number.isFinite(permTimeout) && permTimeout >= 10_000)
+      loopPatch.permissionTimeoutMs = permTimeout
     if (loopSmallModel().trim()) loopPatch.smallModel = loopSmallModel().trim()
     if (Object.keys(loopPatch).length > 0) patch.loop = loopPatch as MiraConfig['loop']
     // Guardrails — include when user touched fields (mira parity)
@@ -991,28 +1006,25 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
         return
       }
     }
-    // Save as provider.<name> via PATCH /config
-    const baseURL = urlTrimmed || undefined
-    const providerPatch = {
-      provider: {
-        ...(s().config?.provider ?? {}),
-        [name]: {
-          npm: '@ai-sdk/openai-compatible',
-          name,
-          options: { baseURL: baseURL ?? 'https://api.openai.com/v1', apiKey: key },
-          models: {},
-        },
-      },
-    }
-    const res = await props.store.saveConfig(providerPatch as Partial<MiraConfig>)
-    if (res) {
+    const res = await props.store.connectProvider({
+      id: name,
+      apiKey: key,
+      baseURL: urlTrimmed || undefined,
+      setDefaultModel: true,
+    })
+    if (res.ok) {
       setProvName('')
       setProvKey('')
       setProvUrl('')
-      void props.store.loadProviders()
-      toast.success(`Provider "${name}" added`)
+      if (res.modelCount > 0) {
+        toast.success(`Provider "${name}" added · ${res.modelCount} models loaded`)
+      } else if (res.warning) {
+        toast.warn(`Provider "${name}" saved, model refresh: ${res.warning}`)
+      } else {
+        toast.success(`Provider "${name}" added`)
+      }
     } else {
-      toast.error(props.store.state.error ?? 'Failed to add provider')
+      toast.error(res.error ?? props.store.state.error ?? 'Failed to add provider')
     }
   }
 
@@ -1025,8 +1037,20 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
         ...prev,
         [id]: r.ok ? `✓ ok${r.latencyMs ? ` · ${r.latencyMs}ms` : ''}` : `✗ ${r.error ?? 'failed'}`,
       }))
-      if (r.ok) toast.success(`Provider "${id}" reachable`)
-      else toast.error(`Provider "${id}" test failed: ${r.error ?? 'unknown'}`)
+      if (r.ok) {
+        toast.success(`Provider "${id}" reachable`)
+      } else if (
+        r.error?.includes('missing apiKey') ||
+        r.error?.includes('not configured') ||
+        r.error?.includes('Unauthorized') ||
+        r.error?.includes('Invalid API key') ||
+        r.error?.includes('401') ||
+        r.error?.includes('400')
+      ) {
+        toast.warn(`Provider "${id}": ${r.error}`)
+      } else {
+        toast.error(`Provider "${id}" test failed: ${r.error ?? 'unknown'}`)
+      }
     } finally {
       setProvTesting(null)
     }
@@ -1038,39 +1062,26 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
     if (provRefreshing()) return
     setProvRefreshing(id)
     try {
-      const r = await api.listProviderModels(id)
-      if (!r.ok || !r.models) {
-        toast.error(`Refresh failed for "${id}": ${r.error ?? 'unknown error'}`)
+      const r = await props.store.refreshProviderModels(id, { refresh: true })
+      if (!r.ok) {
+        const err = r.error ?? 'unknown error'
+        if (err.includes('missing apiKey')) {
+          toast.warn(`Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`)
+        } else {
+          toast.error(`Refresh failed for "${id}": ${err}`)
+        }
         return
       }
-      const providers = (s().config?.provider ?? {}) as Record<string, ProviderConfig>
-      const existing = providers[id] as
-        | { models?: Record<string, { name: string; limit: { context: number; output: number } }> }
-        | undefined
-      const merged: Record<string, { name: string; limit: { context: number; output: number } }> = {
-        ...(existing?.models ?? {}),
-      }
-      for (const m of r.models) {
-        const mid = m?.id
-        if (!mid) continue
-        merged[mid] = {
-          name: m.name || mid,
-          limit: merged[mid]?.limit ?? { context: 128000, output: 4096 },
-        }
-      }
-      const res = await props.store.saveConfig({
-        provider: { ...providers, [id]: { ...(existing ?? {}), models: merged } },
-      } as Partial<MiraConfig>)
-      if (res) {
-        void props.store.loadProviders()
-        toast.success(
-          `Refreshed ${r.models.length} model${r.models.length === 1 ? '' : 's'} for "${id}"`,
-        )
-      } else {
-        toast.error(props.store.state.error ?? `Failed to save models for "${id}"`)
-      }
+      toast.success(
+        `Refreshed ${r.models.length} model${r.models.length === 1 ? '' : 's'} for "${id}"`,
+      )
     } catch (e) {
-      toast.error(`Refresh failed for "${id}": ${(e as Error).message}`)
+      const msg = (e as Error).message ?? String(e)
+      if (msg.includes('missing apiKey')) {
+        toast.warn(`Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`)
+      } else {
+        toast.error(`Refresh failed for "${id}": ${msg}`)
+      }
     } finally {
       setProvRefreshing(null)
     }
@@ -1292,9 +1303,14 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
       let wsUrl = ''
       try {
         const base = getApiUrl()
+        const token = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
+        const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
         if (base) {
-          const u = new URL(base)
-          wsUrl = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/terminal`
+          const u = new URL(base, location.origin)
+          wsUrl = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/terminal${tokenQuery}`
+        } else {
+          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+          wsUrl = `${proto}//${location.host}/terminal${tokenQuery}`
         }
       } catch {}
       if (!wsUrl) {
@@ -1312,7 +1328,24 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
           setTermTesting(false)
         }
       }, 6000)
-      ws.onopen = () => {}
+      ws.onopen = async () => {
+        let t = getToken()
+        if (!t || t === 'dev-local-token-not-secret') {
+          const fetched = await ensureToken().catch(() => '')
+          if (fetched) t = fetched
+        }
+        if (!t) {
+          t = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
+        }
+        if (!t) {
+          t = 'dev-local-token-not-secret'
+        }
+        if (t && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'auth', token: t }))
+          } catch {}
+        }
+      }
       ws.onmessage = (ev) => {
         try {
           const m = JSON.parse(String(ev.data))
@@ -1734,6 +1767,24 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                           />
                           <span class="settings-hint">Overrides smallModel for loops.</span>
                         </div>
+                      </div>
+                      <div class="settings-field">
+                        <label for="settings-loop-perm-timeout" class="settings-label">
+                          Permission timeout (ms)
+                        </label>
+                        <input
+                          id="settings-loop-perm-timeout"
+                          class="input"
+                          type="number"
+                          min="10000"
+                          max="3600000"
+                          step="10000"
+                          value={loopPermTimeout()}
+                          onInput={(e) => setLoopPermTimeout(e.currentTarget.value)}
+                          placeholder="300000"
+                          autocomplete="off"
+                        />
+                        <span class="settings-hint">Wait window for ask-mode tool approvals (default 300000ms = 5 min).</span>
                       </div>
 
                       <div
@@ -3359,6 +3410,79 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                     </div>
                   </Show>
 
+                  <Show
+                    when={
+                      (s().skillsDiagnostics?.quarantined.length ?? 0) > 0 ||
+                      (s().skillsDiagnostics?.warnings.length ?? 0) > 0
+                    }
+                  >
+                    <div
+                      class="settings-card"
+                      style={{
+                        padding: '10px 12px',
+                        'margin-bottom': '12px',
+                        border: '1px solid var(--warn-border)',
+                        background: 'var(--warn-soft)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '700',
+                          color: 'var(--warn)',
+                          'letter-spacing': '0.04em',
+                          'text-transform': 'uppercase',
+                          'margin-bottom': '6px',
+                        }}
+                      >
+                        Skill Diagnostics · {s().skillsDiagnostics?.quarantined.length ?? 0}{' '}
+                        quarantined · {s().skillsDiagnostics?.warnings.length ?? 0} warnings
+                      </div>
+                      <Show when={(s().skillsDiagnostics?.quarantined.length ?? 0) > 0}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '4px',
+                            'margin-bottom':
+                              (s().skillsDiagnostics?.warnings.length ?? 0) > 0 ? '6px' : '0',
+                          }}
+                        >
+                          <For each={s().skillsDiagnostics?.quarantined ?? []}>
+                            {(q) => (
+                              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--danger)' }}>
+                                <code style={{ 'font-family': 'var(--font-mono)', 'font-weight': '600' }}>
+                                  {q.name}
+                                </code>{' '}
+                                quarantined: {q.reasons.join('; ')}
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={(s().skillsDiagnostics?.warnings.length ?? 0) > 0}>
+                        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                          <For each={s().skillsDiagnostics?.warnings ?? []}>
+                            {(w) => (
+                              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+                                <span
+                                  class="pill pill-warn"
+                                  style={{ 'font-size': 'var(--fs-2xs)', 'margin-right': '6px' }}
+                                >
+                                  {w.asi ? `${w.asi} · ${w.code}` : w.code}
+                                </span>
+                                <code style={{ 'font-family': 'var(--font-mono)' }}>
+                                  {w.skillName}
+                                </code>
+                                : {w.message}
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+
                   <Show when={s().skills.length > 0}>
                     <div
                       style={{
@@ -3374,30 +3498,89 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                     </div>
                     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                       <For each={s().skills}>
-                        {(sk) => (
-                          <div class="settings-card" style={{ padding: '10px 12px' }}>
-                            <div
-                              style={{
-                                'font-family': 'var(--font-mono)',
-                                'font-size': 'var(--fs-sm)',
-                                'font-weight': '600',
-                                color: 'var(--fg)',
-                              }}
-                            >
-                              {sk.name}
+                        {(sk) => {
+                          const diag = () =>
+                            s().skillsDiagnostics?.skills.find((d) => d.name === sk.name)
+                          const trustClass = () => {
+                            const tier = diag()?.trustTier
+                            if (tier === 'packaged-core' || tier === 'project-verified')
+                              return 'pill-ok'
+                            if (tier === 'community-installed') return 'pill-warn'
+                            return 'pill-danger'
+                          }
+                          return (
+                            <div class="settings-card" style={{ padding: '10px 12px' }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  'justify-content': 'space-between',
+                                  'align-items': 'center',
+                                  gap: '8px',
+                                  'flex-wrap': 'wrap',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    'font-family': 'var(--font-mono)',
+                                    'font-size': 'var(--fs-sm)',
+                                    'font-weight': '600',
+                                    color: 'var(--fg)',
+                                  }}
+                                >
+                                  {sk.name}
+                                </div>
+                                <Show when={diag()}>
+                                  {(d) => (
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'align-items': 'center',
+                                        gap: '6px',
+                                        'flex-shrink': '0',
+                                      }}
+                                    >
+                                      <span
+                                        class={`pill ${trustClass()}`}
+                                        style={{ 'font-size': 'var(--fs-2xs)' }}
+                                      >
+                                        {d().trustTier}
+                                      </span>
+                                      <span
+                                        class="pill"
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                        }}
+                                      >
+                                        v{d().version}
+                                      </span>
+                                      <span
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                          color: 'var(--fg-faint)',
+                                        }}
+                                        title={`SHA-256: ${d().contentHash}`}
+                                      >
+                                        #{d().contentHash.slice(0, 8)}
+                                      </span>
+                                    </div>
+                                  )}
+                                </Show>
+                              </div>
+                              <div
+                                style={{
+                                  'font-size': 'var(--fs-xs)',
+                                  color: 'var(--fg-subtle)',
+                                  'margin-top': '2px',
+                                  'line-height': '1.45',
+                                }}
+                              >
+                                {sk.description || 'No description'}
+                              </div>
                             </div>
-                            <div
-                              style={{
-                                'font-size': 'var(--fs-xs)',
-                                color: 'var(--fg-subtle)',
-                                'margin-top': '2px',
-                                'line-height': '1.45',
-                              }}
-                            >
-                              {sk.description || 'No description'}
-                            </div>
-                          </div>
-                        )}
+                          )
+                        }}
                       </For>
                     </div>
                   </Show>

@@ -43,7 +43,14 @@ import {
   unpublishEntry,
   type PublishRequest,
 } from '../community/publish.js'
-import { SKILLS_DIR } from '../skills/loader.js'
+import {
+  SKILLS_DIR,
+  composeSkillMarkdown,
+  ensureSkillsSeeded,
+  parseFrontmatter,
+} from '../skills/loader.js'
+import { scanSkillContent } from '../skills/scanner.js'
+import { SEEDED_SKILLS } from '../skills/seeded-skills.js'
 import type { StoreInput } from '../learning/knowledge.js'
 import type { MiraConfig } from '../types/index.js'
 
@@ -63,7 +70,7 @@ function resolveCwd(c: Context): { cwd?: string; error?: string; status?: number
   try {
     const cfg = getConfig(cwd) as MiraConfig
     const roots = (cfg.guardrails?.allowedRoots ?? []) as string[]
-    if (roots.length > 0 && !isPathAllowed(cwd, roots)) {
+    if (roots.length > 0 && !isPathAllowed(cwd, roots, cwd)) {
       return { error: `cwd not allowed: ${cwd}`, status: 403 }
     }
   } catch {}
@@ -77,20 +84,35 @@ function localSkillsDir(cwd: string): string {
 
 /** Read the shipped pack body (packaged source) — returns SKILL.md text or null. */
 async function readPackagedPack(name: string): Promise<string | null> {
+  ensureSkillsSeeded()
   // Directory layout first (all 20 shipped packs), then the single-file form.
   for (const p of [join(SKILLS_DIR, name, 'SKILL.md'), join(SKILLS_DIR, `${name}.md`)]) {
     try {
       return await readFile(p, 'utf-8')
     } catch {}
   }
-  return null
+  return SEEDED_SKILLS[name] ?? null
 }
 
-/** Strip frontmatter and rebuild a canonical pack file from name/description/body. */
-function composeSkillPack(name: string, description: string, body: string): string {
-  const cleanBody = body.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
-  const oneLine = description.replace(/\s+/g, ' ').trim()
-  return `---\nname: ${name}\ndescription: ${oneLine}\ntriggers:\n  - ${name}\n---\n\n${cleanBody}\n`
+/**
+ * Rebuild a canonical pack file using safe YAML quoting while preserving
+ * existing frontmatter triggers and metadata.
+ */
+function composeSkillPack(
+  name: string,
+  description: string,
+  body: string,
+  meta?: { version?: string; author?: string },
+): string {
+  return composeSkillMarkdown({
+    name,
+    description,
+    body,
+    version: meta?.version,
+    author: meta?.author,
+    origin: 'community',
+    installedAt: new Date().toISOString(),
+  })
 }
 
 export function mountCommunityRoutes(
@@ -155,15 +177,41 @@ export function mountCommunityRoutes(
       return c.json({ error: 'entry is not installable as a skill' }, 400)
     }
 
+    const parsed = parseFrontmatter(body)
+    const scan = scanSkillContent({
+      name,
+      description: entry.description,
+      triggers: Array.isArray(parsed.data.triggers) ? parsed.data.triggers : [],
+      instructions: parsed.body,
+      rawFrontmatter: parsed.data,
+      sourceKind: entry.source.kind === 'packaged' ? 'packaged' : 'community-installed',
+    })
+    const blocking = scan.findings.filter(
+      (f) => f.severity === 'critical' || f.severity === 'high',
+    )
+    if (blocking.length > 0 && entry.source.kind !== 'packaged') {
+      return c.json(
+        { error: `skill blocked by security scan (${blocking[0]!.asi}): ${blocking[0]!.message}` },
+        400,
+      )
+    }
+
     const dir = localSkillsDir(cwd)
     const target = join(dir, `${name}.md`)
     try {
       await mkdir(dir, { recursive: true })
       // Refuse to follow a symlink out of the skills dir
-      await writeFile(target, composeSkillPack(name, entry.description, body), {
-        encoding: 'utf-8',
-        flag: 'w',
-      })
+      await writeFile(
+        target,
+        composeSkillPack(name, entry.description, body, {
+          version: entry.version,
+          author: entry.author,
+        }),
+        {
+          encoding: 'utf-8',
+          flag: 'w',
+        },
+      )
     } catch (e) {
       return c.json({ error: `install failed: ${String(e)}` }, 500)
     }
@@ -313,9 +361,16 @@ export function mountCommunityRoutes(
               ? skill.source.content
               : ''
         if (!body) throw new Error('no installable content')
-        await writeFile(target, composeSkillPack(skill.name, skill.description, body), {
-          encoding: 'utf-8',
-        })
+        await writeFile(
+          target,
+          composeSkillPack(skill.name, skill.description, body, {
+            version: skill.version,
+            author: skill.author,
+          }),
+          {
+            encoding: 'utf-8',
+          },
+        )
         installed.skills.push(skill.name)
       } catch (e) {
         failed.push(`skill:${skill.name} (${String(e)})`)

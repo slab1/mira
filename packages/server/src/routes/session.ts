@@ -7,9 +7,16 @@ import type { JsonValue } from '../types/index.js'
 import type { TodoStatus, TodoPriority } from '../types/index.js'
 import { isKnownAgent } from '../agents/templates.js'
 import { z } from 'zod'
-import { desc } from 'drizzle-orm'
+import { remapImportedSnapshotPath } from '../storage/snapshot-paths.js'
+import { desc, eq } from 'drizzle-orm'
 import { sessions } from '../storage/schema.js'
 import { sessionVisibleTo as sessionVisibleToRow } from '../auth/session-access.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import {
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
+} from '../workspace/permissions.js'
 
 /** Typed session row — mirrors the Drizzle `sessions` schema. */
 interface SessionRow {
@@ -28,6 +35,7 @@ interface SessionRow {
   costUsd: number | null
   cwd: string | null
   projectId: string | null
+  workspaceId?: string | null
 }
 
 /** Zod schema for POST /session body validation. */
@@ -35,8 +43,18 @@ const createSessionSchema = z.object({
   model: z.string().min(1).optional(),
   title: z.string().max(200).optional(),
   agent: z.string().min(1).max(100).optional(),
+  parentID: z.string().min(1).optional(),
   cwd: z.string().optional(),
   projectId: z.string().optional(),
+  workspaceId: z.string().min(1).optional(),
+  allocateWorkspace: z.boolean().optional(),
+})
+
+const forkSessionSchema = z.object({
+  messageID: z.string().min(1).optional(),
+  title: z.string().max(200).optional(),
+  branchKind: z.enum(['conversation', 'research', 'fanout']).optional(),
+  hypothesisLabel: z.string().max(120).optional(),
 })
 
 /** Zod schemas for the versioned session export/import envelope (P2-2). */
@@ -125,6 +143,7 @@ export function mountSessionRoutes(
     bearerOf: (h?: string) => string
     OWNERSHIP_ENABLED: boolean | (() => boolean)
     sessionOwnerCache: Map<string, { owner: string | null; org: string | null; ts: number }>
+    workspaceManager?: WorkspaceManager
   },
 ) {
   const { db, bus, prompt } = deps
@@ -161,16 +180,56 @@ export function mountSessionRoutes(
       )
     }
     const body = parsed.data
+    if (body.allocateWorkspace === false && deps.workspaceManager) {
+      return c.json(
+        {
+          error: 'allocateWorkspace=false bypass is forbidden; project sessions require an isolated workspace',
+          code: 'WORKSPACE_FORBIDDEN',
+        },
+        403,
+      )
+    }
+    if (body.parentID) {
+      const parent = await deps.authorizedSession(body.parentID, c)
+      if (!parent) return c.json({ error: 'parent session not found' }, 404)
+    }
     const owner = isOwnershipEnabled()
       ? (deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? 'default')
       : null
-    const rawSession = await prompt.createSession({
-      ...body,
-      ownerID: owner,
-      // Stamp the org the creating owner belongs to (P3.3); null when orgless
-      // or when ownership is off (sessions are global then — no org needed).
-      orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
-    })
+    const ownerOrg = owner ? (deps.orgOfOwner(owner) ?? null) : null
+    if (body.workspaceId && deps.workspaceManager) {
+      try {
+        const ws = deps.workspaceManager.getWorkspace(
+          body.workspaceId,
+          owner ? { ownerId: owner, orgId: ownerOrg } : undefined,
+        )
+        if (!ws) return c.json({ error: `Workspace not found: ${body.workspaceId}` }, 404)
+      } catch (err) {
+        if (err instanceof WorkspaceAuthorizationError) {
+          return c.json({ error: err.message }, 403)
+        }
+        throw err
+      }
+    }
+    let rawSession: Awaited<ReturnType<SessionPrompt['createSession']>>
+    try {
+      rawSession = await prompt.createSession({
+        ...body,
+        ownerID: owner,
+        // Stamp the org the creating owner belongs to (P3.3); null when orgless
+        // or when ownership is off (sessions are global then — no org needed).
+        orgID: ownerOrg,
+        emitEvent: false,
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceLifecycleError) {
+        return c.json({ error: err.message }, err.status as 400 | 404 | 409)
+      }
+      if (err instanceof WorkspaceAuthorizationError || err instanceof WorkspaceConfinementError) {
+        return c.json({ error: err.message }, 403)
+      }
+      throw err
+    }
     // Proper type bridge: prompt.createSession returns Session-like object, narrow to SessionRow via runtime check
     const session: SessionRow = {
       id: rawSession.id,
@@ -188,6 +247,7 @@ export function mountSessionRoutes(
       costUsd: (rawSession as Partial<SessionRow>).costUsd ?? null,
       cwd: (rawSession as Partial<SessionRow>).cwd ?? null,
       projectId: (rawSession as Partial<SessionRow>).projectId ?? null,
+      workspaceId: (rawSession as Partial<SessionRow>).workspaceId ?? null,
     }
     deps.sessionOwnerCache.set(session.id, {
       owner: session.ownerID ?? null,
@@ -207,6 +267,139 @@ export function mountSessionRoutes(
     const session = await deps.authorizedSession(id, c)
     if (!session) return c.json({ error: 'not found' }, 404)
     return c.json(session)
+  })
+  app.get('/session/:id/children', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const parent = await deps.authorizedSession(id, c)
+    if (!parent) return c.json({ error: 'not found' }, 404)
+    const owner = isOwnershipEnabled()
+      ? deps.resolveOwner(deps.bearerOf(c.req.header('Authorization')))
+      : undefined
+    const children = (await db.query.sessions.findMany({
+      where: (s, { eq }) => eq(s.parentID, id),
+      orderBy: desc(sessions.createdAt),
+    })) as SessionRow[]
+    if (!owner) return c.json(children)
+    return c.json(children.filter((s) => sessionVisibleTo(s, owner)))
+  })
+  app.post('/session/:id/fork', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const source = await deps.authorizedSession(id, c)
+    if (!source) return c.json({ error: 'not found' }, 404)
+    const raw = await c.req.json().catch(() => ({}))
+    const parsed = forkSessionSchema.safeParse(raw ?? {})
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: 'invalid fork options',
+          issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+        },
+        400,
+      )
+    }
+    try {
+      const forked = await prompt.forkSession({
+        sourceSessionID: id,
+        messageID: parsed.data.messageID,
+        title: parsed.data.title,
+      })
+      await db
+        .update(sessions)
+        .set({
+          branchKind: parsed.data.branchKind ?? 'conversation',
+          forkedFromMessageId: parsed.data.messageID ?? null,
+          hypothesisLabel: parsed.data.hypothesisLabel ?? null,
+        })
+        .where(eq(sessions.id, forked.sessionID))
+      const created = (await prompt.getSession(forked.sessionID)) as SessionRow | undefined
+      if (created) {
+        deps.sessionOwnerCache.set(created.id, {
+          owner: created.ownerID ?? null,
+          org: created.orgID ?? null,
+          ts: Date.now(),
+        })
+      }
+      return c.json(
+        {
+          id: forked.sessionID,
+          session: created ?? null,
+          copiedMessages: forked.copiedMessages,
+        },
+        201,
+      )
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400)
+    }
+  })
+  app.patch('/session/:id', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    const body = (await c.req.json().catch(() => null)) as {
+      title?: string
+      model?: string
+      agent?: string
+      cwd?: string
+      projectId?: string
+      workspaceId?: string
+    } | null
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'invalid payload' }, 400)
+    }
+    if (
+      body.cwd !== undefined ||
+      body.projectId !== undefined ||
+      body.workspaceId !== undefined
+    ) {
+      if (deps.workspaceManager) {
+        try {
+          deps.workspaceManager.assertSessionWorkspaceImmutable(id, {
+            cwd: body.cwd,
+            projectId: body.projectId,
+            workspaceId: body.workspaceId,
+          })
+        } catch (err) {
+          if (err instanceof WorkspaceLifecycleError) {
+            return c.json({ error: err.message }, 409)
+          }
+          throw err
+        }
+      }
+      if (
+        (body.workspaceId !== undefined && session.workspaceId && body.workspaceId !== session.workspaceId) ||
+        (body.projectId !== undefined && session.projectId && body.projectId !== session.projectId) ||
+        (body.cwd !== undefined && session.cwd && body.cwd !== session.cwd)
+      ) {
+        return c.json(
+          { error: `Session ${id} workspace context is immutable mid-session` },
+          409,
+        )
+      }
+    }
+    const patch: Record<string, unknown> = { updatedAt: Date.now() }
+    if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim()
+    if (typeof body.model === 'string' && body.model.trim()) patch.model = body.model.trim()
+    if (typeof body.agent === 'string') {
+      if (body.agent && !isKnownAgent(body.agent))
+        return c.json({ error: `unknown agent "${body.agent}"` }, 400)
+      patch.agent = body.agent.trim() || null
+    }
+    await db
+      .update(db.schema.sessions)
+      .set(patch as never)
+      .where(eq(db.schema.sessions.id, id))
+    const updated = await deps.authorizedSession(id, c)
+    if (updated) {
+      bus.publish({
+        type: 'session.updated',
+        payload: JSON.parse(JSON.stringify(updated)) as JsonValue,
+        timestamp: Date.now(),
+      })
+    }
+    return c.json(updated ?? { ok: true })
   })
   app.get('/session/:id/cost', async (c: Context) => {
     const id = requireId(c)
@@ -269,7 +462,14 @@ export function mountSessionRoutes(
         lines.push(`## ${role}`)
         for (const p of m.parts ?? []) {
           if (p.type === 'text' && p.text) lines.push(p.text)
-          else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
+          else if (p.type === 'file') {
+            const meta = (p.args && typeof p.args === 'object' ? p.args : {}) as Record<string, unknown>
+            const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
+            const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : ''
+            const size = typeof meta.size === 'number' ? meta.size : undefined
+            const details = [mime, size !== undefined ? `${size} bytes` : ''].filter(Boolean).join(', ')
+            lines.push(`> 📎 Attachment: \`${name}\`${details ? ` (${details})` : ''}`)
+          } else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
           else if (p.type === 'tool-result')
             lines.push(p.isError ? `> ⚠️ tool error` : `> ✓ result`)
         }
@@ -336,8 +536,10 @@ export function mountSessionRoutes(
       agent: agent ?? undefined,
       ownerID: owner,
       orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
-      cwd: srcSession.cwd ?? undefined,
+      // Imported cwd is untrusted; snapshots are rebased into this server workspace.
+      cwd: process.cwd(),
       projectId: srcSession.projectId ?? undefined,
+      emitEvent: false,
     })
     let copiedMessages = 0
     let copiedParts = 0
@@ -385,12 +587,14 @@ export function mountSessionRoutes(
     }
     let copiedSnapshots = 0
     for (const s of body.snapshots ?? []) {
+      const safePath = remapImportedSnapshotPath(s.path, srcSession.cwd, process.cwd())
+      if (!safePath) continue
       try {
         await db.insert(db.schema.fileSnapshots).values({
           id: crypto.randomUUID(),
           sessionID: created.id,
           messageID: s.messageID ?? null,
-          path: s.path,
+          path: safePath,
           content: s.content ?? null,
           createdAt: s.createdAt ?? Date.now(),
         })

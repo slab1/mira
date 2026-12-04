@@ -156,4 +156,29 @@ describe('ResearchGate — multi-source corroboration (§10)', () => {
     expect(hints.every((h) => typeof h === 'string')).toBe(true)
     expect(hints.some((h) => /```|function\s+\w+\(|await\s+/.test(h))).toBe(false)
   })
+
+  test('E-03 same-domain URLs/mirrors do NOT corroborate as independent sources', () => {
+    const gate = new ResearchGate()
+    const a = sameClaimFrom(gate, 'https://docs.example.com/guide-a?ref=1')
+    const b = sameClaimFrom(gate, 'https://www.docs.example.com/guide-b#top')
+    const ks = gate.corroborate([a, b], diag)
+    expect(ks.length).toBeGreaterThan(0)
+    expect(ks.every((k) => k.corroboratedSources === undefined)).toBe(true)
+    expect(ks.every((k) => k.confidence <= 0.6)).toBe(true)
+  })
+
+  test('E-03 contradicting assertions across sources withhold corroboration bonus', () => {
+    const gate = new ResearchGate()
+    const pos = gate.ingest({
+      source: 'docs:gateway',
+      content: 'Always raise the gateway circuit breaker cooldown threshold to fix open states.',
+    })
+    const neg = gate.ingest({
+      source: 'blog:ops',
+      content: 'Never raise the gateway circuit breaker cooldown threshold on open states.',
+    })
+    const ks = gate.corroborate([pos, neg], diag)
+    expect(ks.some((k) => k.contradicted === true)).toBe(true)
+    expect(ks.every((k) => k.corroboratedSources === undefined)).toBe(true)
+  })
 })

@@ -86,7 +86,7 @@ describe('GET /community/registry', () => {
 })
 
 describe('skill install lifecycle', () => {
-  test('installs a packaged pack into the project skills dir', async () => {
+  test('installs a packaged pack into the project skills dir and preserves triggers', async () => {
     const res = await post(`/community/skills/tdd-workflow${cwdQ()}`)
     expect(res.status).toBe(201)
     const body = (await res.json()) as { installed: string; path: string }
@@ -96,7 +96,18 @@ describe('skill install lifecycle', () => {
     const content = await readFile(body.path, 'utf-8')
     expect(content.startsWith('---')).toBe(true)
     expect(content).toContain('name: tdd-workflow')
+    expect(content).toContain('origin: community')
     expect(content).toContain('# TDD Workflow')
+
+    const { parseFrontmatter } = await import('../skills/loader.js')
+    const { data } = parseFrontmatter(content)
+    expect(data.triggers).toEqual([
+      'tdd',
+      'test-driven',
+      'failing test',
+      'red-green',
+      'write tests first',
+    ])
   })
 
   test('installed pack is listed and discoverable', async () => {

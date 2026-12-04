@@ -27,6 +27,7 @@ import {
   type AgentEntry,
   type CommandEntry,
   type SkillEntry,
+  type SkillsDiagnosticsResponse,
   type PermissionMatrix,
   type ThemeChoice,
 } from '../api/client'
@@ -173,6 +174,7 @@ export type SettingsState = {
   agents: AgentEntry[]
   commands: CommandEntry[]
   skills: SkillEntry[]
+  skillsDiagnostics: SkillsDiagnosticsResponse | null
   permission: PermissionMatrix | null
   loading: boolean
   error: string | null
@@ -189,6 +191,7 @@ export function createSettingsStore() {
     agents: [],
     commands: [],
     skills: [],
+    skillsDiagnostics: null,
     permission: null,
     loading: false,
     error: null,
@@ -332,17 +335,24 @@ export function createSettingsStore() {
     }
   }
 
-  async function loadSkills(): Promise<void> {
+  async function loadSkills(cwd?: string): Promise<void> {
     try {
-      const raw = await api.listSkills()
+      const [raw, diag] = await Promise.all([
+        api.listSkills(),
+        api.getSkillsDiagnostics(cwd).catch(() => null),
+      ])
       setState('skills', normalizeSkills(raw as SkillEntry[] | string[]))
+      setState(
+        'skillsDiagnostics',
+        diag && Array.isArray(diag.skills) ? diag : null,
+      )
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        setState('skills', [])
+        setState({ skills: [], skillsDiagnostics: null })
         return
       }
       console.warn('[mira] loadSkills failed:', (e as Error).message)
-      setState('skills', [])
+      setState({ skills: [], skillsDiagnostics: null })
     }
   }
 
@@ -361,21 +371,34 @@ export function createSettingsStore() {
     }
   }
 
+  const inFlightLoadAll = new Map<string, Promise<void>>()
+
   async function loadAll(cwd?: string): Promise<void> {
-    setState({ loading: true, error: null })
-    await Promise.all([
-      loadConfig(cwd),
-      loadSchema(),
-      loadMcp(),
-      loadAgents(),
-      loadCommands(),
-      loadSkills(),
-    ])
-    // providers & permission may depend on config, load after
-    await Promise.all([loadProviders(), loadPermission(cwd)])
-    // also warm workspace tree for cwd if provided
-    if (cwd) await loadWorkspaceTree(cwd)
-    setState('loading', false)
+    const key = cwd ?? ''
+    const existing = inFlightLoadAll.get(key)
+    if (existing) return existing
+    const p = (async () => {
+      setState({ loading: true, error: null })
+      try {
+        await Promise.all([
+          loadConfig(cwd),
+          loadSchema(),
+          loadMcp(),
+          loadAgents(),
+          loadCommands(),
+          loadSkills(cwd),
+        ])
+        // providers & permission may depend on config, load after
+        await Promise.all([loadProviders(), loadPermission(cwd)])
+        // also warm workspace tree for cwd if provided
+        if (cwd) await loadWorkspaceTree(cwd)
+      } finally {
+        setState('loading', false)
+        inFlightLoadAll.delete(key)
+      }
+    })()
+    inFlightLoadAll.set(key, p)
+    return p
   }
 
   async function saveConfig(
@@ -523,8 +546,13 @@ export function createSettingsStore() {
       description: s.description || `Skill: ${s.name}`,
       source: 'skill' as const,
     }))
-    // Synthetic /connect command (always available, even if server doesn't list it)
+    // Synthetic /connect & /me commands (always available, even if server doesn't list them)
     const synthetic: CommandEntry[] = [
+      {
+        name: '/me',
+        description: 'View or update your name & profile so Mira remembers you',
+        source: 'command' as const,
+      },
       {
         name: '/connect',
         description: 'Connect a provider — add API key (e.g. /connect openai)',
@@ -541,6 +569,164 @@ export function createSettingsStore() {
       }
     }
     return merged
+  }
+
+  const PROVIDER_DEFAULTS: Record<string, { npm: string; kind: string; baseURL: string }> = {
+    anthropic: { npm: '@ai-sdk/anthropic', kind: 'anthropic', baseURL: 'https://api.anthropic.com' },
+    openai: { npm: '@ai-sdk/openai', kind: 'openai', baseURL: 'https://api.openai.com/v1' },
+    google: {
+      npm: '@ai-sdk/google',
+      kind: 'google',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+    },
+    openrouter: {
+      npm: '@ai-sdk/openai-compatible',
+      kind: 'openrouter',
+      baseURL: 'https://openrouter.ai/api/v1',
+    },
+    deepseek: {
+      npm: '@ai-sdk/openai-compatible',
+      kind: 'deepseek',
+      baseURL: 'https://api.deepseek.com',
+    },
+    nvidia: {
+      npm: '@ai-sdk/openai-compatible',
+      kind: 'nvidia',
+      baseURL: 'https://integrate.api.nvidia.com/v1',
+    },
+  }
+
+  function resolveProviderDefaults(id: string) {
+    const low = id.toLowerCase().trim()
+    return (
+      PROVIDER_DEFAULTS[low] ?? {
+        npm: '@ai-sdk/openai-compatible',
+        kind: undefined,
+        baseURL: 'https://api.openai.com/v1',
+      }
+    )
+  }
+
+  function formatFullModelId(providerId: string, rawModelId: string): string {
+    const trimmed = rawModelId.trim()
+    if (!trimmed) return ''
+    if (trimmed.startsWith(`${providerId}/`)) return trimmed
+    return `${providerId}/${trimmed}`
+  }
+
+  async function refreshProviderModels(
+    id: string,
+    opts: { refresh?: boolean; selectDefaultIfUnset?: boolean } = {},
+  ): Promise<{ ok: boolean; models: Array<{ id: string; name?: string }>; warning?: string; error?: string }> {
+    const r = await api.listProviderModels(id, opts.refresh ?? true)
+    if (!r.ok || !r.models) {
+      return { ok: false, models: [], error: r.error ?? 'Failed to fetch models' }
+    }
+    const providers = { ...((state.config?.provider ?? {}) as Record<string, ProviderConfig>) }
+    const existing = providers[id]
+    const NON_CHAT_MODEL_RE =
+      /starcoder|embed|retriever|rerank|nvclip|nemoguard|safety[-_]?guard|content[-_]?safety|video[-_]?detector|ising-calibration|cosmos-reason2|whisper|\btts\b|-tts$|transcribe|robotics|computer-use|-image$|nano-banana|lyria|antigravity|deep-research|sdxl|flux|bria|gemma-3-(?:4b|12b)-it/i
+    const merged: Record<string, { name: string; limit: { context: number; output: number } }> = {}
+    if (r.models.length === 0) {
+      for (const [k, v] of Object.entries(existing?.models ?? {})) {
+        if (!NON_CHAT_MODEL_RE.test(k)) merged[k] = v
+      }
+    } else {
+      for (const m of r.models) {
+        const mid = m?.id
+        if (!mid || NON_CHAT_MODEL_RE.test(mid)) continue
+        const fullId = formatFullModelId(id, mid)
+        merged[fullId] = {
+          name: m.name || mid,
+          limit:
+            existing?.models?.[fullId]?.limit ??
+            existing?.models?.[mid]?.limit ??
+            { context: 128000, output: 4096 },
+        }
+      }
+    }
+    const defaults = resolveProviderDefaults(id)
+    const patch: Partial<MiraConfig> = {
+      provider: {
+        ...providers,
+        [id]: {
+          npm: existing?.npm ?? defaults.npm,
+          ...(existing?.kind ? { kind: existing.kind } : defaults.kind ? { kind: defaults.kind } : {}),
+          name: existing?.name ?? id,
+          options: existing?.options ?? { baseURL: defaults.baseURL, apiKey: '' },
+          models: merged,
+        },
+      },
+    }
+    if (opts.selectDefaultIfUnset && r.models.length > 0) {
+      const curModel = (state.config?.model ?? '').trim()
+      const curProvider = curModel.includes('/') ? curModel.split('/')[0] : ''
+      const hasConfiguredCurProvider = state.providers.some(
+        (p) => p.id === curProvider && p.status === 'ok',
+      )
+      if (!curModel || NON_CHAT_MODEL_RE.test(curModel) || !hasConfiguredCurProvider) {
+        patch.model = formatFullModelId(id, r.models[0].id)
+      }
+    }
+    const saved = await saveConfig(patch)
+    if (!saved) {
+      return { ok: false, models: r.models, error: state.error ?? 'Failed to save discovered models' }
+    }
+    await Promise.all([loadConfig(), loadProviders()])
+    return { ok: true, models: r.models, warning: r.warning }
+  }
+
+  async function connectProvider(input: {
+    id: string
+    apiKey: string
+    baseURL?: string
+    npm?: string
+    name?: string
+    setDefaultModel?: boolean
+  }): Promise<{ ok: boolean; modelCount: number; warning?: string; error?: string }> {
+    const id = input.id.trim().toLowerCase()
+    const defaults = resolveProviderDefaults(id)
+    const existing = state.config?.provider?.[id]
+    const baseURL = (input.baseURL ?? '').trim() || existing?.options?.baseURL || defaults.baseURL
+    const npm = input.npm || defaults.npm
+    const kind = existing?.kind ?? defaults.kind
+
+    const initialPatch: Partial<MiraConfig> = {
+      provider: {
+        ...(state.config?.provider ?? {}),
+        [id]: {
+          npm,
+          ...(kind ? { kind } : {}),
+          name: input.name || existing?.name || id,
+          options: { baseURL, apiKey: input.apiKey.trim() },
+          models: existing?.models ?? {},
+        },
+      },
+    }
+    const saved = await saveConfig(initialPatch)
+    if (!saved) {
+      return { ok: false, modelCount: 0, error: state.error ?? 'Failed to save provider config' }
+    }
+
+    let discoveredCount = 0
+    let warning: string | undefined
+    try {
+      const disc = await refreshProviderModels(id, {
+        refresh: true,
+        selectDefaultIfUnset: input.setDefaultModel ?? true,
+      })
+      if (disc.ok) {
+        discoveredCount = disc.models.length
+        warning = disc.warning
+      } else {
+        warning = disc.error
+        await Promise.all([loadConfig(), loadProviders()])
+      }
+    } catch (e) {
+      warning = (e as Error).message
+      await Promise.all([loadConfig(), loadProviders()])
+    }
+    return { ok: true, modelCount: discoveredCount, warning }
   }
 
   return {
@@ -560,6 +746,8 @@ export function createSettingsStore() {
     // mutations
     saveConfig,
     patchConfigField,
+    connectProvider,
+    refreshProviderModels,
     testProvider,
     removeProvider,
     addMcp,

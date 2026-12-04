@@ -5,7 +5,7 @@
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
-    "dev": "bun ./scripts/dev-watch.ts",
+    "dev": "bun ./scripts/dev-watch.ts --port=4096",
     "build": "tsc --noEmit && bun build src/index.ts --outdir dist --target bun --external playwright --external hono --external zod --external drizzle-orm --external ai --external \"@ai-sdk/*\" --external \"@opentelemetry/*\" --external ws --external js-tiktoken --external \"@hono/*\"",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
@@ -18,17 +18,20 @@
     "@ai-sdk/google": "^2.0.0",
     "@ai-sdk/openai": "^2.0.0",
     "@hono/zod-validator": "^0.7.0",
+    "@mira/inference": "workspace:*",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.221.0",
     "@opentelemetry/resources": "^2.10.0",
     "@opentelemetry/sdk-node": "^0.221.0",
     "@opentelemetry/semantic-conventions": "^1.26.0",
+    "@types/pg": "^8.23.1",
     "ai": "^5.0.0",
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "hono": "^4.7.0",
     "js-tiktoken": "^1.0.21",
+    "pg": "^8.23.1",
     "ws": "^8.18.0",
-    "zod": "^4.0.0"
+    "zod": "^4.1.0"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

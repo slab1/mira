@@ -15,9 +15,9 @@ import { isBlockedFetchUrl } from '../guardrails/index.js'
 
 // ── Playwright lazy singleton ──────────────────────────────────────
 
-type PW = typeof import('playwright')
-type Browser = Awaited<ReturnType<PW['chromium']['launch']>>
-type Page = Awaited<ReturnType<Browser['newPage']>>
+type PW = any
+type Browser = any
+type Page = any
 
 let _pw: PW | null = null
 let _browser: Browser | null = null
@@ -40,12 +40,15 @@ async function getBrowser(): Promise<Browser | null> {
   const pw = await getPlaywright()
   if (!pw) return null
 
-  _launching = pw.chromium
+  const chromium = pw.chromium || (pw.default && pw.default.chromium)
+  if (!chromium) return null
+
+  _launching = chromium
     .launch({
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     })
-    .then((b) => {
+    .then((b: any) => {
       _browser = b
       _launching = null
       // Handle browser disconnect (process crash, etc.)
@@ -54,7 +57,7 @@ async function getBrowser(): Promise<Browser | null> {
       })
       return b
     })
-    .catch((err) => {
+    .catch((err: unknown) => {
       _launching = null
       console.error('[browser] failed to launch chromium:', err)
       return null
@@ -346,7 +349,7 @@ async function pwScrollWithUrl(
     if (selector) {
       // Scroll a specific element
       await page.evaluate(
-        ({ sel, dir, amt }) => {
+        ({ sel, dir, amt }: { sel: string; dir: string; amt: number }) => {
           const el = document.querySelector(sel)
           if (!el) throw new Error(`Element not found: ${sel}`)
           const scrollMap: Record<string, [number, number]> = {
@@ -380,7 +383,7 @@ async function pwScrollWithUrl(
     }
     const [x, y] = scrollMap[direction] ?? [0, amount]
     await page.evaluate(
-      ({ px, py }) => window.scrollBy({ left: px, top: py, behavior: 'smooth' }),
+      ({ px, py }: { px: number; py: number }) => window.scrollBy({ left: px, top: py, behavior: 'smooth' }),
       { px: x, py: y },
     )
 

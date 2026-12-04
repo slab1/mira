@@ -11,33 +11,116 @@
  * patched variant tree (governance/variant.ts), it executes real checks inside
  * that tree and reports what actually happened:
  *   - typecheck (tsc --noEmit) — the patched tree must compile
- *   - the tree's own tests when cheap enough to run
+ *   - targeted category-profile behavioral/unit tests when present
  * Fail-closed by construction:
  *   - no materialized variant → NO measurement (never invent one)
  *   - a failing check → measurement with successRate 0 (the candidate is real
  *     and it is broken — that is the finding, not a missing instrument)
- *   - a check that cannot run (tooling absent) → treated as no measurement for
- *     that axis, never as a pass
+ *   - a check that cannot run (tooling absent) → treated as skipped, never as
+ *     a pass (and fails `profilePassed` when required by an evaluation profile)
  *
  * Documentation Maintenance — 10 items:
  * | # | Item | Status | Evidence |
  * |---|------|--------|----------|
  * | 1 | Implementation path | Implemented | packages/server/src/shadow/variant-benchmark.ts |
- * | 2 | Public interfaces | Implemented | measureVariant(opts): Promise<VariantMeasurement \| null>; VariantMeasurement {version, dir, latencyMs, successRate, costDelta, checks[]} |
+ * | 2 | Public interfaces | Implemented | measureVariant(opts), resolveEvaluationProfile(category), EVALUATION_PROFILES |
  * | 3 | Events | Implemented | none — pure measurement; callers record the result |
- * | 4 | Configuration | Implemented | MIRA_VARIANT_CHECKS (default typecheck); per-check timeout via opts.timeoutMs (default 60s) |
- * | 5 | Tests | Implemented | packages/server/src/shadow/variant-benchmark.test.ts (no-variant → null; passing tree → measured; failing tree → successRate 0) |
+ * | 4 | Configuration | Implemented | MIRA_VARIANT_CHECKS (default profile/typecheck); per-check timeout via opts.timeoutMs (default 60s) |
+ * | 5 | Tests | Implemented | packages/server/src/shadow/variant-benchmark.test.ts (no-variant, passing/failing trees, profiles) |
  * | 6 | Security boundaries | Implemented | runs only inside a disposable materialized tree; spawns with no shell interpolation of user input; cwd is the variant dir; never writes to the repo tree |
- * | 7 | Operational procedures | Implemented | shadow/start route materializes a variant then calls measureVariant; result feeds ShadowBenchmark as candidateMeasurement |
- * | 8 | Migration strategy | Implemented | additive; shadow/start keeps working without a variant (parity benchmark as before) |
+ * | 7 | Operational procedures | Implemented | shadow/start + evolution observe materialize a variant then call measureVariant; result feeds ShadowBenchmark as candidateMeasurement |
+ * | 8 | Migration strategy | Implemented | additive; shadow/start keeps working without a variant |
  * | 9 | Rollback strategy | Implemented | variant trees are disposable (VariantWorkspace.dispose) |
- * | 10 | Known limitations | Implemented | measures compile/test viability, not behavioural quality — behavioural comparison needs served traffic (canary Phase 5) |
+ * | 10 | Known limitations | Implemented | behavioral traffic sampling continues in Canary Phase 5 |
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { JsonValue } from '../types/index.js'
+
+export type VariantCheckKind = 'typecheck' | 'test'
+
+export interface EvaluationProfile {
+  name: string
+  requiredChecks: VariantCheckKind[]
+  targetTests: string[]
+  minBehavioralScore: number
+}
+
+export const EVALUATION_PROFILES: Record<string, EvaluationProfile> = {
+  security: {
+    name: 'security',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: [
+      'packages/server/src/evolution/security.test.ts',
+      'packages/server/src/evolution/phase2.test.ts',
+    ],
+    minBehavioralScore: 1,
+  },
+  guardrails: {
+    name: 'guardrails',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: [
+      'packages/server/src/evolution/security.test.ts',
+      'packages/server/src/evolution/phase2.test.ts',
+    ],
+    minBehavioralScore: 1,
+  },
+  memory: {
+    name: 'memory',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: [
+      'packages/server/src/memory/provenance.test.ts',
+      'packages/server/src/memory/eviction.test.ts',
+    ],
+    minBehavioralScore: 1,
+  },
+  tool: {
+    name: 'tool',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: ['packages/server/src/tools/tools.test.ts'],
+    minBehavioralScore: 0.85,
+  },
+  model: {
+    name: 'model',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: ['packages/server/src/engines/engines.test.ts'],
+    minBehavioralScore: 0.85,
+  },
+  gateway: {
+    name: 'gateway',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: ['packages/server/src/gateway/gateway.test.ts'],
+    minBehavioralScore: 0.85,
+  },
+  agent: {
+    name: 'agent',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: ['packages/server/src/agents/coordination.fencing.test.ts'],
+    minBehavioralScore: 0.85,
+  },
+  evaluation: {
+    name: 'evaluation',
+    requiredChecks: ['typecheck', 'test'],
+    targetTests: [
+      'packages/server/src/evolution/verifier-integrity.test.ts',
+      'packages/server/src/shadow/variant-benchmark.test.ts',
+    ],
+    minBehavioralScore: 1,
+  },
+  default: {
+    name: 'default',
+    requiredChecks: ['typecheck'],
+    targetTests: [],
+    minBehavioralScore: 0.8,
+  },
+}
+
+export function resolveEvaluationProfile(category?: string): EvaluationProfile {
+  const key = (category ?? 'default').trim().toLowerCase()
+  return EVALUATION_PROFILES[key] ?? EVALUATION_PROFILES.default!
+}
 
 export interface VariantCheck {
   name: string
@@ -55,6 +138,9 @@ export interface VariantMeasurement {
   successRate: number
   costDelta: number
   checks: VariantCheck[]
+  profile?: string
+  profilePassed?: boolean
+  behavioralScore?: number
 }
 
 export interface VariantMeasureOptions {
@@ -63,19 +149,16 @@ export interface VariantMeasureOptions {
   /** Version label for the candidate (e.g. `<engine>+exp:<simulationId>`). */
   version: string
   timeoutMs?: number
-  /** Which checks to run — default typecheck only (cheap, decisive). */
-  checks?: Array<'typecheck' | 'test'>
+  /** Which checks to run — defaults to the resolved profile's requiredChecks (or ['typecheck']). */
+  checks?: VariantCheckKind[]
+  /** Optional improvement/engine category selecting an EvaluationProfile. */
+  profile?: string
 }
 
 interface CheckSpec {
-  name: 'typecheck' | 'test'
-  cmd: string[]
+  name: VariantCheckKind
+  cmd: string
   args: string[]
-}
-
-const DEFAULT_CHECKS: Record<'typecheck' | 'test', CheckSpec> = {
-  typecheck: { name: 'typecheck', cmd: ['npx'], args: ['tsc', '--noEmit'] },
-  test: { name: 'test', cmd: ['bun'], args: ['test'] },
 }
 
 /**
@@ -88,12 +171,8 @@ const DEFAULT_CHECKS: Record<'typecheck' | 'test', CheckSpec> = {
  * no check at all. We only run a typecheck when the workspace compiler is
  * actually resolvable; otherwise the check is skipped (never a pass).
  */
-function resolveTsc(): string[] | null {
-  const roots = [
-    process.cwd(),
-    // the variant tree itself (when it carries its own node_modules)
-    '',
-  ]
+function resolveTsc(variantDir?: string): string[] | null {
+  const roots = [process.cwd(), ...(variantDir ? [variantDir] : [])]
   const seen = new Set<string>()
   for (const root of roots) {
     let dir = root
@@ -109,6 +188,16 @@ function resolveTsc(): string[] | null {
   return null
 }
 
+function findLocalTestFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f))
+      .map((f) => join(dir, f))
+  } catch {
+    return []
+  }
+}
+
 function run(spec: CheckSpec, dir: string, timeoutMs: number): Promise<VariantCheck> {
   const t0 = Date.now()
   return new Promise((resolve) => {
@@ -119,7 +208,7 @@ function run(spec: CheckSpec, dir: string, timeoutMs: number): Promise<VariantCh
       resolve(c)
     }
     try {
-      const proc = spawn(spec.cmd[0], spec.args.slice(1), {
+      const proc = spawn(spec.cmd, spec.args, {
         cwd: dir,
         env: { ...process.env, MIRA_NO_AUTOPROVISION: '1', CI: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -130,7 +219,7 @@ function run(spec: CheckSpec, dir: string, timeoutMs: number): Promise<VariantCh
         if (stderr.length < 2000) stderr += d.toString()
       })
       proc.on('error', (e) => {
-        // Tooling absent (npx/bun not found) — skipped, never a pass.
+        // Tooling absent (tsc/bun not found) — skipped, never a pass.
         finish({
           name: spec.name,
           outcome: 'skipped',
@@ -170,13 +259,14 @@ export async function measureVariant(
   if (!opts?.dir) return null
   const dir = String(opts.dir)
   const timeoutMs = opts.timeoutMs ?? 60_000
-  const wanted = opts.checks ?? ['typecheck']
+  const profile = opts.profile ? resolveEvaluationProfile(opts.profile) : undefined
+  const wanted = opts.checks ?? profile?.requiredChecks ?? ['typecheck']
   const t0 = Date.now()
 
   const results: VariantCheck[] = []
   for (const name of wanted) {
     if (name === 'typecheck') {
-      const tsc = resolveTsc()
+      const tsc = resolveTsc(dir)
       if (!tsc) {
         // No real compiler resolvable — skipped, never counted as a pass.
         results.push({
@@ -189,13 +279,32 @@ export async function measureVariant(
         continue
       }
       results.push(
-        await run({ name: 'typecheck', cmd: [tsc[0]], args: tsc.slice(1) }, dir, timeoutMs),
+        await run({ name: 'typecheck', cmd: tsc[0]!, args: tsc.slice(1) }, dir, timeoutMs),
       )
       continue
     }
-    const spec = DEFAULT_CHECKS[name]
-    if (!spec) continue
-    results.push(await run(spec, dir, timeoutMs))
+    if (name === 'test') {
+      const targetTests = (profile?.targetTests ?? []).filter((rel) => existsSync(join(dir, rel)))
+      const localTests = targetTests.length === 0 ? findLocalTestFiles(dir) : []
+      const testArgs =
+        targetTests.length > 0
+          ? ['test', ...targetTests]
+          : localTests.length > 0
+            ? ['test', ...localTests]
+            : null
+      if (!testArgs) {
+        // Fail closed on missing test evidence: skipped never counts as passing.
+        results.push({
+          name: 'test',
+          outcome: 'skipped',
+          latencyMs: 0,
+          detail: `no matching target tests found in variant tree for profile "${profile?.name ?? 'default'}"`,
+        })
+        continue
+      }
+      results.push(await run({ name: 'test', cmd: 'bun', args: testArgs }, dir, timeoutMs))
+      continue
+    }
   }
 
   // No check produced a verdict → no measurement (never invent one).
@@ -203,6 +312,18 @@ export async function measureVariant(
   if (decided.length === 0) return null
 
   const passed = decided.filter((c) => c.outcome === 'pass').length
+  const totalWithRequired = profile ? results.length : decided.length
+  const behavioralScore =
+    totalWithRequired > 0 ? Math.round((passed / totalWithRequired) * 1000) / 1000 : 0
+
+  let profilePassed: boolean | undefined
+  if (profile) {
+    const requiredOk = profile.requiredChecks.every((reqName) =>
+      results.some((r) => r.name === reqName && r.outcome === 'pass'),
+    )
+    profilePassed = requiredOk && behavioralScore >= profile.minBehavioralScore
+  }
+
   return {
     version: String(opts.version ?? 'candidate'),
     dir,
@@ -212,6 +333,13 @@ export async function measureVariant(
     // the §16 cost baseline per task (0.18).
     costDelta: Math.max(0, (Date.now() - t0) / 1000 / 0.18),
     checks: results,
+    ...(profile
+      ? {
+          profile: profile.name,
+          profilePassed,
+          behavioralScore,
+        }
+      : {}),
   }
 }
 
@@ -223,6 +351,9 @@ export function measurementToJson(m: VariantMeasurement): JsonValue {
     successRate: m.successRate,
     costDelta: m.costDelta,
     checks: m.checks,
+    ...(m.profile !== undefined ? { profile: m.profile } : {}),
+    ...(m.profilePassed !== undefined ? { profilePassed: m.profilePassed } : {}),
+    ...(m.behavioralScore !== undefined ? { behavioralScore: m.behavioralScore } : {}),
     source: 'variant-tree-execution',
   } as unknown as JsonValue
 }

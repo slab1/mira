@@ -1,6 +1,8 @@
-import { For, Show, createSignal, createMemo, createEffect, onCleanup } from 'solid-js'
+import { For, Show, createSignal, createMemo } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { Part, Todo } from '../api/client'
+import { AutonomyDial } from './AutonomyDial'
+import { ScopeTransparency } from './ScopeTransparency'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -280,7 +282,11 @@ function ActivityEntryRow(props: { entry: ActivityEntry; isLast: boolean }) {
 // ── Step group ────────────────────────────────────────────────────────
 
 function StepGroup(props: { todo: Todo; entries: ActivityEntry[]; index: number; total: number }) {
-  const [expanded, setExpanded] = createSignal(props.todo.status === 'in_progress')
+  const [userExpanded, setUserExpanded] = createSignal<boolean | null>(null)
+  const isExpanded = () =>
+    userExpanded() ??
+    (props.todo.status === 'in_progress' || props.entries.some((e) => e.status === 'running'))
+
   const done = () => props.todo.status === 'completed'
   const running = () => props.todo.status === 'in_progress'
   const dotClass = () =>
@@ -291,8 +297,8 @@ function StepGroup(props: { todo: Todo; entries: ActivityEntry[]; index: number;
       <button
         type="button"
         class="activity-step-header"
-        onClick={() => setExpanded(!expanded())}
-        aria-expanded={expanded() ? 'true' : 'false'}
+        onClick={() => setUserExpanded(!isExpanded())}
+        aria-expanded={isExpanded() ? 'true' : 'false'}
         style={{
           width: '100%',
           background: 'transparent',
@@ -330,13 +336,13 @@ function StepGroup(props: { todo: Todo; entries: ActivityEntry[]; index: number;
           {props.index + 1}/{props.total}
         </span>
         <span
-          class={`activity-entry-chevron ${expanded() ? 'open' : ''}`}
+          class={`activity-entry-chevron ${isExpanded() ? 'open' : ''}`}
           style={{ 'font-size': '9px', color: 'var(--fg-faint)' }}
         >
           ▶
         </span>
       </button>
-      <Show when={expanded()}>
+      <Show when={isExpanded()}>
         <Show
           when={props.entries.length > 0}
           fallback={
@@ -374,6 +380,10 @@ export function ActivityPanel(props: {
 }) {
   const [filter, setFilter] = createSignal<FilterType>('all')
 
+  // Maintain referential identity across memo runs to prevent Solid <For> from destroying/remounting DOM nodes
+  const entryCache = new Map<string, ActivityEntry>()
+  const groupCache = new Map<string, { id: string; todo: Todo; entries: ActivityEntry[] }>()
+
   // Derive live entries from store's liveStreamEvents (SSE events during streaming)
   const liveEntries = createMemo<ActivityEntry[]>(() => {
     const events = props.store.state.liveStreamEvents
@@ -384,27 +394,45 @@ export function ActivityPanel(props: {
 
     for (const ev of events) {
       if (ev.type === 'step_start') {
-        entries.push({
-          id: `live-step-${ev.timestamp}`,
-          tool: 'step',
-          status: 'running',
-          timestamp: ev.timestamp,
-          type: 'tool_call',
-          raw: ev.payload as unknown as Part,
-        })
+        const id = `live-step-${ev.timestamp}`
+        let entry = entryCache.get(id)
+        if (!entry) {
+          entry = {
+            id,
+            tool: 'step',
+            status: 'running',
+            timestamp: ev.timestamp,
+            type: 'tool_call',
+            raw: ev.payload as unknown as Part,
+          }
+          entryCache.set(id, entry)
+        } else {
+          entry.status = 'running'
+          entry.raw = ev.payload as unknown as Part
+        }
+        entries.push(entry)
       } else if (ev.type === 'tool_call') {
         const p = ev.payload as Record<string, unknown>
-        const id = String(p.id ?? p.name ?? `tool-${ev.timestamp}`)
-        const entry: ActivityEntry = {
-          id: `live-tc-${id}`,
-          tool: String(p.name ?? 'tool'),
-          status: 'running',
-          input: p.args ?? p.input,
-          timestamp: ev.timestamp,
-          type: 'tool_call',
-          raw: ev.payload as unknown as Part,
+        const tcId = String(p.id ?? p.name ?? `tool-${ev.timestamp}`)
+        const id = `live-tc-${tcId}`
+        let entry = entryCache.get(id)
+        if (!entry) {
+          entry = {
+            id,
+            tool: String(p.name ?? 'tool'),
+            status: 'running',
+            input: p.args ?? p.input,
+            timestamp: ev.timestamp,
+            type: 'tool_call',
+            raw: ev.payload as unknown as Part,
+          }
+          entryCache.set(id, entry)
+        } else {
+          entry.status = 'running'
+          entry.input = p.args ?? p.input
+          entry.raw = ev.payload as unknown as Part
         }
-        runningTools.set(id, entry)
+        runningTools.set(tcId, entry)
         entries.push(entry)
       } else if (ev.type === 'tool_result') {
         const p = ev.payload as Record<string, unknown>
@@ -431,23 +459,44 @@ export function ActivityPanel(props: {
   const derivedEntries = createMemo<ActivityEntry[]>(() => {
     const msgs = props.store.state.messages
     const entries: ActivityEntry[] = []
-    let seq = 0
+
     for (const m of msgs) {
       if (!m.parts) continue
-      for (const p of m.parts) {
+      for (let pIdx = 0; pIdx < m.parts.length; pIdx++) {
+        const p = m.parts[pIdx]
         if (p.type === 'tool_call' || p.type === 'tool_result' || p.type === 'reasoning') {
           const isCall = p.type === 'tool_call'
           const isReasoning = p.type === 'reasoning'
-          entries.push({
-            id: `${m.id}-${seq++}`,
-            tool: p.tool ?? (isReasoning ? 'reasoning' : ''),
-            status: isCall ? 'done' : p.type === 'tool_result' ? 'done' : 'done',
-            input: p.input,
-            output: p.output ?? (p.text ? p.text : undefined),
-            timestamp: new Date(m.createdAt).getTime(),
-            type: p.type as ActivityEntry['type'],
-            raw: p,
-          })
+          const toolName = p.tool ?? (isReasoning ? 'reasoning' : '')
+          const id = `${m.id}-p${pIdx}`
+          const status: ActivityEntry['status'] = isCall ? 'done' : p.type === 'tool_result' ? 'done' : 'done'
+          const input = p.input
+          const output = p.output ?? (p.text ? p.text : undefined)
+          const timestamp = new Date(m.createdAt).getTime()
+          const type = p.type as ActivityEntry['type']
+
+          let entry = entryCache.get(id)
+          if (entry) {
+            if (entry.tool !== toolName) entry.tool = toolName
+            if (entry.status !== status) entry.status = status
+            if (entry.input !== input) entry.input = input
+            if (entry.output !== output) entry.output = output
+            if (entry.type !== type) entry.type = type
+            entry.raw = p
+          } else {
+            entry = {
+              id,
+              tool: toolName,
+              status,
+              input,
+              output,
+              timestamp,
+              type,
+              raw: p,
+            }
+            entryCache.set(id, entry)
+          }
+          entries.push(entry)
         }
       }
     }
@@ -462,10 +511,7 @@ export function ActivityPanel(props: {
     return entries
   })
 
-  // Track streaming tool calls via store's streamText changes — when streaming,
-  // we show a live indicator. Actual tool parts arrive after stream completes via loadMessages.
-  // For real-time feel, we also listen to BusEvent tool updates if available.
-  // Here we synthesize a "streaming" entry when store is streaming but no new parts yet.
+  // Track streaming tool calls via store's streamText changes
   const isStreaming = () => props.store.state.streaming
 
   // Current step/model from live SSE events
@@ -491,14 +537,6 @@ export function ActivityPanel(props: {
     return { step, model, lastTool, tokensOut }
   })
 
-  // Elapsed timer for running entries
-  const [now, setNow] = createSignal(Date.now())
-  createEffect(() => {
-    if (!isStreaming() && derivedEntries().every((e) => e.status !== 'running')) return
-    const iv = setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => clearInterval(iv))
-  })
-
   const filteredEntries = createMemo(() => {
     const f = filter()
     const all = derivedEntries()
@@ -510,17 +548,26 @@ export function ActivityPanel(props: {
     return all
   })
 
-  // Group entries by todo step (round-robin assignment for now; server could provide step mapping)
+  // Group entries by todo step with stable group object references
   const todos = () => props.store.state.todos
   const grouped = createMemo(() => {
     const t = todos()
     const entries = filteredEntries()
     if (t.length === 0) return null
-    // Distribute entries across todos by order
-    const groups: Array<{ todo: Todo; entries: ActivityEntry[] }> = t.map((todo) => ({
-      todo,
-      entries: [],
-    }))
+
+    // Distribute entries across todos by order with stable group objects
+    const groups = t.map((todo) => {
+      let g = groupCache.get(todo.id)
+      if (g) {
+        g.todo = todo
+        g.entries = []
+      } else {
+        g = { id: todo.id, todo, entries: [] }
+        groupCache.set(todo.id, g)
+      }
+      return g
+    })
+
     entries.forEach((e, idx) => {
       const gi = Math.min(idx, groups.length - 1)
       // Prefer in_progress group for latest entries
@@ -611,7 +658,7 @@ export function ActivityPanel(props: {
       >
         {/* Header */}
         <div class="activity-panel-header">
-          <span class="activity-panel-title">Activity</span>
+          <span class="activity-panel-title">Activity & Governance</span>
           <div style={{ display: 'flex', gap: '4px', 'align-items': 'center' }}>
             <Show when={isStreaming()}>
               <span
@@ -643,6 +690,15 @@ export function ActivityPanel(props: {
               «
             </button>
           </div>
+        </div>
+
+        {/* Zeriq-Inspired Autonomy & Scope Governance Controls */}
+        <div style={{ padding: '8px 12px', 'border-bottom': '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
+            <span style={{ 'font-size': '11px', 'font-weight': '600', color: 'var(--fg-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>Autonomy</span>
+            <AutonomyDial />
+          </div>
+          <ScopeTransparency workspace="work" />
         </div>
 
         {/* Progress */}

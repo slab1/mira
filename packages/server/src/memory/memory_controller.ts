@@ -29,13 +29,27 @@ import {
   normalizeProvenance,
   cautionFlag,
   effectiveConfidence,
+  verifyUserQuoteOrigin,
   type EvidenceRef,
   type SourceKind,
 } from './provenance.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
+export interface MemoryProvenanceInput {
+  provenance?: ProvenanceLevel
+  confidence?: number
+  sourceKind?: SourceKind
+  sourceRef?: string | null
+  createdBy?: string
+  evidence?: EvidenceRef[]
+  userQuote?: string
+  userUtterances?: string[]
+  requireQuoteOrigin?: boolean
+}
+
 export interface EpisodicEntry {
+  id?: string
   timestamp: number
   task: string
   action: string
@@ -48,10 +62,16 @@ export interface EpisodicEntry {
   confidence?: number
   sourceKind?: SourceKind
   sourceRef?: string | null
+  createdBy?: string
   evidence?: EvidenceRef[]
+  lastVerifiedAt?: number
+  updatedAt?: number
+  tombstone?: boolean
+  quarantinedAt?: number | null
 }
 
 export interface SemanticRelation {
+  id?: string
   s: string
   p: string
   o: string
@@ -62,7 +82,12 @@ export interface SemanticRelation {
   confidence?: number
   sourceKind?: SourceKind
   sourceRef?: string | null
+  createdBy?: string
   evidence?: EvidenceRef[]
+  lastVerifiedAt?: number
+  updatedAt?: number
+  tombstone?: boolean
+  quarantinedAt?: number | null
 }
 
 export interface SemanticStore {
@@ -139,11 +164,31 @@ export class MemoryController {
     action: string,
     outcome: string,
     metadata: Record<string, unknown> = {},
-  ): Promise<void> {
+    opts: MemoryProvenanceInput = {},
+  ): Promise<EpisodicEntry> {
+    const now = Date.now()
+    let extraEvidence = opts.evidence ?? []
+    if (
+      opts.sourceKind === 'user-stated' &&
+      (opts.requireQuoteOrigin || opts.userUtterances !== undefined)
+    ) {
+      const check = verifyUserQuoteOrigin(opts.userQuote, opts.userUtterances ?? [])
+      if (!check.verified) {
+        throw new Error(`User-stated memory rejected: ${check.reason}`)
+      }
+      extraEvidence = [
+        ...extraEvidence,
+        { kind: 'message', ref: `quote:${(opts.userQuote ?? '').slice(0, 120)}`, at: now },
+      ]
+    }
     // §6.4 chokepoint 4: file-store writes get provenance defaults too
-    const prov = normalizeProvenance({}, { now: Date.now() })
+    const prov = normalizeProvenance(
+      { ...opts, evidence: extraEvidence },
+      { now },
+    )
     const entry: EpisodicEntry = {
-      timestamp: Date.now() / 1000,
+      id: `ep_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: now / 1000,
       task,
       action,
       outcome,
@@ -152,7 +197,10 @@ export class MemoryController {
       confidence: prov.confidence,
       sourceKind: prov.sourceKind,
       sourceRef: prov.sourceRef,
+      createdBy: prov.createdBy,
       evidence: prov.evidence,
+      lastVerifiedAt: prov.lastVerifiedAt,
+      updatedAt: now,
     }
     try {
       await fsp.mkdir(this.memoryDir, { recursive: true })
@@ -168,6 +216,7 @@ export class MemoryController {
         await fh.close()
       }
     } catch {}
+    return entry
   }
 
   /** Alias for camelCase callers */
@@ -176,12 +225,34 @@ export class MemoryController {
     action: string,
     outcome: string,
     metadata?: Record<string, unknown>,
-  ): Promise<void> {
-    return this.store_experience(task, action, outcome, metadata ?? {})
+    opts?: MemoryProvenanceInput,
+  ): Promise<EpisodicEntry> {
+    return this.store_experience(task, action, outcome, metadata ?? {}, opts)
   }
 
-  async retrieve_similar_experiences(task_query: string, limit = 3): Promise<EpisodicEntry[]> {
-    const experiences = await this._load_experiences()
+  async retrieve_similar_experiences(
+    task_query: string,
+    limit = 3,
+    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+  ): Promise<EpisodicEntry[]> {
+    const now = Date.now()
+    const raw = await this._load_experiences()
+    const experiences = raw.filter((e) => {
+      if (e.tombstone) return false
+      if (!opts?.includeQuarantined && e.quarantinedAt) return false
+      if (opts?.minConfidence !== undefined) {
+        const eff = effectiveConfidence(
+          {
+            confidence: e.confidence ?? 0.5,
+            lastVerifiedAt: e.lastVerifiedAt,
+            createdAt: e.timestamp ? e.timestamp * 1000 : now,
+          },
+          now,
+        )
+        if (eff < opts.minConfidence) return false
+      }
+      return true
+    })
     if (!experiences.length) return []
     const queryTokens = tokenize(task_query)
     if (!queryTokens.length) return []
@@ -190,8 +261,21 @@ export class MemoryController {
   }
 
   /** Alias */
-  async retrieveSimilarExperiences(query: string, limit = 3): Promise<EpisodicEntry[]> {
-    return this.retrieve_similar_experiences(query, limit)
+  async retrieveSimilarExperiences(
+    query: string,
+    limit = 3,
+    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+  ): Promise<EpisodicEntry[]> {
+    return this.retrieve_similar_experiences(query, limit, opts)
+  }
+
+  async list_experiences(opts?: { includeTombstoned?: boolean; includeQuarantined?: boolean }): Promise<EpisodicEntry[]> {
+    const all = await this._load_experiences()
+    return all.filter((e) => {
+      if (!opts?.includeTombstoned && e.tombstone) return false
+      if (!opts?.includeQuarantined && e.quarantinedAt) return false
+      return true
+    })
   }
 
   private async _load_experiences(): Promise<EpisodicEntry[]> {
@@ -212,6 +296,14 @@ export class MemoryController {
     } catch {
       return []
     }
+  }
+
+  private async _rewrite_experiences(entries: EpisodicEntry[]): Promise<void> {
+    await fsp.mkdir(this.memoryDir, { recursive: true })
+    const body = entries.map((e) => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '')
+    const tmpPath = `${this.episodicPath}.tmp.${process.pid}`
+    await fsp.writeFile(tmpPath, body, 'utf-8')
+    await fsp.rename(tmpPath, this.episodicPath)
   }
 
   private _tfidfRank(
@@ -303,20 +395,47 @@ export class MemoryController {
 
   // ── L3: Semantic ───────────────────────────────────────────────────
 
-  async store_fact(subject: string, predicate: string, object_: string): Promise<void> {
+  async store_fact(
+    subject: string,
+    predicate: string,
+    object_: string,
+    opts: MemoryProvenanceInput = {},
+  ): Promise<SemanticRelation> {
+    const now = Date.now()
+    let extraEvidence = opts.evidence ?? []
+    if (
+      opts.sourceKind === 'user-stated' &&
+      (opts.requireQuoteOrigin || opts.userUtterances !== undefined)
+    ) {
+      const check = verifyUserQuoteOrigin(opts.userQuote, opts.userUtterances ?? [])
+      if (!check.verified) {
+        throw new Error(`User-stated memory rejected: ${check.reason}`)
+      }
+      extraEvidence = [
+        ...extraEvidence,
+        { kind: 'message', ref: `quote:${(opts.userQuote ?? '').slice(0, 120)}`, at: now },
+      ]
+    }
     const data = await this._load_semantic()
     // §6.4 chokepoint 4: semantic triples carry the same provenance defaults
-    const prov = normalizeProvenance({}, { now: Date.now() })
+    const prov = normalizeProvenance(
+      { ...opts, evidence: extraEvidence },
+      { now },
+    )
     const relation: SemanticRelation = {
+      id: `sem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       s: subject,
       p: predicate,
       o: object_,
-      timestamp: Date.now() / 1000,
+      timestamp: now / 1000,
       provenance: prov.provenance,
       confidence: prov.confidence,
       sourceKind: prov.sourceKind,
       sourceRef: prov.sourceRef,
+      createdBy: prov.createdBy,
       evidence: prov.evidence,
+      lastVerifiedAt: prov.lastVerifiedAt,
+      updatedAt: now,
     }
     data.relations.push(relation)
     for (const entity of [subject, object_]) {
@@ -324,16 +443,42 @@ export class MemoryController {
       data.entities[entity].mentions++
     }
     await this._save_semantic(data)
+    return relation
   }
 
   /** Alias camelCase */
-  async storeFact(subject: string, predicate: string, object_: string): Promise<void> {
-    return this.store_fact(subject, predicate, object_)
+  async storeFact(
+    subject: string,
+    predicate: string,
+    object_: string,
+    opts?: MemoryProvenanceInput,
+  ): Promise<SemanticRelation> {
+    return this.store_fact(subject, predicate, object_, opts)
   }
 
-  async query_semantic(entity: string): Promise<SemanticRelation[]> {
+  async query_semantic(
+    entity: string,
+    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+  ): Promise<SemanticRelation[]> {
+    const now = Date.now()
     const data = await this._load_semantic()
-    const hits = data.relations.filter((r) => r.s === entity || r.o === entity)
+    const active = data.relations.filter((r) => {
+      if (r.tombstone) return false
+      if (!opts?.includeQuarantined && r.quarantinedAt) return false
+      if (opts?.minConfidence !== undefined) {
+        const eff = effectiveConfidence(
+          {
+            confidence: r.confidence ?? 0.5,
+            lastVerifiedAt: r.lastVerifiedAt,
+            createdAt: r.timestamp ? r.timestamp * 1000 : now,
+          },
+          now,
+        )
+        if (eff < opts.minConfidence) return false
+      }
+      return true
+    })
+    const hits = active.filter((r) => r.s === entity || r.o === entity)
     if (hits.length) return hits
     const tokens = entity
       .toLowerCase()
@@ -341,7 +486,7 @@ export class MemoryController {
       .filter((t) => t.length > 3)
     if (!tokens.length) return []
     const scored: SemanticRelation[] = []
-    for (const r of data.relations) {
+    for (const r of active) {
       const text = `${r.s} ${r.o}`.toLowerCase()
       const overlap = tokens.filter((t) => text.includes(t)).length
       if (overlap) scored.push({ ...r, score: Math.round((overlap / tokens.length) * 1e4) / 1e4 })
@@ -350,8 +495,94 @@ export class MemoryController {
     return scored
   }
 
-  async querySemantic(entity: string): Promise<SemanticRelation[]> {
-    return this.query_semantic(entity)
+  async querySemantic(
+    entity: string,
+    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+  ): Promise<SemanticRelation[]> {
+    return this.query_semantic(entity, opts)
+  }
+
+  async list_facts(opts?: { includeTombstoned?: boolean; includeQuarantined?: boolean }): Promise<SemanticRelation[]> {
+    const data = await this._load_semantic()
+    return data.relations.filter((r) => {
+      if (!opts?.includeTombstoned && r.tombstone) return false
+      if (!opts?.includeQuarantined && r.quarantinedAt) return false
+      return true
+    })
+  }
+
+  async update_fact(
+    id: string,
+    patch: { s?: string; p?: string; o?: string },
+  ): Promise<SemanticRelation | null> {
+    const data = await this._load_semantic()
+    const target = data.relations.find((r) => r.id === id && !r.tombstone)
+    if (!target) return null
+    if (patch.s !== undefined) target.s = patch.s
+    if (patch.p !== undefined) target.p = patch.p
+    if (patch.o !== undefined) target.o = patch.o
+    target.updatedAt = Date.now()
+    await this._save_semantic(data)
+    return target
+  }
+
+  async update_experience(
+    id: string,
+    patch: { task?: string; action?: string; outcome?: string; metadata?: Record<string, unknown> },
+  ): Promise<EpisodicEntry | null> {
+    const entries = await this._load_experiences()
+    const target = entries.find((e) => e.id === id && !e.tombstone)
+    if (!target) return null
+    if (patch.task !== undefined) target.task = patch.task
+    if (patch.action !== undefined) target.action = patch.action
+    if (patch.outcome !== undefined) target.outcome = patch.outcome
+    if (patch.metadata !== undefined) target.metadata = { ...(target.metadata ?? {}), ...patch.metadata }
+    target.updatedAt = Date.now()
+    await this._rewrite_experiences(entries)
+    return target
+  }
+
+  async forget(id: string): Promise<{ ok: boolean; undoToken?: string }> {
+    const entries = await this._load_experiences()
+    const ep = entries.find((e) => e.id === id && !e.tombstone)
+    if (ep) {
+      ep.tombstone = true
+      ep.updatedAt = Date.now()
+      await this._rewrite_experiences(entries)
+      return { ok: true, undoToken: `undo:ep:${id}` }
+    }
+    const data = await this._load_semantic()
+    const rel = data.relations.find((r) => r.id === id && !r.tombstone)
+    if (rel) {
+      rel.tombstone = true
+      rel.updatedAt = Date.now()
+      await this._save_semantic(data)
+      return { ok: true, undoToken: `undo:sem:${id}` }
+    }
+    return { ok: false }
+  }
+
+  async restore(idOrUndoToken: string): Promise<boolean> {
+    const cleanId = idOrUndoToken.replace(/^undo:(?:ep|sem):/, '')
+    const entries = await this._load_experiences()
+    const ep = entries.find((e) => e.id === cleanId)
+    if (ep && (ep.tombstone || ep.quarantinedAt)) {
+      ep.tombstone = false
+      ep.quarantinedAt = null
+      ep.updatedAt = Date.now()
+      await this._rewrite_experiences(entries)
+      return true
+    }
+    const data = await this._load_semantic()
+    const rel = data.relations.find((r) => r.id === cleanId)
+    if (rel && (rel.tombstone || rel.quarantinedAt)) {
+      rel.tombstone = false
+      rel.quarantinedAt = null
+      rel.updatedAt = Date.now()
+      await this._save_semantic(data)
+      return true
+    }
+    return false
   }
 
   private async _load_semantic(): Promise<SemanticStore> {
@@ -364,10 +595,10 @@ export class MemoryController {
   }
 
   private async _save_semantic(data: SemanticStore): Promise<void> {
-    try {
-      await fsp.mkdir(this.memoryDir, { recursive: true })
-      await fsp.writeFile(this.semanticPath, JSON.stringify(data, null, 2), 'utf-8')
-    } catch {}
+    await fsp.mkdir(this.memoryDir, { recursive: true })
+    const tmpPath = `${this.semanticPath}.tmp.${process.pid}`
+    await fsp.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf-8')
+    await fsp.rename(tmpPath, this.semanticPath)
   }
 
   // ── L4: Procedural ─────────────────────────────────────────────────
@@ -425,20 +656,20 @@ export class MemoryController {
       // fall through to heuristic fallback
       void e
     }
-    // Fallback: domain-based skill heuristics (port of python)
+    // Fallback: domain-based skill heuristics aligned with packaged skills
     const q = task_query.toLowerCase()
     const domainSkills: Array<[string[], string[]]> = [
       [
         ['error', 'bug', 'fix', 'fail', 'crash', 'compile', 'e0', 'e1'],
-        ['debug-systematic-investigation', 'error-recovery-protocol'],
+        ['systematic-debugging', 'error-handling'],
       ],
       [
         ['refactor', 'rename', 'migrat', 'simplif', 'clean'],
-        ['refactor-safe', 'simplify-code'],
+        ['refactor-safe'],
       ],
       [
         ['test', 'spec', 'assert', 'coverage'],
-        ['tdd-workflow', 'test-driven-development'],
+        ['tdd-workflow', 'testing-strategy'],
       ],
       [
         ['security', 'vuln', 'audit', 'threat', 'secret'],
@@ -446,12 +677,15 @@ export class MemoryController {
       ],
       [
         ['search', 'find', 'explore', 'locate'],
-        ['codebase-inspection', 'explore'],
+        ['codebase-exploration'],
       ],
-      [['document', 'doc', 'readme', 'changelog'], ['documentation-skeleton']],
+      [
+        ['document', 'doc', 'readme', 'changelog'],
+        ['documentation-skeleton', 'documentation-writing'],
+      ],
       [
         ['review', 'pull request', 'pr'],
-        ['github-code-review', 'requesting-code-review'],
+        ['code-review'],
       ],
     ]
     for (const [keywords, skills] of domainSkills)

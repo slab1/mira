@@ -10,12 +10,16 @@ import {
 } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
-import type { Message, Part, Job, JsonValue } from '../api/client'
-import { api } from '../api/client'
+import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } from '../api/client'
+import { api, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList } from './SessionTurn'
 import { PromptInput, type FilePill } from './PromptInput'
+import { extractMessageDisplayText } from './promptHelpers'
+import { BranchExplorerDrawer } from './BranchExplorerDrawer'
+import { CheckpointDrawer } from './CheckpointDrawer'
+import { ResearchTimeline } from './ResearchTimeline'
 
 const EXAMPLE_PROMPTS = [
   "Explain this repo's architecture",
@@ -23,289 +27,51 @@ const EXAMPLE_PROMPTS = [
   'Find and fix TODO comments',
 ]
 
-const contentOf = (m: Message) => m.content || (m.parts?.map((p) => p.text || '').join('\n') ?? '')
-
-// ── Code fence ────────────────────────────────────────────────────────
-
-function CodeFence(props: { lang: string; code: string }) {
-  const [copied, setCopied] = createSignal(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(props.code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
-    } catch {}
-  }
-  return (
-    <div
-      class="card"
-      style={{
-        margin: '8px 0',
-        padding: '0',
-        overflow: 'hidden',
-        border: '1px solid var(--border-strong)',
-        'border-radius': 'var(--r-md)',
-        background: 'var(--bg-surface)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          'align-items': 'center',
-          'justify-content': 'space-between',
-          padding: '6px 10px',
-          background: 'var(--bg-app)',
-          'border-bottom': '1px solid var(--border)',
-          gap: '8px',
-        }}
-      >
-        <span
-          style={{
-            'font-size': 'var(--fs-2xs)',
-            color: 'var(--fg-faint)',
-            'font-family': 'var(--font-mono)',
-            'text-transform': 'uppercase',
-            'letter-spacing': '0.04em',
-          }}
-        >
-          {props.lang || 'code'}
-        </span>
-        <button
-          type="button"
-          class="btn btn-ghost"
-          onClick={() => {
-            void copy().then(() => toast.success('Copied to clipboard'))
-          }}
-          title="Copy code"
-          aria-label="Copy code to clipboard"
-          aria-live="polite"
-          style={{
-            padding: '2px 8px',
-            'font-size': 'var(--fs-xs)',
-            border: '1px solid var(--border)',
-            'border-radius': 'var(--r-full)',
-            'min-height': '28px',
-          }}
-        >
-          {copied() ? '✓ copied' : '⧉ copy'}
-        </button>
-      </div>
-      <pre
-        style={{
-          margin: '0',
-          padding: '10px 12px',
-          'white-space': 'pre',
-          overflow: 'auto',
-          'font-family': 'var(--font-mono)',
-          'font-size': 'var(--fs-xs)',
-          'line-height': '1.6',
-          color: 'var(--fg)',
-        }}
-      >
-        <code>{props.code}</code>
-      </pre>
-    </div>
-  )
-}
-
-/** Streaming-aware fenced content: defers code block rendering until closing fence arrives. */
-function FencedContent(props: { text: string; isUser?: boolean; streaming?: boolean }) {
-  const segments = createMemo(() => {
-    const text = props.text ?? ''
-    // While streaming, don't render an unclosed fence as code — show as plain text until ``` closes
-    if (props.streaming) {
-      const openCount = (text.match(/```/g) || []).length
-      if (openCount % 2 === 1) {
-        // Unclosed fence: split at last ``` and render tail as text
-        const lastFence = text.lastIndexOf('```')
-        const before = text.slice(0, lastFence)
-        const tail = text.slice(lastFence)
-        // Parse completed fences in `before` normally, tail stays as text
-        const re = /```(\w*)\n([\s\S]*?)```/g
-        const out: Array<{ type: 'text' | 'code'; content: string; lang?: string }> = []
-        let last = 0
-        let m: RegExpExecArray | null
-        while ((m = re.exec(before)) !== null) {
-          if (m.index > last) out.push({ type: 'text', content: before.slice(last, m.index) })
-          out.push({ type: 'code', content: m[2], lang: m[1] || '' })
-          last = re.lastIndex
-        }
-        if (last < before.length) out.push({ type: 'text', content: before.slice(last) })
-        out.push({ type: 'text', content: tail })
-        if (out.length === 0) out.push({ type: 'text', content: text })
-        return out
-      }
-    }
-    if (!text.includes('```')) return [{ type: 'text' as const, content: text }]
-    const re = /```(\w*)\n([\s\S]*?)```/g
-    const out: Array<{ type: 'text' | 'code'; content: string; lang?: string }> = []
-    let last = 0
-    let m: RegExpExecArray | null
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > last) out.push({ type: 'text', content: text.slice(last, m.index) })
-      out.push({ type: 'code', content: m[2], lang: m[1] || '' })
-      last = re.lastIndex
-    }
-    if (last < text.length) out.push({ type: 'text', content: text.slice(last) })
-    if (out.length === 0) out.push({ type: 'text', content: text })
-    return out
-  })
-
-  return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '0' }}>
-      <For each={segments()}>
-        {(seg) =>
-          seg.type === 'code' ? (
-            <CodeFence lang={seg.lang ?? ''} code={seg.content} />
-          ) : (
-            <div
-              style={{
-                'white-space': 'pre-wrap',
-                'word-break': 'break-word',
-                'font-size': 'var(--fs-md)',
-                'line-height': props.isUser ? '1.6' : '1.65',
-                color: 'var(--fg)',
-              }}
-            >
-              {seg.content}
-            </div>
-          )
-        }
-      </For>
-    </div>
-  )
-}
-
-// ── Citation ──────────────────────────────────────────────────────────
-
-function CitationChip(props: { label: string; source?: string; onClick?: () => void }) {
-  return (
-    <button
-      type="button"
-      class="citation"
-      onClick={props.onClick}
-      title={props.source ?? props.label}
-      aria-label={`Source: ${props.label}`}
-    >
-      ◈ {props.label}
-    </button>
-  )
-}
-
-// ── Confidence ────────────────────────────────────────────────────────
-
-function ConfidenceIndicator(props: { value?: number }) {
-  const v = () => props.value ?? 0.75
-  const level = () => (v() >= 0.8 ? 'high' : v() >= 0.5 ? 'med' : 'low')
-  const color = () =>
-    level() === 'high'
-      ? 'var(--confidence-high)'
-      : level() === 'med'
-        ? 'var(--confidence-med)'
-        : 'var(--confidence-low)'
-  const label = () =>
-    level() === 'high'
-      ? 'High confidence'
-      : level() === 'med'
-        ? 'Medium confidence'
-        : 'Low confidence'
-  return (
-    <span class="confidence-bar" title={label()} aria-label={label()}>
-      <span class="confidence-dot" style={{ background: color() }} />
-      <span style={{ color: color(), 'font-size': 'var(--fs-2xs)' }}>{label()}</span>
-    </span>
-  )
-}
-
-// ── Feedback ──────────────────────────────────────────────────────────
-
-function FeedbackRow(props: { messageId: string }) {
-  const [vote, setVote] = createSignal<'up' | 'down' | null>(null)
-  return (
-    <div class="feedback-row" role="group" aria-label="Feedback">
-      <button
-        type="button"
-        class={`feedback-btn ${vote() === 'up' ? 'active-up' : ''}`}
-        onClick={() => setVote(vote() === 'up' ? null : 'up')}
-        title="Helpful"
-        aria-label="Mark as helpful"
-        aria-pressed={vote() === 'up' ? 'true' : 'false'}
-      >
-        👍
-      </button>
-      <button
-        type="button"
-        class={`feedback-btn ${vote() === 'down' ? 'active-down' : ''}`}
-        onClick={() => setVote(vote() === 'down' ? null : 'down')}
-        title="Not helpful"
-        aria-label="Mark as not helpful"
-        aria-pressed={vote() === 'down' ? 'true' : 'false'}
-      >
-        👎
-      </button>
-    </div>
-  )
-}
-
-// ── Reasoning block (collapsible) ─────────────────────────────────────
-
-function ReasoningBlock(props: { text: string }) {
-  const [open, setOpen] = createSignal(false)
-  return (
-    <div style={{ margin: '6px 0' }}>
-      <button
-        type="button"
-        class="btn btn-ghost"
-        onClick={() => setOpen(!open())}
-        aria-expanded={open() ? 'true' : 'false'}
-        style={{
-          padding: '4px 8px',
-          'font-size': 'var(--fs-xs)',
-          border: '1px solid var(--border)',
-          'border-radius': 'var(--r-md)',
-          color: 'var(--fg-subtle)',
-          gap: '6px',
-        }}
-      >
-        <span style={{ 'font-size': '10px' }}>{open() ? '▼' : '▶'}</span> Reasoning
-      </button>
-      <Show when={open()}>
-        <div
-          style={{
-            margin: '6px 0 0',
-            padding: '10px 12px',
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border)',
-            'border-radius': 'var(--r-md)',
-            'font-size': 'var(--fs-sm)',
-            'line-height': '1.6',
-            color: 'var(--fg-muted)',
-            'white-space': 'pre-wrap',
-            'word-break': 'break-word',
-          }}
-        >
-          {props.text}
-        </div>
-      </Show>
-    </div>
-  )
-}
+const contentOf = (m: Message) => extractMessageDisplayText(m)
 
 // ── Error recovery card ───────────────────────────────────────────────
 
 function ErrorCard(props: { message: string; onRetry?: () => void; onDismiss: () => void }) {
+  const missingProvider = () => {
+    const m = /No API key configured for provider "([^"]+)"/i.exec(props.message)
+    return m?.[1]
+  }
+  const isMissingKey = () =>
+    /no api key configured|NO_API_KEY/i.test(props.message)
+
   return (
     <div class="error-card" role="alert">
-      <div class="error-card-title">Something went wrong</div>
+      <div class="error-card-title">
+        {isMissingKey() ? 'Provider API key required' : 'Something went wrong'}
+      </div>
       <div class="error-card-why">
         <strong>What happened:</strong> {props.message}
       </div>
       <div class="error-card-why">
-        <strong>Why:</strong> The request failed or the agent encountered an error. Check your
-        connection and try again.
+        <strong>Why:</strong>{' '}
+        {isMissingKey()
+          ? 'No API key is configured for this model or provider yet. Connect a provider key or switch to a configured model.'
+          : 'The request failed or the agent encountered an error. Check your connection and try again.'}
       </div>
       <div class="error-card-next">
-        <Show when={props.onRetry}>
+        <Show when={isMissingKey()}>
+          <button
+            type="button"
+            class="btn btn-solid"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('mira:open-connect', {
+                  detail: missingProvider() ? { provider: missingProvider() } : undefined,
+                }),
+              )
+              props.onDismiss()
+            }}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            Connect API Key
+          </button>
+        </Show>
+        <Show when={props.onRetry && !isMissingKey()}>
           <button
             type="button"
             class="btn btn-solid"
@@ -339,8 +105,25 @@ export function ChatView(props: {
   store: AppStore
   settings?: SettingsStore
   onPaletteOpen?: () => void
+  sessionsOpen?: boolean
+  onToggleSessions?: () => void
+  activityOpen?: boolean
+  onToggleActivity?: () => void
 }) {
   const s = () => props.store.state
+  const activeSession = () => s().sessions.find((sess) => sess.id === s().currentId)
+  const parentSession = createMemo(() => {
+    const cur = activeSession()
+    if (!cur) return null
+    const pid = sessionParentId(cur)
+    if (!pid) return null
+    return s().sessions.find((sess) => sess.id === pid) ?? { id: pid, title: undefined }
+  })
+  const childSessions = createMemo(() => {
+    const id = s().currentId
+    if (!id) return []
+    return s().sessions.filter((sess) => sessionParentId(sess) === id)
+  })
   let scrollRef: HTMLDivElement | undefined
   let inputRef: HTMLTextAreaElement | undefined
 
@@ -355,14 +138,73 @@ export function ChatView(props: {
     })
   }
 
-  // File pills for @ mentions
+  // File pills for @ mentions and uploaded/pasted attachments
   const [filePills, setFilePills] = createSignal<FilePill[]>([])
-  const addFilePill = (path: string) => {
-    setFilePills((prev) => (prev.some((p) => p.path === path) ? prev : [...prev, { path }]))
+  const addFilePill = (pillOrPath: string | FilePill) => {
+    const next: FilePill =
+      typeof pillOrPath === 'string'
+        ? { path: pillOrPath, source: 'mention' }
+        : { ...pillOrPath, source: pillOrPath.source ?? 'mention' }
+    setFilePills((prev) => {
+      if (next.source === 'attachment') {
+        if (next.id && prev.some((p) => p.id === next.id)) return prev
+        return [...prev, next]
+      }
+      return prev.some((p) => p.source !== 'attachment' && p.path === next.path) ? prev : [...prev, next]
+    })
   }
   const removeFilePill = (index: number) => {
     setFilePills((prev) => prev.filter((_, i) => i !== index))
   }
+  const extractAttachmentsPayload = (pills: FilePill[]): AttachmentPayload[] =>
+    pills
+      .filter((p) => p.source === 'attachment')
+      .map((p) => ({
+        ...(p.id ? { id: p.id } : {}),
+        name: p.name ?? p.path,
+        mimeType: p.mimeType ?? 'application/octet-stream',
+        size: p.size ?? 0,
+        kind: p.kind ?? 'file',
+        ...(p.textContent !== undefined ? { textContent: p.textContent } : {}),
+        ...(p.dataUrl ? { dataUrl: p.dataUrl } : {}),
+      }))
+  const buildEffectivePrompt = (rawText: string, pills: FilePill[]): string => {
+    const mentions = pills
+      .filter((p) => p.source !== 'attachment')
+      .map((p) => `@${p.path}`)
+      .filter((m) => !rawText.includes(m))
+    if (mentions.length === 0) return rawText
+    return rawText ? `${rawText}\n${mentions.join(' ')}` : mentions.join(' ')
+  }
+
+  // Idle keyboard shortcuts tip (appears after 10s of inactivity on chat interface)
+  const [showKeyboardTip, setShowKeyboardTip] = createSignal(false)
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+  const resetIdleTimer = () => {
+    setShowKeyboardTip(false)
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      if (!s().streaming) {
+        setShowKeyboardTip(true)
+      }
+    }, 10000)
+  }
+
+  onMount(() => {
+    const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll']
+    const handleActivity = () => resetIdleTimer()
+    for (const ev of activityEvents) {
+      window.addEventListener(ev, handleActivity, { passive: true })
+    }
+    resetIdleTimer()
+    onCleanup(() => {
+      if (idleTimer) clearTimeout(idleTimer)
+      for (const ev of activityEvents) {
+        window.removeEventListener(ev, handleActivity)
+      }
+    })
+  })
 
   // Inline HITL selections (mirrors QuestionPrompt but anchored above composer so mobile keeps it visible)
   const [inlineSel, setInlineSel] = createSignal<Record<string, string[]>>({})
@@ -388,8 +230,190 @@ export function ChatView(props: {
     setInlineSel({})
   }
 
-  // Model selector
+  // Model selector — sync with active session model if set
   const [selectedModel, setSelectedModel] = createSignal('')
+  createEffect(() => {
+    const sess = activeSession()
+    setSelectedModel(sess?.model ?? '')
+  })
+
+  // Mira Branches & Checkpoints & Live Online Research state
+  const [branchesOpen, setBranchesOpen] = createSignal(false)
+  const [checkpointsOpen, setCheckpointsOpen] = createSignal(false)
+  const [researchMode, setResearchMode] = createSignal<'off' | ResearchMode>('off')
+  const [sessionResearchRuns, setSessionResearchRuns] = createSignal<ResearchRunDTO[]>([])
+  const [activeResearchRun, setActiveResearchRun] = createSignal<ResearchRunDTO | null>(null)
+  const [researchDismissed, setResearchDismissed] = createSignal(false)
+  let researchStreamAbort: AbortController | null = null
+  let researchPollTimer: number | undefined
+
+  const stopResearchStreaming = () => {
+    researchStreamAbort?.abort()
+    researchStreamAbort = null
+    if (researchPollTimer) {
+      clearTimeout(researchPollTimer)
+      researchPollTimer = undefined
+    }
+  }
+
+  onCleanup(stopResearchStreaming)
+
+  // Clear per-session ephemeral UI state when switching sessions
+  let prevChatSessionId: string | null = null
+  createEffect(() => {
+    const id = s().currentId
+    if (prevChatSessionId !== id) {
+      stopResearchStreaming()
+      setSessionResearchRuns([])
+      setActiveResearchRun(null)
+      setResearchDismissed(false)
+      if (prevChatSessionId !== null) {
+        setPinnedIds(new Set<string>())
+        setFilePills([])
+        setInlineSel({})
+        setPinned(true)
+      }
+    }
+    prevChatSessionId = id
+  })
+
+  const upsertSessionResearchRun = (run: ResearchRunDTO) => {
+    const curSid = s().currentId
+    if (run.sessionID && curSid && run.sessionID !== curSid && run.branchSessionID !== curSid) {
+      return
+    }
+    setActiveResearchRun(run)
+    setSessionResearchRuns((prev) => [run, ...prev.filter((x) => x.id !== run.id)])
+    setResearchDismissed(false)
+  }
+
+  const scheduleResearchRecoveryPoll = (runId: string, expectedSessionId: string | null, ctrl: AbortController) => {
+    if (researchPollTimer) clearTimeout(researchPollTimer)
+    researchPollTimer = window.setTimeout(() => {
+      if (ctrl.signal.aborted || s().currentId !== expectedSessionId) return
+      void api
+        .getResearchRun(runId)
+        .then((latest) => {
+          if (ctrl.signal.aborted || s().currentId !== expectedSessionId) return
+          upsertSessionResearchRun(latest)
+          if (latest.status === 'planning' || latest.status === 'running') {
+            scheduleResearchRecoveryPoll(runId, expectedSessionId, ctrl)
+          }
+        })
+        .catch(() => {})
+    }, 2000)
+  }
+
+  const subscribeSessionResearch = (runId: string) => {
+    stopResearchStreaming()
+    const ctrl = new AbortController()
+    researchStreamAbort = ctrl
+    const expectedSessionId = s().currentId
+    void api
+      .streamResearchRun(
+        runId,
+        (ev) => {
+          if (ctrl.signal.aborted) return
+          if (ev.run) upsertSessionResearchRun(ev.run)
+        },
+        ctrl.signal,
+      )
+      .then(() => {
+        if (ctrl.signal.aborted || s().currentId !== expectedSessionId) return
+        const cur = activeResearchRun()
+        if (cur && cur.id === runId && (cur.status === 'planning' || cur.status === 'running')) {
+          scheduleResearchRecoveryPoll(runId, expectedSessionId, ctrl)
+        }
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted || s().currentId !== expectedSessionId) return
+        scheduleResearchRecoveryPoll(runId, expectedSessionId, ctrl)
+      })
+  }
+
+  const launchSessionResearch = async (query: string, mode: ResearchMode) => {
+    const q = query.trim()
+    if (!q) {
+      toast.info('Enter a topic or question to research.')
+      return
+    }
+    let sid = s().currentId
+    if (!sid) {
+      try {
+        const created = await props.store.createSession(q.slice(0, 48))
+        sid = created?.id ?? s().currentId
+      } catch (e) {
+        toast.error(`Could not create session for research: ${(e as Error).message}`)
+        return
+      }
+    }
+    if (!sid) {
+      toast.error('No active session available for research.')
+      return
+    }
+    try {
+      const run = await api.startResearchRun({
+        query: q,
+        mode,
+        autoRun: mode === 'quick-grounded',
+        sessionID: sid,
+      })
+      upsertSessionResearchRun(run)
+      subscribeSessionResearch(run.id)
+      toast.success(
+        mode === 'deep-investigation'
+          ? 'Drafted deep research plan — review & approve below'
+          : 'Started live online grounded research',
+      )
+    } catch (e) {
+      toast.error(`Research failed: ${(e as Error).message}`)
+    }
+  }
+
+  createEffect(() => {
+    const id = s().currentId
+    if (!id) return
+    void api
+      .listResearchRuns(id)
+      .then((runs) => {
+        if (s().currentId !== id) return
+        setSessionResearchRuns(runs)
+        if (runs.length > 0) {
+          const preferred =
+            runs.find((r) => r.status === 'running' || r.status === 'planning' || r.status === 'awaiting_approval') ??
+            runs[0]!
+          setActiveResearchRun(preferred)
+          if (
+            preferred.status === 'running' ||
+            preferred.status === 'planning' ||
+            preferred.status === 'awaiting_approval'
+          ) {
+            subscribeSessionResearch(preferred.id)
+          }
+        } else {
+          setActiveResearchRun(null)
+        }
+      })
+      .catch(() => {})
+  })
+
+  // Live 1s ticker while waiting on any tool approval gate
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  let permTimer: number | undefined
+  onCleanup(() => {
+    if (permTimer) clearInterval(permTimer)
+  })
+  createEffect(() => {
+    const hasPending = s().pendingPermissions.length > 0
+    if (permTimer) {
+      clearInterval(permTimer)
+      permTimer = undefined
+    }
+    if (hasPending) {
+      setNowMs(Date.now())
+      permTimer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    }
+  })
   const currentCwd = createMemo(() => {
     const sess = s().sessions.find((sess) => sess.id === s().currentId) as
       { cwd?: string | null } | undefined
@@ -406,7 +430,28 @@ export function ChatView(props: {
     const v = props.store.input()
     return v.startsWith('/') ? v : ''
   }
-  const slashCommands = () => props.settings?.allCommands() ?? []
+  const slashCommands = () => {
+    const base = props.settings?.allCommands() ?? []
+    const extras = [
+      {
+        name: '/research',
+        description: 'Run live online deep research with citations & editable plan',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/fanout',
+        description: 'Fan out competing hypotheses: /fanout Option A | Option B',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/checkpoint',
+        description: 'Save a named session checkpoint (files, chat & todos): /checkpoint [label]',
+        source: 'built-in' as const,
+      },
+    ]
+    const seen = new Set(base.map((c) => c.name))
+    return [...base, ...extras.filter((e) => !seen.has(e.name))]
+  }
   const slashFiltered = () => filterCommands(slashQuery(), slashCommands())
   const [slashIndex, setSlashIndex] = createSignal(0)
   const [slashDismissed, setSlashDismissed] = createSignal(false)
@@ -457,7 +502,7 @@ export function ChatView(props: {
     if (!id) return
     jobsTimer = window.setInterval(() => refetchJobs(), 4000)
   })
-  const runningJobs = () => (jobs() ?? []).filter((j) => j.status === 'running')
+  const runningJobs = () => (jobs() ?? []).filter((j: Job) => j.status === 'running')
 
   const scrollToBottom = (smooth: boolean) => {
     const el = scrollRef
@@ -473,6 +518,14 @@ export function ChatView(props: {
     void s().streamText
     if (pinned()) queueMicrotask(() => scrollToBottom(false))
   })
+  createEffect(() => {
+    const r = activeResearchRun()
+    if (!r) return
+    void r.status
+    void r.steps?.length
+    void r.reportMarkdown
+    if (pinned() && !researchDismissed()) queueMicrotask(() => scrollToBottom(false))
+  })
 
   const onScroll = () => {
     const el = scrollRef
@@ -487,13 +540,22 @@ export function ChatView(props: {
     const tag = (e.target as HTMLElement)?.tagName?.toLowerCase()
     const isInput =
       tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    if ((e.metaKey || e.ctrlKey) && (e.key ?? '').toLowerCase() === 'k') {
       e.preventDefault()
       props.onPaletteOpen?.()
     }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isInput) {
       e.preventDefault()
-      props.store.sendPrompt(undefined, selectedModel() || undefined)
+      const pills = filePills()
+      const attachments = extractAttachmentsPayload(pills)
+      const effectiveText = buildEffectivePrompt(props.store.input().trim(), pills)
+      if (!effectiveText && attachments.length === 0) return
+      setFilePills([])
+      void props.store.sendPrompt(
+        effectiveText,
+        selectedModel() || undefined,
+        attachments.length > 0 ? attachments : undefined,
+      )
     }
     if (e.key === 'Escape' && s().streaming) {
       // Don't auto-stop; user must click Stop explicitly
@@ -504,72 +566,115 @@ export function ChatView(props: {
     onCleanup(() => window.removeEventListener('keydown', onGlobalKey))
   })
 
-  const lastMsg = () => s().messages[s().messages.length - 1]
-  const typingDots = () => {
-    const lm = lastMsg()
-    return s().streaming && (!lm || (lm.role === 'assistant' && !lm.content))
-  }
-  const showCaret = () => {
-    const lm = lastMsg()
-    return s().streaming && !!lm && lm.role === 'assistant' && !!lm.content
+  const submitComposerPrompt = () => {
+    const raw = props.store.input().trim()
+    const low = raw.toLowerCase()
+    if (low === '/me' || low.startsWith('/me ')) {
+      const nextName = raw.slice('/me'.length).trim()
+      props.store.setInput('')
+      if (!nextName) {
+        window.dispatchEvent(new CustomEvent('mira:open-me'))
+      } else {
+        void api
+          .updateMe({ name: nextName })
+          .then((updated) => {
+            window.dispatchEvent(new CustomEvent('mira:me-updated', { detail: updated }))
+            toast.success(`Mira will remember you as ${updated.name}`)
+          })
+          .catch((err) => {
+            toast.error(`Failed to update name: ${err instanceof Error ? err.message : String(err)}`)
+          })
+      }
+      return
+    }
+    if (low === '/research' || low.startsWith('/research ')) {
+      const q = raw.slice('/research'.length).trim()
+      props.store.setInput('')
+      if (!q) {
+        setResearchMode('deep-investigation')
+        toast.info('Deep Research mode active — enter a topic and press Send')
+        queueMicrotask(() => inputRef?.focus())
+        return
+      }
+      void launchSessionResearch(q, 'deep-investigation')
+      return
+    }
+    if (low === '/fanout' || low.startsWith('/fanout ')) {
+      const spec = raw.slice('/fanout'.length).trim()
+      const parts = spec.split('|').map((p) => p.trim()).filter(Boolean)
+      const sid = s().currentId
+      props.store.setInput('')
+      if (!parts.length) {
+        toast.info('Use /fanout Option A | Option B to launch parallel branches')
+        queueMicrotask(() => inputRef?.focus())
+        return
+      }
+      if (sid && parts.length > 0) {
+        void api
+          .fanoutSession(sid, {
+            mode: 'research',
+            researchTier: 'quick-grounded',
+            autoRun: true,
+            hypotheses: parts.slice(0, 4).map((q, i) => ({
+              label: `Track ${String.fromCharCode(65 + i)}: ${q.slice(0, 28)}`,
+              query: q,
+            })),
+          })
+          .then((res) => {
+            toast.success(`Launched ${res.branches.length} parallel branches`)
+            setBranchesOpen(true)
+            void props.store.loadSessions?.()
+          })
+          .catch((err) => toast.error(`Fan-out failed: ${(err as Error).message}`))
+      }
+      return
+    }
+    if (low === '/checkpoint' || low.startsWith('/checkpoint ')) {
+      const label = raw.slice('/checkpoint'.length).trim()
+      const sid = s().currentId
+      props.store.setInput('')
+      if (!sid) {
+        toast.info('Create or select a session before saving a checkpoint')
+        return
+      }
+      if (!label) {
+        setBranchesOpen(false)
+        setCheckpointsOpen(true)
+        return
+      }
+      void api
+        .createCheckpoint(sid, { label, kind: 'manual' })
+        .then((chk) => {
+          toast.success(`Saved checkpoint "${chk.label}"`)
+          setBranchesOpen(false)
+          setCheckpointsOpen(true)
+        })
+        .catch((err) => toast.error(`Checkpoint failed: ${(err as Error).message}`))
+      return
+    }
+    if (researchMode() !== 'off' && raw) {
+      const mode = researchMode() as ResearchMode
+      props.store.setInput('')
+      void launchSessionResearch(raw, mode)
+      return
+    }
+    const pills = filePills()
+    const attachments = extractAttachmentsPayload(pills)
+    const effectiveText = buildEffectivePrompt(raw, pills)
+    if (!effectiveText && attachments.length === 0) return
+    setFilePills([])
+    void props.store.sendPrompt(
+      effectiveText,
+      selectedModel() || undefined,
+      attachments.length > 0 ? attachments : undefined,
+    )
   }
 
   const handleSubmit = (e: Event) => {
     e.preventDefault()
     if (s().streaming) return
-    props.store.sendPrompt(undefined, selectedModel() || undefined)
+    submitComposerPrompt()
     inputRef?.focus()
-  }
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    const q = slashQuery()
-    const filtered = slashFiltered()
-    const hasSlash = slashVisible()
-    if (hasSlash) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setSlashIndex((i) => Math.min(i + 1, filtered.length - 1))
-        return
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        setSlashIndex((i) => Math.max(i - 1, 0))
-        return
-      }
-      if (
-        e.key === 'Tab' ||
-        (e.key === 'Enter' && !e.shiftKey && q.trim().split(/\s/).length === 1)
-      ) {
-        const pick = filtered[slashIndex()]
-        if (pick && q.trim() !== pick.name) {
-          e.preventDefault()
-          handleSlashSelect(pick.name)
-          return
-        }
-        if (e.key === 'Tab' && pick) {
-          e.preventDefault()
-          handleSlashSelect(pick.name)
-          return
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setSlashDismissed(true)
-        return
-      }
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault()
-      props.store.sendPrompt(undefined, selectedModel() || undefined)
-      return
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      props.store.sendPrompt(undefined, selectedModel() || undefined)
-    }
-    if (e.key === '/' && !props.store.input()) {
-      void props.settings?.loadAll()
-    }
   }
 
   const autoGrow = () => {
@@ -587,12 +692,34 @@ export function ChatView(props: {
     })
   }
 
-  const timeOf = (m: Message) => new Date(m.createdAt).toLocaleTimeString()
-
-  // Branch: create new session from a message
+  // Branch: fork session from a message boundary (with parentID link)
   const branchFrom = (m: Message) => {
     const text = contentOf(m).slice(0, 200)
-    void props.store.createSession(`Branch: ${text.slice(0, 40)}…`).catch(() => {})
+    const title = `Branch: ${text.slice(0, 40)}${text.length > 40 ? '…' : ''}`
+    if (typeof props.store.forkSession === 'function') {
+      void props.store
+        .forkSession(m.id, title)
+        .then(() => toast.success('Branched into child session'))
+        .catch(() => {})
+      return
+    }
+    void props.store.createSession(title, { parentID: s().currentId ?? undefined }).catch(() => {})
+  }
+
+  // Save a checkpoint anchored at a specific message turn
+  const checkpointAt = (m: Message) => {
+    const sid = s().currentId
+    if (!sid) return
+    const snippet = contentOf(m).trim().replace(/\s+/g, ' ').slice(0, 36)
+    const label = snippet ? `At: ${snippet}${contentOf(m).trim().length > 36 ? '…' : ''}` : undefined
+    void api
+      .createCheckpoint(sid, { messageID: m.id, label, kind: 'manual' })
+      .then((chk) => {
+        toast.success(`Saved checkpoint "${chk.label}"`)
+        setBranchesOpen(false)
+        setCheckpointsOpen(true)
+      })
+      .catch((err) => toast.error(`Checkpoint failed: ${(err as Error).message}`))
   }
 
   return (
@@ -607,6 +734,252 @@ export function ChatView(props: {
         overflow: 'hidden',
       }}
     >
+      {/* Compact Session Bar */}
+      <div class="mira-agent-bar" style={{ 'justify-content': 'space-between', 'flex-wrap': 'wrap', gap: '8px' }}>
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0', flex: '1' }}>
+          <Show when={props.onToggleSessions}>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() => props.onToggleSessions?.()}
+              aria-expanded={props.sessionsOpen ? 'true' : 'false'}
+              title="Toggle sessions list"
+              aria-label="Toggle sessions list"
+              style={{
+                padding: '4px 8px',
+                'min-height': '28px',
+                'font-size': 'var(--fs-xs)',
+                border: '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: props.sessionsOpen ? 'var(--accent-soft)' : 'transparent',
+                color: props.sessionsOpen ? 'var(--accent)' : 'var(--fg-muted)',
+                'flex-shrink': '0',
+              }}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="18" height="18" x="3" y="3" rx="2" />
+                <path d="M9 3v18" />
+              </svg>
+              <span>Sessions</span>
+              <span class="tabular-nums" style={{ opacity: '0.75', 'font-family': 'var(--font-mono)' }}>
+                {s().sessions.length}
+              </span>
+            </button>
+          </Show>
+          <span
+            style={{
+              'font-weight': '600',
+              color: 'var(--fg)',
+              overflow: 'hidden',
+              'text-overflow': 'ellipsis',
+              'white-space': 'nowrap',
+            }}
+            title={activeSession()?.title || s().currentId || 'No active session'}
+          >
+            {activeSession()?.title || (s().currentId ? `Session ${s().currentId?.slice(0, 8) ?? ''}` : 'No active session')}
+          </span>
+          <span
+            class={`pill ${s().streaming ? 'pill-warn' : s().connected ? 'pill-ok' : ''}`}
+            style={{ 'font-size': '10.5px', padding: '1px 7px', 'flex-shrink': '0' }}
+          >
+            <span
+              class={`dot ${s().streaming ? 'dot-pulse' : ''}`}
+              style={{
+                width: '6px',
+                height: '6px',
+                background: s().streaming ? 'var(--warn)' : s().connected ? 'var(--ok)' : 'var(--fg-faint)',
+              }}
+            />
+            {s().streaming ? 'Streaming' : s().connected ? 'Ready' : 'Offline'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-shrink': '0' }}>
+          <Show when={s().currentId}>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() => {
+                const next = !checkpointsOpen()
+                setCheckpointsOpen(next)
+                if (next) setBranchesOpen(false)
+              }}
+              aria-expanded={checkpointsOpen() ? 'true' : 'false'}
+              title="Save, inspect, restore, or branch from session checkpoints"
+              style={{
+                padding: '4px 9px',
+                'min-height': '28px',
+                'font-size': 'var(--fs-xs)',
+                border: checkpointsOpen() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: checkpointsOpen() ? 'var(--accent-soft)' : 'transparent',
+                color: checkpointsOpen() ? 'var(--accent)' : 'var(--fg-muted)',
+              }}
+            >
+              ⚑ Checkpoints
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() => {
+                const next = !branchesOpen()
+                setBranchesOpen(next)
+                if (next) setCheckpointsOpen(false)
+              }}
+              aria-expanded={branchesOpen() ? 'true' : 'false'}
+              title="Open visual branch tree, parallel fan-out, compare & merge"
+              style={{
+                padding: '4px 9px',
+                'min-height': '28px',
+                'font-size': 'var(--fs-xs)',
+                border: branchesOpen() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: branchesOpen() ? 'var(--accent-soft)' : 'transparent',
+                color: branchesOpen() ? 'var(--accent)' : 'var(--fg-muted)',
+              }}
+            >
+              ⎇ Branches
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => void props.store.createSession().catch(() => {})}
+            title="Start a new session"
+            style={{
+              padding: '4px 9px',
+              'min-height': '28px',
+              'font-size': 'var(--fs-xs)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-sm)',
+              color: 'var(--accent)',
+            }}
+          >
+            + New
+          </button>
+          <Show when={props.onToggleActivity}>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() => props.onToggleActivity?.()}
+              aria-expanded={props.activityOpen ? 'true' : 'false'}
+              title="Toggle activity & governance inspector"
+              aria-label="Toggle activity inspector"
+              style={{
+                padding: '4px 9px',
+                'min-height': '28px',
+                'font-size': 'var(--fs-xs)',
+                border: '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: props.activityOpen ? 'var(--accent-soft)' : 'transparent',
+                color: props.activityOpen ? 'var(--accent)' : 'var(--fg-muted)',
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+              </svg>
+              <span>Activity</span>
+            </button>
+          </Show>
+        </div>
+      </div>
+
+      {/* Parent / child session lineage strip */}
+      <Show when={parentSession() || childSessions().length > 0}>
+        <div
+          aria-label="Session hierarchy"
+          style={{
+            display: 'flex',
+            'align-items': 'center',
+            gap: '8px',
+            'flex-wrap': 'wrap',
+            padding: '6px 14px',
+            'border-bottom': '1px solid var(--border)',
+            background: 'var(--bg-app)',
+            'font-size': 'var(--fs-2xs)',
+          }}
+        >
+          <Show when={parentSession()}>
+            {(p) => (
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={() => void props.store.selectSession(p().id)}
+                title={`Return to parent session (${p().id})`}
+                style={{
+                  padding: '2px 8px',
+                  'min-height': '24px',
+                  'font-size': 'var(--fs-2xs)',
+                  border: '1px solid var(--accent-border)',
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  'border-radius': 'var(--r-sm)',
+                }}
+              >
+                ← Parent: {p().title || `Session ${p().id.slice(0, 8)}`}
+              </button>
+            )}
+          </Show>
+          <Show when={childSessions().length > 0}>
+            <span style={{ color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+              Children ({childSessions().length}):
+            </span>
+            <For each={childSessions()}>
+              {(child) => (
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => void props.store.selectSession(child.id)}
+                  title={`Open child session: ${child.title || child.id}`}
+                  style={{
+                    padding: '2px 8px',
+                    'min-height': '24px',
+                    'font-size': 'var(--fs-2xs)',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-surface)',
+                    color: 'var(--fg-muted)',
+                    'border-radius': 'var(--r-sm)',
+                    'max-width': '220px',
+                    overflow: 'hidden',
+                    'text-overflow': 'ellipsis',
+                    'white-space': 'nowrap',
+                  }}
+                >
+                  ↳ {child.title || `Session ${child.id.slice(0, 6)}`}
+                </button>
+              )}
+            </For>
+          </Show>
+        </div>
+      </Show>
+
+      {/* Mira Branches Explorer Drawer (SVG Tree, Fan-Out, Compare, Merge) */}
+      <Show when={branchesOpen() && s().currentId}>
+        <BranchExplorerDrawer
+          sessionId={s().currentId!}
+          onSelectSession={(id) => void props.store.selectSession(id)}
+          onRefreshSessions={() => void props.store.loadSessions?.()}
+          onClose={() => setBranchesOpen(false)}
+        />
+      </Show>
+
+      {/* Session Checkpoints Drawer (Savepoints, Diff & Restore) */}
+      <Show when={checkpointsOpen() && s().currentId}>
+        <CheckpointDrawer
+          sessionId={s().currentId!}
+          onRestored={async () => {
+            const sid = s().currentId
+            if (!sid) return
+            await Promise.all([
+              props.store.loadMessages(sid),
+              props.store.loadTodos(sid),
+            ])
+          }}
+          onSelectSession={(id) => void props.store.selectSession(id)}
+          onRefreshSessions={() => void props.store.loadSessions?.()}
+          onClose={() => setCheckpointsOpen(false)}
+        />
+      </Show>
+
       {/* messages */}
       <div style={{ flex: '1', position: 'relative', 'min-height': '0' }}>
         <div
@@ -626,6 +999,7 @@ export function ChatView(props: {
               'min-height': '100%',
             }}
           >
+
             <Show
               when={s().currentId}
               fallback={
@@ -698,7 +1072,7 @@ export function ChatView(props: {
               }
             >
               <Show
-                when={s().messages.length > 0}
+                when={s().messages.length > 0 || (activeResearchRun() && !researchDismissed())}
                 fallback={
                   <div
                     style={{
@@ -770,82 +1144,229 @@ export function ChatView(props: {
                           )}
                         </For>
                       </div>
+                      <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          onClick={() => setResearchDismissed(false)}
+                          style={{
+                            'margin-top': '6px',
+                            padding: '5px 11px',
+                            'font-size': 'var(--fs-xs)',
+                            border: '1px solid var(--accent-border)',
+                            color: 'var(--accent)',
+                            'border-radius': 'var(--r-sm)',
+                          }}
+                        >
+                          🌐 Show Session Research ({sessionResearchRuns().length})
+                        </button>
+                      </Show>
                     </div>
                   </div>
                 }
               >
-                {/* Pinned messages strip */}
-                <Show when={pinnedIds().size > 0}>
+                <Show when={s().messages.length > 0}>
+                  {/* Pinned messages strip */}
+                  <Show when={pinnedIds().size > 0}>
+                    <div
+                      data-slot="pinned-strip"
+                      style={{
+                        display: 'flex',
+                        gap: '6px',
+                        'flex-wrap': 'wrap',
+                        'align-items': 'center',
+                        padding: '6px 0',
+                        'border-bottom': '1px solid var(--border)',
+                        'margin-bottom': '4px',
+                      }}
+                    >
+                      <span
+                        style={{
+                          'font-size': 'var(--fs-2xs)',
+                          color: 'var(--fg-faint)',
+                          'font-weight': '600',
+                          'letter-spacing': '0.04em',
+                          'text-transform': 'uppercase',
+                        }}
+                      >
+                        Pinned
+                      </span>
+                      <For each={s().messages.filter((m) => pinnedIds().has(m.id))}>
+                        {(m) => (
+                          <span class="msg-pinned-badge">
+                            {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}…
+                            <button
+                              type="button"
+                              onClick={() => togglePin(m.id)}
+                              style={{
+                                background: 'transparent',
+                                border: 'none',
+                                cursor: 'pointer',
+                                color: 'inherit',
+                                'font-size': '10px',
+                                padding: '0 2px',
+                              }}
+                              aria-label="Unpin"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+
+                  <TurnList
+                    messages={s().messages}
+                    streaming={s().streaming}
+                    error={s().error}
+                    pinnedIds={pinnedIds()}
+                    onCopy={() => toast.success('Copied')}
+                    onBranch={branchFrom}
+                    onCheckpoint={checkpointAt}
+                    onFanout={() => setBranchesOpen(true)}
+                    onResearchFromTurn={(m) => {
+                      let snippet = contentOf(m).trim().slice(0, 220)
+                      if (snippet.replace(/\s+/g, '').length < 2) {
+                        const msgs = s().messages
+                        const idx = msgs.findIndex((msg) => msg.id === m.id)
+                        const prevSearchable = msgs
+                          .slice(0, idx >= 0 ? idx : msgs.length)
+                          .reverse()
+                          .map((msg) => contentOf(msg).trim())
+                          .find((txt) => txt.replace(/\s+/g, '').length >= 2)
+                        snippet = (prevSearchable ?? '').slice(0, 220)
+                      }
+                      if (!snippet || snippet.replace(/\s+/g, '').length < 2) {
+                        toast.info('Turn has no searchable text — enter a topic in the prompt bar to research.')
+                        return
+                      }
+                      void launchSessionResearch(snippet, 'quick-grounded')
+                    }}
+                    onRewind={(m) => {
+                      const sessionId = props.store.state.currentId
+                      const messageId = m.id
+                      if (!sessionId || !messageId) return
+                      void api
+                        .revertSession(sessionId, messageId)
+                        .then(() => {
+                          props.store.loadMessages(sessionId)
+                          toast.success('Rewound to message')
+                        })
+                        .catch((e) => toast.error(`Rewind failed: ${(e as Error).message}`))
+                    }}
+                    onPin={togglePin}
+                    onClearError={() => props.store.clearError()}
+                  />
+                </Show>
+
+                {/* Session Research Run Switcher (when > 1 run exists in this session) */}
+                <Show when={!researchDismissed() && sessionResearchRuns().length > 1}>
                   <div
-                    data-slot="pinned-strip"
+                    data-slot="research-run-switcher"
                     style={{
                       display: 'flex',
                       gap: '6px',
                       'flex-wrap': 'wrap',
                       'align-items': 'center',
-                      padding: '6px 0',
-                      'border-bottom': '1px solid var(--border)',
-                      'margin-bottom': '4px',
+                      'font-size': 'var(--fs-xs)',
                     }}
                   >
-                    <span
-                      style={{
-                        'font-size': 'var(--fs-2xs)',
-                        color: 'var(--fg-faint)',
-                        'font-weight': '600',
-                        'letter-spacing': '0.04em',
-                        'text-transform': 'uppercase',
-                      }}
-                    >
-                      Pinned
+                    <span style={{ color: 'var(--fg-subtle)', 'font-weight': '600' }}>
+                      Research ({sessionResearchRuns().length}):
                     </span>
-                    <For each={s().messages.filter((m) => pinnedIds().has(m.id))}>
-                      {(m) => (
-                        <span class="msg-pinned-badge">
-                          {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}…
-                          <button
-                            type="button"
-                            onClick={() => togglePin(m.id)}
-                            style={{
-                              background: 'transparent',
-                              border: 'none',
-                              cursor: 'pointer',
-                              color: 'inherit',
-                              'font-size': '10px',
-                              padding: '0 2px',
-                            }}
-                            aria-label="Unpin"
-                          >
-                            ✕
-                          </button>
-                        </span>
+                    <For each={sessionResearchRuns().slice(0, 6)}>
+                      {(r) => (
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          onClick={() => {
+                            setActiveResearchRun(r)
+                            if (
+                              r.status === 'running' ||
+                              r.status === 'planning' ||
+                              r.status === 'awaiting_approval'
+                            ) {
+                              subscribeSessionResearch(r.id)
+                            }
+                          }}
+                          style={{
+                            padding: '3px 9px',
+                            'font-size': 'var(--fs-xs)',
+                            border:
+                              activeResearchRun()?.id === r.id
+                                ? '1px solid var(--accent-border)'
+                                : '1px solid var(--border)',
+                            background:
+                              activeResearchRun()?.id === r.id
+                                ? 'var(--accent-soft)'
+                                : 'var(--bg-surface)',
+                            color:
+                              activeResearchRun()?.id === r.id
+                                ? 'var(--accent)'
+                                : 'var(--fg-muted)',
+                            'border-radius': 'var(--r-sm)',
+                          }}
+                        >
+                          {r.query.slice(0, 28)}
+                          {r.query.length > 28 ? '…' : ''} · {r.status.replace('_', ' ')}
+                        </button>
                       )}
                     </For>
                   </div>
                 </Show>
 
-                <TurnList
-                  messages={s().messages}
-                  streaming={s().streaming}
-                  error={s().error}
-                  pinnedIds={pinnedIds()}
-                  onCopy={(text) => toast.success('Copied')}
-                  onBranch={branchFrom}
-                  onRewind={(m) => {
-                    const sessionId = props.store.state.currentId
-                    const messageId = m.id
-                    if (!sessionId || !messageId) return
-                    void api
-                      .revertSession(sessionId, messageId)
-                      .then(() => {
-                        props.store.loadMessages(sessionId)
-                        toast.success('Rewound to message')
-                      })
-                      .catch((e) => toast.error(`Rewind failed: ${(e as Error).message}`))
-                  }}
-                  onPin={togglePin}
-                  onClearError={() => props.store.clearError()}
-                />
+                {/* Inline Live Online Research Run card for active session */}
+                <Show when={!researchDismissed() && activeResearchRun()}>
+                  {(run) => (
+                    <ResearchTimeline
+                      run={run()}
+                      onUpdated={(updated) => {
+                        upsertSessionResearchRun(updated)
+                        if (updated.status === 'running' || updated.status === 'planning') {
+                          subscribeSessionResearch(updated.id)
+                        }
+                      }}
+                      onOpenBranch={(id) => void props.store.selectSession(id)}
+                      onRetry={(r) => void launchSessionResearch(r.query, r.mode)}
+                      onInsertToChat={(r) => {
+                        const summary = (r.reportMarkdown || '').slice(0, 1400)
+                        const cites = (r.citations ?? [])
+                          .slice(0, 6)
+                          .map((c) => `[${c.index}] ${c.title || c.url} — ${c.url}`)
+                          .join('\n')
+                        const draft = `Using this verified research on "${r.query}":\n\n${summary}${cites ? `\n\nSources:\n${cites}` : ''}\n\n`
+                        props.store.setInput(draft)
+                        setResearchMode('off')
+                        toast.success('Research summary inserted into prompt')
+                        queueMicrotask(() => {
+                          inputRef?.focus()
+                          autoGrow()
+                        })
+                      }}
+                      onDismiss={() => setResearchDismissed(true)}
+                    />
+                  )}
+                </Show>
+
+                <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
+                  <div style={{ display: 'flex', 'justify-content': 'flex-end' }}>
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      onClick={() => setResearchDismissed(false)}
+                      style={{
+                        padding: '4px 10px',
+                        'font-size': 'var(--fs-xs)',
+                        border: '1px solid var(--border)',
+                        'border-radius': 'var(--r-sm)',
+                        color: 'var(--accent)',
+                      }}
+                    >
+                      🌐 Show Research ({sessionResearchRuns().length})
+                    </button>
+                  </div>
+                </Show>
 
                 {/* ARIA live region for streaming */}
                 <div aria-live="polite" aria-atomic="false" class="sr-only">
@@ -994,7 +1515,6 @@ export function ChatView(props: {
                     onClick={async () => {
                       const tool = d.tool
                       try {
-                        const { addPermissionRule } = await import('../api/client')
                         await addPermissionRule(tool, '*', 'deny')
                         toast.success(`Will never repeat ${tool}`)
                         props.store.clearDoomLoop()
@@ -1101,6 +1621,147 @@ export function ChatView(props: {
               >
                 SSE stream open
               </span>
+            </div>
+          </Show>
+          {/* inline tool permission gates */}
+          <Show when={s().pendingPermissions.length > 0}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'margin-bottom': '8px' }}>
+              <For each={s().pendingPermissions}>
+                {(perm) => {
+                  const remainingSec = () =>
+                    perm.expiresAt ? Math.max(0, Math.ceil((perm.expiresAt - nowMs()) / 1000)) : null
+                  const argsPreview = () => {
+                    const a = perm.args
+                    if (!a || typeof a !== 'object') return ''
+                    if (typeof (a as { command?: unknown }).command === 'string') {
+                      return (a as { command: string }).command
+                    }
+                    try {
+                      return JSON.stringify(a, null, 2).slice(0, 320)
+                    } catch {
+                      return String(a)
+                    }
+                  }
+                  return (
+                    <div
+                      class="approval-gate"
+                      role="dialog"
+                      aria-label={`Permission required for ${perm.tool}`}
+                      style={{
+                        border: '1px solid var(--warn-border)',
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <div
+                        class="approval-gate-title"
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          'justify-content': 'space-between',
+                          gap: '8px',
+                          'flex-wrap': 'wrap',
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}>
+                          <span>🛡 Permission required</span>
+                          <code
+                            style={{
+                              'font-family': 'var(--font-mono)',
+                              'font-size': 'var(--fs-xs)',
+                              padding: '1px 6px',
+                              'border-radius': 'var(--r-sm)',
+                              background: 'var(--warn-soft)',
+                              color: 'var(--warn)',
+                              border: '1px solid var(--warn-border)',
+                            }}
+                          >
+                            {perm.tool}
+                          </code>
+                          <Show when={perm.risk && perm.risk !== 'low'}>
+                            <span
+                              style={{
+                                'font-size': 'var(--fs-2xs)',
+                                color: perm.risk === 'critical' || perm.risk === 'high' ? 'var(--danger)' : 'var(--warn)',
+                                'text-transform': 'uppercase',
+                                'font-weight': '700',
+                              }}
+                            >
+                              {perm.risk}
+                            </span>
+                          </Show>
+                        </span>
+                        <Show when={remainingSec() !== null}>
+                          <span
+                            class="tabular-nums"
+                            style={{
+                              'font-size': 'var(--fs-2xs)',
+                              'font-family': 'var(--font-mono)',
+                              color: remainingSec()! <= 30 ? 'var(--danger)' : 'var(--fg-faint)',
+                            }}
+                          >
+                            {remainingSec()}s left
+                          </span>
+                        </Show>
+                      </div>
+                      <Show when={argsPreview()}>
+                        <pre
+                          style={{
+                            margin: '0',
+                            padding: '8px 10px',
+                            'border-radius': 'var(--r-sm)',
+                            background: 'var(--bg-app)',
+                            border: '1px solid var(--border)',
+                            'font-family': 'var(--font-mono)',
+                            'font-size': 'var(--fs-xs)',
+                            'white-space': 'pre-wrap',
+                            'word-break': 'break-word',
+                            'max-height': '140px',
+                            overflow: 'auto',
+                            color: 'var(--fg)',
+                          }}
+                        >
+                          {argsPreview()}
+                        </pre>
+                      </Show>
+                      <Show when={perm.reason}>
+                        <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+                          {perm.reason}
+                        </div>
+                      </Show>
+                      <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'margin-top': '2px' }}>
+                        <button
+                          type="button"
+                          class="btn btn-solid"
+                          onClick={() => void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')}
+                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                        >
+                          ✓ Allow Once
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-outline"
+                          onClick={() =>
+                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
+                              alwaysAllowTool: perm.tool,
+                            })
+                          }
+                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                        >
+                          Always Allow {perm.tool}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-danger-ghost"
+                          onClick={() => void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')}
+                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                        >
+                          ✕ Deny
+                        </button>
+                      </div>
+                    </div>
+                  )
+                }}
+              </For>
             </div>
           </Show>
           {/* inline HITL — same wiring as floating QuestionPrompt, but anchored above composer so mobile keeps it visible */}
@@ -1267,25 +1928,103 @@ export function ChatView(props: {
               }}
               onSubmit={() => {
                 if (s().streaming) return
-                props.store.sendPrompt(undefined, selectedModel() || undefined)
+                submitComposerPrompt()
               }}
               onQueue={() => {
-                const val = props.store.input().trim()
-                if (val) void props.store.sendPrompt(val, selectedModel() || undefined)
+                const raw = props.store.input().trim()
+                const pills = filePills()
+                const attachments = extractAttachmentsPayload(pills)
+                const effectiveText = buildEffectivePrompt(raw, pills)
+                if (!effectiveText && attachments.length === 0) return
+                setFilePills([])
+                void props.store.sendPrompt(
+                  effectiveText,
+                  selectedModel() || undefined,
+                  attachments.length > 0 ? attachments : undefined,
+                )
               }}
               onStop={() => props.store.stopStream()}
               streaming={s().streaming}
               disabled={s().streaming}
               settings={props.settings}
               selectedModel={selectedModel()}
-              onModelSelect={setSelectedModel}
+              onModelSelect={(m) => {
+                setSelectedModel(m)
+                const id = s().currentId
+                if (id) void props.store.updateSession(id, { model: m })
+              }}
+              selectedAgent={s().sessions.find((x) => x.id === s().currentId)?.agent || ''}
+              onAgentSelect={(a) => {
+                const id = s().currentId
+                if (id) void props.store.updateSession(id, { agent: a })
+              }}
               filePills={filePills()}
               onRemovePill={removeFilePill}
               onAddPill={addFilePill}
               slashCommands={slashCommands()}
               cwd={currentCwd()}
+              researchMode={researchMode()}
+              onResearchModeChange={setResearchMode}
             />
           </form>
+        </div>
+      </Show>
+      <Show when={showKeyboardTip()}>
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '90px',
+            right: '24px',
+            'z-index': 50,
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--accent-border)',
+            'border-radius': 'var(--r-lg)',
+            padding: '14px 18px',
+            'box-shadow': '0 8px 30px rgba(0,0,0,0.18)',
+            display: 'flex',
+            'align-items': 'center',
+            gap: '14px',
+            'max-width': '380px',
+            animation: 'fadeIn 0.25s ease-out',
+            'font-size': 'var(--fs-xs)',
+            color: 'var(--fg)',
+          }}
+        >
+          <div style={{ flex: '1' }}>
+            <div style={{ 'font-weight': '700', 'margin-bottom': '4px', display: 'flex', 'align-items': 'center', gap: '6px', color: 'var(--accent)' }}>
+              <span>💡</span> Need Help? Press <kbd style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', padding: '1px 5px', 'border-radius': '4px', 'font-family': 'var(--font-mono)', color: 'var(--accent)' }}>?</kbd>
+            </div>
+            <div style={{ color: 'var(--fg-muted)', 'line-height': '1.4' }}>
+              Press <kbd style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border)', padding: '1px 4px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>?</kbd> anytime for Quick Actions &amp; keybindings.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(new CustomEvent('mira:open-help'))
+              setShowKeyboardTip(false)
+            }}
+            class="btn btn-solid"
+            style={{ padding: '6px 12px', 'font-size': '11px', 'font-weight': '600', 'flex-shrink': '0' }}
+          >
+            Open ?
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowKeyboardTip(false)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              color: 'var(--fg-muted)',
+              'font-size': '16px',
+              padding: '2px 6px',
+              'border-radius': 'var(--r-sm)',
+            }}
+            title="Dismiss tip"
+          >
+            ✕
+          </button>
         </div>
       </Show>
     </section>

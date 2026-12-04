@@ -25,7 +25,7 @@
 import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
-import type { Gateway } from '../gateway/index.js'
+import type { Gateway, GatewayContentPart } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getSessionCost } from '../gateway/subgateway.js'
@@ -38,7 +38,8 @@ import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
-import { getUserNameForOwner } from '../storage/users.js'
+import { createCheckpoint } from '../storage/checkpoints.js'
+import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills } from '../skills/loader.js'
 import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
@@ -46,333 +47,94 @@ import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/pr
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
+import { existsSync } from 'node:fs'
 import { classifyBashArity } from '../permission/index.js'
+import {
+  clampChildAutonomy,
+  defaultAutonomyForPolicy,
+  maxAutonomyForRole,
+  type AutonomyLevel,
+} from '../workspace/agent-capabilities.js'
+import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
+import { WorkspaceAuthorizationError } from '../workspace/permissions.js'
+import { isMiraCoreRepository } from '../workspace/project-identity.js'
+import { RunInbox, type SendRunSignalInput, type RunSignal } from './run-inbox.js'
+import {
+  FollowUpQueue,
+  type EnqueueFollowUpInput,
+  type FollowUpItem,
+  type FollowUpStatus,
+} from './follow-up-queue.js'
+
+// Import types and helpers from split files
+import type { AttachmentInput, LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
+import {
+  pruneReasoning,
+  summarizeToolTraces,
+  getRouter,
+  getRegistry,
+  isGatewayRouter,
+  isSubgatewayRegistry,
+  resolveLane,
+  laneCostCap,
+  tierModel,
+  priceForModel,
+  estimateCostUSD,
+  getRetiredModels,
+  isRetired,
+  resolveEffectiveModel,
+  resolveModelViaGateway,
+} from './helpers.js'
+
+
+const INTRO_NON_NAME_WORDS = new Set([
+  'a', 'an', 'the', 'me', 'you', 'it', 'that', 'this', 'here', 'there', 'not', 'no',
+  'user', 'mira', 'assistant', 'bot', 'ai', 'something', 'anything', 'someone', 'anyone',
+  'everything', 'nothing', 'sir', 'boss', 'chief', 'bro', 'dude', 'friend', 'madam',
+  'back', 'later', 'soon', 'if', 'when', 'whenever', 'maybe', 'again', 'whatever',
+  'ready', 'done', 'finished', 'crazy', 'stupid', 'wrong', 'right', 'busy', 'free',
+  'available', 'sure', 'now', 'today', 'tomorrow', 'home', 'away', 'out', 'in', 'up',
+  'down', 'off', 'on', 'testing', 'trying', 'asking', 'sorry', 'variable', 'function',
+  'file', 'code', 'error', 'null', 'undefined', 'true', 'false',
+])
+
+/**
+ * Conservatively extract a user's self-introduced display name from chat text
+ * (e.g. "My name is Ada", "Remember my name is Alex", "Please call me Sam").
+ */
+export function extractIntroducedUserName(userText: string): string | undefined {
+  const trimmed = userText.trim()
+  if (!trimmed || trimmed.length > 500 || trimmed.includes('```')) return undefined
+  const clauses = trimmed
+    .split(/(?:[.!?\n]+|,\s*(?=(?:nice|glad|pleased|what|can|could|would|will|how|who|where|when|why|and|i\b|please\b)))/i)
+    .map((c) => c.trim())
+    .filter(Boolean)
+
+  for (const clause of clauses) {
+    const cleaned = clause
+      .replace(/^(?:(?:hi|hello|hey|yo|mira)(?:\s+mira)?[,!\s]+)+/i, '')
+      .replace(/\s*(?:,\s*)?(?:please|thanks|thank you|for future reference|from now on)$/i, '')
+      .trim()
+    const m = cleaned.match(
+      /^(?:please\s+)?(?:(?:remember\s+(?:that\s+)?my\s+name\s+is)|(?:my\s+name\s+is)|(?:(?:you\s+can\s+)?call\s+me))\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,2})$/i,
+    )
+    if (!m?.[1]) continue
+    const candidate = m[1].replace(/[.,!?;:]+$/, '').trim()
+    if (!candidate || candidate.length > 50) continue
+    const words = candidate.split(/\s+/)
+    if (words.length > 3) continue
+    if (words.some((w) => INTRO_NON_NAME_WORDS.has(w.toLowerCase()))) continue
+    const isCallMe = /\bcall\s+me\b/i.test(cleaned)
+    if (isCallMe && words.length > 2) continue
+    return candidate
+  }
+  return undefined
+}
 
 // ── Types ──────────────────────────────────────────────────────────
 
 /** One turn-context message fed back into gateway.stream (loop working set). */
-export interface LoopMessage {
-  role: string
-  content: string
-  toolCalls?: Array<{ id: string; name: string; args: Record<string, JsonValue> }>
-  toolResults?: Array<{ toolCallID: string; name: string; result: JsonValue; isError: boolean }>
-  toolCallID?: string
-  isExecutorContext?: boolean
-}
-
-export interface SessionPromptDeps {
-  db: MiraDB
-  bus: Bus
-  gateway: Gateway
-  registry?: SubgatewayRegistry
-  router?: GatewayRouter
-  tools: ToolRegistry
-  permissions: PermissionManager
-  /** shared hierarchical memory (injected from learning system) */
-  knowledge?: {
-    retrieve(opts: {
-      query: string
-      limit?: number
-    }): Promise<Array<{ id: string; title: string; content: string }>>
-    /** utility feedback loop: id ∈ [insight.id from online, parse id] */
-    bumpUtility?: (id: string, delta: number) => void
-  }
-  /** usage learner (injected from learning system) */
-  usage?: {
-    recordTool(m: {
-      tool: string
-      durationMs: number
-      isError: boolean
-      errorKind?: string
-      sessionID: string
-      timestamp: number
-    }): Promise<void>
-    recordSession(m: {
-      sessionID: string
-      model: string
-      steps: number
-      totalTokensIn: number
-      totalTokensOut: number
-      latencyMs: number
-      toolCalls: number
-      toolErrors: number
-      doomLoops: number
-      compactionCount: number
-      success: boolean
-      userFeedback?: 'up' | 'down' | null
-      createdAt: number
-    }): Promise<void>
-  }
-}
-
-export interface LoopOptions {
-  maxSteps?: number // default 32
-  maxTokens?: number // per-step
-  compactionThreshold?: number // 0.8 = compact at 80% context
-  signal?: AbortSignal
-  agent?: string | null // per-turn agent override (Kilo K1 parity)
-  /** Owner driving this turn (P3.3) — may differ from the session owner when a
-   *  same-org member continues a colleague's session; agents address the
-   *  person present, not the session's creator. */
-  callerOwner?: string | null
-}
-
-/** Strip reasoning_content from all messages except last 2 assistant messages. */
-function pruneReasoning(messages: LoopMessage[]): LoopMessage[] {
-  const enabled = process.env.MIRA_CONTEXT_REASONING_PRUNE !== '0'
-  if (!enabled) return messages
-  const assistantIndices: number[] = []
-  messages.forEach((m, i) => {
-    if (m.role === 'assistant') assistantIndices.push(i)
-  })
-  const keep = new Set(assistantIndices.slice(-2))
-  return messages.map((m, i) => {
-    const copy = { ...m } as LoopMessage & { reasoning_content?: unknown }
-    if (copy.reasoning_content && !keep.has(i)) {
-      delete copy.reasoning_content
-    }
-    return copy
-  })
-}
-
-/** Summarize executor tool traces into a summary block when step count > 8. */
-function summarizeToolTraces(messages: LoopMessage[], stepCount: number): LoopMessage[] {
-  if (stepCount <= 8) return messages
-  const toolSummaries: string[] = []
-  const filtered: LoopMessage[] = []
-  for (const m of messages) {
-    if (m.role === 'tool' && m.isExecutorContext) {
-      const preview = String(m.content ?? '').slice(0, 200)
-      const id = m.toolCallID ?? 'unknown'
-      toolSummaries.push(`Tool ${id}: ${preview}`)
-    } else {
-      filtered.push(m)
-    }
-  }
-  if (toolSummaries.length) {
-    filtered.push({
-      role: 'system',
-      content: `Executor tool trace summary (${toolSummaries.length} traces):\n${toolSummaries.join('\n')}`,
-      isExecutorContext: true,
-    })
-  }
-  return filtered
-}
-
-// ── Subgateway routing helpers ─────────────────────────────────────
-
-function getRouter(gateway: Gateway): GatewayRouter | null {
-  if (!('router' in gateway)) return null
-  const router: unknown = gateway.router
-  return isGatewayRouter(router) ? router : null
-}
-
-function getRegistry(gateway: Gateway): SubgatewayRegistry | null {
-  if (!('registry' in gateway)) return null
-  const registry: unknown = gateway.registry
-  return isSubgatewayRegistry(registry) ? registry : null
-}
-
-/** Structural guards for the optional router/registry augmentations. */
-function isGatewayRouter(value: unknown): value is GatewayRouter {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'resolve' in value &&
-    typeof value.resolve === 'function'
-  )
-}
-
-function isSubgatewayRegistry(value: unknown): value is SubgatewayRegistry {
-  return (
-    typeof value === 'object' && value !== null && 'get' in value && typeof value.get === 'function'
-  )
-}
-
-function resolveLane(
-  gateway: Gateway,
-  ctx: {
-    model?: string
-    agent?: string | null
-    messages?: Array<{ role: string; content: string }>
-    task?: 'summarize' | 'stream' | 'complete' | 'vision'
-  },
-): string {
-  const router = getRouter(gateway)
-  if (!router) return 'default'
-  return router.resolve(ctx as never)
-}
-
-function laneCostCap(
-  gateway: Gateway,
-  lane: string,
-): { perTask?: number; perSession?: number } | undefined {
-  const registry = getRegistry(gateway)
-  if (!registry) return undefined
-  // Subgateway exposes config via private subConfig; fallback to global
-  try {
-    // Try to read costCap from subgateway's config via sync
-    const cfg = (
-      getConfig() as MiraConfig & {
-        subgateways?: Record<string, { costCap?: { perTask?: number; perSession?: number } }>
-      }
-    ).subgateways?.[lane]?.costCap
-    if (cfg) return cfg
-  } catch {}
-  return undefined
-}
-
-// ── Auto-Model + Cost Cap helpers (Kilo K8) ──────────────────────────
-
-function tierModel(tier: string | undefined, fallbackSmall?: string): string {
-  switch (tier) {
-    case 'cheap':
-      return fallbackSmall ?? 'claude-3.5-sonnet'
-    case 'max':
-      return 'claude-opus-4'
-    case 'balanced':
-    default:
-      return 'claude-sonnet-4'
-  }
-}
-function priceForModel(modelID: string): [number, number] {
-  const m = modelID.toLowerCase()
-  if (m.includes('claude-sonnet')) return [3, 15]
-  if (m.includes('claude-opus')) return [15, 75]
-  if (m.includes('claude-haiku')) return [0.8, 4]
-  if (m.includes('gpt-4o')) return [2.5, 10]
-  if (m.includes('gpt-4')) return [10, 30]
-  if (m.includes('deepseek')) return [0.27, 1.1]
-  if (m.includes('llama') || m.includes('mistral')) return [0.5, 0.8]
-  return [1, 2]
-}
-function estimateCostUSD(modelID: string, inputTokens: number, outputTokens: number): number {
-  const [pin, pout] = priceForModel(modelID)
-  return (inputTokens * pin + outputTokens * pout) / 1_000_000
-}
-function getRetiredModels(): Set<string> {
-  try {
-    const cfg = getConfig() as MiraConfig & { routing?: { retiredModels?: string[] } }
-    const list = cfg.routing?.retiredModels ?? []
-    const set = new Set(list.map((s) => s.toLowerCase()))
-    if (set.size === 0) {
-      // fallback defaults if config not loaded
-      return new Set([
-        'claude-3-opus-20240229',
-        'claude-3-sonnet-20240229',
-        'claude-3-haiku-20240307',
-        'gpt-4-0314',
-        'gpt-4-0613',
-      ])
-    }
-    return set
-  } catch {
-    return new Set([
-      'claude-3-opus-20240229',
-      'claude-3-sonnet-20240229',
-      'claude-3-haiku-20240307',
-      'gpt-4-0314',
-      'gpt-4-0613',
-    ])
-  }
-}
-
-function isRetired(modelID: string): boolean {
-  const m = modelID.toLowerCase()
-  const retired = getRetiredModels()
-  for (const r of retired) {
-    if (m.includes(r)) return true
-  }
-  return false
-}
-
-export function resolveEffectiveModel(input: {
-  explicitModel?: string
-  agent?: string | null
-  sessionModel?: string
-  task?: 'summarize' | 'stream' | 'complete' | 'vision'
-}): string {
-  // Precedence: explicit > agent.template.model > autoModel tier > session default > global default
-  const candidate = ((): string => {
-    if (input.explicitModel) return input.explicitModel
-    if (input.agent) {
-      const tpl = getAgentTemplates()[input.agent]
-      if (tpl?.model) return tpl.model
-    }
-    try {
-      const cfg = getConfig() as MiraConfig & {
-        autoModel?: { enabled?: boolean; tier?: string }
-        smallModel?: string
-      }
-      if (cfg.autoModel?.enabled) {
-        // Auto-model routing by task type
-        let tier = cfg.autoModel.tier
-        if (input.task) {
-          if (input.task === 'summarize' || input.task === 'complete') {
-            tier = 'cheap'
-          } else if (input.task === 'vision') {
-            tier = 'max'
-          } else if (input.task === 'stream') {
-            // keep configured tier or default to balanced
-            tier = tier ?? 'balanced'
-          }
-        }
-        return tierModel(tier, cfg.smallModel)
-      }
-    } catch {}
-    if (input.sessionModel) return input.sessionModel
-    try {
-      return getConfig().model
-    } catch {
-      return 'claude-sonnet-4'
-    }
-  })()
-  // Route the winner through the gateway so agent model selection honors
-  // aliases, provider prefixes, and default-provider fallback. Falls back to
-  // the raw candidate when the gateway cannot resolve (e.g. no API key
-  // configured) — model resolution must never throw here.
-  let resolved = resolveModelViaGateway(candidate)
-  // Guard against retired models: if the resolved model is retired, try fallback chain
-  if (isRetired(resolved)) {
-    console.warn(`[mira] model "${resolved}" is retired, attempting fallback chain`)
-    try {
-      const registry = buildRegistry(getConfig())
-      const fallbackResolved = resolveWithFallbacks(registry, candidate)[0]
-      if (
-        fallbackResolved?.providerKey &&
-        fallbackResolved?.modelID &&
-        !isRetired(`${fallbackResolved.providerKey}/${fallbackResolved.modelID}`)
-      ) {
-        resolved = `${fallbackResolved.providerKey}/${fallbackResolved.modelID}`
-      } else {
-        const fallback = tierModel('balanced')
-        resolved = resolveModelViaGateway(fallback)
-      }
-    } catch {
-      const fallback = tierModel('balanced')
-      resolved = resolveModelViaGateway(fallback)
-    }
-  }
-  return resolved
-}
-
-/**
- * Normalize a model string via the gateway ProviderRegistry
- * (alias expansion + provider-prefix resolution). Never throws —
- * returns the raw candidate when resolution fails.
- */
-export function resolveModelViaGateway(candidate: string): string {
-  try {
-    const resolved = resolveModel(buildRegistry(getConfig()), candidate)
-    if (resolved?.providerKey && typeof resolved?.modelID === 'string' && resolved.modelID) {
-      return `${resolved.providerKey}/${resolved.modelID}`
-    }
-  } catch {}
-  return candidate
-}
-
-// ── SessionPrompt ──────────────────────────────────────────────────
-
 export class SessionPrompt {
   private doomDetectors = new Map<string, DoomLoopDetector>()
   private getDoomDetector(sessionID: string): DoomLoopDetector {
@@ -460,17 +222,179 @@ export class SessionPrompt {
       .catch(() => {})
   }
 
+  /** Active runLoop AbortControllers keyed by sessionID (for POST /session/:id/abort & deleteSession). */
+  private activeLoops = new Map<string, Set<AbortController>>()
+  /** Mika-inspired live run inbox (interruption, redirection, cancellation). */
+  readonly runInbox: RunInbox
+  /** Mika-inspired durable follow-up work queue persisted in SQLite. */
+  readonly followUpQueue: FollowUpQueue
+
   /** Queues persist in SQLite (message_queue) — survive restarts */
 
-  constructor(private deps: SessionPromptDeps) {}
+  constructor(private deps: SessionPromptDeps) {
+    this.runInbox = new RunInbox({ db: deps.db, bus: deps.bus })
+    this.followUpQueue = new FollowUpQueue({ db: deps.db, bus: deps.bus })
+    if (typeof this.deps.bus?.subscribe === 'function') {
+      this.deps.bus.subscribe('session.abort', (ev) => {
+        if (ev.sessionID) this.abortSession(ev.sessionID)
+      })
+    }
+  }
+
+  /** Deliver a live interruption, redirect, steer, or cancel signal to an active run. */
+  sendRunSignal(input: SendRunSignalInput): RunSignal {
+    return this.runInbox.send(input)
+  }
+
+  /** Convenience helper to redirect an active run mid-flight without killing its context. */
+  redirectRun(
+    sessionID: string,
+    text: string,
+    opts: { runID?: string; sender?: string; reason?: string; priority?: number } = {},
+  ): RunSignal {
+    return this.runInbox.send({
+      sessionID,
+      runID: opts.runID,
+      kind: 'redirect',
+      text,
+      reason: opts.reason,
+      sender: opts.sender,
+      priority: opts.priority,
+    })
+  }
+
+  /** Cancel a specific run (or all active runs in a session) via RunInbox + AbortController. */
+  cancelRun(
+    sessionID: string,
+    opts: { runID?: string; reason?: string; sender?: string } = {},
+  ): RunSignal {
+    return this.runInbox.send({
+      sessionID,
+      runID: opts.runID,
+      kind: 'cancel',
+      reason: opts.reason,
+      sender: opts.sender,
+    })
+  }
+
+  /** Enqueue a durable follow-up task in SQLite (`follow_up_queue`). */
+  enqueueFollowUp(input: EnqueueFollowUpInput): FollowUpItem {
+    return this.followUpQueue.enqueue(input)
+  }
+
+  /** List durable follow-up items. */
+  listFollowUps(filter?: {
+    sessionID?: string
+    status?: FollowUpStatus
+    limit?: number
+  }): FollowUpItem[] {
+    return this.followUpQueue.list(filter)
+  }
+
+  /** Abort all active prompt loops running in a session. Returns count aborted. */
+  abortSession(sessionID: string): number {
+    const controllers = this.activeLoops.get(sessionID)
+    if (!controllers || controllers.size === 0) return 0
+    let count = 0
+    for (const ac of [...controllers]) {
+      if (!ac.signal.aborted) {
+        ac.abort()
+        count++
+      }
+    }
+    return count
+  }
 
   // ── Message queueing (Mira-parity UX) ─────────────────────────
 
   /** Queue a message while a turn is streaming; it runs right after. Persisted to SQLite. */
-  queueMessage(sessionID: string, text: string): { position: number } {
+  private sanitizeAttachments(raw?: AttachmentInput[]): AttachmentInput[] {
+    if (!Array.isArray(raw) || raw.length === 0) return []
+    const IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+    const MAX_ATTACHMENTS = 10
+    const MAX_TEXT_CHARS = 250_000
+    const MAX_DATA_URL_CHARS = 4_000_000
+    const out: AttachmentInput[] = []
+    for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+      if (!item || typeof item !== 'object') continue
+      const rawName = typeof item.name === 'string' ? item.name : 'attachment'
+      const baseName = rawName.split(/[/\\]/).pop() ?? 'attachment'
+      const name = baseName.replace(/[\x00-\x1f\x7f]+/g, '').trim().slice(0, 200) || 'attachment'
+      const mimeType =
+        typeof item.mimeType === 'string' && item.mimeType.trim()
+          ? item.mimeType.trim().slice(0, 120)
+          : 'application/octet-stream'
+      const size =
+        typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0
+          ? Math.floor(item.size)
+          : 0
+      const dataUrl =
+        typeof item.dataUrl === 'string' &&
+        item.dataUrl.length <= MAX_DATA_URL_CHARS &&
+        IMAGE_DATA_URL_RE.test(item.dataUrl)
+          ? item.dataUrl
+          : undefined
+      const textContent =
+        typeof item.textContent === 'string' ? item.textContent.slice(0, MAX_TEXT_CHARS) : undefined
+      const kind: 'image' | 'text' | 'file' =
+        item.kind === 'image' && dataUrl
+          ? 'image'
+          : item.kind === 'text' && textContent !== undefined
+            ? 'text'
+            : dataUrl
+              ? 'image'
+              : textContent !== undefined
+                ? 'text'
+                : 'file'
+      out.push({
+        ...(typeof item.id === 'string' && item.id ? { id: item.id.slice(0, 80) } : {}),
+        name,
+        mimeType,
+        size,
+        kind,
+        ...(textContent !== undefined ? { textContent } : {}),
+        ...(dataUrl ? { dataUrl } : {}),
+      })
+    }
+    return out
+  }
+
+  private encodeQueuedEntry(text: string, attachments?: AttachmentInput[]): string {
+    const clean = this.sanitizeAttachments(attachments)
+    if (clean.length === 0) return text
+    return `__MIRA_QUEUED_V1__:${JSON.stringify({ text, attachments: clean })}`
+  }
+
+  private decodeQueuedEntry(raw: string): { text: string; attachments?: AttachmentInput[]; displayText: string } {
+    const prefix = '__MIRA_QUEUED_V1__:'
+    if (raw.startsWith(prefix)) {
+      try {
+        const parsed = JSON.parse(raw.slice(prefix.length)) as {
+          text?: string
+          attachments?: AttachmentInput[]
+        }
+        const text = typeof parsed.text === 'string' ? parsed.text : ''
+        const attachments = this.sanitizeAttachments(parsed.attachments)
+        const displayText =
+          text.trim() ||
+          (attachments.length
+            ? `[Attachment: ${attachments.map((a) => a.name).join(', ')}]`
+            : '')
+        return { text, attachments, displayText }
+      } catch {}
+    }
+    return { text: raw, displayText: raw }
+  }
+
+  queueMessage(
+    sessionID: string,
+    text: string,
+    attachments?: AttachmentInput[],
+  ): { position: number } {
+    const encoded = this.encodeQueuedEntry(text, attachments)
     this.deps.db.sqlite
       .prepare(`INSERT INTO message_queue (id, session_id, text, created_at) VALUES (?, ?, ?, ?)`)
-      .run(crypto.randomUUID(), sessionID, text, Date.now())
+      .run(crypto.randomUUID(), sessionID, encoded, Date.now())
     const q = this.getQueue(sessionID)
     this.deps.bus.publish({
       type: 'session.updated',
@@ -487,7 +411,7 @@ export class SessionPrompt {
         this.deps.db.sqlite
           .prepare(`SELECT text FROM message_queue WHERE session_id = ? ORDER BY created_at, rowid`)
           .all(sessionID) as Array<{ text: string }>
-      ).map((r) => r.text)
+      ).map((r) => this.decodeQueuedEntry(r.text).displayText)
     } catch {
       return []
     }
@@ -501,8 +425,10 @@ export class SessionPrompt {
     return n
   }
 
-  /** Atomically pop the oldest queued message (drain head) */
-  dequeueFirst(sessionID: string): string | null {
+  /** Atomically pop the oldest queued entry with optional attachments */
+  private dequeueFirstEntry(
+    sessionID: string,
+  ): { text: string; attachments?: AttachmentInput[]; displayText: string } | null {
     try {
       const row = this.deps.db.sqlite
         .prepare(
@@ -511,10 +437,15 @@ export class SessionPrompt {
         .get(sessionID) as { id: string; text: string } | undefined
       if (!row) return null
       this.deps.db.sqlite.prepare(`DELETE FROM message_queue WHERE id = ?`).run(row.id)
-      return row.text
+      return this.decodeQueuedEntry(row.text)
     } catch {
       return null
     }
+  }
+
+  /** Atomically pop the oldest queued message (drain head) */
+  dequeueFirst(sessionID: string): string | null {
+    return this.dequeueFirstEntry(sessionID)?.displayText ?? null
   }
 
   // ── Session CRUD (delegated to storage) ──────────────────────────
@@ -528,25 +459,95 @@ export class SessionPrompt {
     orgID?: string | null
     cwd?: string
     projectId?: string
+    workspaceId?: string | null
+    allocateWorkspace?: boolean
+    rolePolicy?: WorkspaceContext['rolePolicy']
+    autonomyLevel?: AutonomyLevel
+    isMiraCoreDev?: boolean
+    l5LeaseId?: string | null
+    /** Publish session.created on the Bus (default true; routes/forkSession set false when they enrich the payload). */
+    emitEvent?: boolean
   }) {
     const id = crypto.randomUUID()
     const now = Date.now()
-    // Subagent/fork children inherit the parent session's owner (multi-tenant)
-    let ownerID = input.ownerID ?? null
-    let orgID = input.orgID ?? null
-    if ((!ownerID || !orgID) && input.parentID) {
+    // Subagent/fork children inherit owner, org, cwd, projectId, and default model from parent
+    let parent: Awaited<ReturnType<SessionPrompt['getSession']>> | undefined
+    if (input.parentID) {
       try {
-        const parent = await this.getSession(input.parentID)
-        if (!ownerID) ownerID = parent?.ownerID ?? null
-        // …and the parent's org tenancy (P3.3)
-        if (!orgID) orgID = (parent as { orgID?: string | null } | undefined)?.orgID ?? null
+        parent = await this.getSession(input.parentID)
       } catch {}
     }
-    // Kilo K1+K8: explicit > agent.model > autoModel tier > default
+    const ownerID = input.ownerID ?? parent?.ownerID ?? null
+    const orgID =
+      input.orgID ?? (parent as { orgID?: string | null } | undefined)?.orgID ?? null
+    let cwd = input.cwd ?? parent?.cwd ?? null
+    let projectId = input.projectId ?? parent?.projectId ?? null
+    let workspaceId = input.workspaceId ?? null
+
+    if (input.allocateWorkspace === false && this.deps.workspaceManager) {
+      throw new WorkspaceAuthorizationError(
+        'allocateWorkspace=false bypass is forbidden; every project session requires an isolated workspace',
+      )
+    }
+    let boundWorkspace: WorkspaceContext | undefined
+    if (workspaceId && this.deps.workspaceManager) {
+      boundWorkspace = this.deps.workspaceManager.getWorkspace(workspaceId)
+      if (boundWorkspace) {
+        if (boundWorkspace.isMiraCoreDev || boundWorkspace.autonomyLevel === 'L5') {
+          verifyL5LeaseActive(boundWorkspace.l5LeaseId)
+        }
+        if (!input.cwd) cwd = boundWorkspace.workingDirectory
+        if (!input.projectId) projectId = boundWorkspace.projectId
+      }
+    } else if (this.deps.workspaceManager) {
+      const parentWorkspaceId = (parent as { workspaceId?: string | null } | undefined)?.workspaceId ?? null
+      if (input.allocateWorkspace === true) {
+        boundWorkspace = this.deps.workspaceManager.allocateForSession({
+          repositoryPath: cwd ?? process.cwd(),
+          sessionId: id,
+          parentSessionId: input.parentID,
+          parentWorkspaceId,
+          agentId: input.agent,
+          projectId: projectId ?? undefined,
+          rolePolicy: input.rolePolicy,
+          autonomyLevel: input.autonomyLevel,
+          isMiraCoreDev: input.isMiraCoreDev,
+          l5LeaseId: input.l5LeaseId,
+          ownerId: ownerID ?? null,
+          orgId: orgID ?? null,
+        })
+        workspaceId = boundWorkspace.workspaceId
+        cwd = boundWorkspace.workingDirectory
+        projectId = boundWorkspace.projectId
+      } else if (cwd && existsSync(cwd) && !isMiraCoreRepository(cwd)) {
+        // Stage 2 Universal Project Isolation: automatically allocate an isolated workspace
+        // starting in read-only (`L0`) permissions until the task explicitly escalates for modification.
+        const initialRole = input.rolePolicy ?? 'readonly'
+        const initialLevel: AutonomyLevel =
+          input.autonomyLevel ?? (initialRole === 'readonly' || initialRole === 'review-snapshot' ? 'L0' : 'L2')
+        boundWorkspace = this.deps.workspaceManager.allocateForSession({
+          repositoryPath: cwd,
+          sessionId: id,
+          parentSessionId: input.parentID,
+          parentWorkspaceId,
+          agentId: input.agent,
+          projectId: projectId ?? undefined,
+          rolePolicy: initialRole,
+          autonomyLevel: initialLevel,
+          ownerId: ownerID ?? null,
+          orgId: orgID ?? null,
+        })
+        workspaceId = boundWorkspace.workspaceId
+        cwd = boundWorkspace.workingDirectory
+        projectId = boundWorkspace.projectId
+      }
+    }
+
+    // Kilo K1+K8: explicit > agent.model > parent/session model > config default
     const effectiveModel = resolveEffectiveModel({
       explicitModel: input.model,
       agent: input.agent ?? null,
-      sessionModel: 'claude-sonnet-4',
+      sessionModel: parent?.model ?? undefined,
     })
     // Emit model.retired event if explicit model was retired and fallback occurred
     if (input.model && isRetired(input.model) && input.model !== effectiveModel) {
@@ -562,7 +563,10 @@ export class SessionPrompt {
       })
     }
     // Derive the provider from the resolved model prefix ("google/gemini-2.0-flash" → "google")
-    const provider = effectiveModel.includes('/') ? effectiveModel.split('/')[0] : 'anthropic'
+    const provider = effectiveModel.includes('/')
+      ? effectiveModel.split('/')[0]
+      : ((getConfig().routing as { defaultProvider?: string } | undefined)?.defaultProvider ??
+        'openrouter')
     const session = {
       id,
       title: input.title ?? (input.agent ? `${input.agent} session` : 'New Session'),
@@ -570,17 +574,28 @@ export class SessionPrompt {
       provider,
       createdAt: now,
       updatedAt: now,
-      parentID: input.parentID,
+      parentID: input.parentID ?? null,
       agent: (input.agent && isKnownAgent(input.agent) ? input.agent : null) as string | null,
       ownerID: ownerID as string | null,
       orgID: orgID as string | null,
       tokensIn: null as number | null,
       tokensOut: null as number | null,
       costUsd: null as number | null,
-      cwd: input.cwd ?? (null as string | null),
-      projectId: input.projectId ?? (null as string | null),
+      cwd: cwd as string | null,
+      projectId: projectId as string | null,
+      workspaceId: workspaceId as string | null,
     }
     await this.deps.db.insert(this.deps.db.schema.sessions).values(session as never)
+    if (input.workspaceId && this.deps.workspaceManager && boundWorkspace && boundWorkspace.sessionId !== id) {
+      this.deps.workspaceManager.bindSession(boundWorkspace.workspaceId, id)
+    }
+    if (input.emitEvent !== false) {
+      this.deps.bus.publish({
+        type: 'session.created',
+        payload: JSON.parse(JSON.stringify(session)) as JsonValue,
+        timestamp: now,
+      })
+    }
     return session
   }
 
@@ -589,6 +604,58 @@ export class SessionPrompt {
   }
 
   async deleteSession(id: string) {
+    await this.deleteSessionInternal(id, new Set<string>(), false)
+  }
+
+  private async deleteSessionInternal(
+    id: string,
+    visited: Set<string>,
+    emitDeletedEvent: boolean,
+  ): Promise<void> {
+    if (visited.has(id)) return
+    visited.add(id)
+
+    // Abort active prompt loops & background subagent/orchestrate jobs first
+    this.abortSession(id)
+    try {
+      const { cancelJobsForParent } = await import('../tools/task.js')
+      await cancelJobsForParent(this.deps.db, id, this.deps.bus)
+    } catch {}
+    try {
+      const { cancelOrchestrateJobsForParent } = await import('../tools/orchestrate.js')
+      await cancelOrchestrateJobsForParent(this.deps.db, id, this.deps.bus)
+    } catch {}
+
+    // Handle child sessions cleanly: cascade-delete ephemeral subagent children,
+    // and detach user forks (parentID = null) so no dangling parentID remains.
+    try {
+      const children = await this.deps.db.query.sessions.findMany({
+        where: (s, { eq }) => eq(s.parentID, id),
+      })
+      if (children.length > 0) {
+        const parentJobs = await this.deps.db.query.jobs.findMany({
+          where: (j, { eq }) => eq(j.parentSessionID, id),
+        })
+        const jobChildIds = new Set(
+          parentJobs.map((j) => j.childSessionID).filter((cid): cid is string => Boolean(cid)),
+        )
+        for (const child of children) {
+          const isSubagentChild =
+            jobChildIds.has(child.id) || (child.title ?? '').startsWith('↳ ')
+          if (isSubagentChild) {
+            await this.deleteSessionInternal(child.id, visited, true)
+          } else {
+            await this.deps.db
+              .update(this.deps.db.schema.sessions)
+              .set({ parentID: null, updatedAt: Date.now() })
+              .where(eq(this.deps.db.schema.sessions.id, child.id))
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[session] child cleanup on delete failed:', String(e))
+    }
+
     // P3.5: audit evidence deliberately SURVIVES session deletion (deleting a
     // session must not erase the compliance trail). Stamp its attribution onto
     // the rows first so they stay owner/org-scopable once the session is gone.
@@ -620,6 +687,9 @@ export class SessionPrompt {
       .delete(this.deps.db.schema.jobs)
       .where(eq(this.deps.db.schema.jobs.parentSessionID, id))
     await this.deps.db
+      .delete(this.deps.db.schema.jobs)
+      .where(eq(this.deps.db.schema.jobs.childSessionID, id))
+    await this.deps.db
       .delete(this.deps.db.schema.findings)
       .where(eq(this.deps.db.schema.findings.sessionID, id))
     await this.deps.db
@@ -629,6 +699,13 @@ export class SessionPrompt {
     await this.deps.db
       .delete(this.deps.db.schema.sessions)
       .where(eq(this.deps.db.schema.sessions.id, id))
+    if (emitDeletedEvent) {
+      this.deps.bus.publish({
+        type: 'session.deleted',
+        payload: { id },
+        timestamp: Date.now(),
+      })
+    }
   }
 
   async getMessages(sessionID: string) {
@@ -691,8 +768,11 @@ export class SessionPrompt {
       model: source.model,
       parentID: source.id,
       agent: source.agent ?? undefined,
+      ownerID: source.ownerID ?? null,
+      orgID: (source as { orgID?: string | null }).orgID ?? null,
       cwd: source.cwd ?? undefined,
       projectId: source.projectId ?? undefined,
+      emitEvent: false,
     })
 
     const now = Date.now()
@@ -740,7 +820,11 @@ export class SessionPrompt {
     agent?: string
     model?: string
     title?: string
+    cwd?: string
+    workspaceId?: string
     signal?: AbortSignal
+    onSessionCreated?: (childSessionID: string) => void | Promise<void>
+    maxDepth?: number
   }): Promise<{ sessionID: string; text: string }> {
     // Validate agent name
     const agent = opts.agent
@@ -749,12 +833,39 @@ export class SessionPrompt {
       ;(err as { code?: string }).code = 'UNKNOWN_AGENT'
       throw err
     }
-    // Per-agent model routing: explicit > agent.model > autoModel tier > default (Kilo K1+K8)
+
+    // Recursion depth guard — walk parentID chain (with cycle detection) before creating child session
+    const cfgDepth = (
+      getConfig() as MiraConfig & { orchestration?: { maxDepth?: number } }
+    ).orchestration?.maxDepth
+    const maxDepth = opts.maxDepth ?? cfgDepth ?? 4
+    let depth = 0
+    let cursor: string | null | undefined = opts.parentID
+    const seen = new Set<string>()
+    let directParent: Awaited<ReturnType<SessionPrompt['getSession']>> | undefined
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      let p: Awaited<ReturnType<SessionPrompt['getSession']>> | undefined
+      try {
+        p = await this.getSession(cursor)
+      } catch {}
+      if (!p) break
+      if (depth === 0) directParent = p
+      depth++
+      if (depth >= maxDepth) {
+        const err = new Error(`Subagent recursion depth limit (${maxDepth}) exceeded`)
+        ;(err as { code?: string }).code = 'MAX_DEPTH_EXCEEDED'
+        throw err
+      }
+      cursor = p.parentID
+    }
+
+    // Per-agent model routing: explicit > agent.model > parent.model > default (Kilo K1+K8)
     const effectiveModel =
       resolveEffectiveModel({
         explicitModel: opts.model,
         agent: agent ?? null,
-        sessionModel: undefined,
+        sessionModel: directParent?.model ?? undefined,
         task: 'stream',
       }) || undefined
     // Emit model.retired if explicit model was retired
@@ -771,22 +882,60 @@ export class SessionPrompt {
         timestamp: Date.now(),
       })
     }
-    // Inherit cwd/projectId from parent for workspace-aware subagents
-    let parentCwd: string | undefined
-    let parentProjectId: string | undefined
-    try {
-      const parent = await this.getSession(opts.parentID)
-      parentCwd = parent?.cwd ?? undefined
-      parentProjectId = parent?.projectId ?? undefined
-    } catch {}
+    const parentCwd = directParent?.cwd ?? undefined
+    const parentProjectId = directParent?.projectId ?? undefined
+    const resolvedCwd = opts.cwd ?? parentCwd
+
+    // Stage 2 Child-Agent Isolation & Autonomy Clamping:
+    // Child sessions never silently escalate beyond their parent's autonomy level
+    // and never share a writable workspace when a distinct isolated workspace applies.
+    let childWorkspaceId = opts.workspaceId
+    let childCwd = resolvedCwd
+    let childRolePolicy: WorkspaceContext['rolePolicy'] | undefined
+    let childAutonomyLevel: AutonomyLevel | undefined
+    const parentWs =
+      this.deps.workspaceManager && directParent
+        ? ((directParent as { workspaceId?: string | null }).workspaceId
+            ? this.deps.workspaceManager.getWorkspace(
+                (directParent as { workspaceId?: string | null }).workspaceId!,
+              )
+            : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(opts.parentID)
+        : undefined
+    if (parentWs) {
+      const parentLevel =
+        parentWs.autonomyLevel ??
+        defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+      childAutonomyLevel = clampChildAutonomy(parentLevel, agent, {
+        allowL5: Boolean(parentWs.isMiraCoreDev),
+      })
+      childRolePolicy =
+        childAutonomyLevel === 'L0'
+          ? resolveRolePolicyForAgent(agent) === 'review-snapshot'
+            ? 'review-snapshot'
+            : 'readonly'
+          : resolveRolePolicyForAgent(agent)
+    }
+
     const s = await this.createSession({
       title: opts.title ?? `↳ ${opts.prompt.slice(0, 48)}`,
       parentID: opts.parentID,
       agent: agent,
       model: effectiveModel,
-      cwd: parentCwd,
+      cwd: childCwd,
       projectId: parentProjectId,
+      workspaceId: childWorkspaceId ?? undefined,
+      allocateWorkspace:
+        !childWorkspaceId && Boolean(childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd))
+          ? true
+          : undefined,
+      rolePolicy: childRolePolicy,
+      autonomyLevel: childAutonomyLevel,
+      ownerID: directParent?.ownerID ?? null,
+      orgID: directParent?.orgID ?? null,
     })
+    if (opts.onSessionCreated) {
+      await opts.onSessionCreated(s.id)
+    }
     let text = ''
     // No-op sink: collect only the final text (no SSE transport needed)
     const send = (_event: string, data: JsonValue) => {
@@ -806,14 +955,42 @@ export class SessionPrompt {
       const runModel = effectiveModel ?? s.model
       // Agent persona for subagent loop
       const persona = agent ? getAgentTemplates()[agent]?.system : undefined
+      const subOwner = s.ownerID ?? directParent?.ownerID ?? 'default'
       const basePrompt = await buildSystemPrompt(
-        s.cwd ?? parentCwd ?? process.cwd(),
-        await getUserNameForOwner(this.deps.db, s.ownerID),
+        s.cwd ?? resolvedCwd ?? process.cwd(),
+        await getUserNameForOwner(this.deps.db, subOwner),
       )
       const systemPrompt = persona ? `${persona}\n\n${basePrompt}` : basePrompt
+
+      // Persist initial user prompt & assistant message placeholder so parts.* FK
+      // constraints succeed and inspecting the child session shows the full transcript.
+      const msgNow = Date.now()
+      const userMessageID = crypto.randomUUID()
+      const assistantMessageID = crypto.randomUUID()
+      await this.deps.db.insert(this.deps.db.schema.messages).values({
+        id: userMessageID,
+        sessionID: s.id,
+        role: 'user',
+        createdAt: msgNow,
+      })
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID: userMessageID,
+        sessionID: s.id,
+        type: 'text',
+        text: opts.prompt,
+        createdAt: msgNow,
+      })
+      await this.deps.db.insert(this.deps.db.schema.messages).values({
+        id: assistantMessageID,
+        sessionID: s.id,
+        role: 'assistant',
+        createdAt: msgNow + 1,
+      })
+
       await this.runLoop({
         sessionID: s.id,
-        assistantMessageID: crypto.randomUUID(),
+        assistantMessageID,
         userText: opts.prompt,
         model: runModel,
         systemPrompt,
@@ -826,6 +1003,14 @@ export class SessionPrompt {
       // Prefer a signal-abort over a generic error message so an explicitly
       // cancelled job reports "cancelled" rather than a misleading stack trace.
       text = opts.signal?.aborted ? '[subagent cancelled]' : `[subagent error] ${String(err)}`
+    } finally {
+      try {
+        const now = Date.now()
+        await this.deps.db
+          .update(this.deps.db.schema.sessions)
+          .set({ updatedAt: now })
+          .where(eq(this.deps.db.schema.sessions.id, s.id))
+      } catch {}
     }
     return { sessionID: s.id, text }
   }
@@ -872,50 +1057,107 @@ export class SessionPrompt {
         timestamp: Date.now(),
       })
     }
-    const basePrompt = await buildSystemPrompt(
+    const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
+    const presentOwner = options?.callerOwner ?? undefined
+    const activeOwner = presentOwner ?? effectiveOwner
+    const introducedName = extractIntroducedUserName(userText)
+    if (introducedName) {
+      try {
+        const updatedUser = await setUserNameForOwner(this.deps.db, activeOwner, introducedName)
+        this.deps.bus.publish({
+          type: 'me.updated',
+          sessionID,
+          payload: { owner: activeOwner, name: updatedUser.name },
+          timestamp: updatedUser.updatedAt,
+        })
+      } catch {}
+    }
+
+    const ownerUser = await getUserByOwner(this.deps.db, effectiveOwner)
+    const presentUserName = presentOwner
+      ? await getUserNameForOwner(this.deps.db, presentOwner)
+      : undefined
+    const rawBasePrompt = await buildSystemPrompt(
       session.cwd ?? process.cwd(),
-      await getUserNameForOwner(this.deps.db, session.ownerID),
+      ownerUser.name,
       // Who is present this turn (P3.3): same-org member ≠ absent session owner
-      options?.callerOwner
-        ? await getUserNameForOwner(this.deps.db, options.callerOwner)
-        : undefined,
+      presentUserName,
     )
+    const profileBio =
+      ownerUser.profile &&
+      typeof ownerUser.profile === 'object' &&
+      typeof ownerUser.profile.bio === 'string'
+        ? ownerUser.profile.bio.trim()
+        : ''
+    const basePrompt = profileBio
+      ? `${rawBasePrompt}\n\nUser profile note: ${profileBio}`
+      : rawBasePrompt
     // Agent persona (researcher/coder/reviewer) prepended when set on the session or per-turn
     const persona = effectiveAgent ? getAgentTemplates()[effectiveAgent]?.system : undefined
     const systemPrompt = persona ? `${persona}\n\n${basePrompt}` : basePrompt
 
-    // Persist user message + part immediately (so TUI sees it via bus)
+    // Persist user message + parts immediately (so TUI/clients see it via bus)
     const userMessageID = crypto.randomUUID()
     const now = Date.now()
+    const cleanText = typeof userText === 'string' ? userText : ''
+    const attachments = this.sanitizeAttachments(options?.attachments)
+    const titleSeed =
+      cleanText.trim() ||
+      (attachments.length > 0 ? `Attachment: ${attachments.map((a) => a.name).join(', ')}` : '')
+
     await this.deps.db.insert(this.deps.db.schema.messages).values({
       id: userMessageID,
       sessionID,
       role: 'user',
       createdAt: now,
     })
-    await this.deps.db.insert(this.deps.db.schema.parts).values({
-      id: crypto.randomUUID(),
-      messageID: userMessageID,
-      sessionID,
-      type: 'text',
-      text: userText,
-      createdAt: now,
-    })
+    if (cleanText.trim().length > 0 || attachments.length === 0) {
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID: userMessageID,
+        sessionID,
+        type: 'text',
+        text: cleanText,
+        createdAt: now,
+      })
+    }
+    for (let idx = 0; idx < attachments.length; idx++) {
+      const att = attachments[idx]!
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID: userMessageID,
+        sessionID,
+        type: 'file',
+        text:
+          att.kind === 'image'
+            ? (att.dataUrl ?? null)
+            : att.kind === 'text'
+              ? (att.textContent ?? null)
+              : null,
+        args: {
+          name: att.name,
+          mimeType: att.mimeType,
+          size: att.size,
+          kind: att.kind ?? 'file',
+        },
+        createdAt: now + idx + 1,
+      })
+    }
     // Auto-title (once): a still-default session takes its name from the first
     // user prompt. Fire-and-forget — titling must never delay or fail the turn.
-    void maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, userText).catch(
+    void maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed).catch(
       () => {},
     )
     this.deps.bus.publish({
       type: 'message.created',
       sessionID,
-      payload: { id: userMessageID, text: userText },
+      payload: { id: userMessageID, text: titleSeed },
       timestamp: now,
     })
     this.deps.bus.publish({
       type: 'part.created',
       sessionID,
-      payload: { text: userText },
+      payload: { text: titleSeed, attachmentsCount: attachments.length },
       timestamp: now,
     })
 
@@ -1016,12 +1258,40 @@ export class SessionPrompt {
     const span = tracer.startSpan('session.prompt.loop', {
       attributes: { session_id: sessionID, prompt_id: assistantMessageID },
     })
-    // Loop limits: explicit option > env/config (MIRA_MAX_STEPS etc.) > built-in default
     const limits = getLoopLimits()
     const MAX_STEPS = opts.maxSteps ?? limits.maxSteps
+    const loopAC = new AbortController()
+    const onOuterAbort = () => loopAC.abort()
+    if (opts.signal) {
+      if (opts.signal.aborted) loopAC.abort()
+      else opts.signal.addEventListener('abort', onOuterAbort, { once: true })
+    }
+    let loopSet = this.activeLoops.get(sessionID)
+    if (!loopSet) {
+      loopSet = new Set()
+      this.activeLoops.set(sessionID, loopSet)
+    }
+    loopSet.add(loopAC)
+    const unregisterInbox = this.runInbox.registerRun(sessionID, assistantMessageID, loopAC)
+    const loopSignal = loopAC.signal
+
     let step = 0
     let accumulatedText = ''
+    let accumulatedReasoning = ''
+    let turnHadError = false
     this.getDoomDetector(sessionID).reset()
+    const maxDoomRecoveriesRaw = Number(process.env.MIRA_DOOM_MAX_RECOVERIES ?? 3)
+    const MAX_DOOM_RECOVERIES =
+      Number.isFinite(maxDoomRecoveriesRaw) && maxDoomRecoveriesRaw >= 0
+        ? Math.floor(maxDoomRecoveriesRaw)
+        : 3
+    let doomRecoveryCount = 0
+    let activeDoomGuidance: string | null = null
+    const doomAdjustmentHistory: string[] = []
+    const blockedLoopFingerprints = new Map<
+      string,
+      { reason: string; tool: string; pattern?: string[] }
+    >()
     const lf = initLangfuse()
     const trace = lf?.trace?.('session') ?? { update: () => {}, end: () => {} }
     // usage-learning counters for recordSession at finalize
@@ -1033,14 +1303,31 @@ export class SessionPrompt {
     let totalTokensIn = 0,
       totalTokensOut = 0
 
+    try {
     // Load conversation history
     let messages = await this.loadContext(sessionID, systemPrompt)
-    // Resolve session cwd for tool execution (P0-1: thread cwd through prompt/tools)
+    // Resolve session cwd and isolated workspace context for tool execution
     let sessionCwd: string | undefined
+    let sessionWorkspaceId: string | undefined
+    let sessionWorkspaceContext: WorkspaceContext | undefined
     try {
       const s = await this.getSession(sessionID)
       sessionCwd = s?.cwd ?? undefined
+      sessionWorkspaceId = (s as { workspaceId?: string | null } | undefined)?.workspaceId ?? undefined
     } catch {}
+    if (this.deps.workspaceManager) {
+      sessionWorkspaceContext =
+        (sessionWorkspaceId
+          ? this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+          : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(sessionID)
+      if (sessionWorkspaceContext) {
+        if (sessionWorkspaceContext.isMiraCoreDev || sessionWorkspaceContext.autonomyLevel === 'L5') {
+          verifyL5LeaseActive(sessionWorkspaceContext.l5LeaseId)
+        }
+        sessionWorkspaceId = sessionWorkspaceContext.workspaceId
+        sessionCwd = sessionWorkspaceContext.workingDirectory
+      }
+    }
 
     // Fetch session base cost for perSession cap (session tokens + current run)
     let sessionBaseCost = 0
@@ -1056,31 +1343,61 @@ export class SessionPrompt {
     loop: while (step < MAX_STEPS) {
       step++
       let stepDoomed = false
+      let stepAdjusted = false
 
-      // Honour an explicit cancellation (e.g. cancelJob) between steps —
+      // Consume Mika-aligned RunInbox directives (redirect/steer/cancel) between steps.
+      const inboxDirectives = this.runInbox.consumeControlDirectives(sessionID, assistantMessageID)
+      if (inboxDirectives.cancelled) {
+        if (!loopAC.signal.aborted) loopAC.abort()
+        send('aborted', { step, reason: inboxDirectives.cancelReason ?? 'cancelled' })
+        break loop
+      }
+      for (const directive of inboxDirectives.steeringMessages) {
+        const tag =
+          directive.kind === 'redirect'
+            ? '[LIVE RUN REDIRECT]'
+            : directive.kind === 'steer'
+              ? '[LIVE RUN STEER]'
+              : '[LIVE RUN NOTE]'
+        messages.push({
+          role: 'user',
+          content: `${tag} ${directive.text}`,
+        })
+        this.deps.bus.publish({
+          type: 'session.updated',
+          sessionID,
+          payload: {
+            kind: 'run.redirected',
+            runID: assistantMessageID,
+            step,
+            signalID: directive.id,
+            signalKind: directive.kind,
+          },
+          timestamp: Date.now(),
+        })
+      }
+
+      // Honour an explicit cancellation (e.g. cancelJob / /session/:id/abort) between steps —
       // abort the run promptly rather than waiting for the next stream call.
-      if (opts.signal?.aborted) {
+      if (loopSignal.aborted) {
         send('aborted', { step, reason: 'cancelled' })
         break loop
       }
 
       // ── Cost cap guard (Kilo K8) — perTask / perSession in USD, per subgateway ───────
       try {
-        const lane = resolveLane(this.deps.gateway, {
-          model,
-          agent: opts.agent ?? null,
-          task: 'stream',
-        })
-        const laneCap = laneCostCap(this.deps.gateway, lane)
+        const lane = resolveLane(model)
+        const laneCapNum = laneCostCap(lane)
         const globalCap = (
           getConfig() as MiraConfig & { costCap?: { perTask?: number; perSession?: number } }
         ).costCap
-        const cap = laneCap ?? globalCap
-        // Also check subgateway's own costCap via registry if laneCap not found
-        const effectiveCap = cap ?? globalCap
+        const effectiveCap: { perTask?: number; perSession?: number } | undefined = globalCap ?? (
+          Number.isFinite(laneCapNum) ? { perTask: laneCapNum, perSession: laneCapNum } : undefined
+        )
         const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
         if (effectiveCap?.perTask !== undefined && curCost > effectiveCap.perTask) {
           const msg = `Cost cap exceeded: $${curCost.toFixed(4)} > $${effectiveCap.perTask.toFixed(4)} per-task limit (model ${model}, lane ${lane}, step ${step}). Aborting.`
+          turnHadError = true
           send('error', { error: msg })
           this.deps.bus.publish({
             type: 'server.error',
@@ -1101,6 +1418,7 @@ export class SessionPrompt {
           const sessCost = sessionBaseCost + curCost
           if (sessCost > effectiveCap.perSession) {
             const msg = `Cost cap exceeded: $${sessCost.toFixed(4)} > $${effectiveCap.perSession.toFixed(4)} per-session limit (model ${model}, lane ${lane}, step ${step}). Aborting.`
+            turnHadError = true
             send('error', { error: msg })
             this.deps.bus.publish({
               type: 'server.error',
@@ -1129,6 +1447,22 @@ export class SessionPrompt {
         threshold,
       )
       if (needed) {
+        try {
+          const chk = createCheckpoint(this.deps.db, {
+            sessionID,
+            label: `Auto savepoint (step ${step}, pre-compaction)`,
+            note: `Automatic checkpoint before context compaction (${tokenEstimate} est. tokens)`,
+            kind: 'auto',
+          })
+          this.deps.bus.publish({
+            type: 'session.checkpoint.created',
+            sessionID,
+            payload: { checkpoint: chk as unknown as JsonValue },
+            timestamp: Date.now(),
+          })
+        } catch {
+          // Auto-checkpoint is best-effort and must never block compaction
+        }
         send('compaction', { step, tokenEstimate, ratio })
         // Compaction uses cheap lane (oracle: summarize→compaction, compaction uses cheap model)
         const compactionGateway = (() => {
@@ -1177,77 +1511,193 @@ export class SessionPrompt {
         })
       }
 
-      // ── LLM.stream (Vercel AI SDK v5) ──
+      // ── LLM.stream (Vercel AI SDK v5) with transient retry ──
       send('step_start', { step, model })
       let streamMessages = pruneReasoning(messages)
       streamMessages = summarizeToolTraces(streamMessages, step)
-      const stream = await this.deps.gateway.stream({
-        model,
-        messages: streamMessages,
-        tools: this.filterToolsForAgent(opts.agent), // lane-contract enforcement (agent allowlist)
-        system: systemPrompt,
-        signal: opts?.signal,
-        sessionID,
-      })
-
       let stepText = ''
+      let stepReasoning = ''
       const toolCalls: Array<{ id: string; name: string; args: Record<string, JsonValue> }> = []
       let lastFlush = Date.now()
       let lastPersistedLen = accumulatedText.length
 
-      for await (const chunk of stream) {
-        if (chunk.type === 'text-delta' && chunk.text) {
-          stepText += chunk.text
-          accumulatedText += chunk.text
-          send('text_delta', { delta: chunk.text, step })
+      const isTransientStreamErr = (err: unknown): boolean => {
+        if (!err || loopSignal.aborted) return false
+        const e = err as { name?: string; code?: string; status?: number; statusCode?: number; message?: string }
+        if (e.name === 'AbortError') return false
+        if (e.code === 'NO_API_KEY' || e.code === 'UNAUTHORIZED') return false
+        const status = e.status ?? e.statusCode
+        if (status && [400, 401, 403, 404, 410].includes(status)) return false
+        if (status && (status === 429 || status >= 500)) return true
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
+        if (msg.includes('gateway 400') || msg.includes('gateway 401') || msg.includes('gateway 403') || msg.includes('gateway 404') || msg.includes('gateway 410')) return false
+        return (
+          msg.includes('429') ||
+          msg.includes('502') ||
+          msg.includes('503') ||
+          msg.includes('504') ||
+          msg.includes('timeout') ||
+          msg.includes('timed out') ||
+          msg.includes('econnreset') ||
+          msg.includes('etimedout') ||
+          msg.includes('socket hang up') ||
+          msg.includes('fetch failed') ||
+          msg.includes('network')
+        )
+      }
 
-          // Batch persist: flush every 200ms or 200 chars to reduce SQLite WAL write amplification
-          const now = Date.now()
-          if (now - lastFlush > 200 || accumulatedText.length - lastPersistedLen > 200) {
-            await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
-            lastFlush = now
-            lastPersistedLen = accumulatedText.length
-          }
-          this.deps.bus.publish({
-            type: 'part.updated',
+      const effectiveCwd = sessionCwd ?? process.cwd()
+      const approachingHint = this.getDoomDetector(sessionID).getApproachingWarning()
+      const guidanceSections: string[] = [
+        `[Workspace Context]\nCurrent working directory (cwd): ${effectiveCwd}. Use relative paths (e.g. ".") or paths inside ${effectiveCwd} when calling read, glob, grep, edit, or write. Do not invent paths outside cwd (such as /workspace).`,
+      ]
+      if (activeDoomGuidance) {
+        guidanceSections.push(`[DOOM-LOOP DETECTED — ADJUST STRATEGY NOW]\n${activeDoomGuidance}`)
+      } else if (doomAdjustmentHistory.length > 0) {
+        guidanceSections.push(
+          `[Prior doom-loop adjustments in this turn — do NOT repeat blocked approaches]\n${doomAdjustmentHistory.map((g) => `- ${g}`).join('\n')}`,
+        )
+      }
+      if (approachingHint) {
+        guidanceSections.push(`[Loop Awareness]\n${approachingHint}`)
+      }
+      const effectiveSystemPrompt =
+        guidanceSections.length > 0
+          ? `${systemPrompt}\n\n${guidanceSections.join('\n\n')}`
+          : systemPrompt
+      activeDoomGuidance = null
+
+      const maxStreamAttempts = 3
+      let streamDone = false
+      for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
+        try {
+          const stream = await this.deps.gateway.stream({
+            model,
+            messages: streamMessages,
+            tools: this.filterToolsForAgent(opts.agent), // lane-contract enforcement (agent allowlist)
+            system: effectiveSystemPrompt,
+            signal: loopSignal,
             sessionID,
-            payload: { text: chunk.text, step },
+          })
+
+          for await (const chunk of stream) {
+            if (chunk.type === 'reasoning-delta' && chunk.text) {
+              stepReasoning += chunk.text
+              accumulatedReasoning += chunk.text
+              send('reasoning_delta', { delta: chunk.text, step })
+            } else if (chunk.type === 'text-delta' && chunk.text) {
+              stepText += chunk.text
+              accumulatedText += chunk.text
+              send('text_delta', { delta: chunk.text, step })
+
+              // Batch persist: flush every 200ms or 200 chars to reduce SQLite WAL write amplification
+              const now = Date.now()
+              if (now - lastFlush > 200 || accumulatedText.length - lastPersistedLen > 200) {
+                await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+                lastFlush = now
+                lastPersistedLen = accumulatedText.length
+              }
+              this.deps.bus.publish({
+                type: 'part.updated',
+                sessionID,
+                payload: { text: chunk.text, step },
+                timestamp: Date.now(),
+              })
+            } else if (chunk.type === 'tool-call' && chunk.toolCall) {
+              toolCalls.push(chunk.toolCall)
+              send('tool_call', chunk.toolCall)
+            } else if (chunk.type === 'finish') {
+              send('step_finish', { step, reason: chunk.finishReason, usage: chunk.usage })
+              const u = chunk.usage
+              if (u) {
+                totalTokensIn += Number(u.promptTokens ?? u.inputTokens ?? 0) || 0
+                totalTokensOut += Number(u.completionTokens ?? u.outputTokens ?? 0) || 0
+              }
+              if (chunk.finishReason === 'stop' && toolCalls.length === 0) {
+                if (!accumulatedText.trim() && accumulatedReasoning.trim()) {
+                  accumulatedText = accumulatedReasoning.trim()
+                  send('text_delta', { delta: accumulatedText, step })
+                }
+                // Flush any remaining batched text before exiting
+                if (accumulatedText.length !== lastPersistedLen) {
+                  await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+                }
+                // Conversation turn complete — drain trailing chunks (e.g. usage-report)
+                // so gateway cost tracking sees them, then exit the loop.
+                for await (const tail of stream) {
+                  if (tail.type === 'usage-report') {
+                    const tu = tail.usage
+                    if (tu) {
+                      totalTokensIn += Number(tu.inputTokens ?? tu.prompt_tokens ?? 0) || 0
+                      totalTokensOut += Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
+                    }
+                  }
+                }
+                break loop
+              }
+            } else if (chunk.type === 'error') {
+              turnHadError = true
+              send('error', chunk)
+              break loop
+            }
+          }
+          streamDone = true
+        } catch (streamErr) {
+          const canRetry =
+            attempt < maxStreamAttempts &&
+            stepText.length === 0 &&
+            toolCalls.length === 0 &&
+            isTransientStreamErr(streamErr)
+          if (canRetry) {
+            const backoffMs = attempt * 900
+            console.warn(
+              `[mira] transient stream error (session ${sessionID}, attempt ${attempt}/${maxStreamAttempts}), retrying in ${backoffMs}ms: ${streamErr instanceof Error ? streamErr.message : String(streamErr)}`,
+            )
+            await new Promise((r) => setTimeout(r, backoffMs))
+            continue
+          }
+          turnHadError = true
+          const errObj = streamErr as { message?: string; code?: string; provider?: string }
+          const errCode = typeof errObj?.code === 'string' ? errObj.code : undefined
+          const errProvider = typeof errObj?.provider === 'string' ? errObj.provider : undefined
+          const errMsg = streamErr instanceof Error ? streamErr.message : String(streamErr)
+          if (errCode === 'NO_API_KEY') {
+            console.warn(`[mira] session ${sessionID} paused: ${errMsg}`)
+          } else {
+            console.error(`[mira] stream error (session ${sessionID}): ${errMsg}`)
+          }
+          send('error', {
+            error: errMsg,
+            ...(errCode ? { code: errCode } : {}),
+            ...(errProvider ? { provider: errProvider } : {}),
+          })
+          this.deps.bus.publish({
+            type: 'server.error',
+            sessionID,
+            payload: {
+              error: errMsg,
+              source: errCode === 'NO_API_KEY' ? 'provider' : 'stream',
+              ...(errCode ? { code: errCode } : {}),
+              ...(errProvider ? { provider: errProvider } : {}),
+            } as JsonValue,
             timestamp: Date.now(),
           })
-        } else if (chunk.type === 'tool-call' && chunk.toolCall) {
-          toolCalls.push(chunk.toolCall)
-          send('tool_call', chunk.toolCall)
-        } else if (chunk.type === 'finish') {
-          send('step_finish', { step, reason: chunk.finishReason, usage: chunk.usage })
-          const u = chunk.usage
-          if (u) {
-            totalTokensIn += Number(u.promptTokens ?? u.inputTokens ?? 0) || 0
-            totalTokensOut += Number(u.completionTokens ?? u.outputTokens ?? 0) || 0
-          }
-          if (chunk.finishReason === 'stop' && toolCalls.length === 0) {
-            // Flush any remaining batched text before exiting
-            if (accumulatedText.length !== lastPersistedLen) {
-              await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
-            }
-            // Conversation turn complete — drain trailing chunks (e.g. usage-report)
-            // so gateway cost tracking sees them, then exit the loop.
-            for await (const tail of stream) {
-              if (tail.type === 'usage-report') {
-                const tu = tail.usage
-                if (tu) {
-                  totalTokensIn += Number(tu.inputTokens ?? tu.prompt_tokens ?? 0) || 0
-                  totalTokensOut += Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
-                }
-              }
-            }
-            break loop
-          }
-        } else if (chunk.type === 'error') {
-          send('error', chunk)
+          const notice =
+            errCode === 'NO_API_KEY'
+              ? `⚠️ ${errMsg}. Open Connect to configure a provider API key.`
+              : `⚠️ ${errMsg}`
+          accumulatedText = accumulatedText ? `${accumulatedText}\n\n${notice}` : notice
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+          lastPersistedLen = accumulatedText.length
           break loop
         }
       }
 
+      // If accumulatedText is still empty but we have reasoning and no tool calls, promote it
+      if (!accumulatedText.trim() && accumulatedReasoning.trim() && toolCalls.length === 0) {
+        accumulatedText = accumulatedReasoning.trim()
+        send('text_delta', { delta: accumulatedText, step })
+      }
       // Ensure any remaining batched text is persisted before tool execution / loop exit
       if (accumulatedText.length !== lastPersistedLen) {
         await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
@@ -1265,16 +1715,85 @@ export class SessionPrompt {
         isError: boolean
       }> = []
       for (const tc of toolCalls) {
-        // Doom-loop detection — per-session
-        const loopSignal = this.getDoomDetector(sessionID).check({ name: tc.name, args: tc.args })
-        if (loopSignal.detected) {
-          const msg = `Doom-loop detected: ${loopSignal.reason ?? 'repeating tool call'} — tool "${tc.name}". Breaking loop and asking user.`
+        if (stepAdjusted) {
+          const skipped = 'Skipped due to doom-loop strategy adjustment — review the adjustment guidance and change approach.'
+          send('tool_result', { toolCallID: tc.id, name: tc.name, result: { error: skipped }, isError: true })
+          await this.persistToolResult(assistantMessageID, sessionID, tc, { error: skipped }, true)
+          toolResults.push({
+            toolCallID: tc.id,
+            name: tc.name,
+            result: { error: skipped },
+            isError: true,
+          })
+          continue
+        }
+
+        // Doom-loop detection — per-session (two-stage: warn & adjust first, hard-break if repeated)
+        const detector = this.getDoomDetector(sessionID)
+        const fp = detector.fingerprintOf(tc.name, tc.args)
+        const priorBlocked = blockedLoopFingerprints.get(fp)
+        const doomSignal = priorBlocked
+          ? {
+              detected: true,
+              reason: priorBlocked.reason,
+              tool: tc.name,
+              pattern: priorBlocked.pattern,
+            }
+          : detector.check({ name: tc.name, args: tc.args })
+        if (doomSignal.detected) {
+          if (doomRecoveryCount < MAX_DOOM_RECOVERIES) {
+            doomRecoveryCount++
+            if (!priorBlocked) {
+              blockedLoopFingerprints.set(fp, {
+                reason: doomSignal.reason ?? 'repeating tool call',
+                tool: tc.name,
+                pattern: doomSignal.pattern,
+              })
+            }
+            detector.reset()
+            const extraHint =
+              tc.name === 'bash'
+                ? ' If bash failed due to sandbox/container runtime limits, stop calling bash and use glob, grep, read, write, or edit tools directly instead.'
+                : ` Use paths inside cwd "${effectiveCwd}" (or relative ".") instead of external paths.`
+            const adjustMsg = `${priorBlocked ? 'FINAL ADJUSTMENT WARNING: ' : ''}Doom-loop detected (${doomSignal.reason ?? 'repeating tool call'}) for tool "${tc.name}" at step ${step} (recovery ${doomRecoveryCount}/${MAX_DOOM_RECOVERIES}). Execution of this repeated call was blocked so you can adjust strategy. Do NOT repeat "${tc.name}" with the same arguments; switch tools or arguments, or report findings to the user.${extraHint}`
+            send('doom_loop_adjusted', {
+              tool: tc.name,
+              args: tc.args,
+              step,
+              reason: doomSignal.reason,
+              pattern: doomSignal.pattern,
+              attempt: doomRecoveryCount,
+              maxAttempts: MAX_DOOM_RECOVERIES,
+              message: adjustMsg,
+            })
+            send('tool_result', {
+              toolCallID: tc.id,
+              name: tc.name,
+              result: { error: adjustMsg, doomLoopDetected: true, action: 'adjust' },
+              isError: true,
+            })
+            await this.persistToolResult(assistantMessageID, sessionID, tc, { error: adjustMsg }, true)
+            toolResults.push({
+              toolCallID: tc.id,
+              name: tc.name,
+              result: { error: adjustMsg, doomLoopDetected: true, action: 'adjust' },
+              isError: true,
+            })
+            activeDoomGuidance = adjustMsg
+            doomAdjustmentHistory.push(
+              `Step ${step}: Avoid repeating ${tc.name} with args ${JSON.stringify(tc.args).slice(0, 100)} (${doomSignal.reason ?? 'repeating tool call'})`,
+            )
+            stepAdjusted = true
+            continue
+          }
+
+          const msg = `Doom-loop detected: ${doomSignal.reason ?? 'repeating tool call'} — tool "${tc.name}". Breaking loop and asking user.`
           send('doom_loop', {
             tool: tc.name,
             args: tc.args,
             step,
-            reason: loopSignal.reason,
-            pattern: loopSignal.pattern,
+            reason: doomSignal.reason,
+            pattern: doomSignal.pattern,
           })
           this.deps.bus.publish({
             type: 'server.error',
@@ -1283,7 +1802,7 @@ export class SessionPrompt {
               error: msg,
               source: 'doom-loop',
               tool: tc.name,
-              pattern: loopSignal.pattern,
+              pattern: doomSignal.pattern,
             } as JsonValue,
             timestamp: Date.now(),
           })
@@ -1293,8 +1812,8 @@ export class SessionPrompt {
           this.persistDoomPattern({
             sessionID,
             tool: tc.name,
-            reason: loopSignal.reason ?? 'repeating tool call',
-            pattern: loopSignal.pattern,
+            reason: doomSignal.reason ?? 'repeating tool call',
+            pattern: doomSignal.pattern,
             args: tc.args,
             step,
           })
@@ -1346,6 +1865,47 @@ export class SessionPrompt {
         // Permission check (5 layers + BashArity) — only if not already denied by lane
         if (!perm)
           perm = await this.deps.permissions.check({ sessionID, tool: tc.name, args: tc.args })
+
+        // Stage 2: Frictionless user-approved L0 readonly -> L2 writable escalation inside isolated workspace
+        const mutatingCmd =
+          tc.name === 'bash' ? ((tc.args as Record<string, JsonValue>).command as string | undefined) : undefined
+        const isMutatingToolCall =
+          tc.name === 'write' ||
+          tc.name === 'edit' ||
+          tc.name === 'patch' ||
+          (tc.name === 'bash' && Boolean(mutatingCmd) && classifyBashArity(mutatingCmd!).level > 0)
+        let pendingWriteEscalation = false
+        if (
+          perm.action !== 'deny' &&
+          sessionWorkspaceContext &&
+          this.deps.workspaceManager &&
+          sessionWorkspaceContext.rolePolicy === 'readonly' &&
+          isMutatingToolCall
+        ) {
+          const roleCeiling = maxAutonomyForRole(sessionWorkspaceContext.agentId, {
+            allowL5: Boolean(sessionWorkspaceContext.isMiraCoreDev),
+          })
+          if (roleCeiling === 'L0') {
+            perm = {
+              action: 'deny',
+              reason: `Workspace ${sessionWorkspaceContext.workspaceId} role "${sessionWorkspaceContext.agentId ?? 'readonly'}" is restricted to L0 readonly and cannot escalate for ${tc.name}`,
+            }
+          } else {
+            pendingWriteEscalation = true
+            perm = {
+              ...perm,
+              action: 'ask',
+              reason: `Write escalation required: promote isolated workspace ${sessionWorkspaceContext.workspaceId} from readonly (L0) to writable (L2) for "${tc.name}"`,
+              risk: perm.risk ?? {
+                riskLevel: 'medium',
+                isReversible: true,
+                sideEffect: 'write',
+                actionClass: 1,
+              },
+            }
+          }
+        }
+
         if (perm.action === 'deny') {
           const err = `Permission denied for ${tc.name}: ${perm.reason}`
           send('tool_result', { toolCallID: tc.id, name: tc.name, error: err })
@@ -1359,13 +1919,108 @@ export class SessionPrompt {
           continue
         }
         if (perm.action === 'ask') {
-          // Publish permission.ask → TUI shows prompt → user replies via WS → permission.reply
+          // Publish permission.ask → Web/TUI shows prompt → user replies via WS or REST → permission.reply
           // Nonce prevents reply spoofing — must be echoed back in permission.reply
           const nonce = crypto.randomUUID()
-          send('permission_ask', { toolCallID: tc.id, tool: tc.name, args: tc.args, nonce })
-          const decision = await this.deps.bus.waitForPermissionReply(tc.id, nonce, 120_000)
+          const cfgTimeout = Number(
+            process.env.MIRA_PERMISSION_TIMEOUT_MS ??
+              (getConfig().loop as { permissionTimeoutMs?: number } | undefined)?.permissionTimeoutMs ??
+              300_000,
+          )
+          const permissionTimeoutMs = Number.isFinite(cfgTimeout) && cfgTimeout > 0 ? cfgTimeout : 300_000
+          const expiresAt = Date.now() + permissionTimeoutMs
+          const askPayload = {
+            sessionID,
+            toolCallID: tc.id,
+            tool: tc.name,
+            args: tc.args,
+            nonce,
+            reason: perm.reason ?? 'Requires user approval',
+            risk: perm.risk?.riskLevel ?? null,
+            blastRadius: perm.approvalPayload?.blastRadius ?? null,
+            canUndo: perm.approvalPayload?.canUndo ?? perm.risk?.isReversible ?? null,
+            timeoutMs: permissionTimeoutMs,
+            expiresAt,
+          }
+          const permPromise = this.deps.bus.waitForPermissionReply(
+            tc.id,
+            nonce,
+            permissionTimeoutMs,
+            {
+              sessionID,
+              tool: tc.name,
+              args: tc.args,
+              reason: perm.reason,
+              risk: perm.risk?.riskLevel,
+              blastRadius: perm.approvalPayload?.blastRadius,
+              canUndo: perm.approvalPayload?.canUndo ?? perm.risk?.isReversible,
+            },
+          )
+          send('permission_ask', askPayload)
+          this.deps.bus.publish({
+            type: 'permission.ask',
+            sessionID,
+            payload: askPayload,
+            timestamp: Date.now(),
+          })
+
+          const onAbortDuringPerm = () => {
+            this.deps.bus.cancelPermissionWait?.(tc.id, 'deny')
+          }
+          loopSignal.addEventListener('abort', onAbortDuringPerm, { once: true })
+
+          let decision: 'allow' | 'deny' = 'deny'
+          let timedOut = false
+          let timeoutErrMsg = ''
+          try {
+            decision = await permPromise
+          } catch (permErr) {
+            timedOut = true
+            timeoutErrMsg = permErr instanceof Error ? permErr.message : String(permErr)
+          } finally {
+            loopSignal.removeEventListener('abort', onAbortDuringPerm)
+          }
+
+          if (loopSignal.aborted) {
+            const err = `Aborted while waiting permission for ${tc.name}`
+            send('tool_result', { toolCallID: tc.id, name: tc.name, error: err, isError: true })
+            await this.persistToolResult(assistantMessageID, sessionID, tc, { error: err }, true)
+            break loop
+          }
+
+          if (timedOut) {
+            const guidance = `${timeoutErrMsg}. No approval was received before timeout; explain what you needed approval for and continue with any safe read-only steps or ask the user how to proceed.`
+            send('permission_timeout', { toolCallID: tc.id, tool: tc.name, error: timeoutErrMsg })
+            send('tool_result', {
+              toolCallID: tc.id,
+              name: tc.name,
+              result: { error: guidance },
+              isError: true,
+            })
+            this.deps.bus.publish({
+              type: 'permission.timeout',
+              sessionID,
+              payload: {
+                toolCallID: tc.id,
+                tool: tc.name,
+                error: timeoutErrMsg,
+                timeoutMs: permissionTimeoutMs,
+              } as JsonValue,
+              timestamp: Date.now(),
+            })
+            await this.persistToolResult(assistantMessageID, sessionID, tc, { error: guidance }, true)
+            toolResults.push({
+              toolCallID: tc.id,
+              name: tc.name,
+              result: { error: guidance },
+              isError: true,
+            })
+            continue
+          }
+
           if (decision !== 'allow') {
             const err = `User denied ${tc.name}`
+            send('tool_result', { toolCallID: tc.id, name: tc.name, error: err, isError: true })
             await this.persistToolResult(assistantMessageID, sessionID, tc, { error: err }, true)
             toolResults.push({
               toolCallID: tc.id,
@@ -1374,6 +2029,40 @@ export class SessionPrompt {
               isError: true,
             })
             continue
+          }
+
+          if (pendingWriteEscalation && sessionWorkspaceContext && this.deps.workspaceManager) {
+            const escalated = this.deps.workspaceManager.escalateWorkspaceForWrite(
+              sessionWorkspaceContext.workspaceId,
+              {
+                requestedLevel: 'L2',
+                reason: `User approved ${tc.name} in session ${sessionID}`,
+                initiatedByAgent: false,
+              },
+            )
+            sessionWorkspaceContext = escalated
+            sessionWorkspaceId = escalated.workspaceId
+            sessionCwd = escalated.workingDirectory
+            try {
+              this.deps.db.sqlite
+                .prepare('UPDATE sessions SET cwd = ?, updated_at = ? WHERE id = ?')
+                .run(escalated.workingDirectory, Date.now(), sessionID)
+            } catch {}
+            const escPayload: JsonValue = {
+              workspaceId: escalated.workspaceId,
+              fromLevel: 'L0',
+              toLevel: escalated.autonomyLevel ?? 'L2',
+              rolePolicy: escalated.rolePolicy,
+              isolationMode: escalated.isolationMode,
+              workingDirectory: escalated.workingDirectory,
+            }
+            send('workspace_escalated', escPayload)
+            this.deps.bus.publish({
+              type: 'workspace.escalated',
+              sessionID,
+              payload: escPayload,
+              timestamp: Date.now(),
+            })
           }
         }
 
@@ -1384,12 +2073,24 @@ export class SessionPrompt {
         toolCallCount++
         const tTool = Date.now()
         try {
+          if (this.deps.workspaceManager && sessionWorkspaceId) {
+            const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+            if (latestWs) {
+              sessionWorkspaceContext = latestWs
+              if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
+                verifyL5LeaseActive(latestWs.l5LeaseId)
+              }
+            }
+          }
           result = await this.deps.tools.execute(tc.name, tc.args, {
             sessionID,
             messageID: assistantMessageID,
-            signal: opts.signal,
+            signal: loopSignal,
             cwd: sessionCwd ?? process.cwd(),
             agent: opts.agent ?? null,
+            workspaceId: sessionWorkspaceId,
+            workspaceContext: sessionWorkspaceContext,
+            workspaceManager: this.deps.workspaceManager,
           })
           send('tool_result', { toolCallID: tc.id, name: tc.name, result })
         } catch (err) {
@@ -1411,10 +2112,77 @@ export class SessionPrompt {
         }
         if (isError) toolErrorCount++
 
-        // Doom-loop detection for repeated errors
+        // Doom-loop detection for repeated errors (two-stage: warn & adjust first, hard-break if repeated)
         if (isError) {
-          const errSignal = this.getDoomDetector(sessionID).checkError(tc.name, result)
+          const errKey = `err:${tc.name}:${JSON.stringify(result ?? '').slice(0, 200)}`
+          const priorErrBlocked = blockedLoopFingerprints.get(errKey)
+          const errSignal = priorErrBlocked
+            ? { detected: true, reason: priorErrBlocked.reason, tool: tc.name }
+            : this.getDoomDetector(sessionID).checkError(tc.name, result)
           if (errSignal.detected) {
+            if (doomRecoveryCount < MAX_DOOM_RECOVERIES) {
+              doomRecoveryCount++
+              if (!priorErrBlocked) {
+                blockedLoopFingerprints.set(errKey, {
+                  reason: errSignal.reason ?? 'repeating error',
+                  tool: tc.name,
+                })
+              }
+              if (!blockedLoopFingerprints.has(fp)) {
+                blockedLoopFingerprints.set(fp, {
+                  reason: errSignal.reason ?? 'repeating error',
+                  tool: tc.name,
+                })
+              }
+              this.getDoomDetector(sessionID).reset()
+              const errSnippet = JSON.stringify(result ?? '').slice(0, 180)
+              const envHint = errSnippet.toLowerCase().includes('outside allowed roots')
+                ? ` Use relative paths (".") or paths inside cwd "${effectiveCwd}" instead.`
+                : errSnippet.toLowerCase().includes('container runtime')
+                  ? ' Bash is unavailable in this environment; use glob, grep, read, write, or edit directly.'
+                  : ''
+              const adjustMsg = `Doom-loop detected (${errSignal.reason ?? 'repeating error'}) on tool "${tc.name}" at step ${step} (recovery ${doomRecoveryCount}/${MAX_DOOM_RECOVERIES}; error: ${errSnippet}). Stop repeating this failing pattern.${envHint} Analyze why "${tc.name}" failed, try a different tool or valid arguments, or tell the user what is blocked.`
+              send('doom_loop_adjusted', {
+                tool: tc.name,
+                args: tc.args,
+                step,
+                reason: errSignal.reason,
+                attempt: doomRecoveryCount,
+                maxAttempts: MAX_DOOM_RECOVERIES,
+                message: adjustMsg,
+              })
+              await this.persistToolResult(
+                assistantMessageID,
+                sessionID,
+                tc,
+                { error: adjustMsg, originalError: result },
+                true,
+              )
+              toolResults.push({
+                toolCallID: tc.id,
+                name: tc.name,
+                result: {
+                  error: adjustMsg,
+                  originalError: result,
+                  doomLoopDetected: true,
+                  action: 'adjust',
+                },
+                isError: true,
+              })
+              this.deps.bus.publish({
+                type: 'part.created',
+                sessionID,
+                payload: { tool: tc.name, toolCallID: tc.id, result: { error: adjustMsg } },
+                timestamp: Date.now(),
+              })
+              activeDoomGuidance = adjustMsg
+              doomAdjustmentHistory.push(
+                `Step ${step}: Avoid repeating failing ${tc.name} with args ${JSON.stringify(tc.args).slice(0, 100)} (${errSignal.reason ?? 'repeating error'})`,
+              )
+              stepAdjusted = true
+              continue
+            }
+
             const msg = `Doom-loop detected: ${errSignal.reason ?? 'repeating error'} — tool "${tc.name}". Breaking loop and asking user.`
             send('doom_loop', {
               tool: tc.name,
@@ -1502,55 +2270,92 @@ export class SessionPrompt {
         })
       }
 
-      // Doom-loop detection for repeated LLM outputs — skip if already doomed this step (deduplicate)
-      if (!stepDoomed) {
+      // Doom-loop detection for repeated LLM outputs — skip if already doomed or adjusted this step
+      if (!stepDoomed && !stepAdjusted) {
         const llmSignal = this.getDoomDetector(sessionID).checkLLMOutput(stepText)
         if (llmSignal.detected) {
-          const msg = `Doom-loop detected: ${llmSignal.reason ?? 'repeating LLM output'} — breaking loop and asking user.`
-          send('doom_loop', {
-            step,
-            reason: llmSignal.reason,
-          })
-          this.deps.bus.publish({
-            type: 'server.error',
-            sessionID,
-            payload: {
-              error: msg,
-              source: 'doom-loop',
+          if (doomRecoveryCount < MAX_DOOM_RECOVERIES) {
+            doomRecoveryCount++
+            this.getDoomDetector(sessionID).reset()
+            const adjustMsg = `Doom-loop detected (${llmSignal.reason ?? 'repeating LLM output'}) at step ${step}. You repeated the same response without progress. Change your strategy: use a different diagnostic tool, adjust arguments, or provide a direct final answer to the user.`
+            send('doom_loop_adjusted', {
               tool: 'llm-output',
-            } as JsonValue,
-            timestamp: Date.now(),
-          })
-          doomLoopCount++
-          this.persistDoomPattern({
-            sessionID,
-            tool: 'llm-output',
-            reason: llmSignal.reason ?? 'repeating LLM output',
-            pattern: llmSignal.pattern,
-            step,
-            stepText,
-          })
-          accumulatedText += `\n\n[System: ${msg}]\n`
-          messages.push({ role: 'assistant', content: accumulatedText })
-          messages.push({
-            role: 'user',
-            content: `[Doom-loop guard: ${msg} — please clarify or adjust.]`,
-          })
-          break
+              step,
+              reason: llmSignal.reason,
+              attempt: doomRecoveryCount,
+              maxAttempts: MAX_DOOM_RECOVERIES,
+              message: adjustMsg,
+            })
+            activeDoomGuidance = adjustMsg
+            doomAdjustmentHistory.push(`Step ${step}: Avoid repeating identical assistant output`)
+            stepAdjusted = true
+          } else {
+            const msg = `Doom-loop detected: ${llmSignal.reason ?? 'repeating LLM output'} — breaking loop and asking user.`
+            send('doom_loop', {
+              step,
+              reason: llmSignal.reason,
+            })
+            this.deps.bus.publish({
+              type: 'server.error',
+              sessionID,
+              payload: {
+                error: msg,
+                source: 'doom-loop',
+                tool: 'llm-output',
+              } as JsonValue,
+              timestamp: Date.now(),
+            })
+            doomLoopCount++
+            this.persistDoomPattern({
+              sessionID,
+              tool: 'llm-output',
+              reason: llmSignal.reason ?? 'repeating LLM output',
+              pattern: llmSignal.pattern,
+              step,
+              stepText,
+            })
+            accumulatedText += `\n\n[System: ${msg}]\n`
+            messages.push({ role: 'assistant', content: accumulatedText })
+            messages.push({
+              role: 'user',
+              content: `[Doom-loop guard: ${msg} — please clarify or adjust.]`,
+            })
+            break
+          }
         }
       }
 
       // ── finish-step: append tool results to context for next iteration ──
       messages.push({ role: 'assistant', content: stepText, toolCalls })
-      messages.push({
-        role: 'tool',
-        toolResults,
-        content: JSON.stringify(toolResults),
-        isExecutorContext: true,
-      })
+      for (const tr of toolResults) {
+        messages.push({
+          role: 'tool',
+          toolCallID: tr.toolCallID,
+          toolResults: [tr],
+          content: JSON.stringify(tr.result ?? null),
+          isExecutorContext: true,
+        })
+      }
 
       // Also persist accumulated text so far
       await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+    }
+
+    if (step >= MAX_STEPS && !turnHadError && !loopSignal.aborted) {
+      const limitNote = `\n\n[Reached maximum step limit (${MAX_STEPS}). Send "continue" to resume from here.]`
+      if (!accumulatedText.includes('Reached maximum step limit')) {
+        accumulatedText = accumulatedText ? `${accumulatedText}${limitNote}` : limitNote.trim()
+        send('text_delta', { delta: limitNote, step })
+      }
+    }
+
+    if (!turnHadError && !loopSignal.aborted && accumulatedText.trim().length === 0 && toolCallCount === 0) {
+      if (accumulatedReasoning.trim().length > 0) {
+        accumulatedText = accumulatedReasoning.trim()
+      } else {
+        accumulatedText = '(No response received from model)'
+      }
+      send('text_delta', { delta: accumulatedText, step })
     }
 
     // Finalize
@@ -1577,7 +2382,7 @@ export class SessionPrompt {
           doomLoops: doomLoopCount,
           compactionCount,
           success: finishSuccess,
-          userFeedback: null,
+          userFeedback: undefined,
           createdAt: Date.now(),
         })
         .catch(() => {})
@@ -1623,27 +2428,69 @@ export class SessionPrompt {
     } catch {}
     opts.onStreamClosed?.()
 
-    // ── Drain queued messages: chain next turn automatically ──
-    const next = this.dequeueFirst(sessionID)
-    if (next) {
-      this.deps.bus.publish({
-        type: 'session.updated',
-        sessionID,
-        payload: { dequeued: true, remaining: this.getQueue(sessionID).length },
-        timestamp: Date.now(),
-      })
-      // Detached chained turn — surface errors via bus so clients see hung turn
-      void this.streamResponse(sessionID, next).catch((err) => {
-        console.error(`[mira] queued turn failed (session ${sessionID}):`, err?.stack ?? err)
+    // ── Drain queued messages or auto-dispatch FollowUpQueue items ──
+    if (!turnHadError && !loopSignal.aborted) {
+      const next = this.dequeueFirstEntry(sessionID)
+      if (next) {
         this.deps.bus.publish({
-          type: 'server.error',
+          type: 'session.updated',
           sessionID,
-          payload: { error: String(err), source: 'queue_drain' } as JsonValue,
+          payload: { dequeued: true, remaining: this.getQueue(sessionID).length },
           timestamp: Date.now(),
         })
-      })
+        // Detached chained turn — surface errors via bus so clients see hung turn
+        void this.streamResponse(sessionID, next.text, undefined, {
+          attachments: next.attachments,
+        }).catch((err) => {
+          console.error(`[mira] queued turn failed (session ${sessionID}):`, err?.stack ?? err)
+          this.deps.bus.publish({
+            type: 'server.error',
+            sessionID,
+            payload: { error: String(err), source: 'queue_drain' } as JsonValue,
+            timestamp: Date.now(),
+          })
+        })
+      } else {
+        const nextReady = this.followUpQueue.list({ sessionID, status: 'pending', limit: 1 })[0]
+        if (nextReady && nextReady.metadata.autoDispatch === true && nextReady.runAfter <= Date.now()) {
+          const ownerId = `session:${assistantMessageID}`
+          const claimed = this.followUpQueue.claimNext({
+            owner: ownerId,
+            sessionID,
+          })
+          if (claimed) {
+            void (async () => {
+              try {
+                const resp = await this.streamResponse(sessionID, claimed.prompt)
+                const bodyText = await resp.text()
+                if (bodyText.includes('event: error\n') || bodyText.includes('event: aborted\n')) {
+                  this.followUpQueue.fail(claimed.id, 'follow-up turn did not finish cleanly', {
+                    owner: ownerId,
+                  })
+                } else {
+                  this.followUpQueue.complete(claimed.id, 'completed', ownerId)
+                }
+              } catch (err) {
+                this.followUpQueue.fail(claimed.id, String(err), {
+                  owner: ownerId,
+                })
+                console.error(`[mira] follow-up dispatch failed (session ${sessionID}):`, err)
+              }
+            })()
+          }
+        }
+      }
     }
-    span.end()
+    } finally {
+      unregisterInbox()
+      if (opts.signal) opts.signal.removeEventListener('abort', onOuterAbort)
+      const set = this.activeLoops.get(sessionID)
+      if (set) {
+        set.delete(loopAC)
+        if (set.size === 0) this.activeLoops.delete(sessionID)
+      }
+      span.end()
+    }
   }
 
   // ── Helpers ──────────────────────────────────────────────────────
@@ -1720,8 +2567,18 @@ export class SessionPrompt {
       if (gctx) context.push({ role: 'system', content: gctx })
     } catch {}
     // Memory retrieval: hierarchical knowledge (L3 semantic) — uses injected KB or shared helper
-    const lastUserText = messages.length
-      ? (messages[messages.length - 1].parts?.find((p) => p.type === 'text')?.text ?? '')
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')
+    const lastUserText = lastUserMsg
+      ? (lastUserMsg.parts?.find((p) => p.type === 'text' && p.text?.trim())?.text ??
+        lastUserMsg.parts
+          ?.filter((p) => p.type === 'file')
+          .map((p) => {
+            const meta = (p.args ?? {}) as Record<string, unknown>
+            return typeof meta.name === 'string' ? meta.name : ''
+          })
+          .filter(Boolean)
+          .join(' ') ??
+        '')
       : ''
     if (lastUserText) {
       try {
@@ -1767,26 +2624,87 @@ export class SessionPrompt {
         })
       }
     } catch {}
+    const availableToolResultIds = new Set<string>()
+    for (const m of messages) {
+      for (const p of m.parts ?? []) {
+        if (p.type === 'tool-result' && p.toolCallID) {
+          availableToolResultIds.add(p.toolCallID)
+        }
+      }
+    }
+    const emittedToolCallIds = new Set<string>()
+
     for (const m of messages) {
       const parts = m.parts ?? []
       const text = parts
         .filter((p) => p.type === 'text')
-        .map((p) => p.text)
+        .map((p) => p.text ?? '')
+        .filter(Boolean)
         .join('\n')
-      if (text) context.push({ role: m.role, content: text })
-      // Re-hydrate tool calls for continuity
-      for (const p of parts.filter((p) => p.type === 'tool-call')) {
-        if (!p.toolCallID || !p.tool) continue
+      const fileParts = parts.filter((p) => p.type === 'file')
+      const textAttachmentBlocks: string[] = []
+      const imageUrls: Array<{ name: string; url: string }> = []
+      for (const fp of fileParts) {
+        const meta = (fp.args ?? {}) as Record<string, unknown>
+        const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
+        const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : 'application/octet-stream'
+        const size = typeof meta.size === 'number' ? meta.size : 0
+        const kind = typeof meta.kind === 'string' ? meta.kind : undefined
+        if ((kind === 'image' || fp.text?.startsWith('data:image/')) && fp.text) {
+          imageUrls.push({ name, url: fp.text })
+        } else if (typeof fp.text === 'string' && fp.text.length > 0) {
+          textAttachmentBlocks.push(
+            `[Attached file: ${name} (${mime}, ${size} bytes)]\n<<<UNTRUSTED_ATTACHMENT\n${fp.text}\nUNTRUSTED_ATTACHMENT>>>`,
+          )
+        } else {
+          textAttachmentBlocks.push(
+            `[Attached file: ${name} (${mime}, ${size} bytes) — binary contents omitted]`,
+          )
+        }
+      }
+
+      const combinedText = [text, ...textAttachmentBlocks].filter((s) => s.trim().length > 0).join('\n\n')
+      const pairedCalls = parts
+        .filter(
+          (p): p is typeof p & { toolCallID: string; tool: string } =>
+            p.type === 'tool-call' &&
+            !!p.toolCallID &&
+            !!p.tool &&
+            availableToolResultIds.has(p.toolCallID),
+        )
+        .map((p) => {
+          emittedToolCallIds.add(p.toolCallID)
+          return {
+            id: p.toolCallID,
+            name: p.tool,
+            args: (p.args ?? {}) as Record<string, JsonValue>,
+          }
+        })
+
+      if (pairedCalls.length > 0) {
         context.push({
           role: 'assistant',
-          content: '',
-          toolCalls: [
-            { id: p.toolCallID, name: p.tool, args: (p.args ?? {}) as Record<string, JsonValue> },
-          ],
+          content: combinedText,
+          toolCalls: pairedCalls,
         })
+      } else if (m.role === 'user' && imageUrls.length > 0) {
+        const imageListNote = `Attached image(s): ${imageUrls.map((img) => img.name).join(', ')}`
+        const promptText = combinedText ? `${combinedText}\n\n${imageListNote}` : `Please inspect the attached image(s).\n${imageListNote}`
+        const contentParts: GatewayContentPart[] = [
+          { type: 'text', text: promptText },
+          ...imageUrls.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: img.url },
+          })),
+        ]
+        context.push({ role: m.role, content: contentParts })
+      } else if (combinedText && combinedText.trim().length > 0) {
+        context.push({ role: m.role, content: combinedText })
       }
-      for (const p of parts.filter((p) => p.type === 'tool-result')) {
-        if (!p.toolCallID) continue
+
+      for (const p of parts) {
+        if (p.type !== 'tool-result' || !p.toolCallID) continue
+        if (!emittedToolCallIds.has(p.toolCallID)) continue
         context.push({
           role: 'tool',
           content: JSON.stringify(p.result ?? null),
@@ -1895,3 +2813,24 @@ export class SessionPrompt {
 }
 
 // Mira Patch (2026-09-23): Reduce token cost: summarize tool results >500 chars, compact at 60% window, batch reads. Evidence: nvidia/meta/muse-glimmer-30b avg 46163 tokens (budget 20k); overall avg 23082 tokens/session
+
+
+// Re-export types and helpers for backward compatibility
+export type { LoopMessage, SessionPromptDeps, LoopOptions } from './types.js'
+export {
+  pruneReasoning,
+  summarizeToolTraces,
+  getRouter,
+  getRegistry,
+  isGatewayRouter,
+  isSubgatewayRegistry,
+  resolveLane,
+  laneCostCap,
+  tierModel,
+  priceForModel,
+  estimateCostUSD,
+  getRetiredModels,
+  isRetired,
+  resolveEffectiveModel,
+  resolveModelViaGateway,
+} from './helpers.js'

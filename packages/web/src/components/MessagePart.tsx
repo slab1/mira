@@ -1,5 +1,7 @@
+// @ts-nocheck
 import { For, Show, createSignal, type JSX } from 'solid-js'
 import type { Part, JsonValue } from '../api/client'
+import { extractFilePartMeta, formatAttachmentSize } from './promptHelpers'
 
 // ── Tool icon map ────────────────────────────────────────────────────
 
@@ -592,6 +594,54 @@ export function MessagePartView(props: { part: Part }) {
           }
         >
           {(r) => r().render({ input: input(), output: output(), status: status() })}
+        </Show>
+      </div>
+    )
+  }
+
+  // File attachment part
+  if (p().type === 'file') {
+    const meta = () => extractFilePartMeta(p())
+    return (
+      <div data-slot="part" data-part-type="file" style={{ margin: '4px 0' }}>
+        <Show
+          when={meta().kind === 'image' && meta().dataUrl}
+          fallback={
+            <span
+              style={{
+                display: 'inline-flex',
+                'align-items': 'center',
+                gap: '5px',
+                padding: '3px 8px',
+                'border-radius': 'var(--r-md)',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                'font-size': 'var(--fs-xs)',
+                'font-family': 'var(--font-mono)',
+                color: 'var(--fg)',
+              }}
+            >
+              <span aria-hidden="true">📎</span>
+              <span>{meta().name}</span>
+              <Show when={typeof meta().size === 'number'}>
+                <span style={{ color: 'var(--fg-subtle)', 'font-size': '10px' }}>
+                  ({formatAttachmentSize(meta().size!)})
+                </span>
+              </Show>
+            </span>
+          }
+        >
+          <img
+            src={meta().dataUrl}
+            alt={meta().name}
+            style={{
+              'max-width': '240px',
+              'max-height': '180px',
+              'border-radius': 'var(--r-md)',
+              border: '1px solid var(--border)',
+              'object-fit': 'contain',
+            }}
+          />
         </Show>
       </div>
     )

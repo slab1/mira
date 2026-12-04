@@ -116,6 +116,50 @@ function readMiraEnvFile(): string | undefined {
 function token(): string {
   return process.env.MIRA_TOKEN ?? readMiraEnvFile() ?? ''
 }
+
+function secureMiraEnvPath(): string {
+  const { chmodSync, lstatSync, mkdirSync } = require('node:fs') as typeof import('node:fs')
+  const { join } = require('node:path') as typeof import('node:path')
+  const { homedir } = require('node:os') as typeof import('node:os')
+  const dir = join(homedir(), '.mira')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const dirStat = lstatSync(dir)
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new Error('~/.mira must be a real directory, not a symlink')
+  }
+  chmodSync(dir, 0o700)
+  return join(dir, 'mira.env')
+}
+
+function readPrivateMiraEnvFile(path: string): string {
+  const { chmodSync, lstatSync, readFileSync } = require('node:fs') as typeof import('node:fs')
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error('~/.mira/mira.env must be a regular file, not a symlink')
+  }
+  // Repair permissions before the credential contents are read.
+  chmodSync(path, 0o600)
+  return readFileSync(path, 'utf-8')
+}
+
+function writePrivateMiraEnvFile(path: string, contents: string): void {
+  const { chmodSync, lstatSync, writeFileSync } = require('node:fs') as typeof import('node:fs')
+  try {
+    const existing = lstatSync(path)
+    if (!existing.isFile() || existing.isSymbolicLink()) {
+      throw new Error('~/.mira/mira.env must be a regular file, not a symlink')
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  writeFileSync(path, contents, { encoding: 'utf-8', mode: 0o600 })
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error('~/.mira/mira.env must be a regular file, not a symlink')
+  }
+  chmodSync(path, 0o600)
+}
+
 function authHeaders(): Record<string, string> {
   const t = token()
   return t ? { Authorization: `Bearer ${t}` } : {}
@@ -209,6 +253,12 @@ Usage:
   mira session import --file ./export.json                Import exported JSON
   mira session export --id <id> [--format json|md]        Export
   mira session new [--title ...] [--agent ...]            Alias for create
+  mira checkpoint list --session <id>                     List session checkpoints
+  mira checkpoint create --session <id> [--label "..."]   Save named checkpoint
+  mira checkpoint diff --session <id> --id <chkId>        Show file diffs vs checkpoint
+  mira checkpoint restore --session <id> --id <chkId> [--files-only]  Restore checkpoint
+  mira checkpoint branch --session <id> --id <chkId> [--label "..."]  Branch from checkpoint
+  mira checkpoint delete --session <id> --id <chkId>      Delete checkpoint
   mira agent list                                         List 15 agents (code/ask/plan + lane)
   mira agent preview <name>                               Preview allowlist for agent
   mira skill list                                         List skills (SKILL.md packs)
@@ -413,13 +463,17 @@ async function cmdSessionPrompt(opts: Record<string, string | boolean>): Promise
           if (d) process.stdout.write(String(d))
         } else if (event === 'error') {
           if (j.error) console.error(`\n[error] ${String(j.error)}`)
+        } else if (event === 'doom_loop_adjusted') {
+          const reason = String(j.reason ?? 'repeating pattern')
+          const tool = String(j.tool ?? '')
+          console.error(
+            `\n[doom-loop]${tool ? ` tool=${tool}` : ''} ${reason} — adjusting strategy`.trimEnd(),
+          )
         } else if (event === 'doom_loop' || event === 'doom-loop') {
           // Surfaced (was silently dropped): tells the user WHY the loop stopped.
           const reason = String(j.reason ?? j.error ?? 'repeated identical steps')
           const tool = String(j.tool ?? '')
-          console.error(
-            `\n[doom-loop stopped]${tool ? ` tool=${tool}` : ''} ${reason}`.trimEnd(),
-          )
+          console.error(`\n[doom-loop stopped]${tool ? ` tool=${tool}` : ''} ${reason}`.trimEnd())
         } else if (event === 'finish') {
           // already streamed via text_delta, no duplicate
         } else if (
@@ -667,48 +721,37 @@ async function cmdFindingResolve(opts: Record<string, string | boolean>): Promis
 async function cmdLogin(opts: Record<string, string | boolean>): Promise<void> {
   const tokenValue = String(opts.token ?? opts.t ?? process.env.MIRA_TOKEN ?? '').trim()
   if (!tokenValue) {
-    console.error('login requires a token: mira login --token <token> (or MIRA_TOKEN=<token> mira login)')
+    console.error(
+      'login requires a token: mira login --token <token> (or MIRA_TOKEN=<token> mira login)',
+    )
     process.exit(1)
   }
-  const { join } = (await import('node:path')) as typeof import('node:path')
-  const { mkdirSync, writeFileSync, existsSync, readFileSync } =
-    (await import('node:fs')) as typeof import('node:fs')
-  const { homedir } = (await import('node:os')) as typeof import('node:os')
-  const fp = join(homedir(), '.mira', 'mira.env')
-  try {
-    mkdirSync(join(homedir(), '.mira'), { recursive: true })
-  } catch {}
+  const { existsSync } = require('node:fs') as typeof import('node:fs')
+  const fp = secureMiraEnvPath()
   // Preserve other keys already in mira.env; replace MIRA_TOKEN.
   let lines: string[] = []
   if (existsSync(fp)) {
-    try {
-      lines = readFileSync(fp, 'utf-8')
-        .split('\n')
-        .filter((l) => !l.match(/^\s*MIRA_TOKEN\s*=/))
-    } catch {}
+    lines = readPrivateMiraEnvFile(fp)
+      .split('\n')
+      .filter((l) => !l.match(/^\s*MIRA_TOKEN\s*=/))
   }
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
   lines.push(`MIRA_TOKEN=${tokenValue}`)
-  writeFileSync(fp, lines.join('\n') + '\n')
+  writePrivateMiraEnvFile(fp, lines.join('\n') + '\n')
   console.log(`Saved MIRA_TOKEN to ${fp}`)
 }
 
 async function cmdLogout(): Promise<void> {
-  const { join } = (await import('node:path')) as typeof import('node:path')
-  const { existsSync, readFileSync, writeFileSync } =
-    (await import('node:fs')) as typeof import('node:fs')
-  const { homedir } = (await import('node:os')) as typeof import('node:os')
-  const fp = join(homedir(), '.mira', 'mira.env')
+  const { existsSync } = require('node:fs') as typeof import('node:fs')
+  const fp = secureMiraEnvPath()
   if (!existsSync(fp)) {
     console.log('Not logged in (no ~/.mira/mira.env)')
     return
   }
-  try {
-    const kept = readFileSync(fp, 'utf-8')
-      .split('\n')
-      .filter((l) => !l.match(/^\s*MIRA_TOKEN\s*=/))
-    writeFileSync(fp, kept.join('\n') + (kept.length ? '\n' : ''))
-  } catch {}
+  const kept = readPrivateMiraEnvFile(fp)
+    .split('\n')
+    .filter((l) => !l.match(/^\s*MIRA_TOKEN\s*=/))
+  writePrivateMiraEnvFile(fp, kept.join('\n') + (kept.length ? '\n' : ''))
   console.log('Logged out (MIRA_TOKEN removed)')
 }
 
@@ -1117,6 +1160,152 @@ async function cmdProjectInit(opts: Record<string, string | boolean>): Promise<v
   } catch {}
 }
 
+function requireCheckpointSessionId(opts: Record<string, string | boolean>): string {
+  const sid = String(opts.session ?? opts.s ?? '').trim()
+  if (!sid) {
+    console.error('checkpoint command requires --session <sessionId>')
+    process.exit(1)
+  }
+  return sid
+}
+
+function requireCheckpointId(opts: Record<string, string | boolean>): string {
+  const cid = String(opts.id ?? opts.i ?? opts.checkpoint ?? opts['0'] ?? '').trim()
+  if (!cid) {
+    console.error('checkpoint command requires --id <checkpointId>')
+    process.exit(1)
+  }
+  return cid
+}
+
+async function cmdCheckpointList(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const res = await apiFetch(`/session/${encodeURIComponent(sid)}/checkpoints`)
+  if (!res.ok) {
+    console.error(`checkpoint list failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    checkpoints?: Array<{
+      id: string
+      label: string
+      kind: string
+      fileCount: number
+      messageCount: number
+      todoCount: number
+      createdAt: number
+    }>
+  }
+  const list = data.checkpoints ?? []
+  if (list.length === 0) {
+    console.log('No checkpoints')
+    return
+  }
+  for (const c of list) {
+    console.log(
+      `${c.id}  [${c.kind}]  ${c.label}  (${c.fileCount} files, ${c.messageCount} msgs, ${c.todoCount} todos)  ${new Date(c.createdAt).toISOString()}`,
+    )
+  }
+}
+
+async function cmdCheckpointCreate(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const body: Record<string, JsonValue> = { kind: 'manual' }
+  if (typeof opts.label === 'string' && opts.label.trim()) body.label = opts.label.trim()
+  if (typeof opts.note === 'string' && opts.note.trim()) body.note = opts.note.trim()
+  if (typeof opts.message === 'string' && opts.message.trim()) body.messageID = opts.message.trim()
+  const res = await apiFetch(`/session/${encodeURIComponent(sid)}/checkpoints`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    console.error(`checkpoint create failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdCheckpointDiff(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const cid = requireCheckpointId(opts)
+  const res = await apiFetch(
+    `/session/${encodeURIComponent(sid)}/checkpoints/${encodeURIComponent(cid)}?diff=1`,
+  )
+  if (!res.ok) {
+    console.error(`checkpoint diff failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    diffs?: Array<{ path: string; status: string }>
+  }
+  const diffs = data.diffs ?? []
+  if (diffs.length === 0) {
+    console.log('No tracked file diffs')
+    return
+  }
+  for (const d of diffs) {
+    console.log(`${d.status.padEnd(14)} ${d.path}`)
+  }
+}
+
+async function cmdCheckpointRestore(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const cid = requireCheckpointId(opts)
+  const filesOnly = Boolean(opts['files-only'] || opts.filesOnly)
+  const noBackup = Boolean(opts['no-backup'] || opts.noBackup)
+  const res = await apiFetch(
+    `/session/${encodeURIComponent(sid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        restoreFiles: true,
+        restoreConversation: !filesOnly,
+        createSafetyCheckpoint: !noBackup,
+      }),
+    },
+  )
+  if (!res.ok) {
+    console.error(`checkpoint restore failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdCheckpointBranch(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const cid = requireCheckpointId(opts)
+  const body: Record<string, JsonValue> = {}
+  if (typeof opts.label === 'string' && opts.label.trim()) {
+    body.hypothesisLabel = opts.label.trim()
+  }
+  if (typeof opts.title === 'string' && opts.title.trim()) {
+    body.title = opts.title.trim()
+  }
+  const res = await apiFetch(
+    `/session/${encodeURIComponent(sid)}/checkpoints/${encodeURIComponent(cid)}/branch`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+  if (!res.ok) {
+    console.error(`checkpoint branch failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdCheckpointDelete(opts: Record<string, string | boolean>): Promise<void> {
+  const sid = requireCheckpointSessionId(opts)
+  const cid = requireCheckpointId(opts)
+  const res = await apiFetch(
+    `/session/${encodeURIComponent(sid)}/checkpoints/${encodeURIComponent(cid)}`,
+    { method: 'DELETE' },
+  )
+  if (!res.ok) {
+    console.error(`checkpoint delete failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
 async function main(): Promise<void> {
   const rawCmd = Bun.argv[2] ?? 'help'
   // handle direct slash alias: mira /new etc. or mira help
@@ -1162,6 +1351,21 @@ async function main(): Promise<void> {
     case 'new':
       // alias for session create
       await cmdSessionCreate(opts)
+      return
+    case 'checkpoint':
+    case 'checkpoints':
+      if (sub === 'list' || sub === 'ls' || sub === null) await cmdCheckpointList(opts)
+      else if (sub === 'create' || sub === 'save') await cmdCheckpointCreate(opts)
+      else if (sub === 'diff' || sub === 'inspect') await cmdCheckpointDiff(opts)
+      else if (sub === 'restore') await cmdCheckpointRestore(opts)
+      else if (sub === 'branch' || sub === 'fork') await cmdCheckpointBranch(opts)
+      else if (sub === 'delete' || sub === 'rm') await cmdCheckpointDelete(opts)
+      else {
+        console.error(
+          `unknown checkpoint subcommand: ${sub ?? ''} — try: list, create, diff, restore, branch, delete`,
+        )
+        process.exit(1)
+      }
       return
     case 'agent':
       if (sub === 'list' || sub === null) await cmdAgentList()
