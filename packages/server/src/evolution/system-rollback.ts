@@ -127,6 +127,8 @@ export interface SystemStateSnapshot {
 
 export interface SystemRollbackMetadata {
   proposalId: string
+  /** Whether a post-change snapshot was captured and diffed against before. */
+  afterCaptured?: boolean
   /** §6: Candidate Version — the post-state component versions (when captured). */
   candidateVersion: Record<string, string> | null
   /** §6: Parent Version — the pre-state component versions. */
@@ -137,6 +139,8 @@ export interface SystemRollbackMetadata {
   changedDependencies: string[]
   /** §6: Configuration — config files whose hash changed. */
   changedConfig: string[]
+  /** Whether migration state changed between before and after. */
+  migrationChanged?: boolean
   /** §6: Migration State snapshot reference. */
   migrationState?: Record<string, string>
   /** §6: Rollback Metadata — how to restore. */
@@ -322,6 +326,7 @@ export class SystemRollbackManager {
 
     const metadata: SystemRollbackMetadata = {
       proposalId,
+      afterCaptured: Boolean(after),
       candidateVersion: after
         ? Object.fromEntries(Object.entries(after.components).map(([k, v]) => [k, v.version]))
         : null,
@@ -331,6 +336,7 @@ export class SystemRollbackManager {
       changedComponents: d.changedComponents,
       changedDependencies: d.changedDependencies,
       changedConfig: d.changedConfig,
+      migrationChanged: d.migrationChanged,
       migrationState: after?.migrationState ?? before.migrationState,
       rollback: {
         strategy:
@@ -357,6 +363,87 @@ export class SystemRollbackManager {
       }
     }
     return metadata
+  }
+
+  /** Capture and merge a post-change snapshot onto an existing pre-change record. */
+  updateAfterSnapshot(
+    proposalId: string,
+    after: SystemStateSnapshot,
+    now = Date.now(),
+  ): SystemRollbackMetadata | null {
+    const existing = this.candidates.get(proposalId)
+    if (!existing) return null
+    return this.recordCandidate(proposalId, existing.before, after, now)
+  }
+
+  /** Whether a post-change snapshot was recorded for this proposal. */
+  hasAfterSnapshot(proposalId: string): boolean {
+    const rec = this.candidates.get(proposalId)
+    return Boolean(rec?.after)
+  }
+
+  /**
+   * Verify before promotion or rollback that every changed subsystem has a
+   * usable restoration mechanism/adapter configured.
+   */
+  verifyRestorationReadiness(
+    proposalId: string,
+    adapters: SystemRollbackAdapters = {},
+  ): {
+    recorded: boolean
+    hasAfterSnapshot: boolean
+    ready: boolean
+    missingAdapters: string[]
+    changedComponents: string[]
+    changedDependencies: string[]
+    changedConfig: string[]
+    migrationChanged: boolean
+  } {
+    const rec = this.candidates.get(proposalId)
+    if (!rec) {
+      return {
+        recorded: false,
+        hasAfterSnapshot: false,
+        ready: false,
+        missingAdapters: ['system_rollback_record_missing'],
+        changedComponents: [],
+        changedDependencies: [],
+        changedConfig: [],
+        migrationChanged: false,
+      }
+    }
+    const merged: SystemRollbackAdapters = { ...this.adapters, ...adapters }
+    const diff = diffSnapshots(rec.before, rec.after)
+    const missingAdapters: string[] = []
+    if (diff.changedComponents.length > 0 && !merged.engineRollback) {
+      missingAdapters.push(`engineRollback(${diff.changedComponents.join(',')})`)
+    }
+    if (diff.changedDependencies.length > 0 && !merged.dependencyRestore) {
+      missingAdapters.push(`dependencyRestore(${diff.changedDependencies.join(',')})`)
+    }
+    if (diff.changedConfig.length > 0) {
+      const unrecoverableConfigs = diff.changedConfig.filter((cfgPath) => {
+        const expectedHash = rec.before.configHashes[cfgPath]
+        if (merged.configRestore) return false
+        return !(expectedHash && existsSync(cfgPath) && sha256(readFileSync(cfgPath, 'utf-8')) === expectedHash)
+      })
+      if (unrecoverableConfigs.length > 0) {
+        missingAdapters.push(`configRestore(${unrecoverableConfigs.join(',')})`)
+      }
+    }
+    if (diff.migrationChanged && !merged.migrationRecover) {
+      missingAdapters.push('migrationRecover(schema)')
+    }
+    return {
+      recorded: true,
+      hasAfterSnapshot: Boolean(rec.after),
+      ready: missingAdapters.length === 0,
+      missingAdapters,
+      changedComponents: diff.changedComponents,
+      changedDependencies: diff.changedDependencies,
+      changedConfig: diff.changedConfig,
+      migrationChanged: diff.migrationChanged,
+    }
   }
 
   /**

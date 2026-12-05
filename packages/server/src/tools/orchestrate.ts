@@ -587,12 +587,7 @@ export const orchestrateTool = {
           hint: 'fix dependsOn or split into fewer interdependent tasks; running sequentially would be cleaner for tightly-coupled edits',
         } as JsonValue
       }
-      let waves: OrchestrateTask[][] = []
-      if (isDense) {
-        waves = [tasks]
-      } else {
-        waves = topo.waves
-      }
+      const waves: OrchestrateTask[][] = topo.waves
 
       bus?.publish({
         type: 'message.created',
@@ -721,8 +716,8 @@ export const orchestrateTool = {
             timestamp: Date.now(),
           })
 
-          // Mission budget: admit agents for this wave
-          const waveDepth = wi + 2 // root depth 1, first wave depth 2
+          // Mission budget: admit agents for this wave (children run at mission depth + 1)
+          const waveDepth = (mission.depth ?? 1) + 1
           const admission = mission.admit(runnable.length, waveDepth)
           if (!admission.allowed) {
             // Budget exhausted — skip remaining runnable nodes, record failures

@@ -25,11 +25,16 @@ import {
   evaluateGeneralization,
 } from '../../evolution/generalization.js'
 
+import type { SystemRollbackManager } from '../../evolution/system-rollback.js'
+import type { EvolutionCoordinator } from '../../evolution/coordinator.js'
+import type { CanaryConfig } from './types.js'
+
 // ── Stage seams (structural — plain object stubs are assignable) ────
 
 export type BenchmarkStage = Pick<BenchmarkRunner, 'run'>
 export type SecurityStage = Pick<SecurityReview, 'review'>
-export type CanaryStage = Pick<CanaryRunner, 'start'>
+export type CanaryStage = Pick<CanaryRunner, 'start'> &
+  Partial<Pick<CanaryRunner, 'prepare' | 'teardown'>>
 export type PromoteStage = Pick<Promoter, 'promote'>
 export type RollbackStage = Pick<RollbackManager, 'rollback'>
 
@@ -44,6 +49,12 @@ export interface GovernanceGateDeps {
   canary?: CanaryStage
   promoter?: PromoteStage
   rollback?: RollbackStage
+  /** Default canary SLO/traffic configuration applied when creating proposals. */
+  defaultCanaryConfig?: CanaryConfig
+  /** Optional system-level rollback manager for pre/post snapshot + readiness + restore. */
+  systemRollback?: SystemRollbackManager
+  /** Optional EvolutionCoordinator to mirror promotion/rollback lifecycle states. */
+  coordinator?: EvolutionCoordinator
   /**
    * Produces the baseline/candidate snapshots the benchmark stage compares.
    * Defaults to a source that reports "unavailable", so the stage BLOCKS with
@@ -80,7 +91,11 @@ export interface GovernanceGateDeps {
  */
 export interface GovernanceGateLike {
   init(): Promise<void>
-  createProposal(patch: Patch, verifyResult: VerifyResult): Promise<PatchProposal>
+  createProposal(
+    patch: Patch,
+    verifyResult: VerifyResult,
+    canaryConfig?: CanaryConfig,
+  ): Promise<PatchProposal>
   /** Run the NEXT pipeline stage once; null if the proposal does not exist. */
   advance(proposalId: string): Promise<PatchProposal | null>
   promote(
@@ -105,6 +120,9 @@ export class GovernanceGate implements GovernanceGateLike {
   private onStagePass?: GovernanceGateDeps['onStagePass']
   private approvalCheck?: GovernanceGateDeps['approvalCheck']
   private onProposalCreated?: GovernanceGateDeps['onProposalCreated']
+  private defaultCanaryConfig?: CanaryConfig
+  private systemRollback?: SystemRollbackManager
+  private coordinator?: EvolutionCoordinator
 
   constructor(deps: GovernanceGateDeps) {
     this.store = new ProposalStore(deps.db)
@@ -121,15 +139,32 @@ export class GovernanceGate implements GovernanceGateLike {
     this.onStagePass = deps.onStagePass
     this.approvalCheck = deps.approvalCheck
     this.onProposalCreated = deps.onProposalCreated
+    this.defaultCanaryConfig = deps.defaultCanaryConfig
+    this.systemRollback = deps.systemRollback
+    this.coordinator = deps.coordinator
+  }
+
+  /** Attach late-bound runtime collaborators after bootstrap construction. */
+  setCollaborators(opts: {
+    systemRollback?: SystemRollbackManager
+    coordinator?: EvolutionCoordinator
+  }): void {
+    if (opts.systemRollback) this.systemRollback = opts.systemRollback
+    if (opts.coordinator) this.coordinator = opts.coordinator
   }
 
   async init(): Promise<void> {
     this.store.init()
   }
 
-  async createProposal(patch: Patch, verifyResult: VerifyResult): Promise<PatchProposal> {
+  async createProposal(
+    patch: Patch,
+    verifyResult: VerifyResult,
+    canaryConfig?: CanaryConfig,
+  ): Promise<PatchProposal> {
     const id = `proposal_${patch.id}_${Date.now()}`
     const hash = artifactHash({ targetFile: patch.targetFile, change: patch.change })
+    const effectiveCanaryConfig = canaryConfig ?? this.defaultCanaryConfig
     const proposal: PatchProposal = {
       id,
       patchId: patch.id,
@@ -142,6 +177,7 @@ export class GovernanceGate implements GovernanceGateLike {
       score: patch.score ?? 0,
       state: 'PROPOSED',
       metadata: { verifyResult, artifactHash: hash },
+      ...(effectiveCanaryConfig ? { canaryConfig: { ...effectiveCanaryConfig } } : {}),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
@@ -257,31 +293,82 @@ export class GovernanceGate implements GovernanceGateLike {
       }
     } else if (from === 'SECURITY_PASSED' || from === 'CANARY_PENDING') {
       stage = 'canary'
-      const result = await this.canary.start(proposal.id, proposal.canaryConfig)
-      outcome = outcomeOf(result)
-      if (outcome === 'PASSED') {
-        const gen = this.generalizationGate.evaluate({
-          proposalId: proposal.id,
-          patch: proposal.change,
-          targetFile: proposal.targetFile,
-          verificationPassed: proposal.metadata.verifyResult?.verified,
-        })
-        proposal.metadata = { ...proposal.metadata, canary: result, generalization: gen }
-        if (!gen.passed) {
-          outcome = 'FAILED'
-          passed = false
-          reason = gen.reason
-          next = 'REJECTED'
-        } else {
-          passed = true
-          reason = result.reason
-          next = 'CANARY_PASSED'
+      const effectiveConfig = proposal.canaryConfig ?? this.defaultCanaryConfig
+      if (effectiveConfig && !proposal.canaryConfig) {
+        proposal.canaryConfig = { ...effectiveConfig }
+      }
+      let prepOk = true
+      if (typeof this.canary.prepare === 'function') {
+        try {
+          const patchForCanary: Patch = {
+            id: proposal.patchId,
+            painPointId: proposal.painPointId as never,
+            kind: proposal.kind as never,
+            targetFile: proposal.targetFile,
+            reason: proposal.reason,
+            change: proposal.change,
+            severity: proposal.severity as never,
+            score: proposal.score,
+            verification: 'bun test',
+            createdAt: Date.now(),
+          }
+          prepOk = await this.canary.prepare(
+            proposal.id,
+            patchForCanary,
+            { trafficPct: effectiveConfig?.trafficPct ?? 5 },
+            proposal.metadata.verifyResult,
+          )
+        } catch {
+          prepOk = false
         }
-      } else {
+      }
+      if (!prepOk) {
+        const result = {
+          passed: false,
+          outcome: 'BLOCKED' as const,
+          reason: 'canary blocked — candidate variant preparation failed',
+        }
         proposal.metadata = { ...proposal.metadata, canary: result }
+        outcome = 'BLOCKED'
         passed = false
         reason = result.reason
-        next = outcome === 'FAILED' ? 'REJECTED' : from
+        next = from
+      } else {
+        let result: Awaited<ReturnType<CanaryStage['start']>>
+        try {
+          result = await this.canary.start(proposal.id, effectiveConfig)
+        } finally {
+          if (typeof this.canary.teardown === 'function') {
+            try {
+              await this.canary.teardown(proposal.id)
+            } catch {}
+          }
+        }
+        outcome = outcomeOf(result)
+        if (outcome === 'PASSED') {
+          const gen = this.generalizationGate.evaluate({
+            proposalId: proposal.id,
+            patch: proposal.change,
+            targetFile: proposal.targetFile,
+            verificationPassed: proposal.metadata.verifyResult?.verified,
+          })
+          proposal.metadata = { ...proposal.metadata, canary: result, generalization: gen }
+          if (!gen.passed) {
+            outcome = 'FAILED'
+            passed = false
+            reason = gen.reason
+            next = 'REJECTED'
+          } else {
+            passed = true
+            reason = result.reason
+            next = 'CANARY_PASSED'
+          }
+        } else {
+          proposal.metadata = { ...proposal.metadata, canary: result }
+          passed = false
+          reason = result.reason
+          next = outcome === 'FAILED' ? 'REJECTED' : from
+        }
       }
     } else {
       // CANARY_PASSED (awaiting promote), *_FAILED, PROMOTED, REJECTED and
@@ -498,6 +585,13 @@ export class GovernanceGate implements GovernanceGateLike {
       return { applied: false, reason: `approval_required:${approval?.reason ?? 'not approved'}` }
     }
 
+    let systemBefore: ReturnType<SystemRollbackManager['capture']> | null = null
+    if (this.systemRollback) {
+      try {
+        systemBefore = this.systemRollback.capture()
+      } catch {}
+    }
+
     const result = await this.promoter.promote(proposal)
     if (!result.applied && !result.reason) {
       // A refusal with no cause is unactionable: the operator cannot tell
@@ -511,6 +605,18 @@ export class GovernanceGate implements GovernanceGateLike {
       }
     }
     if (result.applied) {
+      if (this.systemRollback && systemBefore) {
+        try {
+          const systemAfter = this.systemRollback.capture()
+          this.systemRollback.recordCandidate(proposalId, systemBefore, systemAfter)
+          const readiness = this.systemRollback.verifyRestorationReadiness(proposalId)
+          if (!readiness.ready) {
+            const failReason = `system_restoration_unavailable: ${readiness.missingAdapters.join(', ')}`
+            await this.rollback(proposalId, failReason)
+            return { applied: false, reason: failReason }
+          }
+        } catch {}
+      }
       const from = proposal.state
       proposal.state = 'PROMOTED'
       proposal.promotedAt = Date.now()
@@ -522,6 +628,11 @@ export class GovernanceGate implements GovernanceGateLike {
         promotedAt: proposal.promotedAt,
         prUrl: proposal.prUrl,
       })
+      try {
+        this.coordinator?.markPromoted(proposalId, {
+          rollbackPointId: proposal.patchId || proposal.id,
+        })
+      } catch {}
       this.bus?.publish({
         type: 'learning.updated',
         payload: {
@@ -543,13 +654,15 @@ export class GovernanceGate implements GovernanceGateLike {
    * ROLLED_BACK escape hatch — allowed from any state (the happy-path
    * branch is PROMOTED → ROLLED_BACK; regression checks also roll back a
    * not-yet-promoted proposal). Persists the state first, then lets the
-   * RollbackManager record the event (see rollback.ts for what it does
-   * and does NOT do).
+   * RollbackManager + SystemRollbackManager execute recovery.
    */
   async rollback(proposalId: string, reason: string): Promise<void> {
     const proposal = await this.store.get(proposalId)
     if (!proposal) return
     const from = proposal.state
+    try {
+      this.coordinator?.markRollingBack(proposalId)
+    } catch {}
     proposal.state = 'ROLLED_BACK'
     proposal.rolledBackAt = Date.now()
     await this.store.update(proposalId, {
@@ -559,6 +672,25 @@ export class GovernanceGate implements GovernanceGateLike {
       updatedAt: proposal.rolledBackAt,
     })
     await this.rollbackManager.rollback(proposalId, reason)
+    let systemRollbackErrors: string[] = []
+    if (this.systemRollback) {
+      try {
+        const execRes = await this.systemRollback.executeRollback(proposalId)
+        if (!execRes.success) {
+          systemRollbackErrors = execRes.errors
+          this.coordinator?.markRecoveryRequired(proposalId, execRes.errors.join('; '))
+        } else {
+          this.coordinator?.markRolledBack(proposalId, reason)
+        }
+      } catch (err) {
+        systemRollbackErrors = [String(err)]
+        this.coordinator?.markRecoveryRequired(proposalId, String(err))
+      }
+    } else {
+      try {
+        this.coordinator?.markRolledBack(proposalId, reason)
+      } catch {}
+    }
     this.bus?.publish({
       type: 'learning.updated',
       payload: {
@@ -569,6 +701,7 @@ export class GovernanceGate implements GovernanceGateLike {
         to: 'ROLLED_BACK',
         passed: false,
         reason,
+        ...(systemRollbackErrors.length > 0 ? { systemRollbackErrors } : {}),
       },
       timestamp: Date.now(),
     })

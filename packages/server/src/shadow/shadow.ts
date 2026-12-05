@@ -43,6 +43,7 @@ export interface ShadowResult {
   }
   verdict: ShadowComparisonResult['verdict']
   reasoning: ShadowComparisonResult['reasoning']
+  measurementProvenance?: 'measured' | 'caller-supplied' | 'parity' | 'unavailable'
 }
 
 export interface ShadowRecord {
@@ -55,6 +56,7 @@ export interface ShadowRecord {
   benchmark: ShadowBenchmarkReport | null
   result: ShadowResult | null
   telemetry: ShadowTelemetry | null
+  measurementProvenance?: 'measured' | 'caller-supplied' | 'parity' | 'unavailable'
 }
 
 export interface ShadowMiraOpts {
@@ -144,6 +146,8 @@ export class ShadowMira {
       latencyMs: number
       successRate: number
       costDelta: number
+      /** Provenance of caller numbers when variantDir is absent. Heuristic/unavailable metrics are refused. */
+      provenance?: 'measured' | 'derived' | 'heuristic' | 'unavailable'
       /** Optional materialized, patched tree. When present the candidate is
        *  measured by RUNNING REAL CHECKS inside that tree
        *  (shadow/variant-benchmark.ts) rather than trusting caller numbers —
@@ -151,6 +155,8 @@ export class ShadowMira {
       variantDir?: string
       /** Optional improvement category / affected engine selecting an EvaluationProfile. */
       profile?: string
+      proposalId?: string
+      artifactHash?: string
     },
   ): Promise<{
     shadowId: string
@@ -185,37 +191,46 @@ export class ShadowMira {
 
     // Candidate measurement precedence (§3 — never fabricate):
     //   1. variant tree execution — real checks run inside the patched tree
-    //   2. caller-supplied experiment measurement (verifier sandbox run)
+    //   2. caller-supplied measured experiment measurement (never heuristic/unavailable)
     //   3. parity benchmark (candidate == production, honestly labelled)
     let candidateMeasurement:
       { version: string; latencyMs: number; successRate: number; costDelta: number } | undefined
+    let measurementProvenance: ShadowRecord['measurementProvenance'] = 'parity'
     if (candidate?.variantDir) {
-      try {
-        const measured = await measureVariant({
-          dir: candidate.variantDir,
-          version: `${eng.version}+exp:${candidate.versionSuffix}`,
-          profile: candidate.profile ?? candidateEngineId,
-        })
-        if (measured) {
-          candidateMeasurement = {
-            version: measured.version,
-            latencyMs: measured.latencyMs,
-            successRate:
-              measured.profilePassed === false
-                ? Math.min(measured.successRate, measured.behavioralScore ?? 0.5, 0.5)
-                : measured.successRate,
-            costDelta: measured.costDelta,
-          }
+      const measured = await measureVariant({
+        dir: candidate.variantDir,
+        version: `${eng.version}+exp:${candidate.versionSuffix}`,
+        profile: candidate.profile ?? candidateEngineId,
+      })
+      if (measured) {
+        candidateMeasurement = {
+          version: measured.version,
+          latencyMs: measured.latencyMs,
+          successRate:
+            measured.profilePassed === false
+              ? Math.min(measured.successRate, measured.behavioralScore ?? 0.5, 0.5)
+              : measured.successRate,
+          costDelta: measured.costDelta,
         }
-      } catch {}
+        measurementProvenance = 'measured'
+      } else {
+        measurementProvenance = 'unavailable'
+      }
     }
-    if (!candidateMeasurement && candidate) {
+    if (
+      !candidateMeasurement &&
+      candidate &&
+      measurementProvenance !== 'unavailable' &&
+      candidate.provenance !== 'heuristic' &&
+      candidate.provenance !== 'unavailable'
+    ) {
       candidateMeasurement = {
         version: `${eng.version}+exp:${candidate.versionSuffix}`,
         latencyMs: candidate.latencyMs,
         successRate: candidate.successRate,
         costDelta: candidate.costDelta,
       }
+      measurementProvenance = candidate.provenance === 'measured' ? 'measured' : 'caller-supplied'
     }
 
     // Run benchmark on both Production vs Candidate
@@ -257,6 +272,7 @@ export class ShadowMira {
       },
       verdict: cmp.verdict,
       reasoning: cmp.reasoning,
+      measurementProvenance,
     }
 
     const telemetry = this.telemetryCollector.snapshot()
@@ -271,6 +287,7 @@ export class ShadowMira {
       benchmark,
       result,
       telemetry,
+      measurementProvenance,
     }
     this.shadows.set(shadowId, record)
 

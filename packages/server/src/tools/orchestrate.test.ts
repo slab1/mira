@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test"
 import { z } from "zod"
-import { orchestrateTool, topologicalWaves } from "./orchestrate.js"
+import { orchestrateTool } from "./orchestrate.js"
 import { validateDAG, planDAG } from "./orchestrate-planner.js"
 import type { ToolContext } from "./registry.js"
 import type { Bus } from "../bus/index.js"
@@ -193,7 +193,7 @@ describe("orchestrate execute", () => {
     expect(String(raw["error"])).toContain("cycle")
   })
 
-  test("dense non-cyclic graph collapses to a single wave", async () => {
+  test("dense graph preserves topological waves instead of collapsing", async () => {
     const runner: Runner = async (opts) => ({ sessionID: "s", text: `done:${opts.prompt.slice(0, 20)}` })
     const raw = await orchestrateTool.execute(
       {
@@ -209,18 +209,8 @@ describe("orchestrate execute", () => {
       baseCtx({ subagentRunner: runner }),
     )
     const out = taskResultSchema.parse(raw)
-    expect(out.waves).toBe(1)
-    expect(out.denseFallback).toBe(true)
+    expect(out.waves).toBe(4)
     expect(out.completed).toBe(4)
-    // topologicalWaves itself still resolves the DAG (no cycle)
-    const topo = topologicalWaves([
-      { id: "t1", prompt: "one", budgetSteps: 10 },
-      { id: "t2", prompt: "two", budgetSteps: 10, dependsOn: ["t1"] },
-      { id: "t3", prompt: "three", budgetSteps: 10, dependsOn: ["t1", "t2"] },
-      { id: "t4", prompt: "four", budgetSteps: 10, dependsOn: ["t1", "t2", "t3"] },
-    ])
-    expect(topo.error).toBeUndefined()
-    expect(topo.waves.length).toBe(4)
   }, 10_000)
 
   test("background mode acknowledges immediately and runs waves deferred", async () => {

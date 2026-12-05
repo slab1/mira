@@ -167,6 +167,27 @@ export function createAppStore(
     }, delay)
   }
 
+  async function reconcileCurrentSession(reason?: { expected?: number; received?: number; reset?: boolean }) {
+    const id = state.currentId
+    if (reason?.reset) {
+      console.warn('[realtime] server sequence reset detected — reconciling session state')
+    } else if (reason) {
+      console.warn(
+        `[realtime] WebSocket sequence gap (expected ${reason.expected}, got ${reason.received}) — reconciling state`,
+      )
+    }
+    try {
+      await loadSessions?.()
+    } catch {}
+    if (id) {
+      await Promise.all([
+        loadMessages(id),
+        loadTodos(id),
+        loadPendingPermissions(id),
+      ])
+    }
+  }
+
   const socket = socketFactory({
     open: () => {
       setState('connected', true)
@@ -184,6 +205,14 @@ export function createAppStore(
     error: () => {
       setState('connected', false)
       scheduleReconnect()
+    },
+    gap: (info) => {
+      if (!info.reset && info.expected > 0) {
+        try {
+          socket.send({ type: 'sync', sinceSequence: info.expected - 1 } as never)
+        } catch {}
+      }
+      void reconcileCurrentSession(info)
     },
     event: (e: BusEvent) => handleBusEvent(e),
   })
@@ -221,6 +250,11 @@ export function createAppStore(
       console.warn(`[realtime] stale event '${e.type}' detected at timestamp ${e.timestamp}`)
     }
     switch (e.type) {
+      case 'server.sync': {
+        const p = e.payload as { reset?: boolean } | null
+        if (p?.reset) void reconcileCurrentSession({ reset: true })
+        break
+      }
       case 'question.ask': {
         if (e.sessionID && state.currentId && e.sessionID !== state.currentId) break
         const q = e.payload as AppState['pendingQuestion']

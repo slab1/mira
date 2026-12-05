@@ -95,6 +95,7 @@ export type BusEventType =
   | 'question.ask'
   | 'question.reply'
   | 'server.heartbeat'
+  | 'server.sync'
   | 'server.error'
   | 'doom_loop'
   | 'terminal.connected'
@@ -105,6 +106,7 @@ export type BusEvent<T = JsonValue> = {
   type: BusEventType
   sessionID?: string
   payload: T
+  sequence?: number
   timestamp: number
 }
 
@@ -661,6 +663,80 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   throw (lastErr as Error) ?? new Error('request failed')
 }
 
+const TUI_TERMINAL_STREAM_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+])
+
+async function consumeTuiSseResponse(
+  res: Response,
+  opts: { onEvent: (event: string, data: JsonValue) => void },
+  progress: { lastEventId?: string; sawTerminal: boolean },
+): Promise<void> {
+  if (!res.body) return
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+
+  const processFrame = (frame: string) => {
+    if (!frame.trim()) return
+    let eventId = ''
+    let event = 'message'
+    const dataLines: string[] = []
+    for (const line of frame.split(/\r?\n/)) {
+      if (line.startsWith(':')) continue
+      if (line.startsWith('id:')) eventId = line.slice(3).trim()
+      else if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) {
+        const data = line.slice(5)
+        dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
+      }
+    }
+    if (eventId) progress.lastEventId = eventId
+    if (dataLines.length === 0) return
+    const dataStr = dataLines.join('\n')
+    if (dataStr === '[DONE]') {
+      progress.sawTerminal = true
+      return
+    }
+    let parsed: JsonValue = dataStr as JsonValue
+    try {
+      parsed = JSON.parse(dataStr) as JsonValue
+    } catch {}
+
+    if (event === 'finish' || event === 'aborted') {
+      progress.sawTerminal = true
+    } else if (
+      event === 'stream_status' &&
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      const status = (parsed as Record<string, JsonValue>).status
+      if (typeof status === 'string' && TUI_TERMINAL_STREAM_STATUSES.has(status)) {
+        progress.sawTerminal = true
+      }
+    }
+    opts.onEvent(event, parsed)
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    buf += decoder.decode(value, { stream: !done })
+    const frames = buf.split(/\r?\n\r?\n/)
+    buf = frames.pop() || ''
+    for (const frame of frames) {
+      processFrame(frame)
+    }
+    if (done) break
+  }
+  if (buf.trim()) {
+    processFrame(buf)
+  }
+}
+
 // ── REST ───────────────────────────────────────────────────────────
 
 export const rpc = {
@@ -926,66 +1002,96 @@ export const rpc = {
       opts.onEvent('text_delta', t as JsonValue)
       return
     }
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buf = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const frames = buf.split(/\r?\n\r?\n/)
-      buf = frames.pop() || ''
-      for (const frame of frames) {
-        if (!frame.trim()) continue
-        let event = 'message'
-        const dataLines: string[] = []
-        for (const line of frame.split(/\r?\n/)) {
-          if (line.startsWith(':')) continue
-          if (line.startsWith('event:')) event = line.slice(6).trim()
-          else if (line.startsWith('data:')) {
-            const data = line.slice(5)
-            dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
-          }
-        }
-        if (dataLines.length === 0) continue
-        const dataStr = dataLines.join('\n')
-        if (dataStr === '[DONE]') return
-        try {
-          const data = JSON.parse(dataStr) as JsonValue
-          opts.onEvent(event, data)
-        } catch {
-          opts.onEvent(event, dataStr as JsonValue)
-        }
+
+    const progress: { lastEventId?: string; sawTerminal: boolean } = {
+      lastEventId: undefined,
+      sawTerminal: false,
+    }
+    let initialErr: unknown = null
+    try {
+      await consumeTuiSseResponse(res, opts, progress)
+    } catch (err) {
+      if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
+      if (!progress.lastEventId) throw err
+      initialErr = err
+    }
+
+    let attempt = 0
+    while (
+      !progress.sawTerminal &&
+      !opts.signal?.aborted &&
+      progress.lastEventId &&
+      attempt < 3
+    ) {
+      attempt++
+      await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
+      if (opts.signal?.aborted) break
+      try {
+        const resumed = await rpc.resumeStream(id, progress.lastEventId, {
+          onEvent: opts.onEvent,
+          signal: opts.signal,
+          progress,
+        })
+        initialErr = null
+        if (resumed.notFound) break
+      } catch (err) {
+        if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
+        initialErr = err
       }
     }
-    if (buf.trim()) {
-      const dataLines: string[] = []
-      let event = 'message'
-      for (const line of buf.split(/\r?\n/)) {
-        if (line.startsWith(':')) continue
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) {
-          const data = line.slice(5)
-          dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
-        }
-      }
-      if (dataLines.length > 0) {
-        const dataStr = dataLines.join('\n')
-        try {
-          opts.onEvent(event, JSON.parse(dataStr) as JsonValue)
-        } catch {
-          opts.onEvent(event, dataStr as JsonValue)
-        }
-      }
+    if (initialErr && !progress.sawTerminal && !opts.signal?.aborted) {
+      throw initialErr
     }
+  },
+
+  resumeStream: async (
+    id: string,
+    lastEventId: string,
+    opts: {
+      onEvent: (event: string, data: JsonValue) => void
+      signal?: AbortSignal
+      progress?: { lastEventId?: string; sawTerminal: boolean }
+    },
+  ): Promise<{ lastEventId?: string; sawTerminal: boolean; notFound?: boolean }> => {
+    const progress = opts.progress ?? { lastEventId, sawTerminal: false }
+    const res = await fetch(
+      `${getBaseUrl()}/session/${encodeURIComponent(id)}/stream?lastEventId=${encodeURIComponent(lastEventId)}`,
+      {
+        method: 'GET',
+        headers: {
+          ...authHeaders({
+            Accept: 'text/event-stream',
+            'Last-Event-ID': lastEventId,
+          }),
+        },
+        signal: opts.signal,
+      },
+    )
+    if (res.status === 404) {
+      return { ...progress, notFound: true }
+    }
+    if (!res.ok) {
+      const t = await res.text().catch(() => '')
+      throw new Error(`resume failed ${res.status}: ${t}`)
+    }
+    if (!res.body) return progress
+    await consumeTuiSseResponse(res, opts, progress)
+    return progress
   },
 }
 
 // ── WebSocket — GlobalBus → TUI (no polling) ─────────────────────
 
+export type WSGapInfo = {
+  expected: number
+  received: number
+  reset: boolean
+}
+
 export type WSEvents = {
   open: () => void
   event: (e: BusEvent) => void
+  gap: (info: WSGapInfo) => void
   close: () => void
   error: (err: Event) => void
 }
@@ -1019,6 +1125,7 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
   get ws(): WebSocket | null
 } {
   let ws: WebSocket | null = null
+  let lastSequence = 0
 
   function doConnect(): WebSocket {
     if (ws && ws.readyState === WebSocket.OPEN) return ws
@@ -1031,6 +1138,27 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
     ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(String((ev as MessageEvent).data)) as BusEvent
+        const seq =
+          typeof data.sequence === 'number' && Number.isFinite(data.sequence)
+            ? data.sequence
+            : undefined
+        if (seq !== undefined) {
+          if (seq > 0 && lastSequence > 0) {
+            if (seq < lastSequence) {
+              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
+            } else if (
+              (data.type === 'server.heartbeat' && seq > lastSequence) ||
+              (data.type !== 'server.heartbeat' &&
+                data.type !== 'server.sync' &&
+                seq > lastSequence + 1)
+            ) {
+              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
+            }
+          }
+          if (seq > lastSequence || seq < lastSequence) {
+            lastSequence = seq
+          }
+        }
         handlers.event?.(data)
       } catch {}
     }

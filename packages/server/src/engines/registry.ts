@@ -133,8 +133,11 @@ export class EngineRegistry {
   async upgrade(id: string): Promise<UpgradeResult> {
     const eng = this.engines.get(id)
     if (!eng) throw new Error(`Engine ${id} not found`)
-    this.priorVersion.set(id, eng.version)
+    const before = eng.version
     const result = await eng.upgrade()
+    if (result.upgraded) {
+      this.priorVersion.set(id, before)
+    }
     return result
   }
 

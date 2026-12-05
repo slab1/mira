@@ -107,6 +107,17 @@ export function createSessionStore() {
     open: () => setState('connected', true),
     close: () => setState('connected', false),
     error: () => setState('connected', false),
+    gap: (info) => {
+      if (!info.reset && info.expected > 0) {
+        try {
+          socket.send({ type: 'sync', sinceSequence: info.expected - 1 } as JsonValue)
+        } catch {}
+      }
+      if (state.currentId) {
+        scheduleLoadMessages(state.currentId, true)
+        void loadTodos(state.currentId)
+      }
+    },
     event: (e: BusEvent) => handleBusEvent(e),
   })
 
@@ -272,6 +283,14 @@ export function createSessionStore() {
       case 'server.heartbeat': {
         // Keepalive — ensure connected stays true
         setState('connected', true)
+        break
+      }
+      case 'server.sync': {
+        const p = payload as { reset?: boolean } | null
+        if (p?.reset && state.currentId) {
+          scheduleLoadMessages(state.currentId, true)
+          void loadTodos(state.currentId)
+        }
         break
       }
       case 'server.error': {

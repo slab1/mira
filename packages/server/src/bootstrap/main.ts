@@ -1420,8 +1420,12 @@ async function main() {
           bus,
           ledger: canaryLedger,
           metrics,
+          db: db as unknown as import('../storage/db.js').MiraDB,
           gatewayRegistry: registry as unknown as never,
           shadow: shadowMira,
+        })
+        await canaryManager.recoverOnStartup().catch((e) => {
+          warn('canary startup recovery failed:', String(e))
         })
         mountCanaryRoutes(app, { manager: canaryManager })
         ;(globalThis as unknown as Record<string, unknown>).__miraCanary = canaryManager
@@ -1589,10 +1593,12 @@ async function main() {
         })
       } catch {}
     })
+    const seq = bus.currentSequence()
     ws.send(
       JSON.stringify({
         type: 'server.heartbeat',
-        payload: { connected: true },
+        payload: { connected: true, sequence: seq },
+        sequence: seq,
         timestamp: Date.now(),
       }),
     )
@@ -2159,6 +2165,84 @@ async function main() {
               }
               if (event?.type === 'permission.reply' || event?.type === 'question.reply')
                 bus.publish(event as BusEvent)
+              return
+            }
+            if (event?.type === 'ping') {
+              const seq = bus.currentSequence()
+              sendToSocket(
+                w,
+                JSON.stringify({
+                  type: 'server.heartbeat',
+                  payload: { pong: true, sequence: seq },
+                  sequence: seq,
+                  timestamp: Date.now(),
+                }),
+              )
+              return
+            }
+            if (event?.type === 'sync') {
+              const rawSeq = (event as { sinceSequence?: unknown }).sinceSequence
+              const sinceSeq = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : 0
+              const headSeq = bus.currentSequence()
+              if (sinceSeq > headSeq) {
+                sendToSocket(
+                  w,
+                  JSON.stringify({
+                    type: 'server.sync',
+                    payload: { reset: true, currentSequence: headSeq, replayed: 0 },
+                    sequence: headSeq,
+                    timestamp: Date.now(),
+                  }),
+                )
+                return
+              }
+              const missed = bus.recent(200, undefined, sinceSeq)
+              const tenancyEnabled = API_KEY_OWNERS.size > 0
+              void (async () => {
+                let replayed = 0
+                for (const ev of missed) {
+                  if (!w.__active) return
+                  const mode = deliveryModeFor(
+                    { type: ev.type, sessionID: ev.sessionID, payload: ev.payload },
+                    tenancyEnabled,
+                  )
+                  if (mode === 'drop') continue
+                  if (mode === 'broadcast') {
+                    sendToSocket(w, JSON.stringify(ev))
+                    replayed++
+                    continue
+                  }
+                  const ids = referencedSessionIds({
+                    type: ev.type,
+                    sessionID: ev.sessionID,
+                    payload: ev.payload,
+                  })
+                  const results = await Promise.all(
+                    ids.map(async (sid) => {
+                      const o = await ownerOfSession(sid)
+                      if (!w.__active) return false
+                      if (o === null || o === w.__owner) return true
+                      const g = await orgOfSession(sid)
+                      return sessionVisibleTo({ ownerID: o, orgID: g }, w.__owner, orgOfOwner)
+                    }),
+                  )
+                  if (w.__active && results.some(Boolean)) {
+                    sendToSocket(w, JSON.stringify(ev))
+                    replayed++
+                  }
+                }
+                if (w.__active) {
+                  sendToSocket(
+                    w,
+                    JSON.stringify({
+                      type: 'server.sync',
+                      payload: { reset: false, currentSequence: headSeq, replayed },
+                      sequence: headSeq,
+                      timestamp: Date.now(),
+                    }),
+                  )
+                }
+              })()
               return
             }
             if (event?.type !== 'permission.reply' && event?.type !== 'question.reply') return

@@ -106,12 +106,31 @@ describe("evolution Phase 1 (Target→Implemented)", () => {
     expect(v.benchmark).toBeDefined()
   })
 
-  test("evaluator compares Candidate vs Baseline → accept|reject per §4", async () => {
+  test("evaluator compares Candidate vs Baseline → accept|reject|blocked per §4", async () => {
     const bus = new Bus()
     const p = propose(diagnose(new EvolutionObserver({ bus }).observe("timeout", {}, "s6")))
     const exp = createExperiment(p)
     const v = await verify(exp)
-    const ev = evaluate(v)
+    // Investigation without candidate/measurements is fail-closed blocked
+    const evBlocked = evaluate(v)
+    expect(evBlocked.decision).toBe("blocked")
+    expect(evBlocked.provenance).toBe("unavailable")
+    expect(evBlocked.reason.length).toBeGreaterThan(10)
+
+    // With explicit appliable experiment + measured candidate metrics, evaluator decides accept|reject
+    const validDiff = "--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1,1 +1,1 @@\n-const a = 1\n+const a = 2"
+    const candExp = createExperiment(p, validDiff, { targetFile: "src/x.ts", appliable: true })
+    const vCand = await verify(candExp)
+    const ev = evaluate(vCand, undefined, {
+      successRate: 0.94,
+      latencyMs: 5000,
+      costPerTask: 0.1,
+      regressionRate: 0.02,
+      securityViolations: 0,
+      verified: vCand.verified,
+      measured: true,
+      provenance: "measured",
+    })
     expect(["accept", "reject"]).toContain(ev.decision)
     expect(ev.reason.length).toBeGreaterThan(10)
     expect(ev.scores.success.pass).toBeDefined()
@@ -146,12 +165,12 @@ describe("evolution Phase 1 (Target→Implemented)", () => {
     const exp = createExperiment(p)
     const v = await verify(exp)
     const ev = evaluate(v)
-    ledger.remember({ id: p.id, proposal: p, verdict: ev.decision === "accept" ? "verified" : "rejected", evidence: { observed, d, p, exp: { sandboxPath: exp.sandboxPath }, v, ev } as unknown as import("../types/index.js").JsonValue })
+    ledger.remember({ id: p.id, proposal: p, verdict: ev.decision === "accept" ? "verified" : ev.decision === "blocked" ? "blocked" : "rejected", evidence: { observed, d, p, exp: { sandboxPath: exp.sandboxPath }, v, ev } as unknown as import("../types/index.js").JsonValue })
     expect(ledger.count()).toBe(1)
-    expect(["verified", "rejected"]).toContain(ledger.list()[0].verdict)
+    expect(["verified", "rejected", "blocked"]).toContain(ledger.list()[0].verdict)
     expect(p.priority).toBeDefined()
-    expect(v.verified).toBeDefined()
-    expect(ev.decision).toBeDefined()
+    expect(v.verified).toBe(false)
+    expect(ev.decision).toBe("blocked")
     // no promotion, no canary — Phase 1 invariant
   })
 })

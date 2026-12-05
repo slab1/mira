@@ -283,6 +283,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     registry: engineRegistry,
     bus,
     ledger,
+    db,
     gatewayRegistry: registry as unknown as never,
     shadow: shadow ?? undefined,
   })
