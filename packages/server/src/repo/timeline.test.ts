@@ -9,6 +9,7 @@ import {
   type WorkspaceIntelligence,
 } from '../workspace/intelligence.js'
 import { createDatabase, migrate, type MiraDB } from '../storage/db.js'
+import { createSessionMemoryScope } from '../memory/scope.js'
 
 function git(dir: string, args: string[]): void {
   const res = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf-8' })
@@ -101,14 +102,21 @@ describe('repo timeline', () => {
     if (!gitAvailable) return
     commit(dir, { 'src/a.ts': 'export const a = 1' }, 'a1')
     commit(dir, { 'src/a.ts': 'export const a = 2' }, 'a2')
-    const t = analyzeTimelineToWorkspace(dir, ws)
+    const scope = createSessionMemoryScope({
+      id: 'timeline-test',
+      ownerID: 'timeline-test',
+      cwd: dir,
+    })
+    expect(analyzeTimelineToWorkspace(dir, ws).ok).toBe(true)
+    expect(ws.query(scope)).toHaveLength(0)
+    const t = analyzeTimelineToWorkspace(dir, ws, {}, scope)
     expect(t.ok).toBe(true)
-    const items = ws.query({ kind: 'tech-debt' })
+    const items = ws.query(scope, { kind: 'tech-debt' })
     expect(items.length).toBe(1)
     expect(items[0]!.title).toContain('src/a.ts')
     expect(items[0]!.metadata.churn).toBe(2)
     // idempotent: second run does not duplicate
-    analyzeTimelineToWorkspace(dir, ws)
-    expect(ws.query({ kind: 'tech-debt' }).length).toBe(1)
+    analyzeTimelineToWorkspace(dir, ws, {}, scope)
+    expect(ws.query(scope, { kind: 'tech-debt' }).length).toBe(1)
   })
 })

@@ -26,6 +26,13 @@
 import type { MiraDB } from '../storage/db.js'
 import type { JsonValue } from '../types/index.js'
 import type { EvolutionMemoryEntry } from './evolution-memory.js'
+import {
+  canReadMemory,
+  memoryReadPredicate,
+  type MemoryScope,
+  type MemoryVisibility,
+} from '../memory/scope.js'
+import { KnowledgeBase } from '../learning/knowledge.js'
 
 export interface RetrievalResult {
   projectMemories: Array<{ source: string; content: JsonValue; score?: number }>
@@ -47,6 +54,12 @@ function mapEvolutionRow(row: {
   created_at: number
   confidence: number
   evidence: string | null
+  owner_id?: string | null
+  org_id?: string | null
+  project_id?: string | null
+  workspace_id?: string | null
+  session_id?: string | null
+  visibility?: string | null
 }): EvolutionMemoryEntry {
   let proposal: JsonValue
   try {
@@ -74,16 +87,36 @@ function mapEvolutionRow(row: {
     createdAt: row.created_at,
     confidence: row.confidence ?? 0.5,
     evidence,
+    scope: row.owner_id
+      ? {
+          ownerID: row.owner_id,
+          orgID: row.org_id ?? null,
+          projectID: row.project_id ?? null,
+          workspaceID: row.workspace_id ?? null,
+          sessionID: row.session_id ?? null,
+        }
+      : undefined,
+    visibility: isMemoryVisibility(row.visibility) ? row.visibility : 'quarantined',
   }
+}
+
+function isMemoryVisibility(value: unknown): value is MemoryVisibility {
+  return ['session', 'workspace', 'project', 'owner', 'org', 'system', 'quarantined'].includes(
+    String(value),
+  )
+}
+
+function canReadEvolutionEntry(entry: EvolutionMemoryEntry, scope: MemoryScope): boolean {
+  return !!entry.scope && canReadMemory({ ...entry.scope, visibility: entry.visibility }, scope)
 }
 
 export class EvolutionRetrieval {
   private db: MiraDB
   private memoryController?: {
-    retrieve_similar_experiences?: (q: string, n: number) => Promise<unknown[]>
-    retrieveSimilarExperiences?: (q: string, n: number) => Promise<unknown[]>
-    query_semantic?: (q: string) => Promise<unknown[]>
-    querySemantic?: (q: string) => Promise<unknown[]>
+    retrieve_similar_experiences?: (q: string, scope: MemoryScope, n: number) => Promise<unknown[]>
+    retrieveSimilarExperiences?: (q: string, scope: MemoryScope, n: number) => Promise<unknown[]>
+    query_semantic?: (q: string, scope: MemoryScope) => Promise<unknown[]>
+    querySemantic?: (q: string, scope: MemoryScope) => Promise<unknown[]>
   } | null
 
   constructor(opts: { db: MiraDB; memoryController?: unknown }) {
@@ -100,7 +133,7 @@ export class EvolutionRetrieval {
   }
 
   /** Retrieve relevant memories — combines project (MemoryController / episodic+semantic) + evolution_memory (failed improvements, useful research, benchmark results) */
-  async retrieveRelevant(query: string, limit = 10): Promise<RetrievalResult> {
+  async retrieveRelevant(query: string, scope: MemoryScope, limit = 10): Promise<RetrievalResult> {
     const q = String(query ?? '')
       .trim()
       .slice(0, 500)
@@ -114,11 +147,11 @@ export class EvolutionRetrieval {
         const mc = this.memoryController as Record<string, unknown>
         const fn =
           (mc['retrieve_similar_experiences'] as
-            ((q: string, n: number) => Promise<unknown[]>) | undefined) ??
+            ((q: string, scope: MemoryScope, n: number) => Promise<unknown[]>) | undefined) ??
           (mc['retrieveSimilarExperiences'] as
-            ((q: string, n: number) => Promise<unknown[]>) | undefined)
+            ((q: string, scope: MemoryScope, n: number) => Promise<unknown[]>) | undefined)
         if (fn) {
-          const hits = (await fn.call(this.memoryController, q, perSide)) as Array<
+          const hits = (await fn.call(this.memoryController, q, scope, perSide)) as Array<
             Record<string, unknown>
           >
           for (const h of hits ?? []) {
@@ -130,10 +163,14 @@ export class EvolutionRetrieval {
           }
         }
         const qfn =
-          (mc['query_semantic'] as ((q: string) => Promise<unknown[]>) | undefined) ??
-          (mc['querySemantic'] as ((q: string) => Promise<unknown[]>) | undefined)
+          (mc['query_semantic'] as
+            ((q: string, scope: MemoryScope) => Promise<unknown[]>) | undefined) ??
+          (mc['querySemantic'] as
+            ((q: string, scope: MemoryScope) => Promise<unknown[]>) | undefined)
         if (qfn) {
-          const sem = (await qfn.call(this.memoryController, q)) as Array<Record<string, unknown>>
+          const sem = (await qfn.call(this.memoryController, q, scope)) as Array<
+            Record<string, unknown>
+          >
           for (const s of (sem ?? []).slice(0, perSide)) {
             projectMemories.push({
               source: 'semantic',
@@ -144,38 +181,25 @@ export class EvolutionRetrieval {
         }
       } catch {}
     }
-    // Fallback project memories from knowledge_entries if no controller (optional)
+    // Fallback through KnowledgeBase so this path cannot bypass memory scopes.
     if (projectMemories.length === 0 && q) {
       try {
-        const sqlite = this.db.sqlite
-        if (sqlite) {
-          const like = `%${q.replace(/%/g, '\\%').slice(0, 100)}%`
-          const rows = sqlite
-            .prepare(
-              `SELECT id, kind, content, tags, tier FROM knowledge_entries WHERE content LIKE ? OR tags LIKE ? ORDER BY created_at DESC LIMIT ?`,
-            )
-            .all(like, like, perSide) as Array<{
-            id: string
-            kind: string | null
-            content: string
-            tags: string | null
-            tier: string | null
-          }>
-          for (const r of rows) {
-            let content: JsonValue
-            try {
-              content = JSON.parse(r.content) as JsonValue
-            } catch {
-              content = r.content as unknown as JsonValue
-            }
-            projectMemories.push({ source: r.kind ?? r.tier ?? 'knowledge', content })
-          }
+        const knowledge = new KnowledgeBase({ db: this.db })
+        await knowledge.load()
+        const rows = await knowledge.retrieve({ query: q, scope, limit: perSide })
+        for (const row of rows) {
+          projectMemories.push({
+            source: row.source ?? row.tier,
+            content: row as unknown as JsonValue,
+            score: row.score,
+          })
         }
       } catch {}
     }
 
     // ── Evolution memories: failed improvements, useful research, benchmark results ──
     let evolutionMemories: EvolutionMemoryEntry[] = []
+    const access = memoryReadPredicate(scope)
     try {
       const sqlite = this.db.sqlite
       if (sqlite) {
@@ -184,16 +208,16 @@ export class EvolutionRetrieval {
           sqlite.exec(`SELECT 1 FROM evolution_memory LIMIT 0`)
         } catch {
           sqlite.exec(
-            `CREATE TABLE IF NOT EXISTS evolution_memory (id TEXT PRIMARY KEY, type TEXT, proposal TEXT, result TEXT, created_at INTEGER, confidence REAL, evidence TEXT)`,
+            `CREATE TABLE IF NOT EXISTS evolution_memory (id TEXT PRIMARY KEY, type TEXT, proposal TEXT, result TEXT, created_at INTEGER, confidence REAL, evidence TEXT, owner_id TEXT, org_id TEXT, project_id TEXT, workspace_id TEXT, session_id TEXT, visibility TEXT NOT NULL DEFAULT 'quarantined')`,
           )
         }
         if (q) {
           const like = `%${q.replace(/%/g, '\\%').slice(0, 100)}%`
           let rows = sqlite
             .prepare(
-              `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory WHERE proposal LIKE ? OR result LIKE ? OR evidence LIKE ? OR type LIKE ? ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+              `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} AND (proposal LIKE ? OR result LIKE ? OR evidence LIKE ? OR type LIKE ?) ORDER BY confidence DESC, created_at DESC LIMIT ?`,
             )
-            .all(like, like, like, like, perSide * 2) as Array<{
+            .all(...access.params, like, like, like, like, perSide * 2) as Array<{
             id: string
             type: string
             proposal: string
@@ -208,9 +232,9 @@ export class EvolutionRetrieval {
             const like2 = `%${firstToken.replace(/%/g, '\\%').slice(0, 100)}%`
             rows = sqlite
               .prepare(
-                `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory WHERE proposal LIKE ? OR result LIKE ? OR evidence LIKE ? OR type LIKE ? ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+                `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} AND (proposal LIKE ? OR result LIKE ? OR evidence LIKE ? OR type LIKE ?) ORDER BY confidence DESC, created_at DESC LIMIT ?`,
               )
-              .all(like2, like2, like2, like2, perSide * 2) as Array<{
+              .all(...access.params, like2, like2, like2, like2, perSide * 2) as Array<{
               id: string
               type: string
               proposal: string
@@ -224,9 +248,9 @@ export class EvolutionRetrieval {
           if (rows.length === 0) {
             rows = sqlite
               .prepare(
-                `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+                `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} ORDER BY confidence DESC, created_at DESC LIMIT ?`,
               )
-              .all(perSide * 2) as Array<{
+              .all(...access.params, perSide * 2) as Array<{
               id: string
               type: string
               proposal: string
@@ -236,13 +260,15 @@ export class EvolutionRetrieval {
               evidence: string | null
             }>
           }
-          evolutionMemories = rows.map(mapEvolutionRow)
+          evolutionMemories = rows
+            .map(mapEvolutionRow)
+            .filter((entry) => canReadEvolutionEntry(entry, scope))
         } else {
           const rows = sqlite
             .prepare(
-              `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+              `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} ORDER BY confidence DESC, created_at DESC LIMIT ?`,
             )
-            .all(perSide * 2) as Array<{
+            .all(...access.params, perSide * 2) as Array<{
             id: string
             type: string
             proposal: string
@@ -251,7 +277,9 @@ export class EvolutionRetrieval {
             confidence: number
             evidence: string | null
           }>
-          evolutionMemories = rows.map(mapEvolutionRow)
+          evolutionMemories = rows
+            .map(mapEvolutionRow)
+            .filter((entry) => canReadEvolutionEntry(entry, scope))
         }
         // prioritize failed/rejected/regression for Failure Memory (§6) when query mentions failure/regression
         if (/fail|regress|rollback|reject/i.test(q)) {

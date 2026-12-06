@@ -243,6 +243,11 @@ export const knowledgeEntries = sqliteTable(
     // Legacy columns (kept for backward compat with old DBs)
     sessionID: text('session_id'),
     kind: text('kind'),
+    ownerID: text('owner_id'),
+    orgID: text('org_id'),
+    projectID: text('project_id'),
+    workspaceID: text('workspace_id'),
+    scopeLevel: text('scope_level').notNull().default('quarantined'),
     // Rich memory v2 columns (H2-1)
     tier: text('tier'),
     source: text('source'),
@@ -263,6 +268,14 @@ export const knowledgeEntries = sqliteTable(
     index('knowledge_entries_kind_idx').on(t.kind),
     index('knowledge_entries_tier_idx').on(t.tier),
     index('knowledge_entries_source_idx').on(t.source),
+    index('knowledge_entries_scope_idx').on(
+      t.ownerID,
+      t.orgID,
+      t.projectID,
+      t.workspaceID,
+      t.sessionID,
+      t.scopeLevel,
+    ),
   ],
 )
 

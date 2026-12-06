@@ -13,6 +13,7 @@ import type { MiraDB } from '../storage/db.js'
 import { applyChange, isUnifiedDiff } from './apply-change.js'
 import { resolve } from 'node:path'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -185,6 +186,8 @@ export class Applier {
             targetFile: patch.targetFile,
             painPointId: patch.painPointId,
           },
+          scope: SYSTEM_MEMORY_SCOPE,
+          visibility: 'system',
         })
         .catch(() => {})
     }

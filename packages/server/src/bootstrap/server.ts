@@ -39,6 +39,12 @@ export interface ServerConfig {
   apiKeys: Map<string, any>
   orgs: Map<string, any>
   memberships: any[]
+  /** Trusted auth/tenancy resolvers supplied by an embedding production host. */
+  resolveOwner?: (token: string) => string | undefined
+  orgOfOwner?: (ownerID: string | null | undefined) => string | undefined
+  ownerOfSession?: (sessionID: string) => Promise<string | null>
+  orgOfSession?: (sessionID: string) => Promise<string | null>
+  ownershipEnabled?: () => boolean
 }
 
 /**
@@ -46,6 +52,22 @@ export interface ServerConfig {
  */
 export function createApp(serverConfig: ServerConfig): Hono {
   const { config, db, services, apiKeys, orgs, memberships } = serverConfig
+  const ownershipEnabled = serverConfig.ownershipEnabled ?? (() => apiKeys.size > 0)
+  const bearerOf = (header?: string) => header?.replace(/^Bearer\s+/i, '').trim() ?? ''
+  const ownerOfSession =
+    serverConfig.ownerOfSession ??
+    (async (id: string) => {
+      const row = db.sqlite.prepare('SELECT owner_id FROM sessions WHERE id = ?').get(id) as
+        { owner_id: string | null } | undefined
+      return row?.owner_id ?? null
+    })
+  const orgOfSession =
+    serverConfig.orgOfSession ??
+    (async (id: string) => {
+      const row = db.sqlite.prepare('SELECT org_id FROM sessions WHERE id = ?').get(id) as
+        { org_id: string | null } | undefined
+      return row?.org_id ?? null
+    })
   const {
     bus,
     permissions,
@@ -90,7 +112,18 @@ export function createApp(serverConfig: ServerConfig): Hono {
   mountAdminRoutes(app, { config, db, bus, apiKeys, orgs, memberships } as any)
 
   // Finding routes
-  mountFindingRoutes(app, { config, db, bus, codeGraph: services.codeGraph } as any)
+  mountFindingRoutes(app, {
+    config,
+    db,
+    bus,
+    codeGraph: services.codeGraph,
+    resolveOwner: serverConfig.resolveOwner,
+    bearerOf,
+    ownerOfSession,
+    orgOfSession,
+    orgOfOwner: serverConfig.orgOfOwner,
+    OWNERSHIP_ENABLED: ownershipEnabled,
+  } as any)
 
   // Webhook routes
   mountWebhookRoutes(app, { config, db, bus } as any)
@@ -102,7 +135,12 @@ export function createApp(serverConfig: ServerConfig): Hono {
   mountSessionExtrasRoutes(app, { db, bus, prompt: services.prompt } as any)
 
   // Community routes
-  mountCommunityRoutes(app, { knowledge: learning.knowledge } as any)
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner: serverConfig.resolveOwner,
+    orgOfOwner: serverConfig.orgOfOwner,
+    ownershipEnabled,
+  } as any)
 
   // Org routes
   mountOrgRoutes(app, { db } as any)
@@ -114,7 +152,15 @@ export function createApp(serverConfig: ServerConfig): Hono {
   mountWorkspaceRoutes(app)
 
   // Workspaces routes
-  mountWorkspacesRoutes(app, { db })
+  mountWorkspacesRoutes(app, {
+    db,
+    resolveOwner: serverConfig.resolveOwner,
+    bearerOf,
+    ownerOfSession,
+    orgOfSession,
+    orgOfOwner: serverConfig.orgOfOwner,
+    OWNERSHIP_ENABLED: ownershipEnabled,
+  })
 
   // Symbol routes
   mountSymbolRoutes(app)
@@ -153,7 +199,7 @@ export function createApp(serverConfig: ServerConfig): Hono {
 export function startServer(
   app: Hono,
   config: MiraConfig,
-  _services: Services
+  _services: Services,
 ): { server: ReturnType<typeof Bun.serve>; cleanup: () => Promise<void> } {
   const port = Number(process.env.PORT ?? (config as any).port ?? 4096)
   const host = process.env.HOST ?? (config as any).host ?? 'localhost'

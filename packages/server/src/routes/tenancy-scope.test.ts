@@ -37,8 +37,14 @@ const orgOfSession = async (id: string) => SESSIONS[id]?.org ?? null
 const auth = (tok: string) => ({ Authorization: `Bearer ${tok}` })
 
 beforeEach(() => {
-  db.sqlite.exec('DELETE FROM findings; DELETE FROM file_snapshots; DELETE FROM sessions;')
+  db.sqlite.exec(
+    'DELETE FROM findings; DELETE FROM file_snapshots; DELETE FROM knowledge_entries; DELETE FROM sessions; DELETE FROM org_members;',
+  )
   const now = Date.now()
+  const insMember = db.sqlite.prepare(
+    "INSERT INTO org_members (org_id, owner, role, created_at) VALUES (?, ?, 'member', ?)",
+  )
+  for (const [owner, orgID] of Object.entries(ORG_OF)) insMember.run(orgID, owner, now)
   const insSession = db.sqlite.prepare(
     'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id, org_id) VALUES (?,?,?,?,?,?,?,?)',
   )
@@ -55,6 +61,55 @@ beforeEach(() => {
   )
   insSnap.run('sn-alice', 's-alice', 'src/alice.ts', 'alice content', now)
   insSnap.run('sn-dave', 's-dave', 'src/dave.ts', 'dave content', now)
+  const insMemory = db.sqlite.prepare(
+    `INSERT INTO knowledge_entries
+       (id, tier, source, title, content, created_at, updated_at, owner_id, org_id, session_id, scope_level)
+     VALUES (?, 'semantic', 'user', ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  insMemory.run(
+    'k-alice-owner',
+    'alice private',
+    'alice private content',
+    now,
+    now,
+    'alice',
+    'org-1',
+    null,
+    'owner',
+  )
+  insMemory.run(
+    'k-dave-owner',
+    'dave private',
+    'dave private content',
+    now,
+    now,
+    'dave',
+    'org-2',
+    null,
+    'owner',
+  )
+  insMemory.run(
+    'k-org',
+    'org memory',
+    'org shared content',
+    now,
+    now,
+    'alice',
+    'org-1',
+    null,
+    'org',
+  )
+  insMemory.run(
+    'k-alice-session',
+    'alice session',
+    'alice session content',
+    now,
+    now,
+    'alice',
+    'org-1',
+    's-alice',
+    'session',
+  )
 })
 
 beforeAll(() => {
@@ -87,6 +142,11 @@ const list = async (tok: string) =>
 const titles = async (tok: string) => (await list(tok)).map((f) => f.id).sort()
 
 describe('findings tenancy (P3.3)', () => {
+  test('rejects unauthenticated list reads when ownership is enabled', async () => {
+    const response = await fetch(`${BASE}/finding`)
+    expect(response.status).toBe(401)
+  })
+
   test('same-org member sees org findings plus legacy shared ones', async () => {
     expect(await titles('tok-bob')).toEqual(['f-alice', 'f-legacy'])
   })
@@ -108,6 +168,15 @@ describe('findings tenancy (P3.3)', () => {
       method: 'POST',
       headers: { ...auth('tok-dave'), 'content-type': 'application/json' },
       body: JSON.stringify({ title: 'sneaky', severity: 'minor', sessionID: 's-alice' }),
+    })
+    expect(res.status).toBe(404)
+  })
+
+  test('cannot attach a finding to a nonexistent session', async () => {
+    const res = await fetch(`${BASE}/finding`, {
+      method: 'POST',
+      headers: { ...auth('tok-alice'), 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'orphan', severity: 'minor', sessionID: 'missing-session' }),
     })
     expect(res.status).toBe(404)
   })
@@ -178,5 +247,42 @@ describe('file snapshot tenancy (P3.3)', () => {
       path: string
     }>
     expect(rows.map((r) => r.path)).toContain('src/shared.ts')
+  })
+})
+
+describe('workspace memory tenancy (Phase 0.4)', () => {
+  const memoryIDs = async (tok?: string, query = '') => {
+    const response = await fetch(`${BASE}/memory${query}`, {
+      headers: tok ? auth(tok) : undefined,
+    })
+    return {
+      response,
+      ids: (await response.json()) as Array<{ id: string }>,
+    }
+  }
+
+  test('rejects unauthenticated reads when ownership is enabled', async () => {
+    const { response } = await memoryIDs()
+    expect(response.status).toBe(401)
+  })
+
+  test('owner reads own and org-visible rows, but not another org owner private memory', async () => {
+    const { ids } = await memoryIDs('tok-alice')
+    expect(ids.map((row) => row.id).sort()).toEqual(['k-alice-owner', 'k-org'])
+    const dave = await memoryIDs('tok-dave')
+    expect(dave.ids.map((row) => row.id)).toEqual(['k-dave-owner'])
+  })
+
+  test('same-org caller reads org-visible but not another owner private/session rows', async () => {
+    const { ids } = await memoryIDs('tok-bob')
+    expect(ids.map((row) => row.id)).toEqual(['k-org'])
+    const borrowed = await memoryIDs('tok-bob', '?sessionID=s-alice')
+    expect(borrowed.response.status).toBe(404)
+  })
+
+  test('authenticated owner can explicitly read their persisted session memory', async () => {
+    const { response, ids } = await memoryIDs('tok-alice', '?sessionID=s-alice')
+    expect(response.status).toBe(200)
+    expect(ids.map((row) => row.id).sort()).toEqual(['k-alice-owner', 'k-alice-session', 'k-org'])
   })
 })

@@ -145,10 +145,22 @@ describe('GET /memory — real knowledge entries', () => {
   ) =>
     db.sqlite
       .prepare(
-        `INSERT INTO knowledge_entries (id, tier, source, title, content, tags, metadata, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO knowledge_entries (id, tier, source, title, content, tags, metadata, created_at, updated_at, owner_id, scope_level)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
-      .run(id, tier, 'user', title, content, tags, metadata, Date.now(), Date.now())
+      .run(
+        id,
+        tier,
+        'user',
+        title,
+        content,
+        tags,
+        metadata,
+        Date.now(),
+        Date.now(),
+        'default',
+        'owner',
+      )
 
   test('returns stored memories instead of an empty array', async () => {
     seedMemory(

@@ -7,22 +7,14 @@
  * or a user correction writes a finding; later sessions retrieve open ones.
  */
 import { z } from 'zod'
-import { and, desc, eq, type SQL } from 'drizzle-orm'
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import type { ToolDef, ToolContext } from './registry.js'
 import type { MiraDB } from '../storage/db.js'
 import { findings } from '../storage/schema.js'
-import { sharedWorkspace } from '../workspace/intelligence.js'
 
 export type Finding = typeof findings.$inferSelect
 export type FindingSeverity = Finding['severity']
 export type FindingStatus = Finding['status']
-
-const SEVERITY_TO_PRIORITY: Record<FindingSeverity, 'low' | 'medium' | 'high'> = {
-  info: 'low',
-  minor: 'medium',
-  major: 'high',
-  critical: 'high',
-}
 
 // ── Handlers (usable from REST layer or other modules) ─────────────
 
@@ -57,32 +49,64 @@ export async function writeFinding(
     resolvedAt: null,
   }
   if (db) await db.insert(findings).values(row)
-  // Mirror into workspace intelligence so issues are queryable as workspace items.
-  try {
-    sharedWorkspace()?.upsert({
-      kind: 'issue',
-      title: input.title.slice(0, 200),
-      description: (input.evidence ?? '').slice(0, 1000),
-      status: 'open',
-      priority: SEVERITY_TO_PRIORITY[input.severity ?? 'info'],
-      metadata: {
-        findingId: row.id,
-        severity: input.severity ?? 'info',
-        source: input.source ?? 'agent',
-      },
-    })
-  } catch {
-    // workspace intelligence is best-effort — never break finding persistence
-  }
   return row
+}
+
+/** Trusted finding visibility derived from a persisted session or authenticated owner. */
+export interface FindingAccess {
+  sessionID?: string
+  ownerID?: string
+  orgID?: string | null
+  /** Only the explicitly configured local single-user REST mode may use this. */
+  singleUserMode?: boolean
+}
+
+function sharedFindingPredicate(): SQL {
+  return sql`(
+    ${findings.sessionID} IS NULL OR EXISTS (
+      SELECT 1 FROM sessions legacy_session
+      WHERE legacy_session.id = ${findings.sessionID}
+        AND legacy_session.owner_id IS NULL
+    )
+  )`
+}
+
+function findingAccessPredicate(access?: FindingAccess): SQL {
+  if (access?.singleUserMode) return sql`1`
+  const shared = sharedFindingPredicate()
+  if (access?.sessionID) {
+    return sql`(${shared} OR EXISTS (
+      SELECT 1 FROM sessions target_session
+      JOIN sessions caller_session ON caller_session.id = ${access.sessionID}
+      WHERE target_session.id = ${findings.sessionID}
+        AND caller_session.owner_id IS NOT NULL
+        AND (
+          target_session.owner_id = caller_session.owner_id OR
+          (caller_session.org_id IS NOT NULL AND target_session.org_id = caller_session.org_id)
+        )
+    ))`
+  }
+  if (access?.ownerID) {
+    return sql`(${shared} OR EXISTS (
+      SELECT 1 FROM sessions target_session
+      WHERE target_session.id = ${findings.sessionID}
+        AND (
+          target_session.owner_id = ${access.ownerID} OR
+          (${access.orgID ?? null} IS NOT NULL AND target_session.org_id = ${access.orgID ?? null})
+        )
+    ))`
+  }
+  // Missing trusted caller context is never permission to read private findings.
+  return shared
 }
 
 export async function listFindings(
   db: MaybeDB,
   filter: { status?: FindingStatus; severity?: FindingSeverity; limit?: number } = {},
+  access?: FindingAccess,
 ): Promise<Finding[]> {
   if (!db) return []
-  const conds: SQL[] = []
+  const conds: SQL[] = [findingAccessPredicate(access)]
   if (filter.status) conds.push(eq(findings.status, filter.status))
   if (filter.severity) conds.push(eq(findings.severity, filter.severity))
   const base = db.select().from(findings).$dynamic()
@@ -90,28 +114,32 @@ export async function listFindings(
   return filtered.orderBy(desc(findings.createdAt)).limit(filter.limit ?? 50)
 }
 
-export async function resolveFinding(db: MaybeDB, id: string): Promise<Finding | undefined> {
+export async function resolveFinding(
+  db: MaybeDB,
+  id: string,
+  access?: FindingAccess,
+): Promise<Finding | undefined> {
   if (!db) return undefined
   const now = Date.now()
   await db
     .update(findings)
     .set({ status: 'resolved', resolvedAt: now, updatedAt: now })
-    .where(eq(findings.id, id))
-  const rows = await db.select().from(findings).where(eq(findings.id, id)).limit(1)
-  // Mirror resolution into workspace intelligence.
-  try {
-    const ws = sharedWorkspace()
-    const item = ws?.query({ kind: 'issue' }).find((i) => i.metadata.findingId === id)
-    if (ws && item) ws.setStatus(item.id, 'resolved')
-  } catch {
-    // best-effort
-  }
+    .where(and(eq(findings.id, id), findingAccessPredicate(access)))
+  const rows = await db
+    .select()
+    .from(findings)
+    .where(and(eq(findings.id, id), findingAccessPredicate(access)))
+    .limit(1)
   return rows[0]
 }
 
 /** Open findings rendered for loop-context injection ("" when none). */
-export async function openFindingsForContext(db: MaybeDB, limit = 10): Promise<string> {
-  const rows = await listFindings(db, { status: 'open', limit })
+export async function openFindingsForContext(
+  db: MaybeDB,
+  sessionID?: string,
+  limit = 10,
+): Promise<string> {
+  const rows = await listFindings(db, { status: 'open', limit }, { sessionID })
   if (!rows.length) return ''
   // Critic feedback on recent edits gets an explicit instruction: it is not
   // "a solved problem to avoid repeating" — it is an unresolved challenge to
@@ -184,7 +212,7 @@ const findingList = {
   category: 'memory',
   schema: findingListSchema,
   async execute({ status, severity, limit }, ctx) {
-    return listFindings(getCtxDB(ctx), { status, severity, limit })
+    return listFindings(getCtxDB(ctx), { status, severity, limit }, { sessionID: ctx.sessionID })
   },
 } satisfies ToolDef<typeof findingListSchema>
 
@@ -197,7 +225,7 @@ const findingResolve = {
   category: 'memory',
   schema: findingResolveSchema,
   async execute({ id }, ctx) {
-    const f = await resolveFinding(getCtxDB(ctx), id)
+    const f = await resolveFinding(getCtxDB(ctx), id, { sessionID: ctx.sessionID })
     if (!f) return { error: `finding not found: ${id}` }
     return { id: f.id, status: f.status, resolvedAt: f.resolvedAt }
   },

@@ -29,6 +29,11 @@ import type { JsonValue } from '../types/index.js'
 import { EvolutionMemory, type EvolutionMemoryType } from '../memory-evolution/evolution-memory.js'
 import { MemoryProvenance } from '../memory-evolution/provenance.js'
 import { EvolutionRetrieval } from '../memory-evolution/retrieval-evolution.js'
+import {
+  createOwnerMemoryScope,
+  resolveSessionMemoryScope,
+  type MemoryScope,
+} from '../memory/scope.js'
 
 export interface MemoryEvolutionRouteDeps {
   db: MiraDB
@@ -36,6 +41,31 @@ export interface MemoryEvolutionRouteDeps {
   memory?: EvolutionMemory
   provenance?: MemoryProvenance
   retrieval?: EvolutionRetrieval
+  auth?: {
+    resolveOwner?: (token: string) => string | undefined
+    orgOfOwner?: (ownerID: string) => string | undefined
+    ownershipEnabled?: () => boolean
+  }
+}
+
+function resolveMemoryRouteScope(
+  deps: MemoryEvolutionRouteDeps,
+  authorization: string | undefined,
+  sessionID: string | null,
+): { scope: MemoryScope } | { status: 401 | 404 } {
+  const token = authorization?.replace(/^Bearer\s+/i, '').trim() ?? ''
+  const authenticatedOwner = token ? deps.auth?.resolveOwner?.(token) : undefined
+  const ownerID =
+    authenticatedOwner ?? (deps.auth?.ownershipEnabled?.() === false ? 'default' : undefined)
+  if (!ownerID) return { status: 401 }
+  const orgID = deps.auth?.orgOfOwner?.(ownerID) ?? null
+  if (!sessionID) return { scope: createOwnerMemoryScope(ownerID, orgID) }
+  try {
+    const scope = resolveSessionMemoryScope(deps.db, sessionID)
+    return scope.ownerID === ownerID ? { scope } : { status: 404 }
+  } catch {
+    return { status: 404 }
+  }
 }
 
 const ALLOWED_TYPES = new Set<EvolutionMemoryType>([
@@ -91,27 +121,46 @@ export function mountMemoryEvolutionRoutes(
         400,
       )
     }
+    const writeScope = resolveMemoryRouteScope(
+      deps,
+      c.req.header('Authorization'),
+      typeof body['sessionID'] === 'string' ? body['sessionID'] : null,
+    )
+    if ('status' in writeScope)
+      return c.json({ error: 'memory scope unavailable' }, writeScope.status)
+    const visibility = writeScope.scope.sessionID ? 'session' : 'owner'
     const proposal = rawProposal
     const result = (body['result'] ?? body['reason'] ?? body['cause'] ?? null) as unknown
     // dispatch to typed helper for correct confidence + evidence semantics
     let entry
     try {
-      if (type === 'successful') entry = memory.rememberSuccessful(proposal, result)
+      if (type === 'successful')
+        entry = memory.rememberSuccessful(proposal, result, writeScope.scope, visibility)
       else if (type === 'failed')
-        entry = memory.rememberFailed(proposal, String(result ?? body['reason'] ?? 'failed'))
+        entry = memory.rememberFailed(
+          proposal,
+          String(result ?? body['reason'] ?? 'failed'),
+          writeScope.scope,
+          visibility,
+        )
       else if (type === 'rejected')
-        entry = memory.rememberRejected(proposal, String(result ?? body['reason'] ?? 'rejected'))
+        entry = memory.rememberRejected(
+          proposal,
+          String(result ?? body['reason'] ?? 'rejected'),
+          writeScope.scope,
+          visibility,
+        )
       else if (type === 'rollback') {
         const ledgerId = String(
           (proposal as Record<string, unknown>)?.['ledgerId'] ?? body['ledgerId'] ?? proposal,
         ).slice(0, 200)
         const cause = String(body['cause'] ?? result ?? 'rollback').slice(0, 2000)
-        entry = memory.rememberRollback(ledgerId || 'unknown', cause)
+        entry = memory.rememberRollback(ledgerId || 'unknown', cause, writeScope.scope, visibility)
       } else if (type === 'regression') {
         const cause = String(proposal ?? result ?? body['cause'] ?? 'regression').slice(0, 2000)
-        entry = memory.rememberRegression(cause)
+        entry = memory.rememberRegression(cause, writeScope.scope, visibility)
       } else
-        entry = memory.remember(type, proposal, result, {
+        entry = memory.remember(type, proposal, result, writeScope.scope, visibility, {
           confidence:
             typeof body['confidence'] === 'number' ? Number(body['confidence']) : undefined,
           evidence: (body['evidence'] as JsonValue | undefined) ?? null,
@@ -129,18 +178,25 @@ export function mountMemoryEvolutionRoutes(
         confidence: entry.confidence,
         createdAt: entry.createdAt,
       },
-      provenance: provenance.getProvenance(entry.id),
+      provenance: provenance.getProvenance(entry.id, writeScope.scope),
     })
   })
 
   // ── GET /memory/evolution?limit=&query= ──────────────────────────────────
   // list when no query; retrieveRelevant when query present (augments with project memories)
   app.get('/memory/evolution', async (c) => {
+    const resolution = resolveMemoryRouteScope(
+      deps,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const limitRaw = c.req.query('limit')
     const limit = limitRaw ? Math.min(100, Math.max(1, Number(limitRaw) || 20)) : 20
     const query = c.req.query('query') ?? c.req.query('q') ?? ''
     if (query && String(query).trim()) {
-      const res = await retrieval.retrieveRelevant(String(query), limit)
+      const res = await retrieval.retrieveRelevant(String(query), resolution.scope, limit)
       return c.json({
         ok: true,
         status: 'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 6',
@@ -154,14 +210,14 @@ export function mountMemoryEvolutionRoutes(
         projectMemories: res.projectMemories,
       })
     }
-    const entries = memory.list(limit)
+    const entries = memory.list(limit, resolution.scope)
     return c.json({
       ok: true,
       status:
         'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 6 + MIRA_SYSTEM_DOCUMENTATION.md:6 Failure Memory',
       phase: 'Phase 6 Memory Evolution',
       failureMemory: 'active — failed improvements are knowledge',
-      count: memory.count(),
+      count: memory.count(resolution.scope),
       limit,
       entries: entries.map((e) => ({
         id: e.id,
@@ -177,8 +233,15 @@ export function mountMemoryEvolutionRoutes(
 
   // ── GET /memory/evolution/:id/explain ────────────────────────────────────
   app.get('/memory/evolution/:id/explain', (c) => {
+    const resolution = resolveMemoryRouteScope(
+      deps,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const id = c.req.param('id')
-    const exp = provenance.explain(id)
+    const exp = provenance.explain(id, resolution.scope)
     if (!exp) return c.json({ error: 'not found', id }, 404)
     return c.json({
       ok: true,
@@ -193,18 +256,32 @@ export function mountMemoryEvolutionRoutes(
 
   // ── POST /memory/evolution/:id/forget ────────────────────────────────────
   app.post('/memory/evolution/:id/forget', async (c) => {
+    const resolution = resolveMemoryRouteScope(
+      deps,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const id = c.req.param('id')
-    const ok = provenance.forget(id)
+    const ok = provenance.forget(id, resolution.scope)
     if (!ok) return c.json({ error: 'not found', id }, 404)
     return c.json({ ok: true, id, forgotten: true })
   })
 
   // ── POST /memory/evolution/:id/promote ───────────────────────────────────
   app.post('/memory/evolution/:id/promote', async (c) => {
+    const resolution = resolveMemoryRouteScope(
+      deps,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const id = c.req.param('id')
-    const ok = provenance.promote(id)
+    const ok = provenance.promote(id, resolution.scope)
     if (!ok) return c.json({ error: 'not found', id }, 404)
-    const exp = provenance.explain(id)
+    const exp = provenance.explain(id, resolution.scope)
     return c.json({
       ok: true,
       id,

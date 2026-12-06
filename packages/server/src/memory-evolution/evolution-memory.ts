@@ -22,18 +22,19 @@
  * | 10 | Known limitations | Implemented | local SQLite only; no cross-project sync; vector search is LIKE fallback when embeddings unavailable; colibri opportunistic not required |
  */
 
-import type { MiraDB } from "../storage/db.js"
-import type { Bus } from "../bus/index.js"
-import type { JsonValue } from "../types/index.js"
+import type { MiraDB } from '../storage/db.js'
+import type { Bus } from '../bus/index.js'
+import type { JsonValue } from '../types/index.js'
+import {
+  canReadMemory,
+  memoryReadPredicate,
+  validateMemoryVisibility,
+  type MemoryScope,
+  type MemoryVisibility,
+} from '../memory/scope.js'
 
 export type EvolutionMemoryType =
-  | "successful"
-  | "failed"
-  | "rejected"
-  | "rollback"
-  | "regression"
-  | "research"
-  | "benchmark"
+  'successful' | 'failed' | 'rejected' | 'rollback' | 'regression' | 'research' | 'benchmark'
 
 export interface EvolutionMemoryEntry {
   id: string
@@ -43,6 +44,9 @@ export interface EvolutionMemoryEntry {
   createdAt: number
   confidence: number
   evidence: JsonValue | null
+  /** Legacy records without a trusted identity remain quarantined. */
+  scope?: MemoryScope
+  visibility: MemoryVisibility
 }
 
 export interface RememberOpts {
@@ -51,13 +55,14 @@ export interface RememberOpts {
   result?: JsonValue | null
 }
 
-function genId(prefix = "evo"): string {
+function genId(prefix = 'evo'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
 function toJsonValue(v: unknown): JsonValue {
   if (v === null || v === undefined) return null as unknown as JsonValue
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v as JsonValue
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+    return v as JsonValue
   try {
     // round-trip to strip undefined / ensure JSON-safe, cap size
     const s = JSON.stringify(v)
@@ -89,7 +94,13 @@ export class EvolutionMemory {
         result TEXT,
         created_at INTEGER NOT NULL,
         confidence REAL NOT NULL DEFAULT 0.5,
-        evidence TEXT
+        evidence TEXT,
+        owner_id TEXT,
+        org_id TEXT,
+        project_id TEXT,
+        workspace_id TEXT,
+        session_id TEXT,
+        visibility TEXT NOT NULL DEFAULT 'quarantined'
       );
       CREATE INDEX IF NOT EXISTS evolution_memory_type_idx ON evolution_memory(type);
       CREATE INDEX IF NOT EXISTS evolution_memory_created_idx ON evolution_memory(created_at);
@@ -100,13 +111,28 @@ export class EvolutionMemory {
       sqlite.exec(`ALTER TABLE evolution_memory ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;`)
     } catch (e) {
       const msg = String(e)
-      if (!msg.includes("duplicate column")) void msg
+      if (!msg.includes('duplicate column')) void msg
     }
     try {
       sqlite.exec(`ALTER TABLE evolution_memory ADD COLUMN evidence TEXT;`)
     } catch (e) {
       const msg = String(e)
-      if (!msg.includes("duplicate column")) void msg
+      if (!msg.includes('duplicate column')) void msg
+    }
+    for (const [name, declaration] of [
+      ['owner_id', 'TEXT'],
+      ['org_id', 'TEXT'],
+      ['project_id', 'TEXT'],
+      ['workspace_id', 'TEXT'],
+      ['session_id', 'TEXT'],
+      ['visibility', "TEXT NOT NULL DEFAULT 'quarantined'"],
+    ] as const) {
+      try {
+        sqlite.exec(`ALTER TABLE evolution_memory ADD COLUMN ${name} ${declaration};`)
+      } catch (e) {
+        const msg = String(e)
+        if (!msg.includes('duplicate column')) throw e
+      }
     }
   }
 
@@ -115,30 +141,48 @@ export class EvolutionMemory {
     type: EvolutionMemoryType,
     proposal: unknown,
     result: unknown = null,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
     opts: RememberOpts = {},
   ): EvolutionMemoryEntry {
+    validateMemoryVisibility(scope, visibility)
     this.ensureTable()
     const sqlite = this.db.sqlite
     const id = genId(type.slice(0, 3))
     const createdAt = Date.now()
     const confidence =
-      typeof opts.confidence === "number" && Number.isFinite(opts.confidence)
+      typeof opts.confidence === 'number' && Number.isFinite(opts.confidence)
         ? Math.max(0, Math.min(1, opts.confidence))
         : defaultConfidence(type)
     const proposalJson = JSON.stringify(toJsonValue(proposal))
     const resultVal = opts.result !== undefined ? opts.result : result
-    const resultJson = resultVal === null || resultVal === undefined ? null : JSON.stringify(toJsonValue(resultVal))
+    const resultJson =
+      resultVal === null || resultVal === undefined ? null : JSON.stringify(toJsonValue(resultVal))
     const evidenceJson =
       opts.evidence !== undefined && opts.evidence !== null
         ? JSON.stringify(toJsonValue(opts.evidence))
-        : resultJson ?? JSON.stringify({ type, storedAt: createdAt })
+        : (resultJson ?? JSON.stringify({ type, storedAt: createdAt }))
 
     // prepared statement — no injection
     sqlite
       .prepare(
-        `INSERT INTO evolution_memory (id, type, proposal, result, created_at, confidence, evidence) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO evolution_memory (id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, type, proposalJson, resultJson, createdAt, confidence, evidenceJson)
+      .run(
+        id,
+        type,
+        proposalJson,
+        resultJson,
+        createdAt,
+        confidence,
+        evidenceJson,
+        scope.ownerID,
+        scope.orgID,
+        scope.projectID,
+        scope.workspaceID,
+        scope.sessionID,
+        visibility,
+      )
 
     const entry: EvolutionMemoryEntry = {
       id,
@@ -148,11 +192,13 @@ export class EvolutionMemory {
       createdAt,
       confidence,
       evidence: toJsonValue(opts.evidence ?? resultVal) as JsonValue | null,
+      scope,
+      visibility,
     }
 
     try {
       this.bus?.publish({
-        type: "evolution.memory" as unknown as import("../types/index.js").BusEventType,
+        type: 'evolution.memory' as unknown as import('../types/index.js').BusEventType,
         payload: {
           id,
           type,
@@ -160,52 +206,117 @@ export class EvolutionMemory {
           result: entry.result,
           confidence,
           createdAt,
+          scope,
+          visibility,
         } as unknown as JsonValue,
         timestamp: createdAt,
-      } as unknown as import("../types/index.js").BusEvent)
+      } as unknown as import('../types/index.js').BusEvent)
     } catch {}
 
     return entry
   }
 
-  rememberSuccessful(proposal: unknown, result: unknown): EvolutionMemoryEntry {
-    return this.remember("successful", proposal, result, { confidence: 0.92, evidence: toJsonValue(result) })
+  rememberSuccessful(
+    proposal: unknown,
+    result: unknown,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
+  ): EvolutionMemoryEntry {
+    return this.remember('successful', proposal, result, scope, visibility, {
+      confidence: 0.92,
+      evidence: toJsonValue(result),
+    })
   }
 
-  rememberFailed(proposal: unknown, reason: string): EvolutionMemoryEntry {
-    return this.remember("failed", proposal, { reason: String(reason).slice(0, 2000), failedAt: Date.now() }, { confidence: 0.75, evidence: toJsonValue({ reason }) })
+  rememberFailed(
+    proposal: unknown,
+    reason: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
+  ): EvolutionMemoryEntry {
+    return this.remember(
+      'failed',
+      proposal,
+      { reason: String(reason).slice(0, 2000), failedAt: Date.now() },
+      scope,
+      visibility,
+      { confidence: 0.75, evidence: toJsonValue({ reason }) },
+    )
   }
 
-  rememberRejected(proposal: unknown, reason: string): EvolutionMemoryEntry {
-    return this.remember("rejected", proposal, { reason: String(reason).slice(0, 2000), rejectedAt: Date.now() }, { confidence: 0.68, evidence: toJsonValue({ reason }) })
+  rememberRejected(
+    proposal: unknown,
+    reason: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
+  ): EvolutionMemoryEntry {
+    return this.remember(
+      'rejected',
+      proposal,
+      { reason: String(reason).slice(0, 2000), rejectedAt: Date.now() },
+      scope,
+      visibility,
+      { confidence: 0.68, evidence: toJsonValue({ reason }) },
+    )
   }
 
-  rememberRollback(ledgerId: string, cause: string): EvolutionMemoryEntry {
-    const proposal = { ledgerId: String(ledgerId).slice(0, 200), cause: String(cause).slice(0, 2000) }
-    return this.remember("rollback", proposal, { ledgerId, cause, rolledBackAt: Date.now() }, { confidence: 0.88, evidence: toJsonValue({ ledgerId, cause }) })
+  rememberRollback(
+    ledgerId: string,
+    cause: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
+  ): EvolutionMemoryEntry {
+    const proposal = {
+      ledgerId: String(ledgerId).slice(0, 200),
+      cause: String(cause).slice(0, 2000),
+    }
+    return this.remember(
+      'rollback',
+      proposal,
+      { ledgerId, cause, rolledBackAt: Date.now() },
+      scope,
+      visibility,
+      { confidence: 0.88, evidence: toJsonValue({ ledgerId, cause }) },
+    )
   }
 
-  rememberRegression(cause: string): EvolutionMemoryEntry {
+  rememberRegression(
+    cause: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility = 'owner',
+  ): EvolutionMemoryEntry {
     const proposal = { cause: String(cause).slice(0, 2000), detectedAt: Date.now() }
-    return this.remember("regression", proposal, { cause, regressedAt: Date.now() }, { confidence: 0.8, evidence: toJsonValue({ cause }) })
+    return this.remember(
+      'regression',
+      proposal,
+      { cause, regressedAt: Date.now() },
+      scope,
+      visibility,
+      { confidence: 0.8, evidence: toJsonValue({ cause }) },
+    )
   }
 
   /** Useful research = successful + failed + research + benchmark entries matching query (LIKE fallback). Failure Memory is key. */
-  getUsefulResearch(query: string, limit = 5): EvolutionMemoryEntry[] {
+  getUsefulResearch(query: string, scope: MemoryScope, limit = 5): EvolutionMemoryEntry[] {
     this.ensureTable()
     const sqlite = this.db.sqlite
     if (!sqlite) return []
-    const q = String(query ?? "").trim().slice(0, 500)
+    const q = String(query ?? '')
+      .trim()
+      .slice(0, 500)
+    const access = memoryReadPredicate(scope)
     if (!q) {
-      return this.list(limit).filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type))
+      return this.list(limit, scope).filter((e) =>
+        ['successful', 'failed', 'research', 'benchmark'].includes(e.type),
+      )
     }
     // LIKE search over proposal/result/evidence for relevance — cap limit
-    const like = `%${q.replace(/%/g, "\\%").slice(0, 100)}%`
+    const like = `%${q.replace(/%/g, '\\%').slice(0, 100)}%`
     const rows = sqlite
       .prepare(
-        `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory WHERE type IN ('successful','failed','research','benchmark','rejected','rollback','regression') AND (proposal LIKE ? OR result LIKE ? OR evidence LIKE ?) ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+        `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} AND type IN ('successful','failed','research','benchmark','rejected','rollback','regression') AND (proposal LIKE ? OR result LIKE ? OR evidence LIKE ?) ORDER BY confidence DESC, created_at DESC LIMIT ?`,
       )
-      .all(like, like, like, Math.min(50, Math.max(1, limit))) as Array<{
+      .all(...access.params, like, like, like, Math.min(50, Math.max(1, limit))) as Array<{
       id: string
       type: string
       proposal: string
@@ -213,20 +324,32 @@ export class EvolutionMemory {
       created_at: number
       confidence: number
       evidence: string | null
+      owner_id: string | null
+      org_id: string | null
+      project_id: string | null
+      workspace_id: string | null
+      session_id: string | null
+      visibility: string
     }>
-    if (rows.length) return rows.map(mapRow)
+    const readable = rows.map(mapRow).filter((entry) => canReadEntry(entry, scope))
+    if (readable.length) return readable
     // fallback: return most confident research-like entries
-    return this.list(limit).filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type)).slice(0, limit)
+    return this.list(limit, scope)
+      .filter((e) => ['successful', 'failed', 'research', 'benchmark'].includes(e.type))
+      .slice(0, limit)
   }
 
-  list(limit = 50): EvolutionMemoryEntry[] {
+  list(limit: number, scope: MemoryScope): EvolutionMemoryEntry[] {
     this.ensureTable()
     const sqlite = this.db.sqlite
     if (!sqlite) return []
     const n = Math.min(100, Math.max(1, Number(limit) || 50))
+    const access = memoryReadPredicate(scope)
     const rows = sqlite
-      .prepare(`SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory ORDER BY created_at DESC LIMIT ?`)
-      .all(n) as Array<{
+      .prepare(
+        `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE ${access.sql} ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...access.params, n) as Array<{
       id: string
       type: string
       proposal: string
@@ -234,37 +357,87 @@ export class EvolutionMemory {
       created_at: number
       confidence: number
       evidence: string | null
+      owner_id: string | null
+      org_id: string | null
+      project_id: string | null
+      workspace_id: string | null
+      session_id: string | null
+      visibility: string
     }>
-    return rows.map(mapRow)
+    return rows
+      .map(mapRow)
+      .filter((entry) => canReadEntry(entry, scope))
+      .slice(0, n)
   }
 
-  get(id: string): EvolutionMemoryEntry | null {
+  get(id: string, scope: MemoryScope): EvolutionMemoryEntry | null {
     this.ensureTable()
     const sqlite = this.db.sqlite
     if (!sqlite) return null
+    const access = memoryReadPredicate(scope)
     const row = sqlite
-      .prepare(`SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory WHERE id = ?`)
-      .get(String(id)) as
-      | { id: string; type: string; proposal: string; result: string | null; created_at: number; confidence: number; evidence: string | null }
+      .prepare(
+        `SELECT id, type, proposal, result, created_at, confidence, evidence, owner_id, org_id, project_id, workspace_id, session_id, visibility FROM evolution_memory WHERE id = ? AND ${access.sql}`,
+      )
+      .get(String(id), ...access.params) as
+      | {
+          id: string
+          type: string
+          proposal: string
+          result: string | null
+          created_at: number
+          confidence: number
+          evidence: string | null
+          owner_id: string | null
+          org_id: string | null
+          project_id: string | null
+          workspace_id: string | null
+          session_id: string | null
+          visibility: string
+        }
       | undefined
     if (!row) return null
-    return mapRow(row)
+    const entry = mapRow(row)
+    return canReadEntry(entry, scope) ? entry : null
   }
 
-  count(): number {
+  count(scope: MemoryScope): number {
     this.ensureTable()
     const sqlite = this.db.sqlite
     if (!sqlite) return 0
-    const row = sqlite.prepare(`SELECT COUNT(*) as c FROM evolution_memory`).get() as { c: number } | undefined
+    const access = memoryReadPredicate(scope)
+    const row = sqlite
+      .prepare(`SELECT COUNT(*) as c FROM evolution_memory WHERE ${access.sql}`)
+      .get(...access.params) as { c: number } | undefined
     return row?.c ?? 0
   }
 
-  health(): { table: string; count: number; failureMemory: string } {
-    return { table: "evolution_memory", count: this.count(), failureMemory: "active — failed improvements are knowledge" }
+  health(scope: MemoryScope): { table: string; count: number; failureMemory: string } {
+    return {
+      table: 'evolution_memory',
+      count: this.count(scope),
+      failureMemory: 'active — failed improvements are knowledge',
+    }
   }
 }
 
-function mapRow(row: { id: string; type: string; proposal: string; result: string | null; created_at: number; confidence: number; evidence: string | null }): EvolutionMemoryEntry {
+interface EvolutionMemoryRow {
+  id: string
+  type: string
+  proposal: string
+  result: string | null
+  created_at: number
+  confidence: number
+  evidence: string | null
+  owner_id?: string | null
+  org_id?: string | null
+  project_id?: string | null
+  workspace_id?: string | null
+  session_id?: string | null
+  visibility?: string | null
+}
+
+function mapRow(row: EvolutionMemoryRow): EvolutionMemoryEntry {
   let proposal: JsonValue
   try {
     proposal = JSON.parse(row.proposal) as JsonValue
@@ -283,6 +456,27 @@ function mapRow(row: { id: string; type: string; proposal: string; result: strin
   } catch {
     evidence = row.evidence as unknown as JsonValue
   }
+  const scope = row.owner_id
+    ? {
+        ownerID: row.owner_id,
+        orgID: row.org_id ?? null,
+        projectID: row.project_id ?? null,
+        workspaceID: row.workspace_id ?? null,
+        sessionID: row.session_id ?? null,
+      }
+    : undefined
+  const validVisibilities = new Set<MemoryVisibility>([
+    'session',
+    'workspace',
+    'project',
+    'owner',
+    'org',
+    'system',
+    'quarantined',
+  ])
+  const visibility = validVisibilities.has(row.visibility as MemoryVisibility)
+    ? (row.visibility as MemoryVisibility)
+    : 'quarantined'
   return {
     id: row.id,
     type: row.type as EvolutionMemoryType,
@@ -291,24 +485,30 @@ function mapRow(row: { id: string; type: string; proposal: string; result: strin
     createdAt: row.created_at,
     confidence: row.confidence ?? 0.5,
     evidence,
+    scope,
+    visibility,
   }
+}
+
+function canReadEntry(entry: EvolutionMemoryEntry, reader: MemoryScope): boolean {
+  return !!entry.scope && canReadMemory({ ...entry.scope, visibility: entry.visibility }, reader)
 }
 
 function defaultConfidence(type: EvolutionMemoryType): number {
   switch (type) {
-    case "successful":
+    case 'successful':
       return 0.92
-    case "failed":
+    case 'failed':
       return 0.75
-    case "rejected":
+    case 'rejected':
       return 0.68
-    case "rollback":
+    case 'rollback':
       return 0.88
-    case "regression":
+    case 'regression':
       return 0.8
-    case "research":
+    case 'research':
       return 0.7
-    case "benchmark":
+    case 'benchmark':
       return 0.85
     default:
       return 0.5

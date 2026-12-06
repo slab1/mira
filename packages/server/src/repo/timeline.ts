@@ -14,6 +14,7 @@
 import { spawnSync } from 'node:child_process'
 import type { MiraDB } from '../storage/db.js'
 import type { WorkspaceIntelligence } from '../workspace/intelligence.js'
+import type { MemoryScope } from '../memory/scope.js'
 
 export interface TimelineCommit {
   sha: string
@@ -160,13 +161,14 @@ export function analyzeTimelineToWorkspace(
   rootDir: string,
   workspace: WorkspaceIntelligence | undefined,
   opts: TimelineOptions = {},
+  scope?: MemoryScope,
 ): RepoTimeline {
   const timeline = analyzeTimeline(rootDir, opts)
-  if (!timeline.ok || !workspace) return timeline
+  if (!timeline.ok || !workspace || !scope?.ownerID || !scope.workspaceID) return timeline
   try {
     for (const h of timeline.hotspots.slice(0, 10)) {
       const priority = h.commits >= 8 ? 'high' : h.commits >= 4 ? 'medium' : 'low'
-      workspace?.upsert({
+      workspace.upsert(scope, {
         kind: 'tech-debt',
         title: `hotspot: ${h.file.slice(-120)}`,
         description: `${h.commits} commits touch this file in the scanned window — consider decomposition or stabilization`,
@@ -185,6 +187,7 @@ export function analyzeTimelineToWorkspace(
               detail: 'consider decomposition or stabilization; from repo timeline churn analysis',
               source: 'repo.timeline',
               cwd: rootDir,
+              scope,
             }),
           )
           .catch(() => {})

@@ -26,6 +26,7 @@ import type { KnowledgeBase } from './knowledge.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
 import type { JsonValue } from '../types/index.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -313,6 +314,8 @@ export class ImprovementEngine {
           content: `Reason: ${imp.reason}\nChange: ${imp.proposedChange}\nVerified: ${verifyResult?.reason ?? 'pre-verified'}`,
           tags: ['improvement', imp.kind, imp.source],
           metadata: { improvementId: imp.id, targetFile: imp.targetFile },
+          scope: SYSTEM_MEMORY_SCOPE,
+          visibility: 'system',
         })
         .catch(() => {})
     }

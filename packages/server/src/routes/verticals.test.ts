@@ -29,7 +29,10 @@ beforeAll(async () => {
   resetRegistryCache()
   projectDir = mkdtempSync(join(tmpdir(), 'mira-vertical-'))
   const app = new Hono<{ Variables: { requestId: string } }>()
-  mountCommunityRoutes(app, { knowledge: knowledge as never })
+  mountCommunityRoutes(app, {
+    knowledge: knowledge as never,
+    ownershipEnabled: () => false,
+  })
   server = Bun.serve({ port: 0, fetch: app.fetch })
   BASE = `http://127.0.0.1:${server.port}`
 })

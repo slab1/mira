@@ -30,10 +30,15 @@ import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
-import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
+import {
+  appendActiveWork,
+  ensureMemoryBank,
+  readTeamMemoryFiles,
+} from '../memory/memory_controller.js'
 import { DoomLoopDetector } from './doom-loop-detector.js'
 import { needsCompaction, compactMessages } from './compaction.js'
 import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
+import { resolveSessionMemoryScope, type MemoryScope } from '../memory/scope.js'
 import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
@@ -93,8 +98,15 @@ export class SessionPrompt {
   private settleInjectedMemories(sessionID: string, success: boolean): void {
     const docs = this.injectedMemories.get(sessionID)
     if (!docs?.length || !this.deps.knowledge?.bumpUtility) return
+    let memoryScope
+    try {
+      memoryScope = resolveSessionMemoryScope(this.deps.db, sessionID)
+    } catch {
+      this.injectedMemories.delete(sessionID)
+      return
+    }
     const delta = success ? 1 : -1
-    for (const d of docs) this.deps.knowledge.bumpUtility!(d.id, delta)
+    for (const d of docs) this.deps.knowledge.bumpUtility!(d.id, delta, memoryScope)
     this.injectedMemories.delete(sessionID)
   }
 
@@ -107,6 +119,12 @@ export class SessionPrompt {
     step?: number
     stepText?: string
   }): void {
+    let memoryScope
+    try {
+      memoryScope = resolveSessionMemoryScope(this.deps.db, input.sessionID)
+    } catch {
+      return
+    }
     const title = `Doom loop: ${input.tool} — ${input.reason.slice(0, 80)}`
     const body = [
       `Pattern: ${input.reason}`,
@@ -126,6 +144,8 @@ export class SessionPrompt {
       title,
       content: body,
       tags: ['doom-loop', 'anti-pattern', input.tool].filter(Boolean),
+      scope: memoryScope,
+      visibility: 'session' as const,
       metadata: {
         sessionID: input.sessionID,
         tool: input.tool,
@@ -1177,12 +1197,16 @@ export class SessionPrompt {
               summary = `${title}${evidence ? ` — ${evidence}` : ''}`.slice(0, 200)
               filePath = title || undefined
             }
-            void appendActiveWork({
-              tool: tc.name,
-              path: filePath,
-              summary,
-              cwd: sessionCwd ?? process.cwd(),
-            })
+            const activeScope = resolveSessionMemoryScope(this.deps.db, sessionID)
+            if (sessionCwd && activeScope.workspaceID) {
+              void appendActiveWork({
+                tool: tc.name,
+                path: filePath,
+                summary,
+                cwd: sessionCwd,
+                scope: activeScope,
+              })
+            }
           } catch (e) {
             console.warn('[prompt] appendActiveWork failed:', String(e))
           }
@@ -1366,19 +1390,25 @@ export class SessionPrompt {
   private async loadContext(sessionID: string, systemPrompt: string): Promise<LoopMessage[]> {
     const messages = await this.getMessages(sessionID)
     const session = await this.getSession(sessionID)
-    const sessionCwd = session?.cwd ?? process.cwd()
+    // Never use process.cwd() as a substitute for the persisted session workspace.
+    const sessionCwd = session?.cwd ?? ''
+    let memoryScope
+    try {
+      memoryScope = resolveSessionMemoryScope(this.deps.db, sessionID)
+    } catch {
+      // Unowned legacy sessions have no memory access; do not fall back to global memory.
+    }
     // Hierarchical memory: systemPrompt already contains AGENTS.md via buildSystemPrompt (project instructions)
     // This method wires L1 working (messages) + L2 episodic (todos/findings) + L3 semantic (knowledge) + procedural (skills) + Memory Bank (Kilo K3)
     const context: LoopMessage[] = [{ role: 'system', content: systemPrompt }]
-    // Ensure memory_bank exists on boot (idempotent, non-blocking) — P0-2
-    try {
-      void ensureMemoryBank(sessionCwd)
-    } catch {}
-    // Memory Bank (Kilo K3 parity) — flat file notes that survive restarts, injected before other memory
-    try {
-      const bank = await this.loadMemoryBank(sessionCwd)
-      if (bank) context.push({ role: 'system', content: bank })
-    } catch {}
+    // Team memory is available only from the exact workspace bank for a trusted session.
+    if (memoryScope && sessionCwd) {
+      try {
+        void ensureMemoryBank(sessionCwd, memoryScope)
+        const bank = await this.loadMemoryBank(sessionCwd, memoryScope)
+        if (bank) context.push({ role: 'system', content: bank })
+      } catch {}
+    }
     // Skills injection (procedural memory)
     try {
       const skills = await loadSkills()
@@ -1428,23 +1458,27 @@ export class SessionPrompt {
     }
     // Structured findings: surface open team memory so loops avoid repeating solved problems
     try {
-      const fctx = await openFindingsForContext(this.deps.db)
+      const fctx = await openFindingsForContext(this.deps.db, sessionID)
       if (fctx) context.push({ role: 'system', content: fctx })
     } catch {}
     // Strategic memory: active long-term goals steer decisions toward stated objectives
     try {
-      const gctx = sharedGoals()?.activeGoalsForContext()
+      const gctx = memoryScope ? sharedGoals()?.activeGoalsForContext(memoryScope) : ''
       if (gctx) context.push({ role: 'system', content: gctx })
     } catch {}
     // Memory retrieval: hierarchical knowledge (L3 semantic) — uses injected KB or shared helper
     const lastUserText = messages.length
       ? (messages[messages.length - 1].parts?.find((p) => p.type === 'text')?.text ?? '')
       : ''
-    if (lastUserText) {
+    if (lastUserText && memoryScope) {
       try {
         const docs = this.deps.knowledge
-          ? await this.deps.knowledge.retrieve({ query: lastUserText, limit: 3 })
-          : await searchKnowledge(lastUserText, 3)
+          ? await this.deps.knowledge.retrieve({
+              query: lastUserText,
+              scope: memoryScope,
+              limit: 3,
+            })
+          : await searchKnowledge(lastUserText, memoryScope, 3)
         if (docs.length) {
           // Phase 4 utility-feedback: remember which memory rows entered the
           // prompt; after the turn resolves we credit/blame them on success.
@@ -1459,18 +1493,17 @@ export class SessionPrompt {
     // Doom-loop anti-patterns (HCM write-back recall): surface prior loop
     // patterns so the model avoids repeating them. Fire-and-forget safe.
     try {
-      const doomDocs = this.deps.knowledge
-        ? await (
-            this.deps.knowledge.retrieve as (
-              o: unknown,
-            ) => Promise<Array<{ id: string; title: string; content: string; tags?: string[] }>>
-          )({
-            query: 'doom-loop anti-pattern avoid repeat',
-            limit: 2,
-            tier: 'semantic',
-            minScore: 0.05,
-          } as never)
-        : await searchKnowledge('doom-loop anti-pattern avoid repeat', 2)
+      const doomDocs = memoryScope
+        ? this.deps.knowledge
+          ? await this.deps.knowledge.retrieve({
+              query: 'doom-loop anti-pattern avoid repeat',
+              scope: memoryScope,
+              limit: 2,
+              tier: 'semantic',
+              minScore: 0.05,
+            } as never)
+          : await searchKnowledge('doom-loop anti-pattern avoid repeat', memoryScope, 2)
+        : []
       const loops = (doomDocs ?? []).filter(
         (d) =>
           (d.tags ?? []).some((t) => t.toLowerCase().includes('doom')) ||
@@ -1515,42 +1548,13 @@ export class SessionPrompt {
     return context
   }
 
-  /** Memory Bank loader — reads data/memory_bank/*.md if present (Kilo parity, flat file notes). */
-  private async loadMemoryBank(cwd = process.cwd()): Promise<string | null> {
-    // Resolve memory_bank sibling to the SQLite DB (MIRA_DB) or fallback to ./data/memory_bank
-    const candidates: string[] = []
-    const envDB = process.env.MIRA_DB
-    if (envDB) {
-      const slash = envDB.lastIndexOf('/')
-      if (slash >= 0) candidates.push(`${envDB.slice(0, slash)}/memory_bank`)
-    }
-    candidates.push(`${cwd}/data/memory_bank`)
-    candidates.push(`${cwd}/packages/server/data/memory_bank`)
-    candidates.push(`${process.cwd()}/data/memory_bank`)
-    candidates.push(`${process.cwd()}/packages/server/data/memory_bank`)
-    // dedupe
-    const seen = new Set<string>()
-    const uniq = candidates.filter((p) => !seen.has(p) && seen.add(p))
-    let dir: string | null = null
-    let files: string[] = []
-    for (const cand of uniq) {
-      try {
-        const { readdirSync } = await import('node:fs')
-        files = readdirSync(cand).filter((f) => f.endsWith('.md'))
-        if (files.length >= 0) {
-          dir = cand
-          break
-        }
-      } catch {}
-      // also try Bun.file existence via readdir failure -> try next candidate
-    }
-    if (!dir) return null
+  /** Read only the exact scoped workspace bank; legacy/global candidates are never fallback. */
+  private async loadMemoryBank(cwd: string, scope: MemoryScope): Promise<string | null> {
+    const files = await readTeamMemoryFiles(cwd, scope)
     const parts: string[] = []
-    for (const f of files.sort()) {
-      try {
-        const txt = await Bun.file(`${dir}/${f}`).text()
-        if (txt.trim()) parts.push(`### ${f}\n${txt.slice(0, 4000).trim()}`)
-      } catch {}
+    for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
+      const txt = file.contents
+      if (txt.trim()) parts.push(`### ${file.name}\n${txt.slice(0, 4000).trim()}`)
     }
     if (!parts.length) return null
     return `Memory Bank (persistent project notes — read first, update via write/edit when you learn something durable):\n${parts.join('\n\n')}`

@@ -9,7 +9,8 @@
  */
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
-import { appendTeamMemory } from '../memory/memory_controller.js'
+import { appendTeamMemory, resolveTeamMemoryBankDir } from '../memory/memory_controller.js'
+import { resolveSessionMemoryScope } from '../memory/scope.js'
 
 const teamMemoryWriteSchema = z.object({
   file: z
@@ -40,12 +41,22 @@ const teamMemoryWrite = {
     isIdempotent: false,
   },
   async execute({ file, summary, detail }, ctx) {
+    let scope
+    try {
+      scope = resolveSessionMemoryScope(ctx.db, ctx.sessionID)
+    } catch {
+      return { ok: false, error: 'team memory requires a persisted session scope' }
+    }
+    if (!resolveTeamMemoryBankDir(ctx.cwd, scope)) {
+      return { ok: false, error: 'team memory cwd does not match the persisted workspace' }
+    }
     await appendTeamMemory({
       file,
       summary,
       detail,
       source: `agent:${ctx.agent ?? 'unknown'}`,
       cwd: ctx.cwd,
+      scope,
     })
     return { ok: true, file, persisted: summary.slice(0, 200) }
   },

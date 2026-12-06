@@ -1,6 +1,12 @@
 import type { Hono } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import { desc } from 'drizzle-orm'
+import {
+  createOwnerMemoryScope,
+  memoryReadPredicate,
+  resolveSessionMemoryScope,
+  type MemoryScope,
+} from '../memory/scope.js'
 
 export function mountWorkspacesRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
@@ -21,6 +27,10 @@ export function mountWorkspacesRoutes(
   },
 ) {
   const { db } = deps
+  const ownershipEnabled = () =>
+    typeof deps.OWNERSHIP_ENABLED === 'function'
+      ? deps.OWNERSHIP_ENABLED()
+      : !!deps.OWNERSHIP_ENABLED
 
   /**
    * Session ids whose file snapshots the caller may see (P3.3 rule).
@@ -29,11 +39,9 @@ export function mountWorkspacesRoutes(
   const visibleSnapshotSessions = async (c: {
     req: { header: (n: string) => string | undefined }
   }): Promise<string[] | null> => {
-    const on =
-      typeof deps.OWNERSHIP_ENABLED === 'function'
-        ? (deps.OWNERSHIP_ENABLED as () => boolean)()
-        : !!deps.OWNERSHIP_ENABLED
-    if (!on || !deps.ownerOfSession || !deps.resolveOwner) return null
+    const on = ownershipEnabled()
+    if (!on) return null
+    if (!deps.ownerOfSession || !deps.resolveOwner) return []
     const caller = deps.resolveOwner(deps.bearerOf?.(c.req.header('Authorization')) ?? '')
     if (!caller) return []
     const ids = db.sqlite.prepare('SELECT id FROM sessions').all() as Array<{ id: string }>
@@ -259,15 +267,34 @@ export function mountWorkspacesRoutes(
   app.get('/memory', async (c) => {
     const limit = Math.min(parseInt(c.req.query('limit') ?? '100', 10) || 100, 500)
     const tier = c.req.query('tier')
+    const ownershipOn = ownershipEnabled()
+    const token = deps.bearerOf?.(c.req.header('Authorization')) ?? ''
+    const ownerID = deps.resolveOwner?.(token) ?? (ownershipOn ? undefined : 'default')
+    if (!ownerID) return c.json({ error: 'unauthorized' }, 401)
+
+    let scope: MemoryScope = createOwnerMemoryScope(ownerID, deps.orgOfOwner?.(ownerID) ?? null)
+    const sessionID = c.req.query('sessionID')
+    if (sessionID) {
+      try {
+        const sessionScope = resolveSessionMemoryScope(db, sessionID)
+        // Do not let an org peer borrow another owner's full session scope:
+        // that would also make the owner's private/session memories readable.
+        if (sessionScope.ownerID !== ownerID) return c.json({ error: 'not found' }, 404)
+        scope = sessionScope
+      } catch {
+        return c.json({ error: 'not found' }, 404)
+      }
+    }
+    const visibility = memoryReadPredicate(scope, 'scope_level')
     try {
       const rows = db.sqlite
         .prepare(
           `SELECT id, tier, source, title, content, tags, metadata, created_at, updated_at
              FROM knowledge_entries
-             ${tier ? 'WHERE tier = ?' : ''}
+             WHERE ${visibility.sql}${tier ? ' AND tier = ?' : ''}
              ORDER BY created_at DESC LIMIT ?`,
         )
-        .all(...(tier ? [tier, limit] : [limit])) as Array<{
+        .all(...visibility.params, ...(tier ? [tier] : []), limit) as Array<{
         id: string
         tier: string | null
         source: string | null

@@ -24,6 +24,7 @@
  *   - SessionPrompt can call `retrieve()` to inject relevant memory into context
  */
 
+import { createHash } from 'node:crypto'
 import type { Bus } from '../bus/index.js'
 import type { Insight } from './online.js'
 import type { UsageAnalysis } from './usage.js'
@@ -37,6 +38,14 @@ import {
   type EvidenceRef,
   type SourceKind,
 } from '../memory/provenance.js'
+import {
+  canReadMemory,
+  sameMemoryScope,
+  SYSTEM_MEMORY_SCOPE,
+  validateMemoryVisibility,
+  type MemoryScope,
+  type MemoryVisibility,
+} from '../memory/scope.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -87,9 +96,14 @@ export interface MemoryEntry {
   accessCount: number
   // H2-1: entity graph — file → symbol → decision edges
   entities: string[] // extracted entities (file paths, symbols, decisions)
+  /** Explicit security boundary; legacy records load as quarantined. */
+  scope: MemoryScope
+  visibility: MemoryVisibility
 }
 
 export interface StoreInput {
+  /** Internal stable identity used by scoped deduplication paths. */
+  id?: string
   tier: MemoryTier
   source: MemorySource
   title: string
@@ -100,18 +114,23 @@ export interface StoreInput {
   entities?: string[] // explicit entities (auto-extracted if omitted)
   provenance?: ProvenanceLevel // default 'agent-generated'
   confidence?: number // default derived from provenance
-  // Provenance additions — ALL OPTIONAL so `store(x as never)` cast sites
-  // (session/prompt.ts) keep compiling; defaulted at the store() chokepoint.
+  // Provenance additions remain optional and are normalized at the store() chokepoint.
   sourceKind?: SourceKind
   sourceRef?: string | null
   createdBy?: string
   evidence?: EvidenceRef[]
   derivedFrom?: string[]
   lastVerifiedAt?: number
+  /** Required trusted scope derived from a session or authenticated principal. */
+  scope: MemoryScope
+  /** Defaults to session-private; wider sharing must be explicitly selected. */
+  visibility?: Exclude<MemoryVisibility, 'quarantined'>
 }
 
 export interface RetrieveOptions {
   query: string
+  /** Required trusted scope derived from a session or authenticated principal. */
+  scope: MemoryScope
   tier?: MemoryTier // filter by tier
   limit?: number // default 8
   minScore?: number // default 0.15
@@ -153,6 +172,11 @@ interface KnowledgeRow {
   // legacy
   kind?: string | null
   session_id?: string | null
+  owner_id?: string | null
+  org_id?: string | null
+  project_id?: string | null
+  workspace_id?: string | null
+  scope_level?: MemoryVisibility | null
 }
 
 // Graph types for GET /knowledge/graph
@@ -231,6 +255,11 @@ export class KnowledgeBase {
           derived_from TEXT NOT NULL DEFAULT '[]',
           last_verified_at INTEGER,
           session_id TEXT,
+          owner_id TEXT,
+          org_id TEXT,
+          project_id TEXT,
+          workspace_id TEXT,
+          scope_level TEXT NOT NULL DEFAULT 'quarantined',
           kind TEXT
         );
         CREATE INDEX IF NOT EXISTS knowledge_tier_idx ON knowledge_entries(tier);
@@ -266,6 +295,16 @@ export class KnowledgeBase {
       addCol('evidence', "TEXT NOT NULL DEFAULT '[]'")
       addCol('derived_from', "TEXT NOT NULL DEFAULT '[]'")
       addCol('last_verified_at', 'INTEGER')
+      addCol('owner_id', 'TEXT')
+      addCol('org_id', 'TEXT')
+      addCol('project_id', 'TEXT')
+      addCol('workspace_id', 'TEXT')
+      addCol('scope_level', "TEXT NOT NULL DEFAULT 'quarantined'")
+      try {
+        sqlite.exec(
+          'CREATE INDEX IF NOT EXISTS knowledge_entries_scope_idx ON knowledge_entries(owner_id, org_id, project_id, workspace_id, session_id, scope_level)',
+        )
+      } catch {}
 
       const rows = sqlite
         .prepare(
@@ -277,6 +316,18 @@ export class KnowledgeBase {
         const tier = (r.tier as MemoryTier | null) ?? (r.kind as MemoryTier | null) ?? 'episodic'
         const source = (r.source as MemorySource | null) ?? 'system'
         const title = r.title ?? r.content.slice(0, 80)
+        const allowedLevels: MemoryVisibility[] = [
+          'session',
+          'workspace',
+          'project',
+          'owner',
+          'org',
+          'system',
+          'quarantined',
+        ]
+        const visibility = allowedLevels.includes(r.scope_level as MemoryVisibility)
+          ? (r.scope_level as MemoryVisibility)
+          : 'quarantined'
         const e: MemoryEntry = backfillEvidence({
           id: r.id,
           tier,
@@ -304,6 +355,14 @@ export class KnowledgeBase {
           lastAccessedAt: r.last_accessed_at ?? r.updated_at ?? r.created_at,
           accessCount: r.access_count ?? 0,
           entities: safeJsonParse<string[]>(r.entities, []),
+          scope: {
+            ownerID: r.owner_id ?? '',
+            orgID: r.org_id ?? null,
+            projectID: r.project_id ?? null,
+            workspaceID: r.workspace_id ?? null,
+            sessionID: r.session_id ?? null,
+          },
+          visibility: r.owner_id ? visibility : 'quarantined',
         })
         // Backfill entities if empty (extract from title+content+tags)
         if (!e.entities.length) {
@@ -323,6 +382,20 @@ export class KnowledgeBase {
   async store(input: StoreInput): Promise<MemoryEntry> {
     await this.load()
     const now = Date.now()
+    const visibility = input.visibility ?? 'session'
+    validateMemoryVisibility(input.scope, visibility)
+    const scope: MemoryScope = { ...input.scope }
+    const sameScopeEntries = (ids: string[]) =>
+      ids.filter((id) => {
+        const existing = this.entries.get(id)
+        return (
+          !!existing &&
+          sameMemoryScope(
+            { ...scope, visibility },
+            { ...existing.scope, visibility: existing.visibility },
+          )
+        )
+      })
     const entities = (
       input.entities ?? extractEntities(input.title + ' ' + input.content, input.tags ?? [])
     ).slice(0, 12)
@@ -333,17 +406,21 @@ export class KnowledgeBase {
       now,
       parents: (input.derivedFrom ?? [])
         .map((id) => this.entries.get(id))
-        .filter((e): e is MemoryEntry => !!e)
+        .filter(
+          (e): e is MemoryEntry =>
+            !!e &&
+            sameMemoryScope({ ...scope, visibility }, { ...e.scope, visibility: e.visibility }),
+        )
         .map((e) => ({ provenance: e.provenance, confidence: e.confidence })),
     })
     const entry: MemoryEntry = {
-      id: `mem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      id: input.id ?? `mem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       tier: input.tier,
       source: input.source,
       title: input.title.slice(0, 200),
       content: input.content.slice(0, 4000),
       tags: (input.tags ?? []).slice(0, 8),
-      graphLinks: (input.links ?? []).slice(0, 12),
+      graphLinks: sameScopeEntries(input.links ?? []).slice(0, 12),
       embedding: embedKeyword(input.title + ' ' + input.content),
       metadata: input.metadata ?? {},
       ...provenance,
@@ -352,6 +429,8 @@ export class KnowledgeBase {
       lastAccessedAt: now,
       accessCount: 0,
       entities,
+      scope,
+      visibility,
     }
     this.entries.set(entry.id, entry)
     this.indexEntry(entry)
@@ -379,10 +458,15 @@ export class KnowledgeBase {
     return entry
   }
 
-  /** Stamp a memory with elevated provenance (human-verified, ci-verified, etc). */
-  async stampProvenance(memoryId: string, level: ProvenanceLevel): Promise<MemoryEntry | null> {
+  /** Stamp a readable memory with elevated provenance (human-verified, ci-verified, etc). */
+  async stampProvenance(
+    memoryId: string,
+    level: ProvenanceLevel,
+    scope: MemoryScope,
+  ): Promise<MemoryEntry | null> {
     const entry = this.entries.get(memoryId)
-    if (!entry) return null
+    if (!entry || !canReadMemory({ ...entry.scope, visibility: entry.visibility }, scope))
+      return null
     entry.provenance = level
     entry.confidence = PROVENANCE_CONFIDENCE[level]
     entry.updatedAt = Date.now()
@@ -396,11 +480,25 @@ export class KnowledgeBase {
    *  Merge counters (Phase 3): `verifiers` = distinct source URLs backing the
    *  same pattern, `hitCount` = every store, `lastSeen` = latest store time
    *  (feeds the 60-day expiry sweep). */
-  async storeInsight(insight: Insight): Promise<MemoryEntry> {
-    const memId = `mem_${insight.id}`
+  async storeInsight(
+    insight: Insight,
+    scope: MemoryScope,
+    visibility: Exclude<MemoryVisibility, 'quarantined'> = 'system',
+  ): Promise<MemoryEntry> {
+    validateMemoryVisibility(scope, visibility)
+    const memId = `mem_${createHash('sha256')
+      .update(JSON.stringify([scope, visibility, insight.id]))
+      .digest('hex')
+      .slice(0, 24)}`
     const now = Date.now()
     const existing = this.entries.get(memId)
-    if (existing) {
+    if (
+      existing &&
+      sameMemoryScope(
+        { ...scope, visibility },
+        { ...existing.scope, visibility: existing.visibility },
+      )
+    ) {
       // Re-hydrate with fresh content, bump access count as "still surfaced" signal
       existing.title = insight.summary.slice(0, 180)
       existing.content = `Pattern: ${insight.pattern}\nSource: ${insight.source} — ${insight.sourceTitle}\nExcerpt: ${insight.rawExcerpt}\nRelevance: ${insight.relevance}`
@@ -443,15 +541,11 @@ export class KnowledgeBase {
         lastSeen: now, // Phase 3 expiry sweep input
         utility: 0, // starts neutral; prompt feedback adjusts up/down
       },
-      // Force deterministic id so dedupe works across cycles
+      // The stable identity includes both the insight and its trusted scope.
+      id: memId,
       entities: extractEntities(insight.summary + ' ' + insight.pattern, insight.tags),
-    }).then(async (e) => {
-      // Patch the generated id to the deterministic mem_<insightId>
-      const withNewId: MemoryEntry = { ...e, id: memId }
-      this.entries.delete(e.id)
-      this.entries.set(memId, withNewId)
-      await this.persist(withNewId).catch(() => {})
-      return withNewId
+      scope,
+      visibility,
     })
   }
 
@@ -459,9 +553,9 @@ export class KnowledgeBase {
    *  with success/failure at the session level. bounds clamped to [-20, +20]
    *  so a single rogue session can't dominate ranking permanently.
    */
-  bumpUtility(id: string, delta: number): void {
+  bumpUtility(id: string, delta: number, scope: MemoryScope): void {
     const e = this.entries.get(id)
-    if (!e) return // no-op on unknown ids (e.g. already expired)
+    if (!e || !canReadMemory({ ...e.scope, visibility: e.visibility }, scope)) return // no-op on unknown, inaccessible, or expired ids
     const curr = (e.metadata.utility as number) ?? 0
     const nxt = Math.max(-20, Math.min(20, curr + delta))
     e.metadata = { ...e.metadata, utility: nxt }
@@ -475,9 +569,10 @@ export class KnowledgeBase {
    * `metadata.tombstone = 1` and drop out of the retrieval/list paths.
    * Wired into the scheduler's improvement cycle. Returns tombstone count.
    */
-  sweepExpired(now = Date.now(), maxAgeMs = KNOWLEDGE_EXPIRY_MS): number {
+  sweepExpired(scope: MemoryScope, now = Date.now(), maxAgeMs = KNOWLEDGE_EXPIRY_MS): number {
     let swept = 0
     for (const e of this.entries.values()) {
+      if (!canReadMemory({ ...e.scope, visibility: e.visibility }, scope)) continue
       if (e.metadata.tombstone === 1) continue // already tombstoned
       const lastSeen =
         (typeof e.metadata.lastSeen === 'number' ? e.metadata.lastSeen : 0) ||
@@ -493,7 +588,11 @@ export class KnowledgeBase {
   }
 
   /** Store a usage analysis as episodic + semantic memories */
-  async storeUsageAnalysis(analysis: UsageAnalysis): Promise<MemoryEntry[]> {
+  async storeUsageAnalysis(
+    analysis: UsageAnalysis,
+    scope: MemoryScope,
+    visibility: Exclude<MemoryVisibility, 'quarantined'> = 'system',
+  ): Promise<MemoryEntry[]> {
     const out: MemoryEntry[] = []
     // Episodic: the raw analysis
     out.push(
@@ -504,6 +603,8 @@ export class KnowledgeBase {
         content: `Window: ${analysis.window.sessions} sessions. Failures: ${analysis.failurePatterns.map((f) => `${f.key}(${Math.round(f.errorRate * 100)}%)`).join(', ') || 'none'}. Success: ${analysis.successPatterns.map((s) => s.key).join('; ') || 'none'}.`,
         tags: ['usage', 'analysis'],
         metadata: { kind: 'usage_analysis', window: analysis.window },
+        scope,
+        visibility,
       }),
     )
     // Semantic: each failure pattern as a fact
@@ -516,6 +617,8 @@ export class KnowledgeBase {
           content: f.suggestion,
           tags: ['failure-pattern', f.kind],
           metadata: { kind: 'failure_pattern', pattern: f as JsonValue },
+          scope,
+          visibility,
         }),
       )
     }
@@ -539,6 +642,7 @@ export class KnowledgeBase {
     // 1. Vector score (cosine) + tag overlap + temporal decay + access bonus
     const scored: Array<MemoryEntry & { _score: number; _rawScore: number }> = []
     for (const e of this.entries.values()) {
+      if (!canReadMemory({ ...e.scope, visibility: e.visibility }, opts.scope)) continue
       if (opts.tier && e.tier !== opts.tier) continue
       if (e.metadata.tombstone === 1) continue // expired — hidden from retrieval
       // §4 optional provenance gate — unset by default (flag, don't hide)
@@ -594,7 +698,11 @@ export class KnowledgeBase {
         for (const linkId of (t.graphLinks ?? []).slice(0, 3)) {
           if (seen.has(linkId)) continue
           const n = this.entries.get(linkId)
-          if (n && n.metadata.tombstone !== 1) {
+          if (
+            n &&
+            n.metadata.tombstone !== 1 &&
+            canReadMemory({ ...n.scope, visibility: n.visibility }, opts.scope)
+          ) {
             seen.add(linkId)
             const nEmb = n.embedding ?? embedKeyword(n.title + ' ' + n.content)
             const raw = cosine(qEmb, nEmb) * 0.7
@@ -614,7 +722,12 @@ export class KnowledgeBase {
           for (const eid of ids) {
             if (seen.has(eid)) continue
             const n = this.entries.get(eid)
-            if (!n || n.metadata.tombstone === 1) continue
+            if (
+              !n ||
+              n.metadata.tombstone === 1 ||
+              !canReadMemory({ ...n.scope, visibility: n.visibility }, opts.scope)
+            )
+              continue
             seen.add(eid)
             const nEmb = n.embedding ?? embedKeyword(n.title + ' ' + n.content)
             const raw = cosine(qEmb, nEmb) * 0.6
@@ -657,17 +770,18 @@ export class KnowledgeBase {
    * restarts — retrieval/list paths skip tombstoned rows) and drop from the
    * live index. Returns false when the id is unknown.
    */
-  remove(id: string): boolean {
+  remove(id: string, scope: MemoryScope): boolean {
     const e = this.entries.get(id)
-    if (!e) return false
+    if (!e || !canReadMemory({ ...e.scope, visibility: e.visibility }, scope)) return false
     e.metadata = { ...e.metadata, tombstone: 1 }
     this.persist(e).catch(() => {})
     this.entries.delete(id)
     return true
   }
 
-  get(id: string): MemoryEntry | undefined {
+  get(id: string, scope: MemoryScope): MemoryEntry | undefined {
     const e = this.entries.get(id)
+    if (!e || !canReadMemory({ ...e.scope, visibility: e.visibility }, scope)) return undefined
     if (e) {
       e.lastAccessedAt = Date.now()
       e.accessCount = (e.accessCount ?? 0) + 1
@@ -677,8 +791,13 @@ export class KnowledgeBase {
   }
 
   /** List by tier/source (for debugging / TUI) — tombstoned entries excluded */
-  list(filter?: { tier?: MemoryTier; source?: MemorySource; limit?: number }): MemoryEntry[] {
-    let arr = [...this.entries.values()]
+  list(
+    scope: MemoryScope,
+    filter?: { tier?: MemoryTier; source?: MemorySource; limit?: number },
+  ): MemoryEntry[] {
+    let arr = [...this.entries.values()].filter((e) =>
+      canReadMemory({ ...e.scope, visibility: e.visibility }, scope),
+    )
     arr = arr.filter((e) => e.metadata.tombstone !== 1)
     if (filter?.tier) arr = arr.filter((e) => e.tier === filter.tier)
     if (filter?.source) arr = arr.filter((e) => e.source === filter.source)
@@ -692,8 +811,8 @@ export class KnowledgeBase {
   }
 
   /** Build a cognitive packet for prompt injection (HCM-style) */
-  async buildCognitivePacket(query: string, limit = 6): Promise<string> {
-    const memories = await this.retrieve({ query, limit })
+  async buildCognitivePacket(query: string, scope: MemoryScope, limit = 6): Promise<string> {
+    const memories = await this.retrieve({ query, scope, limit })
     if (!memories.length) return ''
     const now = Date.now()
     // §4: provenance becomes visible — level + effective confidence + ⚠ caution
@@ -709,7 +828,7 @@ export class KnowledgeBase {
    * Build graph for MemoryGraph canvas: nodes + edges
    * Read-only, from existing knowledge_entries + findings (if db available)
    */
-  async getGraph(limit = 100): Promise<KnowledgeGraph> {
+  async getGraph(scope: MemoryScope, limit = 100): Promise<KnowledgeGraph> {
     await this.load()
     const nodes: GraphNode[] = []
     const edges: GraphEdge[] = []
@@ -717,6 +836,7 @@ export class KnowledgeBase {
 
     // Knowledge nodes (most recent first, capped)
     const entries = [...this.entries.values()]
+      .filter((e) => canReadMemory({ ...e.scope, visibility: e.visibility }, scope))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit)
 
@@ -769,14 +889,14 @@ export class KnowledgeBase {
     }
 
     // Findings as nodes + edges (if db available)
-    if (this.deps.db?.sqlite) {
+    if (this.deps.db?.sqlite && scope.sessionID) {
       try {
         const sqlite = this.deps.db.sqlite
         const findings = sqlite
           .prepare(
-            `SELECT id, title, severity, status, created_at, updated_at FROM findings ORDER BY updated_at DESC LIMIT 50`,
+            `SELECT id, title, severity, status, created_at, updated_at FROM findings WHERE session_id = ? ORDER BY updated_at DESC LIMIT 50`,
           )
-          .all() as Array<{
+          .all(scope.sessionID) as Array<{
           id: string
           title: string
           severity: string
@@ -842,6 +962,13 @@ export class KnowledgeBase {
     const scored: Array<{ e: MemoryEntry; s: number }> = []
     for (const other of this.entries.values()) {
       if (other.id === entry.id) continue
+      if (
+        !sameMemoryScope(
+          { ...entry.scope, visibility: entry.visibility },
+          { ...other.scope, visibility: other.visibility },
+        )
+      )
+        continue
       const s = cosine(qEmb, other.embedding ?? embedKeyword(other.title + ' ' + other.content))
       scored.push({ e: other, s })
     }
@@ -855,6 +982,13 @@ export class KnowledgeBase {
     const scored: Array<{ e: MemoryEntry; overlap: number }> = []
     for (const other of this.entries.values()) {
       if (other.id === entry.id) continue
+      if (
+        !sameMemoryScope(
+          { ...entry.scope, visibility: entry.visibility },
+          { ...other.scope, visibility: other.visibility },
+        )
+      )
+        continue
       const overlap = other.entities.filter((en) => entitySet.has(en.toLowerCase())).length
       if (overlap > 0) scored.push({ e: other, overlap })
     }
@@ -867,78 +1001,44 @@ export class KnowledgeBase {
     if (!sqlite) return
     // Include legacy `kind` + `session_id` for backward compat with old DBs where kind NOT NULL
     const kind = entry.tier
-    const sessionId =
-      ((entry.metadata as Record<string, unknown>)?.sessionID as string | null) ?? null
-    try {
-      sqlite
-        .prepare(
-          `INSERT OR REPLACE INTO knowledge_entries
-          (id, session_id, kind, tier, source, title, content, tags, graph_links, embedding, metadata, created_at, updated_at, last_accessed_at, access_count, entities, provenance, confidence, source_kind, source_ref, created_by, evidence, derived_from, last_verified_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          entry.id,
-          sessionId,
-          kind,
-          entry.tier,
-          entry.source,
-          entry.title,
-          entry.content,
-          JSON.stringify(entry.tags),
-          JSON.stringify(entry.graphLinks),
-          JSON.stringify(entry.embedding ?? null),
-          JSON.stringify(entry.metadata),
-          entry.createdAt,
-          entry.updatedAt,
-          entry.lastAccessedAt,
-          entry.accessCount,
-          JSON.stringify(entry.entities),
-          entry.provenance,
-          entry.confidence,
-          entry.sourceKind,
-          entry.sourceRef,
-          entry.createdBy,
-          JSON.stringify(entry.evidence),
-          JSON.stringify(entry.derivedFrom),
-          entry.lastVerifiedAt,
-        )
-    } catch {
-      // Fallback for DBs where new columns don't exist yet (should not happen after migrate, but be safe)
-      try {
-        sqlite
-          .prepare(
-            `INSERT OR REPLACE INTO knowledge_entries
-            (id, tier, source, title, content, tags, graph_links, embedding, metadata, created_at, updated_at, last_accessed_at, access_count, entities, provenance, confidence, source_kind, source_ref, created_by, evidence, derived_from, last_verified_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            entry.id,
-            entry.tier,
-            entry.source,
-            entry.title,
-            entry.content,
-            JSON.stringify(entry.tags),
-            JSON.stringify(entry.graphLinks),
-            JSON.stringify(entry.embedding ?? null),
-            JSON.stringify(entry.metadata),
-            entry.createdAt,
-            entry.updatedAt,
-            entry.lastAccessedAt,
-            entry.accessCount,
-            JSON.stringify(entry.entities),
-            entry.provenance,
-            entry.confidence,
-            entry.sourceKind,
-            entry.sourceRef,
-            entry.createdBy,
-            JSON.stringify(entry.evidence),
-            JSON.stringify(entry.derivedFrom),
-            entry.lastVerifiedAt,
-          )
-      } catch (fallbackErr) {
-        console.error('[knowledge] persist fallback also failed:', fallbackErr)
-      }
-    }
+    const sessionId = entry.scope.sessionID
+    sqlite
+      .prepare(
+        `INSERT OR REPLACE INTO knowledge_entries
+        (id, session_id, kind, tier, source, title, content, tags, graph_links, embedding, metadata, created_at, updated_at, last_accessed_at, access_count, entities, provenance, confidence, source_kind, source_ref, created_by, evidence, derived_from, last_verified_at, owner_id, org_id, project_id, workspace_id, scope_level)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.id,
+        sessionId,
+        kind,
+        entry.tier,
+        entry.source,
+        entry.title,
+        entry.content,
+        JSON.stringify(entry.tags),
+        JSON.stringify(entry.graphLinks),
+        JSON.stringify(entry.embedding ?? null),
+        JSON.stringify(entry.metadata),
+        entry.createdAt,
+        entry.updatedAt,
+        entry.lastAccessedAt,
+        entry.accessCount,
+        JSON.stringify(entry.entities),
+        entry.provenance,
+        entry.confidence,
+        entry.sourceKind,
+        entry.sourceRef,
+        entry.createdBy,
+        JSON.stringify(entry.evidence),
+        JSON.stringify(entry.derivedFrom),
+        entry.lastVerifiedAt,
+        entry.scope.ownerID,
+        entry.scope.orgID,
+        entry.scope.projectID,
+        entry.scope.workspaceID,
+        entry.visibility,
+      )
   }
 }
 
@@ -1031,7 +1131,7 @@ export function cosine(a: number[], b: number[]): number {
 // No auto-run on import — call seedDefaultKnowledge(kb) explicitly.
 // Preserves existing transports/permissions/theme behavior.
 
-export const KNOWLEDGE_SEED_ENTRIES: StoreInput[] = [
+export const KNOWLEDGE_SEED_ENTRIES: Array<Omit<StoreInput, 'scope' | 'visibility'>> = [
   {
     tier: 'semantic',
     source: 'system',
@@ -1106,11 +1206,15 @@ export const KNOWLEDGE_SEED_ENTRIES: StoreInput[] = [
   },
 ]
 
-/** Store the 8 designer seed entries into the given KnowledgeBase. */
-export async function seedDefaultKnowledge(kb: KnowledgeBase): Promise<MemoryEntry[]> {
+/** Store the designer seed entries under an explicit principal and visibility. */
+export async function seedDefaultKnowledge(
+  kb: KnowledgeBase,
+  scope: MemoryScope = SYSTEM_MEMORY_SCOPE,
+  visibility: Exclude<MemoryVisibility, 'quarantined'> = 'system',
+): Promise<MemoryEntry[]> {
   const out: MemoryEntry[] = []
   for (const input of KNOWLEDGE_SEED_ENTRIES) {
-    out.push(await kb.store(input))
+    out.push(await kb.store({ ...input, scope, visibility }))
   }
   return out
 }
@@ -1125,7 +1229,7 @@ export function sharedKnowledge(deps?: KnowledgeBaseDeps): KnowledgeBase {
   return _sharedKB
 }
 
-/** Simple helper for prompt injection */
-export async function searchKnowledge(query: string, limit = 3) {
-  return sharedKnowledge().retrieve({ query, limit })
+/** Simple scope-bound helper for prompt injection */
+export async function searchKnowledge(query: string, scope: MemoryScope, limit = 3) {
+  return sharedKnowledge().retrieve({ query, scope, limit })
 }

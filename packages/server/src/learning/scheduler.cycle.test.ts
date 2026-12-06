@@ -10,6 +10,7 @@ import type { ImprovementEngine } from './improvement.js'
 import { createDatabase, migrate } from '../storage/db.js'
 import { listFindings } from '../tools/findings.js'
 import type { Finding } from '../tools/findings.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 function freshAnalysis() {
   return {
@@ -44,7 +45,9 @@ async function makeScheduler(queue: Array<Insight[]>) {
   let call = 0
   const online = { learnOnce: async () => queue[call++] ?? [] } as unknown as OnlineLearner
   const usage = { analyze: async () => freshAnalysis() } as unknown as UsageLearner
-  const improvement = { runCycle: async () => ({ ok: true, applied: 0 }) } as unknown as ImprovementEngine
+  const improvement = {
+    runCycle: async () => ({ ok: true, applied: 0 }),
+  } as unknown as ImprovementEngine
   const knowledge = new KnowledgeBase({ db })
   const scheduler = new LearningScheduler({ online, usage, improvement, knowledge, db })
   // Pre-arm the 4h improvement throttle so the insights cycle doesn't chain
@@ -85,7 +88,11 @@ describe('LearningScheduler — zero-result streak finding', () => {
     // Cycle 5: insights → streak reset, no new finding, insight persisted
     await scheduler.trigger('online')
     expect(await streakFindings(db)).toHaveLength(1)
-    expect(knowledge.get('mem_ins_cycle_ok')).toBeDefined()
+    expect(
+      knowledge
+        .list(SYSTEM_MEMORY_SCOPE)
+        .some((entry) => entry.metadata.insightId === 'ins_cycle_ok'),
+    ).toBe(true)
 
     // Cycles 6–7: rebuilding, no finding yet
     await scheduler.trigger('online')

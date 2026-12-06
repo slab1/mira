@@ -34,6 +34,7 @@ import type { KnowledgeBase } from './knowledge.js'
 import type { MiraDB } from '../storage/db.js'
 import type { JsonValue } from '../types/index.js'
 import type { PatchingEngine } from '../patching/index.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 /** Phase 5 ops hygiene: consecutive zero-insight cycles before one HIGH finding. */
 const ZERO_RESULT_STREAK_THRESHOLD = 3
@@ -203,7 +204,7 @@ export class LearningScheduler {
       insightCount = insights.length
       // Store each insight into knowledge base
       for (const ins of insights) {
-        await this.deps.knowledge.storeInsight(ins).catch(() => {})
+        await this.deps.knowledge.storeInsight(ins, SYSTEM_MEMORY_SCOPE, 'system').catch(() => {})
       }
       this.lastRun.online = Date.now()
       this.lastResult['online'] = toJsonValue({ count: insights.length, at: this.lastRun.online })
@@ -333,7 +334,7 @@ export class LearningScheduler {
   /** Promote high-utility knowledge entries to .mira/skills/<slug>.md (loaded by the skills loader). */
   private async promoteSkillsToFile(): Promise<void> {
     const threshold = Number(process.env.MIRA_SKILL_PROMOTE_UTILITY ?? '8')
-    const all = this.deps.knowledge.list({ source: 'online', limit: 100 })
+    const all = this.deps.knowledge.list(SYSTEM_MEMORY_SCOPE, { source: 'online', limit: 100 })
     if (!all.length) return
     const promoted: string[] = []
     const skillsDir = `${process.cwd()}/.mira/skills`
@@ -389,7 +390,7 @@ export class LearningScheduler {
     try {
       const { mkdir, writeFile } = await import('node:fs/promises')
       const top = this.deps.knowledge
-        .list({ source: 'online', limit: 40 })
+        .list(SYSTEM_MEMORY_SCOPE, { source: 'online', limit: 40 })
         .sort(
           (a, b) => ((b.metadata.utility as number) ?? 0) - ((a.metadata.utility as number) ?? 0),
         )
@@ -418,7 +419,9 @@ export class LearningScheduler {
       console.log('[learning:scheduler] → usage analysis')
       const analysis = await this.deps.usage.analyze()
       if (analysis.window.sessions >= 2) {
-        await this.deps.knowledge.storeUsageAnalysis(analysis).catch(() => {})
+        await this.deps.knowledge
+          .storeUsageAnalysis(analysis, SYSTEM_MEMORY_SCOPE, 'system')
+          .catch(() => {})
       }
       this.lastRun.usage = Date.now()
       this.lastResult['usage'] = {
@@ -445,7 +448,7 @@ export class LearningScheduler {
     try {
       console.log('[learning:scheduler] → improvement cycle')
       // Phase 3 lifecycle: tombstone knowledge entries unseen for >60 days
-      const swept = this.deps.knowledge.sweepExpired()
+      const swept = this.deps.knowledge.sweepExpired(SYSTEM_MEMORY_SCOPE)
       if (swept > 0) console.log(`[learning:scheduler] expiry sweep tombstoned ${swept} entries`)
       // Gather inputs: recent online insights from knowledge + current usage analysis
       const recentInsights = await this.collectRecentInsights()
@@ -540,7 +543,7 @@ export class LearningScheduler {
   private async collectRecentInsights(): Promise<Insight[]> {
     // Pull recent semantic memories that came from online learning — preserve full pattern
     try {
-      const entries = this.deps.knowledge.list({ source: 'online', limit: 12 })
+      const entries = this.deps.knowledge.list(SYSTEM_MEMORY_SCOPE, { source: 'online', limit: 12 })
       // Map back to Insight-like shape for the improvement engine
       return entries.map((e: MemoryEntry) => {
         const meta = e.metadata as Record<string, JsonValue>

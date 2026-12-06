@@ -3,6 +3,8 @@ import { Hono } from 'hono'
 import { createDatabase, migrate } from '../storage/db.js'
 import { mountDashboardRoutes } from './dashboard.js'
 import { createGovernanceGate } from '../patching/governance/index.js'
+import { createWorkspaceIntelligence } from '../workspace/intelligence.js'
+import { createOwnerMemoryScope, SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 type DB = ReturnType<typeof createDatabase>
 
@@ -18,14 +20,16 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  try { db.sqlite.close() } catch {}
+  try {
+    db.sqlite.close()
+  } catch {}
 })
 
 describe('GET /dashboard — real runtime', () => {
   test('returns 200 with all dashboard sections', async () => {
     const res = await app.request('/dashboard')
     expect(res.status).toBe(200)
-    const body = await res.json() as Record<string, unknown>
+    const body = (await res.json()) as Record<string, unknown>
     expect(body).toHaveProperty('agents')
     expect(body).toHaveProperty('governance')
     expect(body).toHaveProperty('learning')
@@ -36,7 +40,7 @@ describe('GET /dashboard — real runtime', () => {
 
   test('returns empty but valid data on fresh DB', async () => {
     const res = await app.request('/dashboard')
-    const body = await res.json() as {
+    const body = (await res.json()) as {
       agents: { total: number }
       governance: { totalProposals: number }
       learning: { totalMemories: number }
@@ -55,12 +59,43 @@ describe('GET /dashboard — real runtime', () => {
   test('reflects governance proposals in dashboard data', async () => {
     const governance = createGovernanceGate({ db, rootDir: process.cwd() })
     await governance.createProposal(
-      { id: 'p1', painPointId: 'latency', kind: 'latency', targetFile: 'src/a.ts', reason: 'slow', change: 'fix', verification: 'test', severity: 'medium', score: 0.5, createdAt: Date.now() },
+      {
+        id: 'p1',
+        painPointId: 'latency',
+        kind: 'latency',
+        targetFile: 'src/a.ts',
+        reason: 'slow',
+        change: 'fix',
+        verification: 'test',
+        severity: 'medium',
+        score: 0.5,
+        createdAt: Date.now(),
+      },
       { verified: true, reason: 'ok' },
     )
     const res = await app.request('/dashboard')
-    const body = await res.json() as { governance: { totalProposals: number; byState: Record<string, number> } }
+    const body = (await res.json()) as {
+      governance: { totalProposals: number; byState: Record<string, number> }
+    }
     expect(body.governance.totalProposals).toBe(1)
     expect(body.governance.byState.PROPOSED).toBe(1)
+  })
+
+  test('global dashboard workspace metrics include only explicitly system-scoped items', async () => {
+    const workspace = createWorkspaceIntelligence({ db })
+    workspace.upsert(
+      { ...createOwnerMemoryScope('alice'), workspaceID: 'workspace-a' },
+      {
+        kind: 'issue',
+        title: 'private workspace issue',
+      },
+    )
+    workspace.upsert(SYSTEM_MEMORY_SCOPE, { kind: 'decision', title: 'curated system note' })
+    const scopedApp = new Hono<{ Variables: { requestId: string } }>()
+    mountDashboardRoutes(scopedApp, { db, workspace })
+
+    const response = await scopedApp.request('/dashboard')
+    const body = (await response.json()) as { workspace: { summary: Record<string, number> } }
+    expect(body.workspace.summary).toEqual({ 'decision:open': 1 })
   })
 })

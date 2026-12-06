@@ -20,6 +20,7 @@
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import type { JsonValue } from '../types/index.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 export class RetrievalEngine implements MiraEngine {
   id = 'retrieval'
@@ -35,7 +36,7 @@ export class RetrievalEngine implements MiraEngine {
     try {
       const { MemoryController } = await import('../memory/memory_controller.js')
       const mc = new MemoryController()
-      const hits = await mc.retrieve_similar_experiences('health probe', 1)
+      const hits = await mc.retrieve_similar_experiences('health probe', SYSTEM_MEMORY_SCOPE, 1)
       details = { probeHits: hits.length, memoryDir: mc.memoryDir } as unknown as JsonValue
     } catch (e) {
       status = 'degraded'

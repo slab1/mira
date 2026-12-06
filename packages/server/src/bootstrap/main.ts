@@ -998,9 +998,18 @@ async function main() {
   mountMcpRoutes(app, mcp)
   mountConfigRoutes(app, { bus, gateway })
   mountToolsRoutes(app, { tools, permissions, guardrails, gateway })
-  mountLearningRoutes(app, learning)
+  mountLearningRoutes(app, learning, {
+    resolveOwner,
+    orgOfOwner,
+    ownershipEnabled: () => API_KEY_OWNERS.size > 0,
+  })
   // Community distribution (P3.4) — install skills/agents/knowledge modules
-  mountCommunityRoutes(app, { knowledge: learning.knowledge })
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner,
+    orgOfOwner,
+    ownershipEnabled: () => API_KEY_OWNERS.size > 0,
+  })
   mountWorkspaceRoutes(app)
   mountWorkspacesRoutes(app, {
     db,
@@ -1340,6 +1349,11 @@ async function main() {
       db: db as unknown as import('../storage/db.js').MiraDB,
       bus,
       memory: evolutionMemory,
+      auth: {
+        resolveOwner,
+        orgOfOwner,
+        ownershipEnabled: () => API_KEY_OWNERS.size > 0,
+      },
     })
     ;(globalThis as unknown as Record<string, unknown>).__miraEvolutionMemory = evolutionMemory
     log(`memory-evolution ready — failure memory active`)

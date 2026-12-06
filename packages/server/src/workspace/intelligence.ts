@@ -6,11 +6,12 @@
  *   - CI Status
  *   - Architectural Decisions
  *
- * Stores workspace context items in SQLite and provides query API for
+ * Stores scoped workspace context items in SQLite and provides query API for
  * agents to maintain persistent awareness without repeated discovery.
  */
 
 import type { MiraDB } from '../storage/db.js'
+import { SYSTEM_MEMORY_SCOPE, type MemoryScope } from '../memory/scope.js'
 
 export type WorkspaceItemKind = 'roadmap' | 'issue' | 'tech-debt' | 'ci-status' | 'decision'
 
@@ -35,13 +36,71 @@ export interface WorkspaceItemInput {
   metadata?: Record<string, string | number | boolean>
 }
 
+interface PersistedScope {
+  level: 'workspace' | 'system'
+  ownerID: string
+  orgID: string | null
+  workspaceID: string | null
+}
+
+function isExactSystemScope(scope: MemoryScope): boolean {
+  return (
+    scope.ownerID === SYSTEM_MEMORY_SCOPE.ownerID &&
+    scope.orgID === SYSTEM_MEMORY_SCOPE.orgID &&
+    scope.projectID === SYSTEM_MEMORY_SCOPE.projectID &&
+    scope.workspaceID === SYSTEM_MEMORY_SCOPE.workspaceID &&
+    scope.sessionID === SYSTEM_MEMORY_SCOPE.sessionID
+  )
+}
+
+/** Validate at each API boundary; only an explicit workspace or exact system principal is usable. */
+function persistedScope(scope: MemoryScope): PersistedScope {
+  if (!scope || typeof scope !== 'object')
+    throw new Error('Workspace intelligence requires an explicit memory scope')
+  if (isExactSystemScope(scope)) {
+    return {
+      level: 'system',
+      ownerID: SYSTEM_MEMORY_SCOPE.ownerID,
+      orgID: null,
+      workspaceID: null,
+    }
+  }
+  if (scope.ownerID === SYSTEM_MEMORY_SCOPE.ownerID) {
+    throw new Error('System workspace items require the exact SYSTEM_MEMORY_SCOPE')
+  }
+  if (typeof scope.ownerID !== 'string' || !scope.ownerID.trim()) {
+    throw new Error('Workspace memory scope requires an ownerID')
+  }
+  if (typeof scope.orgID !== 'string' && scope.orgID !== null) {
+    throw new Error('Workspace memory scope requires an explicit nullable orgID')
+  }
+  if (typeof scope.workspaceID !== 'string' || !scope.workspaceID.trim()) {
+    throw new Error('Workspace memory scope requires a workspaceID')
+  }
+  return {
+    level: 'workspace',
+    ownerID: scope.ownerID,
+    orgID: scope.orgID,
+    workspaceID: scope.workspaceID,
+  }
+}
+
+function scopePredicate(scope: PersistedScope): { sql: string; params: Array<string | null> } {
+  return {
+    sql: 'scope_level = ? AND owner_id = ? AND org_id IS ? AND workspace_id IS ?',
+    params: [scope.level, scope.ownerID, scope.orgID, scope.workspaceID],
+  }
+}
+
 export class WorkspaceIntelligence {
   constructor(private deps: { db?: MiraDB }) {
     this.initSchema()
   }
 
   private initSchema(): void {
-    this.deps.db?.sqlite.exec(`
+    const sqlite = this.deps.db?.sqlite
+    if (!sqlite) return
+    sqlite.exec(`
       CREATE TABLE IF NOT EXISTS workspace_items (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
@@ -51,22 +110,53 @@ export class WorkspaceIntelligence {
         priority TEXT NOT NULL DEFAULT 'medium',
         metadata TEXT NOT NULL DEFAULT '{}',
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        owner_id TEXT,
+        org_id TEXT,
+        workspace_id TEXT,
+        scope_level TEXT NOT NULL DEFAULT 'quarantined'
       );
+    `)
+
+    // The table predates scope columns in some installations. ALTER TABLE keeps
+    // every existing row at the safe default rather than inferring ownership.
+    const columns = sqlite.prepare('PRAGMA table_info(workspace_items)').all() as {
+      name: string
+    }[]
+    const existingColumns = new Set(columns.map((column) => column.name))
+    if (!existingColumns.has('owner_id'))
+      sqlite.exec('ALTER TABLE workspace_items ADD COLUMN owner_id TEXT')
+    if (!existingColumns.has('org_id'))
+      sqlite.exec('ALTER TABLE workspace_items ADD COLUMN org_id TEXT')
+    if (!existingColumns.has('workspace_id'))
+      sqlite.exec('ALTER TABLE workspace_items ADD COLUMN workspace_id TEXT')
+    if (!existingColumns.has('scope_level')) {
+      sqlite.exec(
+        "ALTER TABLE workspace_items ADD COLUMN scope_level TEXT NOT NULL DEFAULT 'quarantined'",
+      )
+    }
+
+    sqlite.exec(`
       CREATE INDEX IF NOT EXISTS workspace_items_kind_idx ON workspace_items(kind);
       CREATE INDEX IF NOT EXISTS workspace_items_status_idx ON workspace_items(status);
+      CREATE INDEX IF NOT EXISTS workspace_items_scope_dedupe_idx
+        ON workspace_items(scope_level, owner_id, org_id, workspace_id, kind, title);
     `)
   }
 
-  /** Add or update a workspace item, deduplicating by (kind, title). */
-  upsert(input: WorkspaceItemInput): WorkspaceItem {
+  /** Add or update an item, deduplicating only within the exact scope and (kind, title). */
+  upsert(scope: MemoryScope, input: WorkspaceItemInput): WorkspaceItem {
+    const identity = persistedScope(scope)
     const now = Date.now()
     const sqlite = this.deps.db?.sqlite
-    // Look up an existing item with the same kind+title to reuse its stable ID.
-    // This prevents unbounded duplicate rows from repeated auto-updates (e.g. CI status polling).
+    const predicate = scopePredicate(identity)
     const existing = sqlite
-      ?.prepare(`SELECT id, created_at FROM workspace_items WHERE kind = ? AND title = ? LIMIT 1`)
-      .get(input.kind, input.title) as { id: string; created_at: number } | undefined
+      ?.prepare(
+        `SELECT id, created_at FROM workspace_items
+         WHERE ${predicate.sql} AND kind = ? AND title = ? LIMIT 1`,
+      )
+      .get(...predicate.params, input.kind, input.title) as
+      { id: string; created_at: number } | undefined
     const id =
       existing?.id ??
       `ws_${input.kind}_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`
@@ -84,9 +174,22 @@ export class WorkspaceIntelligence {
     }
     sqlite
       ?.prepare(
-        `INSERT OR REPLACE INTO workspace_items
-           (id, kind, title, description, status, priority, metadata, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO workspace_items
+           (id, kind, title, description, status, priority, metadata, created_at, updated_at,
+            owner_id, org_id, workspace_id, scope_level)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind,
+           title = excluded.title,
+           description = excluded.description,
+           status = excluded.status,
+           priority = excluded.priority,
+           metadata = excluded.metadata,
+           updated_at = excluded.updated_at,
+           owner_id = excluded.owner_id,
+           org_id = excluded.org_id,
+           workspace_id = excluded.workspace_id,
+           scope_level = excluded.scope_level`,
       )
       .run(
         item.id,
@@ -98,16 +201,25 @@ export class WorkspaceIntelligence {
         JSON.stringify(item.metadata),
         item.createdAt,
         item.updatedAt,
+        identity.ownerID,
+        identity.orgID,
+        identity.workspaceID,
+        identity.level,
       )
     return item
   }
 
-  /** Query workspace items, optionally filtered by kind and status. */
-  query(filter?: { kind?: WorkspaceItemKind; status?: WorkspaceItem['status'] }): WorkspaceItem[] {
+  /** Query items visible in the supplied scope, optionally filtered by kind and status. */
+  query(
+    scope: MemoryScope,
+    filter?: { kind?: WorkspaceItemKind; status?: WorkspaceItem['status'] },
+  ): WorkspaceItem[] {
+    const identity = persistedScope(scope)
     const sqlite = this.deps.db?.sqlite
     if (!sqlite) return []
-    const conditions: string[] = []
-    const params: string[] = []
+    const predicate = scopePredicate(identity)
+    const conditions = [predicate.sql]
+    const params: Array<string | null> = [...predicate.params]
     if (filter?.kind) {
       conditions.push('kind = ?')
       params.push(filter.kind)
@@ -116,53 +228,63 @@ export class WorkspaceIntelligence {
       conditions.push('status = ?')
       params.push(filter.status)
     }
-    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     const rows = sqlite
-      .prepare(`SELECT * FROM workspace_items ${where} ORDER BY updated_at DESC`)
+      .prepare(
+        `SELECT * FROM workspace_items WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC`,
+      )
       .all(...params) as Record<string, unknown>[]
-    return rows.map((r) => this.rowToItem(r))
+    return rows.map((row) => this.rowToItem(row))
   }
 
-  /** Get a single workspace item by id. */
-  get(id: string): WorkspaceItem | null {
+  /** Get an item by id only when it belongs to the supplied scope. */
+  get(scope: MemoryScope, id: string): WorkspaceItem | null {
+    const identity = persistedScope(scope)
+    const predicate = scopePredicate(identity)
     const row = this.deps.db?.sqlite
-      .prepare(`SELECT * FROM workspace_items WHERE id = ?`)
-      .get(id) as Record<string, unknown> | undefined
+      .prepare(`SELECT * FROM workspace_items WHERE id = ? AND ${predicate.sql}`)
+      .get(id, ...predicate.params) as Record<string, unknown> | undefined
     return row ? this.rowToItem(row) : null
   }
 
-  /** Update status of a workspace item. */
-  setStatus(id: string, status: WorkspaceItem['status']): void {
+  /** Update status with one scope-guarded SQL UPDATE; foreign IDs are a no-op. */
+  setStatus(scope: MemoryScope, id: string, status: WorkspaceItem['status']): void {
+    const identity = persistedScope(scope)
+    const predicate = scopePredicate(identity)
     this.deps.db?.sqlite
-      .prepare(`UPDATE workspace_items SET status = ?, updated_at = ? WHERE id = ?`)
-      .run(status, Date.now(), id)
+      .prepare(
+        `UPDATE workspace_items SET status = ?, updated_at = ? WHERE id = ? AND ${predicate.sql}`,
+      )
+      .run(status, Date.now(), id, ...predicate.params)
   }
 
-  /** Summary counts by kind and status. */
-  summary(): Record<string, number> {
+  /** Summary counts for the supplied scope only. */
+  summary(scope: MemoryScope): Record<string, number> {
+    const identity = persistedScope(scope)
     const sqlite = this.deps.db?.sqlite
     if (!sqlite) return {}
+    const predicate = scopePredicate(identity)
     const rows = sqlite
-      .prepare(`SELECT kind, status, COUNT(*) c FROM workspace_items GROUP BY kind, status`)
-      .all() as { kind: string; status: string; c: number }[]
+      .prepare(
+        `SELECT kind, status, COUNT(*) c FROM workspace_items
+         WHERE ${predicate.sql} GROUP BY kind, status`,
+      )
+      .all(...predicate.params) as { kind: string; status: string; c: number }[]
     const out: Record<string, number> = {}
-    for (const r of rows) {
-      out[`${r.kind}:${r.status}`] = r.c
-    }
+    for (const row of rows) out[`${row.kind}:${row.status}`] = row.c
     return out
   }
 
-  private rowToItem(r: Record<string, unknown>): WorkspaceItem {
+  private rowToItem(row: Record<string, unknown>): WorkspaceItem {
     return {
-      id: r.id as string,
-      kind: r.kind as WorkspaceItemKind,
-      title: r.title as string,
-      description: (r.description as string) ?? '',
-      status: r.status as WorkspaceItem['status'],
-      priority: r.priority as WorkspaceItem['priority'],
-      metadata: JSON.parse(r.metadata as string) as Record<string, string | number | boolean>,
-      createdAt: r.created_at as number,
-      updatedAt: r.updated_at as number,
+      id: row.id as string,
+      kind: row.kind as WorkspaceItemKind,
+      title: row.title as string,
+      description: (row.description as string) ?? '',
+      status: row.status as WorkspaceItem['status'],
+      priority: row.priority as WorkspaceItem['priority'],
+      metadata: JSON.parse(row.metadata as string) as Record<string, string | number | boolean>,
+      createdAt: row.created_at as number,
+      updatedAt: row.updated_at as number,
     }
   }
 }

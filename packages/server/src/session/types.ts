@@ -1,6 +1,6 @@
 /**
  * Mira Session Types
- * 
+ *
  * Type definitions for the session and prompt system.
  */
 
@@ -12,6 +12,8 @@ import type { PermissionManager } from '../permission/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
+import type { MemoryScope } from '../memory/scope.js'
+import type { MemoryTier } from '../learning/knowledge.js'
 
 /** One turn-context message fed back into gateway.stream (loop working set). */
 export interface LoopMessage {
@@ -36,10 +38,13 @@ export interface SessionPromptDeps {
   knowledge?: {
     retrieve(opts: {
       query: string
+      scope: MemoryScope
       limit?: number
-    }): Promise<Array<{ id: string; title: string; content: string }>>
-    /** utility feedback loop: id \u2208 [insight.id from online, parse id] */
-    bumpUtility?: (id: string, delta: number) => void
+      tier?: MemoryTier
+      minScore?: number
+    }): Promise<Array<{ id: string; title: string; content: string; tags?: string[] }>>
+    /** utility feedback loop: id ∈ [insight.id from online, parse id] */
+    bumpUtility?: (id: string, delta: number, scope: MemoryScope) => void
   }
   /** usage learner (injected from learning system) */
   usage?: {

@@ -18,6 +18,7 @@ import type { AgentMetricsStore } from '../agents/metrics.js'
 import type { MemoryQualityTracker } from '../learning/quality.js'
 import type { WorkspaceIntelligence } from '../workspace/intelligence.js'
 import type { RepoKnowledgeGraph } from '../repo/graph.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 export interface DashboardDeps {
   db?: MiraDB
@@ -63,7 +64,10 @@ export interface DashboardData {
   }
 }
 
-export function mountDashboardRoutes(app: Hono<{ Variables: { requestId: string } }>, deps: DashboardDeps) {
+export function mountDashboardRoutes(
+  app: Hono<{ Variables: { requestId: string } }>,
+  deps: DashboardDeps,
+) {
   app.get('/dashboard', async (c) => {
     const data = await aggregateDashboard(deps)
     return c.json(data)
@@ -73,7 +77,8 @@ export function mountDashboardRoutes(app: Hono<{ Variables: { requestId: string 
 async function aggregateDashboard(deps: DashboardDeps): Promise<DashboardData> {
   const agentStats = deps.agentMetrics?.stats() ?? []
   const memoryScores = deps.memoryQuality?.scores() ?? []
-  const workspaceSummary = deps.workspace?.summary() ?? {}
+  // Dashboard is a process-wide view; it may report only explicitly system-scoped items.
+  const workspaceSummary = deps.workspace?.summary(SYSTEM_MEMORY_SCOPE) ?? {}
   const repoStats = deps.repoGraph?.stats() ?? { nodes: 0, edges: 0, byKind: {} }
 
   const proposals = (await deps.governance?.list()) ?? []
@@ -88,9 +93,18 @@ async function aggregateDashboard(deps: DashboardDeps): Promise<DashboardData> {
   return {
     agents: {
       total: agentStats.length,
-      avgReliability: agentStats.length ? agentStats.reduce((s, a) => s + a.reliabilityScore, 0) / agentStats.length : 0,
-      topPerformer: agentStats.length ? agentStats.sort((a, b) => b.reliabilityScore - a.reliabilityScore)[0]?.agent ?? null : null,
-      stats: agentStats.map((a) => ({ agent: a.agent, runs: a.runs, reliabilityScore: a.reliabilityScore, successRate: a.successRate })),
+      avgReliability: agentStats.length
+        ? agentStats.reduce((s, a) => s + a.reliabilityScore, 0) / agentStats.length
+        : 0,
+      topPerformer: agentStats.length
+        ? (agentStats.sort((a, b) => b.reliabilityScore - a.reliabilityScore)[0]?.agent ?? null)
+        : null,
+      stats: agentStats.map((a) => ({
+        agent: a.agent,
+        runs: a.runs,
+        reliabilityScore: a.reliabilityScore,
+        successRate: a.successRate,
+      })),
     },
     governance: {
       totalProposals: proposals.length,
@@ -103,12 +117,18 @@ async function aggregateDashboard(deps: DashboardDeps): Promise<DashboardData> {
     learning: {
       totalMemories: memoryScores.length,
       byProvenance: {},
-      qualityScores: memoryScores.map((m) => ({ memoryId: m.memoryId, qualityScore: m.qualityScore, recommendation: m.recommendation })),
+      qualityScores: memoryScores.map((m) => ({
+        memoryId: m.memoryId,
+        qualityScore: m.qualityScore,
+        recommendation: m.recommendation,
+      })),
       retirementCandidates: memoryScores.filter((m) => m.recommendation === 'retire').length,
     },
     workspace: {
       summary: workspaceSummary,
-      openItems: Object.entries(workspaceSummary).filter(([k]) => k.endsWith(':open')).reduce((s, [, v]) => s + v, 0),
+      openItems: Object.entries(workspaceSummary)
+        .filter(([k]) => k.endsWith(':open'))
+        .reduce((s, [, v]) => s + v, 0),
     },
     repo: {
       nodes: repoStats.nodes,

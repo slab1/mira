@@ -14,6 +14,7 @@ import {
 import type { Insight } from './online.js'
 import { KnowledgeBase } from './knowledge.js'
 import type { JsonValue } from '../types/index.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 // ----------------------------------------------------------------
 // tiny in-memory Bus + MiraDB doubles (just enough for OnlineLearner)
@@ -263,43 +264,49 @@ describe('KnowledgeBase.storeInsight + utility feedback loop', () => {
       rawExcerpt: '',
       createdAt: Date.now(),
     }
-    const first = await kb.storeInsight(ins)
-    const again = await kb.storeInsight({
-      ...ins,
-      summary: 'pin tool versions explicitly (refined)',
-    })
+    const first = await kb.storeInsight(ins, SYSTEM_MEMORY_SCOPE)
+    const again = await kb.storeInsight(
+      {
+        ...ins,
+        summary: 'pin tool versions explicitly (refined)',
+      },
+      SYSTEM_MEMORY_SCOPE,
+    )
     // Same entry id — the second call updates in place
     expect(again.id).toBe(first.id)
-    expect(kb.list({ source: 'online' })).toHaveLength(1)
-    expect(kb.get(first.id)?.accessCount).toBeGreaterThan(0)
+    expect(kb.list(SYSTEM_MEMORY_SCOPE, { source: 'online' })).toHaveLength(1)
+    expect(kb.get(first.id, SYSTEM_MEMORY_SCOPE)?.accessCount).toBeGreaterThan(0)
 
     // Bump utility by turn results
-    kb.bumpUtility(first.id, 1)
-    kb.bumpUtility(first.id, 1)
-    kb.bumpUtility(first.id, -1)
-    const entry = kb.get(first.id)!
+    kb.bumpUtility(first.id, 1, SYSTEM_MEMORY_SCOPE)
+    kb.bumpUtility(first.id, 1, SYSTEM_MEMORY_SCOPE)
+    kb.bumpUtility(first.id, -1, SYSTEM_MEMORY_SCOPE)
+    const entry = kb.get(first.id, SYSTEM_MEMORY_SCOPE)!
     expect(typeof entry.metadata.utility === 'number' && entry.metadata.utility === 1).toBe(true)
   })
 
   test('utility is clamped at ±20', async () => {
     const kb = new KnowledgeBase()
-    const stored = await kb.storeInsight({
-      id: 'ins_clamp',
-      source: 'https://x.local/y',
-      sourceTitle: 'Y',
-      category: 'agent-technique',
-      summary: 's',
-      pattern: 'p',
-      relevance: 1,
-      tags: [],
-      rawExcerpt: '',
-      createdAt: Date.now(),
-    })
-    for (let i = 0; i < 50; i++) kb.bumpUtility(stored.id, 1)
-    const entry = kb.get(stored.id)!
+    const stored = await kb.storeInsight(
+      {
+        id: 'ins_clamp',
+        source: 'https://x.local/y',
+        sourceTitle: 'Y',
+        category: 'agent-technique',
+        summary: 's',
+        pattern: 'p',
+        relevance: 1,
+        tags: [],
+        rawExcerpt: '',
+        createdAt: Date.now(),
+      },
+      SYSTEM_MEMORY_SCOPE,
+    )
+    for (let i = 0; i < 50; i++) kb.bumpUtility(stored.id, 1, SYSTEM_MEMORY_SCOPE)
+    const entry = kb.get(stored.id, SYSTEM_MEMORY_SCOPE)!
     expect((entry.metadata.utility as number) <= 20).toBe(true)
-    for (let i = 0; i < 50; i++) kb.bumpUtility(stored.id, -1)
-    expect((kb.get(stored.id)!.metadata.utility as number) >= -20).toBe(true)
+    for (let i = 0; i < 50; i++) kb.bumpUtility(stored.id, -1, SYSTEM_MEMORY_SCOPE)
+    expect((kb.get(stored.id, SYSTEM_MEMORY_SCOPE)!.metadata.utility as number) >= -20).toBe(true)
   })
 })
 
@@ -377,7 +384,8 @@ describe('keyless search tier-4 — DuckDuckGo HTML fallback', () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       seen.push(url)
-      if (url.includes('hn.algolia.com')) return new Response(JSON.stringify({ hits: [] }), { status: 200 })
+      if (url.includes('hn.algolia.com'))
+        return new Response(JSON.stringify({ hits: [] }), { status: 200 })
       if (url.includes('html.duckduckgo.com')) return new Response(DDG_FIXTURE, { status: 200 })
       if (url.includes('ddg-target.example')) {
         return new Response(
@@ -509,6 +517,8 @@ describe('extractPattern — code-fenced snippet candidates', () => {
       },
     ])
     expect(insights).toHaveLength(1)
-    expect(insights[0].pattern).toBe('Use content hashes for every agent tool cache key in the loop.')
+    expect(insights[0].pattern).toBe(
+      'Use content hashes for every agent tool cache key in the loop.',
+    )
   })
 })

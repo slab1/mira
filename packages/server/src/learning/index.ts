@@ -78,6 +78,13 @@ import type { Bus } from '../bus/index.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
 import { Hono } from 'hono'
+import {
+  createOwnerMemoryScope,
+  resolveSessionMemoryScope,
+  SYSTEM_MEMORY_SCOPE,
+  type MemoryScope,
+  type MemoryVisibility,
+} from '../memory/scope.js'
 
 export interface LearningSystemDeps {
   db?: MiraDB
@@ -111,6 +118,53 @@ export interface LearningSystem {
   gateway?: Gateway
   db?: MiraDB
   bus?: Bus
+}
+
+export interface LearningRouteAuth {
+  resolveOwner?: (token: string) => string | undefined
+  orgOfOwner?: (ownerID: string) => string | undefined
+  /** When false, this single-user server uses its explicit `default` principal. */
+  ownershipEnabled?: () => boolean
+  /** Optional explicit permission for process-wide project-health aggregates. */
+  canReadGlobalHealth?: (ownerID: string) => boolean
+}
+
+type MemoryScopeResolution = { scope: MemoryScope } | { status: 401 | 404 }
+
+function resolveLearningMemoryScope(
+  system: LearningSystem,
+  authorization: string | undefined,
+  sessionID: string | null,
+  auth: LearningRouteAuth,
+): MemoryScopeResolution {
+  const token = authorization?.replace(/^Bearer\s+/i, '').trim() ?? ''
+  const authenticatedOwner = token ? auth.resolveOwner?.(token) : undefined
+  const ownerID =
+    authenticatedOwner ?? (auth.ownershipEnabled?.() === false ? 'default' : undefined)
+  if (!ownerID) return { status: 401 }
+  const orgID = auth.orgOfOwner?.(ownerID) ?? null
+  if (!sessionID) return { scope: createOwnerMemoryScope(ownerID, orgID) }
+  try {
+    const scope = resolveSessionMemoryScope(system.db, sessionID)
+    // Org membership may grant session metadata access, but it must not silently
+    // widen private memory access through a caller-selected session id.
+    if (scope.ownerID !== ownerID) return { status: 404 }
+    return { scope }
+  } catch {
+    return { status: 404 }
+  }
+}
+
+function resolveWorkspaceRequestScope(
+  system: LearningSystem,
+  authorization: string | undefined,
+  sessionID: string | null,
+  auth: LearningRouteAuth,
+): MemoryScopeResolution {
+  const resolution = resolveLearningMemoryScope(system, authorization, sessionID, auth)
+  if ('status' in resolution) return resolution
+  if (!resolution.scope.workspaceID) return { status: 404 }
+  return resolution
 }
 
 /**
@@ -195,14 +249,14 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
       // Stamp related memories with elevated provenance when a stage passes
       const provenanceLevel = stage === 'benchmark' ? 'benchmark-verified' : 'ci-verified'
       const related = knowledge
-        .list({ limit: 200 })
+        .list(SYSTEM_MEMORY_SCOPE, { limit: 200 })
         .filter((e) => e.metadata.proposalId === proposalId || e.title.includes(proposalId))
       for (const mem of related.slice(0, 5)) {
-        void knowledge.stampProvenance(mem.id, provenanceLevel).catch(() => {})
+        void knowledge.stampProvenance(mem.id, provenanceLevel, SYSTEM_MEMORY_SCOPE).catch(() => {})
       }
       // Mirror stage pass into workspace intelligence as a decision item
       try {
-        workspace.upsert({
+        workspace.upsert(SYSTEM_MEMORY_SCOPE, {
           kind: 'decision',
           title: `Governance: ${proposalId}`,
           description: `Stage ${stage} passed`,
@@ -235,7 +289,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
           : p.to === 'REJECTED' || p.to === 'ROLLED_BACK'
             ? 'wontfix'
             : 'in-progress'
-      workspace.upsert({
+      workspace.upsert(SYSTEM_MEMORY_SCOPE, {
         kind: 'decision',
         title: `Governance: ${p.proposalId}`,
         description: `${p.from ?? '?'} → ${p.to}${p.stage ? ` via ${p.stage}` : ''}${p.reason ? ` — ${p.reason}` : ''}`,
@@ -328,6 +382,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
 export function mountLearningRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   system: LearningSystem,
+  auth: LearningRouteAuth = {},
 ): void {
   // Governance proposal routes (/evolution/proposals*) — wired to the
   // GovernanceGate created in createLearningSystem(). Idempotent: no-ops if
@@ -350,14 +405,43 @@ export function mountLearningRoutes(
 
   // Workspace items — persistent workspace awareness (issues, decisions, roadmap, tech-debt).
   // Fed by findings (issues) and governance transitions (decisions); also writable manually.
+  const isFindingMirror = (item: WorkspaceItem) => typeof item.metadata.findingId === 'string'
   app.get('/workspace/items', (c) => {
+    const sessionID = c.req.query('sessionID')?.trim()
+    if (!sessionID) return c.json({ error: 'sessionID required' }, 400)
+    const resolution = resolveWorkspaceRequestScope(
+      system,
+      c.req.header('Authorization'),
+      sessionID,
+      auth,
+    )
+    if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
     const kind = c.req.query('kind') as WorkspaceItemKind | undefined
     const status = c.req.query('status') as WorkspaceItem['status'] | undefined
-    return c.json(system.workspace.query({ kind, status }))
+    return c.json(
+      system.workspace
+        .query(resolution.scope, { kind, status })
+        .filter((item) => !isFindingMirror(item)),
+    )
   })
 
   app.get('/workspace/items/summary', (c) => {
-    return c.json(system.workspace.summary())
+    const sessionID = c.req.query('sessionID')?.trim()
+    if (!sessionID) return c.json({ error: 'sessionID required' }, 400)
+    const resolution = resolveWorkspaceRequestScope(
+      system,
+      c.req.header('Authorization'),
+      sessionID,
+      auth,
+    )
+    if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
+    const summary: Record<string, number> = {}
+    for (const item of system.workspace.query(resolution.scope)) {
+      if (isFindingMirror(item)) continue
+      const key = `${item.kind}:${item.status}`
+      summary[key] = (summary[key] ?? 0) + 1
+    }
+    return c.json(summary)
   })
 
   app.post('/workspace/items', async (c) => {
@@ -368,7 +452,16 @@ export function mountLearningRoutes(
       status?: string
       priority?: string
       metadata?: Record<string, string | number | boolean>
+      sessionID?: string
     }
+    if (!body.sessionID?.trim()) return c.json({ error: 'sessionID required' }, 400)
+    const resolution = resolveWorkspaceRequestScope(
+      system,
+      c.req.header('Authorization'),
+      body.sessionID.trim(),
+      auth,
+    )
+    if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
     const validKinds = ['roadmap', 'issue', 'tech-debt', 'ci-status', 'decision']
     const validStatuses = ['open', 'in-progress', 'resolved', 'wontfix']
     const validPriorities = ['low', 'medium', 'high']
@@ -382,7 +475,7 @@ export function mountLearningRoutes(
     if (body.priority && !validPriorities.includes(body.priority)) {
       return c.json({ error: `priority must be one of: ${validPriorities.join(', ')}` }, 400)
     }
-    const item = system.workspace.upsert({
+    const item = system.workspace.upsert(resolution.scope, {
       kind: body.kind as WorkspaceItemKind,
       title: body.title.trim(),
       description: body.description,
@@ -395,15 +488,23 @@ export function mountLearningRoutes(
 
   app.patch('/workspace/items/:id/status', async (c) => {
     const id = c.req.param('id')
-    const body = (await c.req.json().catch(() => ({}))) as { status?: string }
+    const body = (await c.req.json().catch(() => ({}))) as { status?: string; sessionID?: string }
+    if (!body.sessionID?.trim()) return c.json({ error: 'sessionID required' }, 400)
+    const resolution = resolveWorkspaceRequestScope(
+      system,
+      c.req.header('Authorization'),
+      body.sessionID.trim(),
+      auth,
+    )
+    if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
     const valid = ['open', 'in-progress', 'resolved', 'wontfix']
     if (!body.status || !valid.includes(body.status)) {
       return c.json({ error: `status must be one of: ${valid.join(', ')}` }, 400)
     }
-    const item = system.workspace.get(id)
-    if (!item) return c.json({ error: 'not found' }, 404)
-    system.workspace.setStatus(id, body.status as WorkspaceItem['status'])
-    return c.json(system.workspace.get(id))
+    const item = system.workspace.get(resolution.scope, id)
+    if (!item || isFindingMirror(item)) return c.json({ error: 'not found' }, 404)
+    system.workspace.setStatus(resolution.scope, id, body.status as WorkspaceItem['status'])
+    return c.json(system.workspace.get(resolution.scope, id))
   })
 
   // Decision log — why major actions were taken, with evidence and alternatives
@@ -415,9 +516,11 @@ export function mountLearningRoutes(
 
   // Strategic goals (P2.1) — long-term objectives; structured records + lifecycle.
   app.get('/goal', (c) => {
+    const resolution = resolveLearningMemoryScope(system, c.req.header('Authorization'), null, auth)
+    if ('status' in resolution) return c.json({ error: 'unauthorized' }, resolution.status)
     const status = c.req.query('status') as GoalStatus | undefined
     const limit = Math.min(Number(c.req.query('limit') ?? '50') || 50, 100)
-    return c.json(system.goals.list({ status, limit }))
+    return c.json(system.goals.list({ status, limit }, resolution.scope))
   })
 
   app.post('/goal', async (c) => {
@@ -426,18 +529,33 @@ export function mountLearningRoutes(
       description?: string
       rationale?: string
       priority?: string
+      visibility?: string
     }
+    const resolution = resolveLearningMemoryScope(system, c.req.header('Authorization'), null, auth)
+    if ('status' in resolution) return c.json({ error: 'unauthorized' }, resolution.status)
     if (!body.title?.trim()) return c.json({ error: 'title required' }, 400)
     const validPriorities = ['high', 'medium', 'low']
     if (body.priority && !validPriorities.includes(body.priority)) {
       return c.json({ error: `priority must be one of: ${validPriorities.join(', ')}` }, 400)
     }
-    const goal = system.goals.create({
-      title: body.title.trim(),
-      description: body.description,
-      rationale: body.rationale,
-      priority: body.priority as GoalPriority,
-    })
+    if (body.visibility !== undefined && body.visibility !== 'owner' && body.visibility !== 'org') {
+      return c.json({ error: 'visibility must be owner or org' }, 400)
+    }
+    let goal
+    try {
+      goal = system.goals.create(
+        {
+          title: body.title.trim(),
+          description: body.description,
+          rationale: body.rationale,
+          priority: body.priority as GoalPriority,
+        },
+        resolution.scope,
+        (body.visibility as 'owner' | 'org' | undefined) ?? 'owner',
+      )
+    } catch {
+      return c.json({ error: 'goal visibility is not allowed for this caller' }, 403)
+    }
     system.bus?.publish({
       type: 'job.updated',
       payload: { goal: goal.id, action: 'created' },
@@ -448,27 +566,31 @@ export function mountLearningRoutes(
 
   app.patch('/goal/:id/status', async (c) => {
     const id = c.req.param('id')
+    const resolution = resolveLearningMemoryScope(system, c.req.header('Authorization'), null, auth)
+    if ('status' in resolution) return c.json({ error: 'unauthorized' }, resolution.status)
     const body = (await c.req.json().catch(() => ({}))) as { status?: string }
     const valid = ['active', 'achieved', 'abandoned']
     if (!body.status || !valid.includes(body.status)) {
       return c.json({ error: `status must be one of: ${valid.join(', ')}` }, 400)
     }
-    const goal = system.goals.updateStatus(id, body.status as GoalStatus)
+    const goal = system.goals.updateStatus(id, body.status as GoalStatus, resolution.scope)
     if (!goal) return c.json({ error: 'not found' }, 404)
     return c.json(goal)
   })
 
   app.post('/goal/:id/milestone', async (c) => {
     const id = c.req.param('id')
+    const resolution = resolveLearningMemoryScope(system, c.req.header('Authorization'), null, auth)
+    if ('status' in resolution) return c.json({ error: 'unauthorized' }, resolution.status)
     const body = (await c.req.json().catch(() => ({}))) as { label?: string; complete?: string }
     if (body.complete) {
-      const goal = system.goals.completeMilestone(id, body.complete)
+      const goal = system.goals.completeMilestone(id, body.complete, resolution.scope)
       if (!goal) return c.json({ error: 'not found' }, 404)
       return c.json(goal)
     }
     if (!body.label?.trim())
       return c.json({ error: 'label required (or complete=<milestoneId>)' }, 400)
-    const goal = system.goals.addMilestone(id, body.label)
+    const goal = system.goals.addMilestone(id, body.label, resolution.scope)
     if (!goal) return c.json({ error: 'not found' }, 404)
     return c.json(goal, 201)
   })
@@ -476,11 +598,27 @@ export function mountLearningRoutes(
   // Project Health Score (P2.2) — composite over findings/audit/governance/debt.
   // Distinct from /health (process) and /learning/score (session).
   app.get('/workspace/health', async (c) => {
+    const sessionID = c.req.query('sessionID')?.trim()
+    if (!sessionID) return c.json({ error: 'sessionID required' }, 400)
+    const resolution = resolveWorkspaceRequestScope(
+      system,
+      c.req.header('Authorization'),
+      sessionID,
+      auth,
+    )
+    if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
+    if (
+      auth.ownershipEnabled?.() !== false &&
+      !auth.canReadGlobalHealth?.(resolution.scope.ownerID)
+    ) {
+      return c.json({ error: 'global project health access denied' }, 403)
+    }
     const { computeProjectHealth } = await import('../workspace/health.js')
     const health = await computeProjectHealth({
       db: system.db,
       workspace: system.workspace,
       governance: system.governance,
+      scope: resolution.scope,
     })
     return c.json(health)
   })
@@ -491,12 +629,26 @@ export function mountLearningRoutes(
     try {
       const { analyzeTimelineToWorkspace } = await import('../repo/timeline.js')
       const mirror = c.req.query('mirror') === '1' || c.req.query('mirror') === 'true'
+      const sessionID = c.req.query('sessionID')?.trim()
+      if (!sessionID) return c.json({ error: 'sessionID required' }, 400)
+      const resolution = resolveWorkspaceRequestScope(
+        system,
+        c.req.header('Authorization'),
+        sessionID,
+        auth,
+      )
+      if ('status' in resolution) return c.json({ error: 'not found' }, resolution.status)
+      const sessionRow = system.db?.sqlite
+        .prepare('SELECT cwd FROM sessions WHERE id = ?')
+        .get(sessionID) as { cwd: string | null } | undefined
+      if (!sessionRow?.cwd?.trim()) return c.json({ error: 'session workspace unavailable' }, 404)
       const limit = Math.min(Number(c.req.query('limit') ?? '200') || 200, 500)
       const since = c.req.query('since') ?? null
       const result = analyzeTimelineToWorkspace(
-        process.cwd(),
+        sessionRow.cwd,
         mirror ? system.workspace : undefined,
         { limit, since },
+        mirror ? resolution.scope : undefined,
       )
       if (!result.ok) return c.json(result, 400)
       return c.json(result)
@@ -506,10 +658,15 @@ export function mountLearningRoutes(
   })
 
   app.get('/learning/status', (c) => {
-    const { top, bottom } = rankByUtility(system.knowledge)
+    const resolution = resolveLearningMemoryScope(system, c.req.header('Authorization'), null, auth)
+    if ('status' in resolution) return c.json({ error: 'unauthorized' }, resolution.status)
+    const { top, bottom } = rankByUtility(system.knowledge, resolution.scope)
     return c.json({
       scheduler: system.scheduler.status(),
-      knowledge: { size: system.knowledge.size(), tiers: ['episodic', 'semantic', 'procedural'] },
+      knowledge: {
+        size: system.knowledge.list(resolution.scope, { limit: 500 }).length,
+        tiers: ['episodic', 'semantic', 'procedural'],
+      },
       usage: system.usage.getStats(),
       // Phase 4 surfacing: utility feedback made visible (top 3 / bottom 3)
       topPerforming: top,
@@ -526,42 +683,79 @@ export function mountLearningRoutes(
 
   app.get('/learning/insights', async (c) => {
     const url = new URL(c.req.url)
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      url.searchParams.get('sessionID'),
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const tier = url.searchParams.get('tier') as MemoryTier | null
     const source = url.searchParams.get('source') as MemorySource | null
     const q = url.searchParams.get('q')
     if (q) {
       const results = await system.knowledge.retrieve({
         query: q,
+        scope: resolution.scope,
         tier: tier ?? undefined,
         limit: 20,
       })
       return c.json(results)
     }
     return c.json(
-      system.knowledge.list({ tier: tier ?? undefined, source: source ?? undefined, limit: 50 }),
+      system.knowledge.list(resolution.scope, {
+        tier: tier ?? undefined,
+        source: source ?? undefined,
+        limit: 50,
+      }),
     )
   })
 
   // H2-1 Memory v2: graph + temporal — read-only, for web MemoryGraph canvas
   app.get('/knowledge/graph', async (c) => {
     const url = new URL(c.req.url)
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      url.searchParams.get('sessionID'),
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '100') || 100, 500)
-    const graph = await system.knowledge.getGraph(limit)
+    const graph = await system.knowledge.getGraph(resolution.scope, limit)
     return c.json(graph)
   })
 
   // Alias for web convenience (same payload)
   app.get('/learning/graph', async (c) => {
     const url = new URL(c.req.url)
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      url.searchParams.get('sessionID'),
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '100') || 100, 500)
-    const graph = await system.knowledge.getGraph(limit)
+    const graph = await system.knowledge.getGraph(resolution.scope, limit)
     return c.json(graph)
   })
 
   // H3-E: POST /knowledge/:id/touch — bump lastAccessedAt + accessCount
   app.post('/knowledge/:id/touch', async (c) => {
     const id = c.req.param('id')
-    const entry = system.knowledge.get(id)
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
+    const entry = system.knowledge.get(id, resolution.scope)
     if (!entry) return c.json({ error: 'not found' }, 404)
     system.bus?.publish({
       type: 'job.updated',
@@ -582,7 +776,18 @@ export function mountLearningRoutes(
     const content = typeof body.content === 'string' ? body.content.trim() : ''
     const tier = body.tier ?? 'semantic'
     const tags = Array.isArray(body.tags) ? body.tags : []
-    const sessionID = body.sessionID ?? null
+    const sessionID = typeof body.sessionID === 'string' ? body.sessionID : null
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      sessionID,
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
+    const requestedVisibility = body.visibility ?? (sessionID ? 'session' : 'owner')
+    if (!['session', 'workspace', 'project', 'owner', 'org'].includes(requestedVisibility))
+      return c.json({ error: 'invalid memory visibility' }, 400)
     if (!title || title.length > 200) return c.json({ error: 'title required (1-200 chars)' }, 400)
     if (!content || content.length > 4000)
       return c.json({ error: 'content required (1-4000 chars)' }, 400)
@@ -595,6 +800,8 @@ export function mountLearningRoutes(
       content,
       tags,
       metadata: { seededFrom: 'graph', sessionID },
+      scope: resolution.scope,
+      visibility: requestedVisibility as Exclude<MemoryVisibility, 'quarantined' | 'system'>,
       // §6.6: a human asserted this → human-verified (1.0) per §3 mapping
       sourceKind: 'user-stated',
       createdBy: 'user',
@@ -610,11 +817,19 @@ export function mountLearningRoutes(
   // H3-E: DELETE /knowledge/:id — remove a knowledge entry
   app.delete('/knowledge/:id', async (c) => {
     const id = c.req.param('id')
-    const entry = system.knowledge.get(id)
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      c.req.query('sessionID') ?? null,
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
+    const entry = system.knowledge.get(id, resolution.scope)
     if (!entry) return c.json({ error: 'not found' }, 404)
     // Tombstone + persist — the old in-memory-only delete resurrected the row
     // on every restart.
-    if (!system.knowledge.remove(id)) return c.json({ error: 'not found' }, 404)
+    if (!system.knowledge.remove(id, resolution.scope)) return c.json({ error: 'not found' }, 404)
     system.bus?.publish({
       type: 'job.updated',
       payload: { action: 'deleted', id },
@@ -630,9 +845,19 @@ export function mountLearningRoutes(
     if (!sqlite) return c.json({ error: 'db required' }, 500)
     try {
       const row = sqlite
-        .prepare('SELECT id, title, severity, status, source, evidence FROM findings WHERE id = ?')
+        .prepare(
+          'SELECT id, session_id, title, severity, status, source, evidence FROM findings WHERE id = ?',
+        )
         .get(id) as Record<string, unknown> | undefined
       if (!row) return c.json({ error: 'not found' }, 404)
+      const sessionID = typeof row.session_id === 'string' ? row.session_id : null
+      const resolution = resolveLearningMemoryScope(
+        system,
+        c.req.header('Authorization'),
+        sessionID,
+        auth,
+      )
+      if ('status' in resolution || !sessionID) return c.json({ error: 'not found' }, 404)
       if (row.status === 'resolved') return c.json({ error: 'already resolved' }, 409)
       sqlite
         .prepare('UPDATE findings SET status = ?, updated_at = ? WHERE id = ?')
@@ -640,9 +865,9 @@ export function mountLearningRoutes(
       // Mirror resolution into workspace intelligence
       try {
         const item = system.workspace
-          .query({ kind: 'issue' })
+          .query(resolution.scope, { kind: 'issue' })
           .find((i) => i.metadata.findingId === id)
-        if (item) system.workspace.setStatus(item.id, 'resolved')
+        if (item) system.workspace.setStatus(resolution.scope, item.id, 'resolved')
       } catch {
         // best-effort
       }
@@ -657,6 +882,8 @@ export function mountLearningRoutes(
         sourceKind: 'derived',
         derivedFrom: [`finding:${id}`],
         sourceRef: `finding:${id}`,
+        scope: resolution.scope,
+        visibility: 'session',
       })
       system.bus?.publish({
         type: 'job.updated',
@@ -680,6 +907,14 @@ export function mountLearningRoutes(
     const sessionID = url.searchParams.get('sessionID') ?? url.searchParams.get('sessionId') ?? ''
     const format = url.searchParams.get('format') ?? ''
     const requestId = c.get('requestId') ?? ''
+    const resolution = resolveLearningMemoryScope(
+      system,
+      c.req.header('Authorization'),
+      sessionID || null,
+      auth,
+    )
+    if ('status' in resolution)
+      return c.json({ error: 'memory scope unavailable' }, resolution.status)
 
     // Resolve cost from gateway (per-process cumulative)
     let costUSD = 0
@@ -691,12 +926,12 @@ export function mountLearningRoutes(
     // Memory hits: count knowledge entries (or per-session if we had tracking)
     let memoryHits = 0
     try {
-      memoryHits = system.knowledge.size()
+      memoryHits = system.knowledge.list(resolution.scope, { limit: 500 }).length
     } catch {}
     // If sessionID provided, try to count session-specific knowledge (best-effort)
     if (sessionID) {
       try {
-        const list = system.knowledge.list({ limit: 100 })
+        const list = system.knowledge.list(resolution.scope, { limit: 100 })
         // Heuristic: entries whose metadata.sessionID matches
         const perSession = list.filter(
           (e) => (e.metadata as Record<string, unknown>)?.sessionID === sessionID,
@@ -943,11 +1178,14 @@ export function mountLearningRoutes(
 /** Phase 4 surfacing — top/bottom 3 knowledge entries by utility for
  *  `/learning/status` (worst first in `bottom`). Tombstoned entries are
  *  already excluded by `knowledge.list()`. */
-function rankByUtility(kb: KnowledgeBase): {
+function rankByUtility(
+  kb: KnowledgeBase,
+  scope: MemoryScope,
+): {
   top: Array<{ id: string; title: string; utility: number; source: string; tags: string[] }>
   bottom: Array<{ id: string; title: string; utility: number; source: string; tags: string[] }>
 } {
-  const scored = kb.list({ limit: 200 }).map((e) => ({
+  const scored = kb.list(scope, { limit: 200 }).map((e) => ({
     id: e.id,
     title: e.title,
     utility: typeof e.metadata.utility === 'number' ? e.metadata.utility : 0,

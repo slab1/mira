@@ -47,6 +47,7 @@ import { SKILLS_DIR, ensureSkillsSeeded } from '../skills/loader.js'
 import { SEEDED_SKILLS } from '../skills/seeded-skills.js'
 import type { StoreInput } from '../learning/knowledge.js'
 import type { MiraConfig } from '../types/index.js'
+import { createOwnerMemoryScope, workspaceScopeID, type MemoryScope } from '../memory/scope.js'
 
 const KINDS = ['skill', 'agent', 'knowledge', 'vertical'] as const
 
@@ -102,8 +103,26 @@ export function mountCommunityRoutes(
     knowledge?: {
       store: (input: StoreInput) => Promise<{ id: string }>
     }
+    resolveOwner?: (token: string) => string | undefined
+    orgOfOwner?: (ownerID: string) => string | undefined
+    ownershipEnabled?: () => boolean
   },
 ) {
+  const memoryScopeFor = (c: Context, cwd: string): MemoryScope | null => {
+    const token =
+      c.req
+        .header('Authorization')
+        ?.replace(/^Bearer\s+/i, '')
+        .trim() ?? ''
+    const authenticatedOwner = token ? deps.resolveOwner?.(token) : undefined
+    const ownerID =
+      authenticatedOwner ?? (deps.ownershipEnabled?.() === false ? 'default' : undefined)
+    if (!ownerID) return null
+    return {
+      ...createOwnerMemoryScope(ownerID, deps.orgOfOwner?.(ownerID)),
+      workspaceID: workspaceScopeID(cwd),
+    }
+  }
   // ── GET /community/registry — catalog browse/search across kinds ──
   app.get('/community/registry', (c: Context) => {
     const rawQ = c.req.query('q') ?? ''
@@ -268,6 +287,9 @@ export function mountCommunityRoutes(
     if (!entry) return c.json({ error: `vertical not found in registry: ${name}` }, 404)
     const plan = planVertical(entry, cwd)
     if (!plan) return c.json({ error: 'entry is not a vertical bundle' }, 400)
+    const memoryScope = plan.knowledge.length > 0 ? memoryScopeFor(c, cwd) : null
+    if (plan.knowledge.length > 0 && !memoryScope)
+      return c.json({ error: 'authentication required for knowledge install' }, 401)
     if (plan.missing.length > 0)
       return c.json(
         { error: `vertical references missing catalog entries: ${plan.missing.join(', ')}` },
@@ -345,6 +367,8 @@ export function mountCommunityRoutes(
                 metadata: { module: mod.name, vertical: name, installed: true },
                 sourceKind: 'user-stated',
                 createdBy: 'user',
+                scope: memoryScope!,
+                visibility: 'workspace',
               })
               seeded.push(stored.id)
             }
@@ -419,6 +443,8 @@ export function mountCommunityRoutes(
     if (entry.source.kind !== 'knowledge')
       return c.json({ error: 'entry is not a knowledge module' }, 400)
     if (!deps.knowledge) return c.json({ error: 'knowledge store unavailable' }, 503)
+    const memoryScope = memoryScopeFor(c, cwd)
+    if (!memoryScope) return c.json({ error: 'authentication required for knowledge install' }, 401)
     const ids: string[] = []
     for (const e of entry.source.entries) {
       const stored = await deps.knowledge.store({
@@ -430,6 +456,8 @@ export function mountCommunityRoutes(
         metadata: { module: name, installed: true },
         sourceKind: 'user-stated',
         createdBy: 'user',
+        scope: memoryScope,
+        visibility: 'workspace',
       })
       ids.push(stored.id)
     }

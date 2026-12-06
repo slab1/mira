@@ -23,8 +23,16 @@ import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import type { MemoryEntry, ProvenanceLevel } from '../learning/knowledge.js'
+import {
+  canReadMemory,
+  validateMemoryVisibility,
+  type MemoryScope,
+  type MemoryVisibility,
+  workspaceScopeID,
+} from './scope.js'
 import {
   normalizeProvenance,
   cautionFlag,
@@ -49,6 +57,9 @@ export interface EpisodicEntry {
   sourceKind?: SourceKind
   sourceRef?: string | null
   evidence?: EvidenceRef[]
+  /** Missing identity on legacy rows means quarantined; never infer scope. */
+  scope?: MemoryScope
+  visibility?: MemoryVisibility
 }
 
 export interface SemanticRelation {
@@ -63,6 +74,9 @@ export interface SemanticRelation {
   sourceKind?: SourceKind
   sourceRef?: string | null
   evidence?: EvidenceRef[]
+  /** Missing identity on legacy rows means quarantined; never infer scope. */
+  scope?: MemoryScope
+  visibility?: MemoryVisibility
 }
 
 export interface SemanticStore {
@@ -96,6 +110,17 @@ function tokenize(text: string): string[] {
   return m ?? []
 }
 
+function canReadScopedRecord(
+  record: { scope?: MemoryScope; visibility?: MemoryVisibility },
+  reader: MemoryScope,
+): boolean {
+  return (
+    !!record.scope &&
+    !!record.visibility &&
+    canReadMemory({ ...record.scope, visibility: record.visibility }, reader)
+  )
+}
+
 // ── MemoryController ─────────────────────────────────────────────────
 
 export class MemoryController {
@@ -108,10 +133,6 @@ export class MemoryController {
     this.episodicPath = path.join(this.memoryDir, 'episodic_memory.jsonl')
     this.semanticPath = path.join(this.memoryDir, 'semantic_memory.json')
     this._initStorage()
-    // P0-2: ensure data/memory_bank/active_work.md exists on boot (idempotent)
-    try {
-      ensureMemoryBank()
-    } catch {}
   }
 
   private _initStorage(): void {
@@ -138,8 +159,11 @@ export class MemoryController {
     task: string,
     action: string,
     outcome: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility,
     metadata: Record<string, unknown> = {},
   ): Promise<void> {
+    validateMemoryVisibility(scope, visibility)
     // §6.4 chokepoint 4: file-store writes get provenance defaults too
     const prov = normalizeProvenance({}, { now: Date.now() })
     const entry: EpisodicEntry = {
@@ -148,6 +172,8 @@ export class MemoryController {
       action,
       outcome,
       metadata,
+      scope,
+      visibility,
       provenance: prov.provenance,
       confidence: prov.confidence,
       sourceKind: prov.sourceKind,
@@ -175,13 +201,21 @@ export class MemoryController {
     task: string,
     action: string,
     outcome: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility,
     metadata?: Record<string, unknown>,
   ): Promise<void> {
-    return this.store_experience(task, action, outcome, metadata ?? {})
+    return this.store_experience(task, action, outcome, scope, visibility, metadata ?? {})
   }
 
-  async retrieve_similar_experiences(task_query: string, limit = 3): Promise<EpisodicEntry[]> {
-    const experiences = await this._load_experiences()
+  async retrieve_similar_experiences(
+    task_query: string,
+    scope: MemoryScope,
+    limit = 3,
+  ): Promise<EpisodicEntry[]> {
+    const experiences = (await this._load_experiences()).filter((entry) =>
+      canReadScopedRecord(entry, scope),
+    )
     if (!experiences.length) return []
     const queryTokens = tokenize(task_query)
     if (!queryTokens.length) return []
@@ -190,8 +224,12 @@ export class MemoryController {
   }
 
   /** Alias */
-  async retrieveSimilarExperiences(query: string, limit = 3): Promise<EpisodicEntry[]> {
-    return this.retrieve_similar_experiences(query, limit)
+  async retrieveSimilarExperiences(
+    query: string,
+    scope: MemoryScope,
+    limit = 3,
+  ): Promise<EpisodicEntry[]> {
+    return this.retrieve_similar_experiences(query, scope, limit)
   }
 
   private async _load_experiences(): Promise<EpisodicEntry[]> {
@@ -303,7 +341,14 @@ export class MemoryController {
 
   // ── L3: Semantic ───────────────────────────────────────────────────
 
-  async store_fact(subject: string, predicate: string, object_: string): Promise<void> {
+  async store_fact(
+    subject: string,
+    predicate: string,
+    object_: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility,
+  ): Promise<void> {
+    validateMemoryVisibility(scope, visibility)
     const data = await this._load_semantic()
     // §6.4 chokepoint 4: semantic triples carry the same provenance defaults
     const prov = normalizeProvenance({}, { now: Date.now() })
@@ -312,6 +357,8 @@ export class MemoryController {
       p: predicate,
       o: object_,
       timestamp: Date.now() / 1000,
+      scope,
+      visibility,
       provenance: prov.provenance,
       confidence: prov.confidence,
       sourceKind: prov.sourceKind,
@@ -327,13 +374,20 @@ export class MemoryController {
   }
 
   /** Alias camelCase */
-  async storeFact(subject: string, predicate: string, object_: string): Promise<void> {
-    return this.store_fact(subject, predicate, object_)
+  async storeFact(
+    subject: string,
+    predicate: string,
+    object_: string,
+    scope: MemoryScope,
+    visibility: MemoryVisibility,
+  ): Promise<void> {
+    return this.store_fact(subject, predicate, object_, scope, visibility)
   }
 
-  async query_semantic(entity: string): Promise<SemanticRelation[]> {
+  async query_semantic(entity: string, scope: MemoryScope): Promise<SemanticRelation[]> {
     const data = await this._load_semantic()
-    const hits = data.relations.filter((r) => r.s === entity || r.o === entity)
+    const readable = data.relations.filter((relation) => canReadScopedRecord(relation, scope))
+    const hits = readable.filter((r) => r.s === entity || r.o === entity)
     if (hits.length) return hits
     const tokens = entity
       .toLowerCase()
@@ -341,7 +395,7 @@ export class MemoryController {
       .filter((t) => t.length > 3)
     if (!tokens.length) return []
     const scored: SemanticRelation[] = []
-    for (const r of data.relations) {
+    for (const r of readable) {
       const text = `${r.s} ${r.o}`.toLowerCase()
       const overlap = tokens.filter((t) => text.includes(t)).length
       if (overlap) scored.push({ ...r, score: Math.round((overlap / tokens.length) * 1e4) / 1e4 })
@@ -350,8 +404,8 @@ export class MemoryController {
     return scored
   }
 
-  async querySemantic(entity: string): Promise<SemanticRelation[]> {
-    return this.query_semantic(entity)
+  async querySemantic(entity: string, scope: MemoryScope): Promise<SemanticRelation[]> {
+    return this.query_semantic(entity, scope)
   }
 
   private async _load_semantic(): Promise<SemanticStore> {
@@ -466,18 +520,21 @@ export class MemoryController {
 
   // ── L1: Working — Cognitive Packet ─────────────────────────────────
 
-  async generate_cognitive_packet(task_query: string): Promise<CognitivePacket> {
+  async generate_cognitive_packet(
+    task_query: string,
+    scope: MemoryScope,
+  ): Promise<CognitivePacket> {
     return {
-      episodic: await this.retrieve_similar_experiences(task_query),
-      semantic: await this.query_semantic(task_query),
+      episodic: await this.retrieve_similar_experiences(task_query, scope),
+      semantic: await this.query_semantic(task_query, scope),
       procedural: this.get_relevant_skills(task_query),
       timestamp: Date.now() / 1000,
     }
   }
 
   /** Alias camelCase */
-  async generateCognitivePacket(query: string): Promise<CognitivePacket> {
-    return this.generate_cognitive_packet(query)
+  async generateCognitivePacket(query: string, scope: MemoryScope): Promise<CognitivePacket> {
+    return this.generate_cognitive_packet(query, scope)
   }
 
   /** Build the COGNITIVE CONTEXT block injected into subagent prompts (port spawner.py packet_summary) */
@@ -538,19 +595,20 @@ export default MemoryController
 // Port of shared/memory_controller.py:270 + spawner.py packet_summary
 export async function generate_cognitive_packet(
   query: string,
+  scope: MemoryScope,
 ): Promise<{ episodic: unknown[]; semantic: unknown[]; procedural: unknown[]; timestamp: number }> {
   try {
     const { sharedKnowledge } = await import('../learning/knowledge.js')
     const kb = sharedKnowledge()
     const [episodic, semantic, procedural] = await Promise.all([
-      kb.retrieve({ query, tier: 'episodic', limit: 3 }).catch((): MemoryEntry[] => []),
-      kb.retrieve({ query, tier: 'semantic', limit: 3 }).catch((): MemoryEntry[] => []),
-      kb.retrieve({ query, tier: 'procedural', limit: 3 }).catch((): MemoryEntry[] => []),
+      kb.retrieve({ query, scope, tier: 'episodic', limit: 3 }).catch((): MemoryEntry[] => []),
+      kb.retrieve({ query, scope, tier: 'semantic', limit: 3 }).catch((): MemoryEntry[] => []),
+      kb.retrieve({ query, scope, tier: 'procedural', limit: 3 }).catch((): MemoryEntry[] => []),
     ])
     return { episodic, semantic, procedural, timestamp: Date.now() / 1000 }
   } catch {
     const mc = getMemoryController()
-    const pkt = await mc.generate_cognitive_packet(query)
+    const pkt = await mc.generate_cognitive_packet(query, scope)
     return pkt
   }
 }
@@ -564,35 +622,26 @@ export async function appendActiveWork(opts: {
   path?: string
   summary: string
   cwd?: string
+  /** Missing legacy callback scope is rejected without writing. */
+  scope?: MemoryScope
 }): Promise<void> {
   try {
-    const cwd = opts.cwd ?? process.cwd()
-    const dbPath = process.env.MIRA_DB
-    let bankDir: string
-    if (dbPath) {
-      const slash = dbPath.lastIndexOf('/')
-      bankDir = slash >= 0 ? `${dbPath.slice(0, slash)}/memory_bank` : `${cwd}/data/memory_bank`
-      // Handle relative dbPath without slash
-      if (!path.isAbsolute(bankDir) && !bankDir.startsWith(cwd)) {
-        bankDir = path.join(cwd, bankDir)
-      }
-    } else {
-      bankDir = path.join(cwd, 'data', 'memory_bank')
-    }
-    await fsp.mkdir(bankDir, { recursive: true })
-    const file = path.join(bankDir, 'active_work.md')
-    if (!fs.existsSync(file)) {
-      await fsp.writeFile(
-        file,
+    const directory = await openTeamMemoryBankDirectory(opts.cwd, opts.scope, true)
+    if (!directory) return
+    try {
+      await createTeamMemoryFileIfMissing(
+        directory,
+        'active_work.md',
         '# Active Work\n\nIn-progress branches, mid-migration notes, what the next session should resume.\n\n',
-        'utf-8',
       )
+      const timestamp = new Date().toISOString()
+      const cleanSummary = opts.summary.slice(0, 200).replace(/\r?\n/g, ' ').trim()
+      const pathPart = opts.path ? ` ${opts.path}` : ''
+      const line = `- ${timestamp} [${opts.tool}]${pathPart} — ${cleanSummary}\n`
+      await appendTeamMemoryFile(directory, 'active_work.md', line)
+    } finally {
+      await directory.close()
     }
-    const timestamp = new Date().toISOString()
-    const cleanSummary = opts.summary.slice(0, 200).replace(/\r?\n/g, ' ').trim()
-    const pathPart = opts.path ? ` ${opts.path}` : ''
-    const line = `- ${timestamp} [${opts.tool}]${pathPart} — ${cleanSummary}\n`
-    await fsp.appendFile(file, line, 'utf-8')
   } catch (e) {
     console.warn('[memory] appendActiveWork failed:', String(e))
   }
@@ -611,25 +660,233 @@ const TEAM_MEMORY_HEADERS: Record<TeamMemoryFile, string> = {
   tech_debt: '# Tech Debt\n\nKnown shortcuts, TODOs, and fragility.\n\n',
 }
 
-function resolveBankDir(cwd?: string): string {
-  // Test-hermeticity override: callers that pass an explicit cwd are trusted;
-  // incidental writers (decision-log mirror etc. without a cwd) redirect to
-  // the preload's temp dir so tests never pollute the repo's memory bank.
-  // Precedence + rationale: docs/TEST_HERMETICITY.md (§2)
-  const override = process.env.MIRA_MEMORY_BANK_DIR?.trim()
-  if (!cwd && override) return override
-  const eff = cwd ?? process.cwd()
-  const dbPath = process.env.MIRA_DB
-  if (dbPath) {
-    const slash = dbPath.lastIndexOf('/')
-    let bankDir: string =
-      slash >= 0 ? `${dbPath.slice(0, slash)}/memory_bank` : `${eff}/data/memory_bank`
-    if (!path.isAbsolute(bankDir) && !bankDir.startsWith(eff)) {
-      bankDir = path.join(eff, bankDir)
-    }
-    return bankDir
+/**
+ * Resolve the sole supported team-memory bank location. Scope must come from a
+ * trusted persisted session/owner and cwd must identify that exact workspace.
+ * Legacy global banks and process-wide path overrides are deliberately ignored.
+ */
+export function resolveTeamMemoryBankDir(
+  cwd: string | undefined,
+  scope: MemoryScope | undefined,
+): string | null {
+  const ownerID = scope?.ownerID?.trim()
+  const workspaceID = scope?.workspaceID
+  const workspaceCwd = cwd?.trim()
+  if (!ownerID || !workspaceID?.trim() || !workspaceCwd || !path.isAbsolute(workspaceCwd))
+    return null
+  if (workspaceScopeID(workspaceCwd) !== workspaceID) return null
+  let workspaceRoot: string
+  try {
+    workspaceRoot = fs.realpathSync(workspaceCwd)
+  } catch {
+    return null
   }
-  return path.join(eff, 'data', 'memory_bank')
+
+  // Team memory is workspace-bound but remains owner-private until Mira has
+  // an explicit workspace-membership authorization source. Org membership and
+  // matching cwd alone do not authorize cross-owner file sharing.
+  const principalHash = createHash('sha256').update(ownerID).digest('hex')
+  const bankDir = path.join(
+    workspaceRoot,
+    'data',
+    'memory_bank',
+    'scoped',
+    'owners',
+    principalHash,
+    workspaceID,
+  )
+  return hasSafeDirectoryPath(workspaceRoot, bankDir, false) ? bankDir : null
+}
+
+function hasSafeDirectoryPath(root: string, target: string, requireExists: boolean): boolean {
+  const relative = path.relative(root, target)
+  if (
+    !relative ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return false
+  }
+  let current = root
+  for (const segment of relative.split(path.sep)) {
+    current = path.join(current, segment)
+    try {
+      const stat = fs.lstatSync(current)
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return !requireExists
+      return false
+    }
+  }
+  return true
+}
+
+type TeamMemoryDirectoryHandle = Awaited<ReturnType<typeof fsp.open>>
+
+function descriptorDirectoryPath(handle: TeamMemoryDirectoryHandle): string | null {
+  if (process.platform === 'linux') return `/proc/self/fd/${handle.fd}`
+  if (process.platform === 'darwin') return `/dev/fd/${handle.fd}`
+  return null
+}
+
+/**
+ * Open every path component relative to an already-open directory descriptor.
+ * The path-based checks above are useful for lookup/UI callers only; actual
+ * memory I/O stays anchored to these handles so a parent cannot be swapped for
+ * a symlink between validation and open.
+ */
+async function openTeamMemoryBankDirectory(
+  cwd: string | undefined,
+  scope: MemoryScope | undefined,
+  create: boolean,
+): Promise<TeamMemoryDirectoryHandle | null> {
+  const bankDir = resolveTeamMemoryBankDir(cwd, scope)
+  if (!bankDir || !cwd) return null
+  let root: string
+  try {
+    root = fs.realpathSync(cwd)
+  } catch {
+    return null
+  }
+  const relative = path.relative(root, bankDir)
+  if (
+    !relative ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return null
+  }
+  // Node's portable fs API does not expose openat(). On Unix, `/proc/self/fd`
+  // and `/dev/fd` provide the equivalent descriptor-relative path anchor. Fail
+  // closed on platforms where that primitive is unavailable.
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return null
+
+  const filesystemRoot = path.parse(root).root
+  const rootSegments = path.relative(filesystemRoot, root).split(path.sep).filter(Boolean)
+  const bankSegments = relative.split(path.sep).filter(Boolean)
+  const segments = [...rootSegments, ...bankSegments]
+  const directoryFlags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+  let handle: TeamMemoryDirectoryHandle | undefined
+  try {
+    handle = await fsp.open(filesystemRoot, directoryFlags)
+    for (const [index, segment] of segments.entries()) {
+      const parentPath = descriptorDirectoryPath(handle)
+      if (!parentPath) throw new Error('Descriptor-relative team-memory access is unavailable')
+      const childPath = path.join(parentPath, segment)
+      if (create && index >= rootSegments.length) {
+        try {
+          await fsp.mkdir(childPath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      const next = await fsp.open(childPath, directoryFlags)
+      if (!(await next.stat()).isDirectory()) {
+        await next.close()
+        throw new Error('Team-memory path component is not a directory')
+      }
+      await handle.close()
+      handle = next
+    }
+    const result = handle
+    handle = undefined
+    return result
+  } catch {
+    await handle?.close().catch(() => {})
+    return null
+  }
+}
+
+function descriptorChildPath(directory: TeamMemoryDirectoryHandle, name: string): string | null {
+  if (!name || name === '.' || name === '..' || name.includes(path.sep) || name.includes('\0'))
+    return null
+  const parentPath = descriptorDirectoryPath(directory)
+  return parentPath ? path.join(parentPath, name) : null
+}
+
+async function createTeamMemoryFileIfMissing(
+  directory: TeamMemoryDirectoryHandle,
+  name: string,
+  contents: string,
+): Promise<void> {
+  const file = descriptorChildPath(directory, name)
+  if (!file) throw new Error('Unsafe team-memory file name or unsupported platform')
+  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined
+  try {
+    handle = await fsp.open(
+      file,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600,
+    )
+    await handle.writeFile(contents, 'utf-8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  } finally {
+    await handle?.close()
+  }
+}
+
+async function appendTeamMemoryFile(
+  directory: TeamMemoryDirectoryHandle,
+  name: string,
+  contents: string,
+): Promise<void> {
+  const file = descriptorChildPath(directory, name)
+  if (!file) throw new Error('Unsafe team-memory file name or unsupported platform')
+  const handle = await fsp.open(
+    file,
+    fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW,
+    0o600,
+  )
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error('Team-memory target is not a regular file')
+    await handle.writeFile(contents, 'utf-8')
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function readTeamMemoryFiles(
+  cwd: string,
+  scope: MemoryScope,
+): Promise<Array<{ name: string; contents: string }>> {
+  const directory = await openTeamMemoryBankDirectory(cwd, scope, false)
+  if (!directory) return []
+  const dir = descriptorDirectoryPath(directory)
+  if (!dir) {
+    await directory.close()
+    return []
+  }
+  let entries: fs.Dirent[]
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true })
+  } catch {
+    await directory.close()
+    return []
+  }
+  const files: Array<{ name: string; contents: string }> = []
+  try {
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+      let handle: Awaited<ReturnType<typeof fsp.open>> | undefined
+      try {
+        const file = descriptorChildPath(directory, entry.name)
+        if (!file) continue
+        handle = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+        if (!(await handle.stat()).isFile()) continue
+        files.push({ name: entry.name, contents: await handle.readFile('utf-8') })
+      } catch {
+        // Missing, replaced, or symlinked files are ignored rather than followed.
+      } finally {
+        await handle?.close()
+      }
+    }
+  } finally {
+    await directory.close()
+  }
+  return files
 }
 
 /** Append one entry to a team memory file (decisions/conventions/tech_debt). */
@@ -642,43 +899,37 @@ export async function appendTeamMemory(opts: {
   /** who/what produced this entry, e.g. "governance", "agent:coder" */
   source?: string
   cwd?: string
+  /** Missing legacy mirror scope is rejected without writing. */
+  scope?: MemoryScope
 }): Promise<void> {
   try {
-    const bankDir = resolveBankDir(opts.cwd)
-    await fsp.mkdir(bankDir, { recursive: true })
-    const file = path.join(bankDir, `${opts.file}.md`)
-    if (!fs.existsSync(file)) {
-      await fsp.writeFile(file, TEAM_MEMORY_HEADERS[opts.file], 'utf-8')
+    const directory = await openTeamMemoryBankDirectory(opts.cwd, opts.scope, true)
+    if (!directory) return
+    try {
+      const file = `${opts.file}.md`
+      await createTeamMemoryFileIfMissing(directory, file, TEAM_MEMORY_HEADERS[opts.file])
+      const timestamp = new Date().toISOString()
+      const clean = opts.summary.slice(0, 300).replace(/\r?\n/g, ' ').trim()
+      const srcPart = opts.source ? ` [${opts.source}]` : ''
+      let entry = `- ${timestamp}${srcPart} ${clean}\n`
+      if (opts.detail) {
+        const cleanDetail = opts.detail.slice(0, 500).replace(/\r?\n/g, ' ').trim()
+        entry += `  ${cleanDetail}\n`
+      }
+      await appendTeamMemoryFile(directory, file, entry)
+    } finally {
+      await directory.close()
     }
-    const timestamp = new Date().toISOString()
-    const clean = opts.summary.slice(0, 300).replace(/\r?\n/g, ' ').trim()
-    const srcPart = opts.source ? ` [${opts.source}]` : ''
-    let entry = `- ${timestamp}${srcPart} ${clean}\n`
-    if (opts.detail) {
-      const cleanDetail = opts.detail.slice(0, 500).replace(/\r?\n/g, ' ').trim()
-      entry += `  ${cleanDetail}\n`
-    }
-    await fsp.appendFile(file, entry, 'utf-8')
   } catch (e) {
     console.warn(`[memory] appendTeamMemory(${opts.file}) failed:`, String(e))
   }
 }
 
-// Ensure data/memory_bank/active_work.md exists on boot (idempotent)
-export async function ensureMemoryBank(cwd?: string): Promise<void> {
+// Ensure the scoped bank's templates exist (idempotent); missing scope is a no-op.
+export async function ensureMemoryBank(cwd?: string, scope?: MemoryScope): Promise<void> {
   try {
-    const cwdEff = cwd ?? process.cwd()
-    const dbPath = process.env.MIRA_DB
-    let bankDir: string
-    if (dbPath) {
-      const slash = dbPath.lastIndexOf('/')
-      bankDir = slash >= 0 ? `${dbPath.slice(0, slash)}/memory_bank` : `${cwdEff}/data/memory_bank`
-      if (!path.isAbsolute(bankDir) && !bankDir.startsWith(cwdEff))
-        bankDir = path.join(cwdEff, bankDir)
-    } else {
-      bankDir = path.join(cwdEff, 'data', 'memory_bank')
-    }
-    await fsp.mkdir(bankDir, { recursive: true })
+    const directory = await openTeamMemoryBankDirectory(cwd, scope, true)
+    if (!directory) return
     const files: Record<string, string> = {
       'active_work.md':
         '# Active Work\n\nIn-progress branches, mid-migration notes, what the next session should resume.\n\n',
@@ -687,11 +938,12 @@ export async function ensureMemoryBank(cwd?: string): Promise<void> {
       'tech_debt.md': '# Tech Debt\n\nKnown shortcuts, TODOs, and fragility.\n\n',
       'file_paths.md': '# File Paths\n\nFrequently referenced files and their roles.\n\n',
     }
-    for (const [name, content] of Object.entries(files)) {
-      const file = path.join(bankDir, name)
-      if (!fs.existsSync(file)) {
-        await fsp.writeFile(file, content, 'utf-8')
+    try {
+      for (const [name, content] of Object.entries(files)) {
+        await createTeamMemoryFileIfMissing(directory, name, content)
       }
+    } finally {
+      await directory.close()
     }
   } catch (e) {
     console.warn('[memory] ensureMemoryBank failed:', String(e))

@@ -7,6 +7,7 @@ import { ToolRegistry } from './registry.js'
 import { PermissionManager } from '../permission/index.js'
 import { Bus } from '../bus/index.js'
 import type { Gateway } from '../gateway/index.js'
+import { createOwnerMemoryScope } from '../memory/scope.js'
 
 // Open-findings sweep: blast-radius advisories, per-session map eviction, and
 // (in companion files) knowledge-delete persistence + audit error column.
@@ -223,17 +224,20 @@ describe('knowledge delete persists', () => {
   test('tombstone survives in the DB row (no resurrection on reload)', async () => {
     const { createLearningSystem } = await import('../learning/index.js')
     const system = createLearningSystem({ db, bus })
+    const scope = createOwnerMemoryScope('default')
     const entry = await system.knowledge.store({
       tier: 'semantic',
       source: 'user',
       title: 'delete me',
       content: 'evidence of a real delete',
+      scope,
+      visibility: 'owner',
     })
-    expect(system.knowledge.get(entry.id)).toBeDefined()
+    expect(system.knowledge.get(entry.id, scope)).toBeDefined()
 
-    expect(system.knowledge.remove(entry.id)).toBe(true)
-    expect(system.knowledge.remove(entry.id)).toBe(false)
-    expect(system.knowledge.get(entry.id)).toBeUndefined()
+    expect(system.knowledge.remove(entry.id, scope)).toBe(true)
+    expect(system.knowledge.remove(entry.id, scope)).toBe(false)
+    expect(system.knowledge.get(entry.id, scope)).toBeUndefined()
 
     // the persisted row is tombstoned — a reload cannot resurrect it
     const row = db.sqlite

@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from 'bun:test'
 import { createDatabase, migrate } from '../storage/db.js'
-import { writeFinding, openFindingsForContext } from './findings.js'
+import { writeFinding, listFindings, resolveFinding, openFindingsForContext } from './findings.js'
 import { ToolRegistry } from './registry.js'
 import { PermissionManager } from '../permission/index.js'
 import { Bus } from '../bus/index.js'
@@ -98,5 +98,32 @@ describe('critic feedback observation', () => {
 
   test('no findings → empty context, no header', async () => {
     expect(await openFindingsForContext(db)).toBe('')
+  })
+
+  test('finding list and prompt context are limited to own and same-org sessions', async () => {
+    const now = Date.now()
+    const insertSession = db.sqlite.prepare(
+      'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id, org_id) VALUES (?,?,?,?,?,?,?,?)',
+    )
+    insertSession.run('s-alice', 'Alice', 'm', 'p', now, now, 'alice', 'org-1')
+    insertSession.run('s-peer', 'Peer', 'm', 'p', now, now, 'peer', 'org-1')
+    insertSession.run('s-dave', 'Dave', 'm', 'p', now, now, 'dave', 'org-2')
+
+    const own = await writeFinding(db, { title: 'Alice private', sessionID: 's-alice' })
+    await writeFinding(db, { title: 'Org shared', sessionID: 's-peer' })
+    const foreign = await writeFinding(db, { title: 'Dave private', sessionID: 's-dave' })
+
+    const rows = await listFindings(db, {}, { sessionID: 's-alice' })
+    expect(rows.map((row) => row.title).sort()).toEqual(['Alice private', 'Org shared'])
+    const context = await openFindingsForContext(db, 's-alice')
+    expect(context).toContain('Alice private')
+    expect(context).toContain('Org shared')
+    expect(context).not.toContain('Dave private')
+
+    expect(await resolveFinding(db, foreign.id, { sessionID: 's-alice' })).toBeUndefined()
+    expect(
+      (await listFindings(db, { status: 'open' }, { sessionID: 's-dave' })).map((r) => r.id),
+    ).toContain(foreign.id)
+    expect((await resolveFinding(db, own.id, { sessionID: 's-alice' }))?.status).toBe('resolved')
   })
 })

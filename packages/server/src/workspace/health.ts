@@ -17,6 +17,7 @@
 import type { MiraDB } from '../storage/db.js'
 import type { WorkspaceIntelligence } from './intelligence.js'
 import type { GovernanceGate } from '../patching/governance/index.js'
+import type { MemoryScope } from '../memory/scope.js'
 
 export interface HealthComponent {
   key: string
@@ -154,17 +155,21 @@ async function governanceComponent(
 }
 
 /** Debt inventory component: open tech-debt + directly-created issue items. */
-function debtComponent(workspace: WorkspaceIntelligence | undefined): HealthComponent {
+function debtComponent(
+  workspace: WorkspaceIntelligence | undefined,
+  scope: MemoryScope | undefined,
+): HealthComponent {
   const [techDebt, directIssues, activeItems] = (() => {
     try {
-      const techDebt = workspace?.query({ kind: 'tech-debt', status: 'open' }) ?? []
+      if (!scope) return [0, 0, 0] as const
+      const techDebt = workspace?.query(scope, { kind: 'tech-debt', status: 'open' }) ?? []
       // Issues mirrored from findings carry metadata.findingId — they are
       // already scored under the defects component, so exclude them here
       // to avoid double-counting the same signal in two components.
-      const directIssues = (workspace?.query({ kind: 'issue', status: 'open' }) ?? []).filter(
-        (i) => !i.metadata.findingId,
-      )
-      const activeItems = Object.entries(workspace?.summary() ?? {})
+      const directIssues = (
+        workspace?.query(scope, { kind: 'issue', status: 'open' }) ?? []
+      ).filter((i) => !i.metadata.findingId)
+      const activeItems = Object.entries(workspace?.summary(scope) ?? {})
         .filter(([k]) => k.endsWith(':open') || k.endsWith(':in-progress'))
         .reduce((s, [, v]) => s + v, 0)
       return [techDebt.length, directIssues.length, activeItems] as const
@@ -198,6 +203,7 @@ export interface HealthDeps {
   db?: MiraDB
   workspace?: WorkspaceIntelligence
   governance?: GovernanceGate
+  scope?: MemoryScope
 }
 
 export async function computeProjectHealth(deps: HealthDeps): Promise<ProjectHealth> {
@@ -205,7 +211,7 @@ export async function computeProjectHealth(deps: HealthDeps): Promise<ProjectHea
     findingsComponent(deps.db),
     guardrailComponent(deps.db),
     await governanceComponent(deps.governance),
-    debtComponent(deps.workspace),
+    debtComponent(deps.workspace, deps.scope),
   ]
   // Components with no data are excluded from the composite rather than
   // counted as perfect — a score must reflect evidence, not absence.

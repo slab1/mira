@@ -1,7 +1,7 @@
 import type { Hono, Context } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
-import type { FindingSeverity } from '../tools/findings.js'
+import type { FindingAccess, FindingSeverity } from '../tools/findings.js'
 import { writeFinding, listFindings, resolveFinding } from '../tools/findings.js'
 import { z } from 'zod'
 
@@ -41,6 +41,13 @@ export function mountFindingRoutes(
       ? deps.resolveOwner?.(deps.bearerOf?.(c.req.header('Authorization')) ?? '')
       : undefined
 
+  const accessOf = (c: Context): FindingAccess | null => {
+    if (!ownershipOn()) return { singleUserMode: true }
+    const caller = callerOf(c)
+    if (!caller) return null
+    return { ownerID: caller, orgID: deps.orgOfOwner?.(caller) ?? null }
+  }
+
   /**
    * A finding is visible when its session is (P3.3 rule): ownerless session →
    * shared; owner match; else same-org. Findings with no session at all are
@@ -50,9 +57,14 @@ export function mountFindingRoutes(
     f: { sessionID: string | null },
     caller: string | undefined,
   ): Promise<boolean> => {
-    if (!caller || !f.sessionID || !deps.ownerOfSession || !deps.orgOfSession) return true
+    if (!caller || !f.sessionID) return true
+    if (!deps.ownerOfSession || !deps.orgOfSession) return false
     const owner = await deps.ownerOfSession(f.sessionID)
-    if (owner === null) return true
+    if (owner === null) {
+      const legacy = db.sqlite.prepare('SELECT id FROM sessions WHERE id = ?').get(f.sessionID) as
+        { id: string } | undefined
+      return !!legacy
+    }
     if (owner === caller) return true
     const org = await deps.orgOfSession(f.sessionID)
     return org != null && deps.orgOfOwner?.(caller) === org
@@ -62,12 +74,9 @@ export function mountFindingRoutes(
     const status = c.req.query('status') as 'open' | 'resolved' | undefined
     const severity = c.req.query('severity') as FindingSeverity | undefined
     const limit = Number(c.req.query('limit') ?? '') || undefined
-    const caller = callerOf(c)
-    const all = await listFindings(db, { status, severity, limit })
-    if (!caller) return c.json(all)
-    const visible: Awaited<ReturnType<typeof listFindings>> = []
-    for (const f of all) if (await findingVisible(f, caller)) visible.push(f)
-    return c.json(visible)
+    const access = accessOf(c)
+    if (!access) return c.json({ error: 'unauthorized' }, 401)
+    return c.json(await listFindings(db, { status, severity, limit }, access))
   })
 
   app.post('/finding', async (c: Context) => {
@@ -82,10 +91,15 @@ export function mountFindingRoutes(
       )
     }
     const body = parsed.data
+    const access = accessOf(c)
+    if (!access) return c.json({ error: 'unauthorized' }, 401)
+    if (access.ownerID && !body.sessionID) {
+      return c.json({ error: 'sessionID required for tenant-scoped findings' }, 400)
+    }
     // A finding may only be attached to a session the caller can reach.
-    if (body.sessionID && callerOf(c)) {
+    if (body.sessionID && access.ownerID) {
       const session = await deps.ownerOfSession?.(body.sessionID)
-      const visible = await findingVisible({ sessionID: body.sessionID }, callerOf(c))
+      const visible = await findingVisible({ sessionID: body.sessionID }, access.ownerID)
       if (!visible || session === undefined) return c.json({ error: 'not found' }, 404)
     }
     const f = await writeFinding(db, {
@@ -106,15 +120,9 @@ export function mountFindingRoutes(
   app.post('/finding/:id/resolve', async (c: Context) => {
     const fid = c.req.param('id')
     if (!fid) return c.json({ error: 'not found' }, 404)
-    const caller = callerOf(c)
-    if (caller && deps.ownerOfSession) {
-      // Resolve-by-id needs a lookup, then the same visibility gate.
-      const existing = await listFindings(db, { limit: 1000 })
-      const target = existing.find((x) => x.id === fid)
-      if (target && !(await findingVisible(target, caller)))
-        return c.json({ error: 'not found' }, 404)
-    }
-    const f = await resolveFinding(db, fid)
+    const access = accessOf(c)
+    if (!access) return c.json({ error: 'unauthorized' }, 401)
+    const f = await resolveFinding(db, fid, access)
     if (!f) return c.json({ error: 'not found' }, 404)
     bus.publish({
       type: 'job.updated',
