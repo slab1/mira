@@ -19,7 +19,7 @@
  *   3. Fallback → syntax check (parse + py_compile-style tsc)
  */
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Bus } from '../bus/index.js'
@@ -31,6 +31,7 @@ import type { Gateway } from '../gateway/index.js'
 import type { JsonValue } from '../types/index.js'
 import { resolveMiraRepoRoot, resolveRepoTargetFile } from '../util/repo-root.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import { protectedWriteReason } from '../evolution/apply-guard.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -161,31 +162,40 @@ export class ImprovementEngine {
     if (!imp.targetFile) {
       return { verified: false, reason: 'no targetFile — cannot verify file-less improvement' }
     }
-    const abs = safeWorkspacePath(
-      resolve(this.config.rootDir, imp.targetFile),
-      this.config.rootDir,
-    )
+    const abs = safeWorkspacePath(resolve(this.config.rootDir, imp.targetFile), this.config.rootDir)
     if (!abs) {
       return { verified: false, reason: `target outside repo root: ${imp.targetFile}` }
     }
+    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    if (protectedReason) return { verified: false, reason: protectedReason }
     const file = Bun.file(abs)
     if (!(await file.exists())) {
       return { verified: false, reason: `target not found: ${imp.targetFile}` }
     }
 
-    // Create shadow copy in OS temp dir (never clutter repo root)
-    const tmpDir = join(tmpdir(), `mira-imp-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+    const original = await file.text()
+    // Apply proposed change (append improvement note — safe generic)
+    const patched = applyChange(original, imp.proposedChange, imp.targetFile)
+    const runsTests = process.env.MIRA_SHADOW_RUN_TESTS !== '0' && imp.targetFile.endsWith('.ts')
+
+    // Code changes are checked inside an isolated git worktree that contains the
+    // PATCHED file, so `tsc`/`bun test` exercise the candidate. (Previously the
+    // tests ran in the real, unpatched repo and could not detect a bad patch.)
+    // If an isolated copy cannot be made, fail closed rather than claim a pass.
+    if (runsTests) {
+      return this.verifyInWorktree(imp, patched)
+    }
+
+    // Prompt/markdown/other: lightweight shadow in OS temp dir (never clutter repo root)
+    const tmpDir = join(
+      tmpdir(),
+      `mira-imp-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    )
     try {
       mkdirSync(tmpDir, { recursive: true })
-      const original = await file.text()
       const shadowPath = join(tmpDir, `shadow_${imp.targetFile.replace(/\//g, '_')}`)
-      // Apply proposed change (append improvement note — safe generic)
-      const patched = applyChange(original, imp.proposedChange, imp.targetFile)
       writeFileSync(shadowPath, patched, 'utf-8')
-
-      // Run verification in order: tsc → bun test (if prompt) → syntax
-      const result = await this.runShadowChecks(shadowPath, imp, original, abs)
-      return result
+      return await this.runShadowChecks(shadowPath, imp, original, abs, this.config.rootDir)
     } catch (err) {
       return { verified: false, reason: `shadow error: ${String(err)}` }
     } finally {
@@ -195,17 +205,71 @@ export class ImprovementEngine {
     }
   }
 
+  private async verifyInWorktree(imp: Improvement, patched: string): Promise<VerifyResult> {
+    const root = this.config.rootDir
+    const wt = join(tmpdir(), `mira-imp-wt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+    let created = false
+    try {
+      const add = Bun.spawnSync(['git', '-C', root, 'worktree', 'add', '--detach', wt, 'HEAD'], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      if (add.exitCode !== 0) {
+        return {
+          verified: false,
+          reason: `cannot create isolated worktree to verify patch (fail closed): ${String(add.stderr).slice(0, 200)}`,
+        }
+      }
+      created = true
+      // Reuse installed dependencies without copying them.
+      for (const rel of ['.', ...this.packageDirs(root)]) {
+        const src = join(root, rel, 'node_modules')
+        const dst = join(wt, rel, 'node_modules')
+        if (existsSync(src) && !existsSync(dst)) {
+          try {
+            symlinkSync(src, dst, 'dir')
+          } catch {}
+        }
+      }
+      const target = join(wt, imp.targetFile!)
+      mkdirSync(join(target, '..'), { recursive: true })
+      writeFileSync(target, patched, 'utf-8')
+      return await this.runShadowChecks(target, imp, '', target, wt)
+    } catch (err) {
+      return { verified: false, reason: `shadow error: ${String(err)}` }
+    } finally {
+      if (created) {
+        Bun.spawnSync(['git', '-C', root, 'worktree', 'remove', '--force', wt], {
+          stdout: 'ignore',
+          stderr: 'ignore',
+        })
+        try {
+          rmSync(wt, { recursive: true, force: true })
+        } catch {}
+      }
+    }
+  }
+
+  private packageDirs(root: string): string[] {
+    try {
+      return readdirSync(join(root, 'packages')).map((d) => join('packages', d))
+    } catch {
+      return []
+    }
+  }
+
   private async runShadowChecks(
     shadowPath: string,
     imp: Improvement,
     _original: string,
     _abs: string,
+    checkRoot: string,
   ): Promise<VerifyResult> {
     // 1. For TS files: tsc --noEmit on the shadow (syntax + types)
     if (imp.targetFile!.endsWith('.ts') || imp.targetFile!.endsWith('.js')) {
       try {
         const proc = Bun.spawn(['npx', 'tsc', '--noEmit', '--skipLibCheck', shadowPath], {
-          cwd: this.config.rootDir,
+          cwd: checkRoot,
           stdout: 'pipe',
           stderr: 'pipe',
         })
@@ -237,14 +301,22 @@ export class ImprovementEngine {
       try {
         const { resolveBunBinary } = await import('../../../shared/src/utils/paths.js')
         const proc = Bun.spawn([resolveBunBinary(), 'test', '--timeout', '15000'], {
-          cwd: this.config.rootDir,
+          cwd: checkRoot,
           stdout: 'pipe',
           stderr: 'pipe',
         })
+        let timer: ReturnType<typeof setTimeout> | undefined
         const exit = (await Promise.race([
           proc.exited,
-          new Promise<number>((_, rej) => setTimeout(() => rej(new Error('test timeout')), 30_000)),
-        ])) as number
+          new Promise<number>((_, rej) => {
+            timer = setTimeout(() => {
+              try {
+                proc.kill()
+              } catch {}
+              rej(new Error('test timeout'))
+            }, 30_000)
+          }),
+        ]).finally(() => clearTimeout(timer))) as number
         if (exit !== 0) {
           const stderr = await new Response(proc.stderr).text().catch(() => '')
           return {
@@ -302,12 +374,14 @@ export class ImprovementEngine {
       return true
     }
     if (!imp.targetFile) return false
-    const abs = safeWorkspacePath(
-      resolve(this.config.rootDir, imp.targetFile),
-      this.config.rootDir,
-    )
+    const abs = safeWorkspacePath(resolve(this.config.rootDir, imp.targetFile), this.config.rootDir)
     if (!abs) {
       console.log(`[learning:improvement] target outside repo root, skip: ${imp.targetFile}`)
+      return false
+    }
+    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    if (protectedReason) {
+      console.log(`[learning:improvement] ${protectedReason} — skip ${imp.id}`)
       return false
     }
     const file = Bun.file(abs)

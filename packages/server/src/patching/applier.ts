@@ -12,6 +12,7 @@ import type { KnowledgeBase } from '../learning/knowledge.js'
 import type { MiraDB } from '../storage/db.js'
 import { applyChange, isUnifiedDiff } from './apply-change.js'
 import { resolve } from 'node:path'
+import { protectedWriteReason } from '../evolution/apply-guard.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
@@ -74,6 +75,18 @@ export class Applier {
     if (!patch.targetFile) {
       return { applied: false, reason: 'no targetFile', patchId: patch.id, targetFile: null }
     }
+    const earlyProtected = protectedWriteReason(
+      resolve(this.config.rootDir, patch.targetFile),
+      this.config.rootDir,
+    )
+    if (earlyProtected) {
+      return {
+        applied: false,
+        reason: earlyProtected,
+        patchId: patch.id,
+        targetFile: patch.targetFile,
+      }
+    }
     if (this.config.dryRun) {
       console.log(`[patching:applier] dryRun — would apply ${patch.id} → ${patch.targetFile}`)
       return {
@@ -92,6 +105,15 @@ export class Applier {
       return {
         applied: false,
         reason: `target is outside the configured project root: ${patch.targetFile}`,
+        patchId: patch.id,
+        targetFile: patch.targetFile,
+      }
+    }
+    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    if (protectedReason) {
+      return {
+        applied: false,
+        reason: protectedReason,
         patchId: patch.id,
         targetFile: patch.targetFile,
       }
