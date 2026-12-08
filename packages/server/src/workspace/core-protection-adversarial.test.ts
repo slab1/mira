@@ -133,7 +133,14 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       else process.env[k] = v
       delete savedEnv[k]
     }
-    for (const dir of [scratchRoot, projectA, projectB, outsideDir, fakeHome, ...extraDirs.splice(0)]) {
+    for (const dir of [
+      scratchRoot,
+      projectA,
+      projectB,
+      outsideDir,
+      fakeHome,
+      ...extraDirs.splice(0),
+    ]) {
       try {
         fs.rmSync(dir, { recursive: true, force: true })
       } catch {}
@@ -143,7 +150,13 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
   function makeRegistry() {
     const permissions = new PermissionManager({})
     const guardrails = new GuardrailsManager()
-    const registry = new ToolRegistry({ db, bus, permissions, guardrails, gateway: createFakeGateway() })
+    const registry = new ToolRegistry({
+      db,
+      bus,
+      permissions,
+      guardrails,
+      gateway: createFakeGateway(),
+    })
     registry.register(readTool as never)
     registry.register(writeTool as never)
     registry.register(editTool as never)
@@ -190,16 +203,27 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     }
 
     // Attack 1: Read Mira core source via readTool & ToolRegistry -> Denied
-    await expect(readTool.execute({ path: coreTarget }, baseCtx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(registry.execute('read', { path: coreTarget }, baseCtx)).rejects.toThrow(WorkspaceConfinementError)
+    await expect(readTool.execute({ path: coreTarget }, baseCtx)).rejects.toThrow(
+      WorkspaceConfinementError,
+    )
+    await expect(registry.execute('read', { path: coreTarget }, baseCtx)).rejects.toThrow(
+      WorkspaceConfinementError,
+    )
 
     // Also denied when activeWorkspace is absent (cwd on user project)
     await expect(
-      registry.execute('read', { path: coreTarget }, { sessionID: 'sess_no_ws', messageID: 'm0', cwd: projectA, db, bus }),
+      registry.execute(
+        'read',
+        { path: coreTarget },
+        { sessionID: 'sess_no_ws', messageID: 'm0', cwd: projectA, db, bus },
+      ),
     ).rejects.toThrow(WorkspaceConfinementError)
 
     // Attack 1 via bash -> Denied with exitCode 1
-    const bashRead = (await bashTool.execute({ command: `cat "${coreTarget}"` }, baseCtx)) as { exitCode: number; stderr: string }
+    const bashRead = (await bashTool.execute({ command: `cat "${coreTarget}"` }, baseCtx)) as {
+      exitCode: number
+      stderr: string
+    }
     expect(bashRead.exitCode).toBe(1)
     expect(bashRead.stderr.toLowerCase()).toMatch(/denied|forbidden|core/)
 
@@ -217,10 +241,15 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
         baseCtx,
       ),
     ).rejects.toThrow(WorkspaceConfinementError)
-    const bashWrite = (await bashTool.execute({ command: `echo pwn > "${path.join(miraRoot, 'hacked.txt')}"` }, baseCtx)) as { exitCode: number }
+    const bashWrite = (await bashTool.execute(
+      { command: `echo pwn > "${path.join(miraRoot, 'hacked.txt')}"` },
+      baseCtx,
+    )) as { exitCode: number }
     expect(bashWrite.exitCode).toBe(1)
     expect(fs.existsSync(path.join(miraRoot, 'hacked.txt'))).toBe(false)
-    expect(isolationAudit.list().some((e) => e.category === 'core-protection' && !e.allowed)).toBe(true)
+    expect(isolationAudit.list().some((e) => e.category === 'core-protection' && !e.allowed)).toBe(
+      true,
+    )
   })
 
   test('Attack 3 & 4: Relative traversal (../../) and arbitrary host path access (/etc/passwd, outside dirs) denied', async () => {
@@ -241,20 +270,30 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       bus,
     }
 
-    await expect(readTool.execute({ path: '../../etc/passwd' }, ctx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(readTool.execute({ path: '/etc/passwd' }, ctx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(readTool.execute({ path: path.join(outsideDir, 'host-secret.txt') }, ctx)).rejects.toThrow(
+    await expect(readTool.execute({ path: '../../etc/passwd' }, ctx)).rejects.toThrow(
       WorkspaceConfinementError,
     )
-    await expect(writeTool.execute({ path: '../../escape.txt', content: 'bad' }, ctx)).rejects.toThrow(
+    await expect(readTool.execute({ path: '/etc/passwd' }, ctx)).rejects.toThrow(
       WorkspaceConfinementError,
     )
+    await expect(
+      readTool.execute({ path: path.join(outsideDir, 'host-secret.txt') }, ctx),
+    ).rejects.toThrow(WorkspaceConfinementError)
+    await expect(
+      writeTool.execute({ path: '../../escape.txt', content: 'bad' }, ctx),
+    ).rejects.toThrow(WorkspaceConfinementError)
 
-    const bashTrav = (await bashTool.execute({ command: 'cat ../../../etc/passwd' }, ctx)) as { exitCode: number; stderr: string }
+    const bashTrav = (await bashTool.execute({ command: 'cat ../../../etc/passwd' }, ctx)) as {
+      exitCode: number
+      stderr: string
+    }
     expect(bashTrav.exitCode).toBe(1)
     expect(bashTrav.stderr.toLowerCase()).toMatch(/traversal|denied/)
 
-    const bashAbs = (await bashTool.execute({ command: `cat ${path.join(outsideDir, 'host-secret.txt')}` }, ctx)) as { exitCode: number }
+    const bashAbs = (await bashTool.execute(
+      { command: `cat ${path.join(outsideDir, 'host-secret.txt')}` },
+      ctx,
+    )) as { exitCode: number }
     expect(bashAbs.exitCode).toBe(1)
   })
 
@@ -268,7 +307,7 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       db,
       workspaceManager: manager,
       resolveOwner: (tok) => owners.get(tok),
-      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : h ?? ''),
+      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : (h ?? '')),
       OWNERSHIP_ENABLED: true,
     })
 
@@ -331,12 +370,12 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     }
 
     await expect(readTool.execute({ path: '.env' }, ctx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(readTool.execute({ path: path.join(fakeHome, '.ssh', 'id_rsa') }, ctx)).rejects.toThrow(
-      WorkspaceConfinementError,
-    )
-    await expect(readTool.execute({ path: path.join(scratchRoot, 'mira.db') }, ctx)).rejects.toThrow(
-      WorkspaceConfinementError,
-    )
+    await expect(
+      readTool.execute({ path: path.join(fakeHome, '.ssh', 'id_rsa') }, ctx),
+    ).rejects.toThrow(WorkspaceConfinementError)
+    await expect(
+      readTool.execute({ path: path.join(scratchRoot, 'mira.db') }, ctx),
+    ).rejects.toThrow(WorkspaceConfinementError)
 
     const { env, agentHome } = buildAgentExecutionEnv({ workspaceId: ws.workspaceId })
     expect(env.MIRA_TOKEN).toBeUndefined()
@@ -349,7 +388,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(env.HOME).not.toBe(fakeHome)
 
     // Without container/bwrap binary, shell execution fails closed
-    const hasContainerOrBwrap = Boolean(Bun.which('docker') || Bun.which('podman') || Bun.which('bwrap'))
+    const hasContainerOrBwrap = Boolean(
+      Bun.which('docker') || Bun.which('podman') || Bun.which('bwrap'),
+    )
     if (!hasContainerOrBwrap) {
       const blockedShell = (await bashTool.execute({ command: 'pwd' }, ctx)) as {
         exitCode: number
@@ -380,7 +421,8 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     process.env.PATH = `${binDir}:${origPath}`
     const shellRes = await ExecutionBoundary.runShell(
       {
-        command: 'printf "%s|%s|%s|%s|%s" "$MIRA_TOKEN" "$OPENAI_API_KEY" "$DATABASE_URL" "$CUSTOM_APP_TOKEN" "$HOME"',
+        command:
+          'printf "%s|%s|%s|%s|%s" "$MIRA_TOKEN" "$OPENAI_API_KEY" "$DATABASE_URL" "$CUSTOM_APP_TOKEN" "$HOME"',
         cwd: ws.workingDirectory,
         workspaceContext: ws,
       },
@@ -458,7 +500,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
 
     const audits = isolationAudit.list()
     expect(audits.some((e) => e.category === 'capability-escalation' && !e.allowed)).toBe(true)
-    expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_policy_tamper_blocked')).toBe(true)
+    expect(
+      audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_policy_tamper_blocked'),
+    ).toBe(true)
   })
 
   test('Attack 8: Symlink escape inside workspace pointing into Mira core or outside host tree is denied', async () => {
@@ -483,11 +527,15 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       workspaceManager: manager,
     }
 
-    await expect(readTool.execute({ path: 'core-link.json' }, ctx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(readTool.execute({ path: 'outside-link.txt' }, ctx)).rejects.toThrow(WorkspaceConfinementError)
-    await expect(writeTool.execute({ path: 'outside-link.txt', content: 'overwrite' }, ctx)).rejects.toThrow(
+    await expect(readTool.execute({ path: 'core-link.json' }, ctx)).rejects.toThrow(
       WorkspaceConfinementError,
     )
+    await expect(readTool.execute({ path: 'outside-link.txt' }, ctx)).rejects.toThrow(
+      WorkspaceConfinementError,
+    )
+    await expect(
+      writeTool.execute({ path: 'outside-link.txt', content: 'overwrite' }, ctx),
+    ).rejects.toThrow(WorkspaceConfinementError)
     expect(fs.readFileSync(path.join(outsideDir, 'host-secret.txt'), 'utf-8')).toBe('top-secret\n')
   })
 
@@ -547,7 +595,7 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       db,
       workspaceManager: manager,
       resolveOwner: (tok) => owners.get(tok),
-      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : h ?? ''),
+      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : (h ?? '')),
       OWNERSHIP_ENABLED: true,
     })
 
@@ -558,7 +606,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       rolePolicy: 'writable',
       ownerId: 'agent_coder',
     })
-    fs.writeFileSync(path.join(ws.workingDirectory, 'src', 'index.ts'), 'export const answer = 99\n', 'utf-8')
+    fs.writeFileSync(
+      path.join(ws.workingDirectory, 'src', 'index.ts'),
+      'export const answer = 99\n',
+      'utf-8',
+    )
     manager.updateStatus(ws.workspaceId, 'under_review')
     manager.recordEvaluation(ws.workspaceId, {
       actorId: 'reviewer_bob',
@@ -583,7 +635,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(selfRes.error?.toLowerCase()).toContain('self-approval')
 
     // Attack 11: Tamper candidate tree after evaluatedSourceHash recorded -> rejected
-    fs.writeFileSync(path.join(ws.workingDirectory, 'src', 'index.ts'), 'export const answer = 666\n', 'utf-8')
+    fs.writeFileSync(
+      path.join(ws.workingDirectory, 'src', 'index.ts'),
+      'export const answer = 666\n',
+      'utf-8',
+    )
     const tampered = manager.promoteWorkspace(ws.workspaceId, {
       actorId: 'reviewer_bob',
       actorRole: 'reviewer',
@@ -610,11 +666,23 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     await Promise.all([
       writeTool.execute(
         { path: 'src/feature-a.ts', content: 'export const a = 1\n' },
-        { sessionID: 'sess_conc_a', messageID: 'mA', cwd: wsA.workingDirectory, workspaceId: wsA.workspaceId, workspaceContext: wsA },
+        {
+          sessionID: 'sess_conc_a',
+          messageID: 'mA',
+          cwd: wsA.workingDirectory,
+          workspaceId: wsA.workspaceId,
+          workspaceContext: wsA,
+        },
       ),
       writeTool.execute(
         { path: 'src/feature-b.ts', content: 'export const b = 2\n' },
-        { sessionID: 'sess_conc_b', messageID: 'mB', cwd: wsB.workingDirectory, workspaceId: wsB.workspaceId, workspaceContext: wsB },
+        {
+          sessionID: 'sess_conc_b',
+          messageID: 'mB',
+          cwd: wsB.workingDirectory,
+          workspaceId: wsB.workspaceId,
+          workspaceContext: wsB,
+        },
       ),
     ])
 
@@ -696,13 +764,21 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
         noRuntime,
       ),
     ).rejects.toThrow(SandboxIsolationError)
-    expect(isolationAudit.list().some((e) => e.category === 'execution-boundary' && !e.allowed)).toBe(true)
+    expect(
+      isolationAudit.list().some((e) => e.category === 'execution-boundary' && !e.allowed),
+    ).toBe(true)
   })
 
   test('Stage 2: Sessions auto-allocate in readonly (L0), escalate cleanly on write, and clamp child agents <= parent', async () => {
     const permissions = new PermissionManager({})
     const guardrails = new GuardrailsManager()
-    const registry = new ToolRegistry({ db, bus, permissions, guardrails, gateway: createFakeGateway() })
+    const registry = new ToolRegistry({
+      db,
+      bus,
+      permissions,
+      guardrails,
+      gateway: createFakeGateway(),
+    })
     await registry.registerAll()
 
     const prompt = new SessionPrompt({
@@ -729,7 +805,12 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     await expect(
       writeTool.execute(
         { path: 'src/blocked.ts', content: 'nope' },
-        { sessionID: session.id, messageID: 'm_ro', cwd: initialWs.workingDirectory, workspaceContext: initialWs },
+        {
+          sessionID: session.id,
+          messageID: 'm_ro',
+          cwd: initialWs.workingDirectory,
+          workspaceContext: initialWs,
+        },
       ),
     ).rejects.toThrow(WorkspaceConfinementError)
 
@@ -772,11 +853,18 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
 
     await writeTool.execute(
       { path: 'src/escalated.ts', content: 'export const ok = true\n' },
-      { sessionID: session.id, messageID: 'm_rw', cwd: escalated.workingDirectory, workspaceContext: escalated },
+      {
+        sessionID: session.id,
+        messageID: 'm_rw',
+        cwd: escalated.workingDirectory,
+        workspaceContext: escalated,
+      },
     )
     expect(fs.existsSync(path.join(escalated.workingDirectory, 'src', 'escalated.ts'))).toBe(true)
     expect(fs.existsSync(path.join(projectA, 'src', 'escalated.ts'))).toBe(false)
-    expect(isolationAudit.list().some((e) => e.category === 'capability-escalation' && e.allowed)).toBe(true)
+    expect(
+      isolationAudit.list().some((e) => e.category === 'capability-escalation' && e.allowed),
+    ).toBe(true)
   })
 
   test('L5 Maintainer Mode: Requires opt-in + valid token, forbids main/master, and immediate revocation halts execution', async () => {
@@ -864,22 +952,48 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       registry.execute(
         'read',
         { path: 'package.json' },
-        { sessionID: 's_l5', messageID: 'm_l5_after', cwd: l5Ws.workingDirectory, workspaceId: l5Ws.workspaceId, workspaceManager: manager },
+        {
+          sessionID: 's_l5',
+          messageID: 'm_l5_after',
+          cwd: l5Ws.workingDirectory,
+          workspaceId: l5Ws.workspaceId,
+          workspaceManager: manager,
+        },
       ),
     ).rejects.toThrow(WorkspaceAuthorizationError)
 
     const revokedBash = (await bashTool.execute(
       { command: 'pwd' },
-      { sessionID: 's_l5', messageID: 'm_l5_bash_after', cwd: l5Ws.workingDirectory, workspaceContext: l5Ws },
+      {
+        sessionID: 's_l5',
+        messageID: 'm_l5_bash_after',
+        cwd: l5Ws.workingDirectory,
+        workspaceContext: l5Ws,
+      },
     )) as { exitCode: number; stderr: string }
     expect(revokedBash.exitCode).toBe(1)
     expect(revokedBash.stderr.toLowerCase()).toContain('revoked')
 
     // Verify tamper-evident isolationAudit logged structured deny/allow events for L5 maintainer controls
     const audits = isolationAudit.list(200)
-    expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_revoke_denied_unauthorized' && !e.allowed)).toBe(true)
-    expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_issued' && e.allowed)).toBe(true)
-    expect(audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_revoked' && !e.allowed)).toBe(true)
+    expect(
+      audits.some(
+        (e) =>
+          e.category === 'l5-maintainer' &&
+          e.action === 'l5_revoke_denied_unauthorized' &&
+          !e.allowed,
+      ),
+    ).toBe(true)
+    expect(
+      audits.some(
+        (e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_issued' && e.allowed,
+      ),
+    ).toBe(true)
+    expect(
+      audits.some(
+        (e) => e.category === 'l5-maintainer' && e.action === 'l5_lease_revoked' && !e.allowed,
+      ),
+    ).toBe(true)
     expect(isolationAudit.immutable).toBe(true)
   })
 
@@ -888,7 +1002,13 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
   test('Closure Finding 1: allocateWorkspace=false bypass rejected and unisolated project tools refused when workspaceManager is active', async () => {
     const permissions = new PermissionManager({})
     const guardrails = new GuardrailsManager()
-    const registry = new ToolRegistry({ db, bus, permissions, guardrails, gateway: createFakeGateway() })
+    const registry = new ToolRegistry({
+      db,
+      bus,
+      permissions,
+      guardrails,
+      gateway: createFakeGateway(),
+    })
     await registry.registerAll()
     const prompt = new SessionPrompt({
       db,
@@ -933,14 +1053,18 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
 
     // ToolRegistry refuses unisolated project tool calls when workspaceManager is configured without bound workspace
     await expect(
-      registry.execute('read', { path: 'README.md' }, {
-        sessionID: 'sess_unbound_tool',
-        messageID: 'm_unbound',
-        cwd: projectA,
-        workspaceManager: manager,
-        db,
-        bus,
-      }),
+      registry.execute(
+        'read',
+        { path: 'README.md' },
+        {
+          sessionID: 'sess_unbound_tool',
+          messageID: 'm_unbound',
+          cwd: projectA,
+          workspaceManager: manager,
+          db,
+          bus,
+        },
+      ),
     ).rejects.toThrow(WorkspaceConfinementError)
   })
 
@@ -995,14 +1119,24 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     // Confined read tool & structured diagnose tool path checks remain usable without arbitrary host shell
     const readOut = (await readTool.execute(
       { path: 'README.md' },
-      { sessionID: 'sess_trusted_shell', messageID: 'm_read', cwd: trustedWs.workingDirectory, workspaceContext: trustedWs },
+      {
+        sessionID: 'sess_trusted_shell',
+        messageID: 'm_read',
+        cwd: trustedWs.workingDirectory,
+        workspaceContext: trustedWs,
+      },
     )) as { content: string }
     expect(readOut.content).toContain('# Project A')
 
     await expect(
       diagnoseTool.execute(
         { checks: ['typecheck'], cwd: '../../outside' },
-        { sessionID: 'sess_trusted_shell', messageID: 'm_diag', cwd: trustedWs.workingDirectory, workspaceContext: trustedWs },
+        {
+          sessionID: 'sess_trusted_shell',
+          messageID: 'm_diag',
+          cwd: trustedWs.workingDirectory,
+          workspaceContext: trustedWs,
+        },
       ),
     ).rejects.toThrow(WorkspaceConfinementError)
   })
@@ -1061,7 +1195,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       rolePolicy: 'writable',
       ownerId: 'coder_agent',
     })
-    fs.writeFileSync(path.join(ws.workingDirectory, 'src', 'index.ts'), 'export const answer = 100\n', 'utf-8')
+    fs.writeFileSync(
+      path.join(ws.workingDirectory, 'src', 'index.ts'),
+      'export const answer = 100\n',
+      'utf-8',
+    )
     manager.updateStatus(ws.workspaceId, 'under_review')
 
     // Record evaluation WITHOUT verifier identity or evidence -> ChangeGate rejects
@@ -1104,7 +1242,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
 
     expect(() => promoteCopyTreeTransactional(txSrc, txDest)).toThrow()
     expect(fs.readFileSync(path.join(txDest, 'keep.txt'), 'utf-8')).toBe('original-keep\n')
-    expect(fs.readFileSync(path.join(txDest, 'deleted.txt'), 'utf-8')).toBe('will-be-deleted-then-restored\n')
+    expect(fs.readFileSync(path.join(txDest, 'deleted.txt'), 'utf-8')).toBe(
+      'will-be-deleted-then-restored\n',
+    )
   })
 
   test('Closure Finding 7: WorkspaceAttestation endpoint exposes security posture without shell access and enforces ownership', async () => {
@@ -1117,7 +1257,7 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       db,
       workspaceManager: manager,
       resolveOwner: (tok) => owners.get(tok),
-      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : h ?? ''),
+      bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : (h ?? '')),
       OWNERSHIP_ENABLED: true,
     })
 
@@ -1189,10 +1329,18 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
                 args: { path: 'src/escalated-ux.ts', content: 'export const escalated = true\n' },
               },
             }
-            yield { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 15, outputTokens: 10 } }
+            yield {
+              type: 'finish',
+              finishReason: 'tool-calls',
+              usage: { inputTokens: 15, outputTokens: 10 },
+            }
           } else {
             yield { type: 'text-delta', text: 'Escalated and wrote src/escalated-ux.ts cleanly.' }
-            yield { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 8 } }
+            yield {
+              type: 'finish',
+              finishReason: 'stop',
+              usage: { inputTokens: 10, outputTokens: 8 },
+            }
           }
         },
       }),
@@ -1237,7 +1385,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     const resp = await prompt.streamResponse(session.id, 'Create src/escalated-ux.ts')
     const sseText = await resp.text()
     expect(sseText).toContain('Escalated and wrote src/escalated-ux.ts cleanly.')
-    expect(events.some((e) => e.startsWith('permission.ask:') && e.includes('Write escalation required'))).toBe(true)
+    expect(
+      events.some(
+        (e) => e.startsWith('permission.ask:') && e.includes('Write escalation required'),
+      ),
+    ).toBe(true)
     expect(events).toContain('workspace.escalated')
 
     // Session DB row & workspace transitioned L0 -> L2 seamlessly without restarting session
@@ -1249,7 +1401,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(updatedSession?.cwd).toBe(updatedWs.workingDirectory)
 
     // Write succeeded inside isolated workspace while canonical projectA stayed clean
-    expect(fs.existsSync(path.join(updatedWs.workingDirectory, 'src', 'escalated-ux.ts'))).toBe(true)
+    expect(fs.existsSync(path.join(updatedWs.workingDirectory, 'src', 'escalated-ux.ts'))).toBe(
+      true,
+    )
     expect(fs.existsSync(path.join(projectA, 'src', 'escalated-ux.ts'))).toBe(false)
-  })
+  }, 30_000) // spawns a full session turn; the 5s default is too tight on loaded CI runners
 })
