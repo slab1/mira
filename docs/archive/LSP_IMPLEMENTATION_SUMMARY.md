@@ -3,11 +3,13 @@
 > **Status:** Superseded by real LSP integration (2026-08). `packages/server/src/lsp/client.ts` speaks LSP 3.17 JSON-RPC to actual servers (gopls auto-detected; `MIRA_LSP_<LANG>_CMD` for others), with this heuristic SymbolIndex retained as fallback. See `src/lsp/client.test.ts` + `gopls.live.test.ts`.
 
 ## Overview
+
 Implemented symbol-aware LSP capabilities for Mira agent platform. Integrated Language Server Protocol-like symbol resolution, go-to-definition, references, semantic awareness, hover, diagnostics, and rename into the codebase while preserving existing functionality.
 
 ## Files Changed
 
 ### Modified
+
 - `packages/server/src/tools/lsp.ts`
   - Replaced stub implementation with full symbol-aware operations using SymbolIndex
   - Added support for hover, definition, references, diagnostics, rename
@@ -22,6 +24,7 @@ Implemented symbol-aware LSP capabilities for Mira agent platform. Integrated La
   - Returns layer 8 fallback with symbol rename metadata
 
 ### New Files
+
 - `packages/server/src/symbols/types.ts`
   - Type definitions for SymbolInfo, SymbolKind, DefinitionResult, ReferenceResult, HoverResult, RenameResult
   - Shared types for symbol-aware operations
@@ -57,12 +60,14 @@ Implemented symbol-aware LSP capabilities for Mira agent platform. Integrated La
 8. **Edit Integration**: Layer 8 of 9-layer fallback now uses LSP symbol awareness instead of stub
 
 ## Preservation
+
 - Existing tool registry, edit tool, patch tool unchanged
 - Backward compatible return shapes maintained
 - No new external dependencies added
 - LSP tool remains in `file` category with same schema (extended with optional symbol param)
 
 ## Notes
+
 - Implementation uses lightweight regex parsing for speed, suitable for in-process symbol index
 - Full LSP server integration (typescript-language-server) can be added later; current design provides drop-in replacement
 - Symbol cache invalidated on rename to keep index fresh

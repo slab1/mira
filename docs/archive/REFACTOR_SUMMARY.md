@@ -27,12 +27,14 @@
 ## Benefits
 
 ### Before
+
 - App.tsx: 1,733 lines
 - Monolithic file with mixed concerns
 - TopNav in header, no clear separation
 - Hard to maintain
 
 ### After
+
 - Modular components with clear responsibilities
 - AppLayout handles layout structure
 - WorkspaceRouter handles routing
