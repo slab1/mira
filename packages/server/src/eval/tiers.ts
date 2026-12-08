@@ -31,6 +31,8 @@ export interface TierContext {
   sha?: string
   branch?: string
   traceId?: string
+  /** Directory the checks run in (default: process cwd). Lets callers evaluate a candidate tree. */
+  cwd?: string
   env: Record<string, string | undefined>
 }
 
@@ -142,9 +144,13 @@ export const prChecks: TierCheck[] = [
     id: 'typecheck',
     label: 'tsc --noEmit',
     budgetMs: 60_000,
-    run: async () => {
+    run: async (ctx) => {
       try {
-        const proc = Bun.spawn(['bunx', 'tsc', '--noEmit'], { stdout: 'pipe', stderr: 'pipe' })
+        const proc = Bun.spawn(['bunx', 'tsc', '--noEmit'], {
+          stdout: 'pipe',
+          stderr: 'pipe',
+          ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
+        })
         const exit = await proc.exited
         const stderr = await new Response(proc.stderr).text()
         return {
@@ -223,9 +229,9 @@ export const prChecks: TierCheck[] = [
     id: 'no-secrets',
     label: 'no secrets in diff',
     budgetMs: 3_000,
-    run: async () => {
+    run: async (ctx) => {
       const { scanChangedFilesForSecrets } = await import('./secrets.js')
-      const flags = scanChangedFilesForSecrets()
+      const flags = scanChangedFilesForSecrets(ctx.cwd)
       if (flags.length === 0) {
         return {
           checkId: 'no-secrets',

@@ -45,7 +45,7 @@ export interface EvalReport {
 export class EvalRunner {
   async run(
     tier: TierName | 'all',
-    opts: { sha?: string; branch?: string } = {},
+    opts: { sha?: string; branch?: string; cwd?: string } = {},
   ): Promise<EvalReport> {
     const t0 = Date.now()
     const trace = createTrace(`eval:${tier}`, { tier, sha: opts.sha, branch: opts.branch })
@@ -62,6 +62,7 @@ export class EvalRunner {
           tier: name,
           sha: opts.sha ?? process.env.GITHUB_SHA,
           branch: opts.branch ?? process.env.GITHUB_REF_NAME,
+          cwd: opts.cwd,
           env: process.env as Record<string, string>,
         })
         endSpan(span, {
@@ -135,7 +136,7 @@ export class EvalRunner {
 
 export async function runEval(
   tier: TierName | 'all' = 'pr',
-  opts: { sha?: string; branch?: string } = {},
+  opts: { sha?: string; branch?: string; cwd?: string } = {},
 ): Promise<EvalReport> {
   const runner = new EvalRunner()
   return runner.run(tier, opts)
@@ -369,7 +370,9 @@ if (import.meta.main) {
             ? base.passRate - maxDrop
             : 0
       if (r.passRate < floor) {
-        regressions.push(`${r.suite}: passRate=${r.passRate.toFixed(2)} < floor=${floor.toFixed(2)}`)
+        regressions.push(
+          `${r.suite}: passRate=${r.passRate.toFixed(2)} < floor=${floor.toFixed(2)}`,
+        )
       }
     }
     if (regressions.length > 0) {

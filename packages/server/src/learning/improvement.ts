@@ -182,7 +182,12 @@ export class ImprovementEngine {
     // PATCHED file, so `tsc`/`bun test` exercise the candidate. (Previously the
     // tests ran in the real, unpatched repo and could not detect a bad patch.)
     // If an isolated copy cannot be made, fail closed rather than claim a pass.
-    if (runsTests) {
+    const evalRequested =
+      imp.kind === 'engine' ||
+      imp.kind === 'tool' ||
+      imp.kind === 'config' ||
+      process.env.MIRA_EVAL_GATE === '1'
+    if (runsTests || evalRequested) {
       return this.verifyInWorktree(imp, patched)
     }
 
@@ -339,7 +344,8 @@ export class ImprovementEngine {
     if (evalRequested) {
       try {
         const { runEval } = await import('../eval/index.js')
-        const report = await runEval('pr')
+        // Evaluate the candidate tree (isolated worktree with the patch), not the live repo.
+        const report = await runEval('pr', { cwd: checkRoot })
         if (!report.passed) {
           const failed = report.tiers
             .flatMap((t) => t.checks)
