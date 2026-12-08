@@ -25,6 +25,8 @@ export type Session = {
   tokensOut?: number | null
   cwd?: string | null
   projectId?: string | null
+  workspaceId?: string | null
+  selectedWorkingDirectory?: string | null
 }
 
 export type ProvenanceNode = {
@@ -754,8 +756,14 @@ export const rpc = {
     }>('/dev/health'),
 
   listSessions: () => req<Session[]>('/session'),
-  createSession: (body: Partial<Pick<Session, 'title' | 'model' | 'parentID' | 'agent'>> = {}) =>
-    req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
+  createSession: (
+    body: Partial<
+      Pick<Session, 'title' | 'model' | 'parentID' | 'agent' | 'cwd' | 'projectId' | 'workspaceId'>
+    > & {
+      projectName?: string
+      targetFolder?: string
+    } = {},
+  ) => req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => req<Session>(`/session/${id}`),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/session/${id}`, { method: 'DELETE' }),
   getMessages: (id: string) => req<Message[]>(`/session/${id}/message`),
@@ -897,14 +905,19 @@ export const rpc = {
   listAgents: () => req<AgentEntry[]>('/agents'),
   listSkills: () => req<string[] | Array<{ name: string; description: string }>>('/skills'),
   listCommands: () => req<string[] | Array<{ name: string; description: string }>>('/commands'),
-  getWorkspaceTree: (cwd?: string) =>
-    req<{ files: Array<{ path: string; isDir: boolean; size: number; mtime: number }> | string[] }>(
-      cwd ? `/workspace/tree?cwd=${encodeURIComponent(cwd)}` : '/workspace/tree',
-    ).then((r) => {
+  getWorkspaceTree: (cwd?: string, projectId?: string) => {
+    const params = new URLSearchParams()
+    if (cwd) params.set('cwd', cwd)
+    if (projectId) params.set('projectId', projectId)
+    const qs = params.toString()
+    return req<{
+      files: Array<{ path: string; isDir: boolean; size: number; mtime: number }> | string[]
+    }>(qs ? `/workspace/tree?${qs}` : '/workspace/tree').then((r) => {
       const files = (r as { files: unknown }).files as Array<string | { path: string }>
       if (!Array.isArray(files)) return []
       return files.map((f) => (typeof f === 'string' ? f : f.path))
-    }),
+    })
+  },
   getPermission: (cwd?: string) =>
     req<Record<string, JsonValue>>(
       cwd ? `/permission?cwd=${encodeURIComponent(cwd)}` : '/permission',

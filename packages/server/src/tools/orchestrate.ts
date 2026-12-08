@@ -40,8 +40,18 @@ import {
   withAmbientMission,
 } from '../orchestration/mission-budget.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { recordIsolationAudit } from '../workspace/isolation-audit.js'
+import {
+  WorkspaceAuthorizationError,
+  WorkspaceLifecycleError,
+} from '../workspace/permissions.js'
+import { isMiraCoreRepository } from '../workspace/project-identity.js'
+import {
+  buildAgentProjectContext,
+  getEffectiveIsolatedCwd,
+  resolveProjectSelection,
+} from '../workspace/project-context.js'
 import { existsSync } from 'node:fs'
-import * as path from 'node:path'
 
 // Re-export the job board from task.ts so callers have one surface for
 // polling/cancelling orchestrate-spawned jobs. Orchestrate rows live in the
@@ -78,6 +88,15 @@ export const orchestrateTaskSchema = z.object({
     .default(10)
     .describe('Step budget for this node (1-25, default 10)'),
   title: z.string().max(200).optional().describe('Short title for job board'),
+  projectId: z.string().optional().describe('Explicit target project ID for this subtask'),
+  projectName: z
+    .string()
+    .optional()
+    .describe('Explicit target project name for this subtask (e.g. "Reservatoo")'),
+  targetFolder: z
+    .string()
+    .optional()
+    .describe('Relative folder within the target project repository for this subtask'),
 })
 export type OrchestrateTask = z.infer<typeof orchestrateTaskSchema>
 
@@ -105,6 +124,18 @@ export const orchestrateSchema = z.object({
     .boolean()
     .optional()
     .describe('Return immediately with jobIDs; wave results arrive via Bus job.updated events'),
+  projectId: z
+    .string()
+    .optional()
+    .describe('Default target project ID for subtasks in this orchestration'),
+  projectName: z
+    .string()
+    .optional()
+    .describe('Default target project name for subtasks in this orchestration'),
+  targetFolder: z
+    .string()
+    .optional()
+    .describe('Default relative folder within target project repository'),
 })
 export type OrchestrateArgs = z.infer<typeof orchestrateSchema>
 
@@ -476,7 +507,17 @@ export const orchestrateTool = {
   category: 'execution',
   schema: orchestrateSchema,
   async execute(
-    { goal, tasks: rawTasks, inferDAG, context, mergeStrategy, background }: OrchestrateArgs,
+    {
+      goal,
+      tasks: rawTasks,
+      inferDAG,
+      context,
+      mergeStrategy,
+      background,
+      projectId,
+      projectName,
+      targetFolder,
+    }: OrchestrateArgs,
     ctx: import('./registry.js').ToolContext,
   ): Promise<JsonValue> {
     const bus = ctx.bus
@@ -599,6 +640,7 @@ export const orchestrateTool = {
       // ── E2a: workspace + jobs persistence — one isolated workspace & row per task ──
       const jobIDs = new Map<string, string>()
       const taskWorkspaces = new Map<string, WorkspaceContext>()
+      const taskSubpaths = new Map<string, string | undefined>()
       const parentWs = ctx.workspaceContext
       const baseRepo = parentWs?.repositoryPath ?? ctx.cwd
       const now = Date.now()
@@ -607,17 +649,73 @@ export const orchestrateTool = {
         jobIDs.set(t.id, jobID)
         const normalizedAgent = normalizeAgent(t.agent) ?? t.agent
         let nodeWs: WorkspaceContext | undefined
-        if (ctx.workspaceManager && baseRepo && existsSync(baseRepo)) {
+        if (ctx.workspaceManager) {
           try {
             const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
               '../workspace/agent-capabilities.js'
             )
+            const actor = parentWs?.ownerId
+              ? { ownerId: parentWs.ownerId, orgId: parentWs.orgId ?? null, ownershipEnabled: true }
+              : undefined
+            const requestedProjectId = t.projectId?.trim() || projectId?.trim() || undefined
+            const requestedProjectName = t.projectName?.trim() || projectName?.trim() || undefined
+            const effectiveProjectId =
+              requestedProjectId ??
+              (!requestedProjectName ? parentWs?.projectId || ctx.projectId : undefined)
+            const hasExplicitTarget = Boolean(
+              t.projectId || t.projectName || projectId || projectName,
+            )
+            const requestedFolder =
+              t.targetFolder ??
+              targetFolder ??
+              (typeof parentWs?.metadata?.selectedSubpath === 'string' && !hasExplicitTarget
+                ? parentWs.metadata.selectedSubpath
+                : undefined)
+
+            const resolved =
+              effectiveProjectId || requestedProjectName
+                ? resolveProjectSelection(ctx.workspaceManager, {
+                    projectId: effectiveProjectId,
+                    projectName: requestedProjectName,
+                    targetFolder: requestedFolder,
+                    allowMiraCore: Boolean(parentWs?.isMiraCoreDev),
+                    actor,
+                  })
+                : baseRepo
+                  ? resolveProjectSelection(ctx.workspaceManager, {
+                      cwd: baseRepo,
+                      targetFolder: requestedFolder,
+                      actor,
+                    })
+                  : (() => {
+                      throw new WorkspaceLifecycleError(
+                        `Cannot orchestrate task "${t.id}": no projectId, projectName, or base repository path`,
+                        400,
+                      )
+                    })()
+
+            const isCrossProject = Boolean(
+              parentWs?.projectId && resolved.project.id !== parentWs.projectId,
+            )
+            if (isCrossProject && isMiraCoreRepository(resolved.repositoryRoot)) {
+              throw new WorkspaceAuthorizationError(
+                `Cannot orchestrate cross-project task "${t.id}" into Mira Core repository without L5 maintainer authorization`,
+              )
+            }
+
+            if (!existsSync(resolved.repositoryRoot)) {
+              throw new WorkspaceLifecycleError(
+                `Repository path not found for task "${t.id}": ${resolved.repositoryRoot}`,
+                404,
+              )
+            }
+
             const parentLevel = parentWs
               ? parentWs.autonomyLevel ??
                 defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
               : 'L2'
             const childLevel = clampChildAutonomy(parentLevel, normalizedAgent, {
-              allowL5: Boolean(parentWs?.isMiraCoreDev),
+              allowL5: !isCrossProject && Boolean(parentWs?.isMiraCoreDev),
             })
             const rawChildPolicy = resolveRolePolicyForAgent(normalizedAgent)
             const clampedPolicy =
@@ -626,19 +724,12 @@ export const orchestrateTool = {
                   ? 'review-snapshot'
                   : 'readonly'
                 : rawChildPolicy
-            const proj = ctx.workspaceManager.registerProject({
-              id: parentWs?.projectId,
-              name: parentWs?.projectName ?? (path.basename(baseRepo) || 'workspace'),
-              repoPath: baseRepo,
-              ownerId: parentWs?.ownerId ?? null,
-              orgId: parentWs?.orgId ?? null,
-              source: 'system',
-            })
+
             nodeWs = ctx.workspaceManager.createWorkspace({
-              projectId: proj.id,
-              projectName: proj.name,
-              repositoryPath: proj.canonicalPath,
-              parentWorkspaceId: parentWs?.workspaceId ?? null,
+              projectId: resolved.project.id,
+              projectName: resolved.project.name,
+              repositoryPath: resolved.repositoryRoot,
+              parentWorkspaceId: isCrossProject ? null : (parentWs?.workspaceId ?? null),
               parentSessionId: ctx.sessionID,
               agentId: normalizedAgent,
               missionId: mission.missionID,
@@ -646,10 +737,25 @@ export const orchestrateTool = {
               autonomyLevel: childLevel,
               ownerId: parentWs?.ownerId ?? null,
               orgId: parentWs?.orgId ?? null,
+              metadata: {
+                selectedWorkingDirectory: resolved.selectedWorkingDirectory,
+                ...(resolved.selectedSubpath ? { selectedSubpath: resolved.selectedSubpath } : {}),
+              },
             })
             taskWorkspaces.set(t.id, nodeWs)
+            taskSubpaths.set(t.id, resolved.selectedSubpath)
           } catch (err) {
-            console.warn(`[orchestrate] workspace allocation skipped for ${t.id}: ${String(err)}`)
+            recordIsolationAudit({
+              category: 'delegation',
+              action: 'orchestrate_workspace_allocation_failed',
+              allowed: false,
+              sessionId: ctx.sessionID,
+              projectId: t.projectId ?? projectId ?? parentWs?.projectId ?? ctx.projectId ?? null,
+              agentId: normalizedAgent,
+              reason: err instanceof Error ? err.message : String(err),
+              metadata: { taskId: t.id },
+            })
+            throw err
           }
         }
         if (db) {
@@ -803,12 +909,25 @@ export const orchestrateTool = {
               }
               const attempt = async (): Promise<NodeResult> => {
                 try {
+                  const nodeSubpath = taskSubpaths.get(t.id)
+                  const nodeProjectCtx = nodeWs
+                    ? buildAgentProjectContext(nodeWs, {
+                        project: ctx.workspaceManager?.getProject(nodeWs.projectId),
+                        selectedSubpath: nodeSubpath,
+                      })
+                    : undefined
+                  const nodeCwd = nodeProjectCtx
+                    ? getEffectiveIsolatedCwd(nodeProjectCtx)
+                    : (nodeWs?.workingDirectory ?? ctx.cwd)
                   const { sessionID: childID, text } = await runner({
                     prompt: fullPrompt,
                     parentID: sessionID,
                     agent,
                     title,
-                    cwd: nodeWs?.workingDirectory ?? ctx.cwd,
+                    cwd: nodeCwd,
+                    projectId: nodeWs?.projectId ?? t.projectId ?? projectId ?? ctx.projectId,
+                    projectName: nodeWs?.projectName ?? t.projectName ?? projectName,
+                    targetFolder: nodeSubpath ?? t.targetFolder ?? targetFolder,
                     workspaceId: nodeWs?.workspaceId,
                     signal: ac.signal,
                     onSessionCreated,

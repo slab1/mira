@@ -191,25 +191,17 @@ export function sanitizePath(path: string): { ok: boolean; reason?: string; sani
   ) {
     return { ok: false, reason: 'path traversal detected' }
   }
-  // Denylist for sensitive files — block even inside allowed roots when enforce
+  // Denylist for sensitive files — block exact sensitive file/directory components
   const sensitive = ['/etc', '/root', '.ssh', '.aws', '.env', 'mira.db', '.pem', '.key']
   for (const blocked of sensitive) {
-    if (lower.includes(blocked.toLowerCase())) {
-      if (blocked.startsWith('/') && normalized.startsWith(blocked)) {
+    if (blocked.startsWith('/')) {
+      if (normalized === blocked || normalized.startsWith(blocked + '/')) {
         return { ok: false, reason: `blocked path ${blocked}` }
       }
-      if (!blocked.startsWith('/') && lower.includes(blocked)) {
-        // For file-sensitive names, require explicit allowedRoots bypass — warn in sanitize but enforce via isPathAllowed
-        // Hard-block absolute sensitive paths
-        if (
-          normalized.includes('/.ssh/') ||
-          normalized.endsWith('/.ssh') ||
-          normalized.includes('.key') ||
-          normalized.includes('.pem') ||
-          normalized.includes('.aws')
-        ) {
-          return { ok: false, reason: `blocked sensitive file ${blocked}` }
-        }
+    } else {
+      const parts = normalized.split('/')
+      if (parts.some((p) => p.toLowerCase() === blocked.toLowerCase())) {
+        return { ok: false, reason: `blocked sensitive file ${blocked}` }
       }
     }
   }

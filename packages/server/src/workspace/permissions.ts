@@ -56,12 +56,30 @@ export function resolveEffectiveAllowedRoots(cwd: string): string[] {
 export function resolveWorkspaceCwd(
   cwdQuery?: string,
   projectId?: string,
+  opts?: {
+    workspaceManager?: { getProject(idOrPath: string): { canonicalPath: string } | undefined }
+    projectLookup?: (id: string) => string | undefined
+  },
 ):
   | { ok: true; cwd: string; cwdReal: string; isExplicitCwd: boolean; allowedRoots: string[] }
   | { ok: false; status: number; error: string } {
   let cwd = process.cwd()
-  if (cwdQuery) cwd = cwdQuery
-  else if (projectId) cwd = projectId
+  if (cwdQuery) {
+    cwd = cwdQuery
+  } else if (projectId) {
+    const resolvedByLookup =
+      opts?.projectLookup?.(projectId) ??
+      opts?.workspaceManager?.getProject(projectId)?.canonicalPath
+    if (resolvedByLookup) {
+      cwd = resolvedByLookup
+    } else if (opts?.workspaceManager || opts?.projectLookup) {
+      return { ok: false, status: 404, error: `project not found: ${projectId}` }
+    } else if (isAbsolute(projectId) && existsSync(projectId)) {
+      cwd = projectId
+    } else {
+      return { ok: false, status: 404, error: `project not found: ${projectId}` }
+    }
+  }
 
   const sanitizedCwd = sanitizePath(cwd)
   if (!sanitizedCwd.ok) {
@@ -125,7 +143,8 @@ export function resolveConfinedFile(
   }
   const sanitized = sanitizePath(cleanRel)
   if (!sanitized.ok) {
-    return { ok: false, status: 400, error: sanitized.reason ?? 'invalid path' }
+    const isSensitive = sanitized.reason?.includes('sensitive') || sanitized.reason?.includes('blocked')
+    return { ok: false, status: isSensitive ? 403 : 400, error: sanitized.reason ?? 'invalid path' }
   }
   const sensitiveReason = isSensitiveRelativePath(cleanRel)
   if (sensitiveReason) {
@@ -181,6 +200,7 @@ export function confineToolPath(
   ws: WorkspaceContext,
   rawPath: string,
   mode: 'read' | 'write',
+  baseCwd?: string,
 ): { resolvedPath: string; relPath: string } {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
     throw new WorkspaceConfinementError('path must be a non-empty string')
@@ -226,9 +246,17 @@ export function confineToolPath(
     : resolve(ws.workingDirectory)
   const rootWithSep = rootReal.endsWith(sep) ? rootReal : rootReal + sep
 
+  let relativeAnchor = rootReal
+  if (!isAbsolute(rawPath) && baseCwd) {
+    const baseReal = existsSync(baseCwd) ? realpathSync(baseCwd) : resolve(baseCwd)
+    if (baseReal === rootReal || baseReal.startsWith(rootWithSep)) {
+      relativeAnchor = baseReal
+    }
+  }
+
   const candidate = isAbsolute(rawPath)
     ? resolve(rawPath)
-    : resolve(rootReal, rawPath)
+    : resolve(relativeAnchor, rawPath)
 
   if (candidate !== rootReal && !candidate.startsWith(rootWithSep)) {
     throw new WorkspaceConfinementError(

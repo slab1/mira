@@ -134,8 +134,9 @@ export async function loadConfig(cwd = process.cwd()): Promise<MiraConfig> {
           warn(`⚠ ${name}: expected JSON object, got ${Array.isArray(raw) ? 'array' : typeof raw}`)
           continue
         }
+        const cleanedRaw = stripRedactedSentinels(raw as PartialMiraConfig)
         // Validate config structure and report issues
-        const validated = validateConfigEnhanced(raw as any, name) as Record<string, any>
+        const validated = validateConfigEnhanced(cleanedRaw as any, name) as Record<string, any>
         cached = {
           ...DEFAULT_CONFIG,
           ...validated,
@@ -199,7 +200,8 @@ export function getConfig(cwd?: string): MiraConfig {
             )
             continue
           }
-          const validated = validateConfigEnhanced(raw as any, name) as Record<string, any>
+          const cleanedRaw = stripRedactedSentinels(raw as PartialMiraConfig)
+          const validated = validateConfigEnhanced(cleanedRaw as any, name) as Record<string, any>
           const merged = {
             ...DEFAULT_CONFIG,
             ...validated,
@@ -252,27 +254,64 @@ function isPlainObject(
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+function isRedactionSentinel(v: unknown): boolean {
+  return (
+    v === '***' ||
+    (typeof v === 'string' && /^\*+$/.test(v.trim())) ||
+    (Array.isArray(v) &&
+      v.length > 0 &&
+      v.every((item) => typeof item === 'string' && /^\*+$/.test(item.trim())))
+  )
+}
+
+function stripRedactedSentinels(
+  obj: PartialMiraConfig,
+  parentKey?: string,
+): PartialMiraConfig {
+  if (!isPlainObject(obj)) return obj
+  const out: PartialMiraConfig = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue
+    if (k === 'apiKey' && isRedactionSentinel(v)) continue
+    if (parentKey === 'headers' && typeof v === 'string' && /^\*+$/.test(v.trim())) continue
+    if (isPlainObject(v as PartialMiraConfig)) {
+      out[k as keyof PartialMiraConfig] = stripRedactedSentinels(
+        v as PartialMiraConfig,
+        k,
+      ) as never
+    } else {
+      out[k as keyof PartialMiraConfig] = v as never
+    }
+  }
+  return out
+}
+
 function mergePartialMiraConfig(
   base: PartialMiraConfig,
   patch: PartialMiraConfig,
+  parentKey?: string,
 ): PartialMiraConfig {
   const out: PartialMiraConfig = { ...base }
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue
     const prev = out[k as keyof PartialMiraConfig]
-    if (isPlainObject(prev as PartialMiraConfig) && isPlainObject(v as PartialMiraConfig)) {
+    // Always recurse into plain objects even when `prev` is missing so nested
+    // redaction sentinels (e.g. a new provider entry with options.apiKey: "***")
+    // are still stripped before writing mira.json.
+    if (isPlainObject(v as PartialMiraConfig)) {
       out[k as keyof PartialMiraConfig] = mergePartialMiraConfig(
-        prev as PartialMiraConfig,
+        isPlainObject(prev as PartialMiraConfig) ? (prev as PartialMiraConfig) : {},
         v as PartialMiraConfig,
+        k,
       ) as never
     } else {
       // Redaction sentinel: the web/TUI clients round-trip masked keys as
       // "***" (or ["***", ...]). Never write a redaction sentinel into config
       // or let it clobber an existing real key / {env:VAR} reference.
-      const isSentinel =
-        v === '***' ||
-        (Array.isArray(v) && v.length > 0 && v.every((item) => item === '***'))
-      if (k === 'apiKey' && isSentinel) {
+      if (k === 'apiKey' && isRedactionSentinel(v)) {
+        continue
+      }
+      if (parentKey === 'headers' && typeof v === 'string' && /^\*+$/.test(v.trim())) {
         continue
       }
       out[k as keyof PartialMiraConfig] = v as never
@@ -520,7 +559,9 @@ export async function saveConfig(
   let existing: PartialMiraConfig = {}
   try {
     const f = Bun.file(targetPath)
-    if (await f.exists()) existing = (await f.json()) as PartialMiraConfig
+    if (await f.exists()) {
+      existing = stripRedactedSentinels((await f.json()) as PartialMiraConfig)
+    }
   } catch {}
   const merged = mergePartialMiraConfig(existing, parsed)
   await Bun.write(targetPath, JSON.stringify(merged, null, 2) + '\n')

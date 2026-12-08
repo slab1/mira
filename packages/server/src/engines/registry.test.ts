@@ -145,3 +145,377 @@ describe('engines registry', () => {
     expect(r.get('tool')!.version).toBe(verBefore)
   })
 })
+
+describe('PatchEngine rollback safety', () => {
+  it('preserves version and prior state and propagates failure through registry and route when rollbackLatestSnapshot returns false', async () => {
+    let shouldRestore = false
+    const patch = new PatchEngine({
+      rollbackLatestSnapshot: async () => shouldRestore,
+    })
+    const registry = new EngineRegistry()
+    registry.register(patch)
+
+    const app = new Hono()
+    mountEngineRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, { registry })
+
+    const initialVersion = patch.version
+    const upgraded = await registry.upgrade('patch')
+    expect(upgraded.upgraded).toBe(true)
+    expect(patch.version).toBe(upgraded.toVersion)
+
+    // Registry rollback should reject and keep upgraded version intact
+    await expect(registry.rollback('patch')).rejects.toThrow(/snapshot restoration failed/i)
+    expect(patch.version).toBe(upgraded.toVersion)
+
+    // Route rollback should propagate failure (500) and keep version intact
+    const failedRes = await app.fetch(
+      new Request('http://x/engines/patch/rollback', { method: 'POST' }),
+    )
+    expect(failedRes.status).toBe(500)
+    const failedJson = (await failedRes.json()) as {
+      error?: string
+      id?: string
+      rolledBack?: boolean
+    }
+    expect(failedJson.id).toBe('patch')
+    expect(failedJson.error).toContain('snapshot restoration failed')
+    expect(failedJson.rolledBack).toBeUndefined()
+    expect(patch.version).toBe(upgraded.toVersion)
+
+    // Prior version must still be preserved so a subsequent successful restore rewinds cleanly
+    shouldRestore = true
+    const okRes = await app.fetch(
+      new Request('http://x/engines/patch/rollback', { method: 'POST' }),
+    )
+    expect(okRes.status).toBe(200)
+    const okJson = (await okRes.json()) as {
+      ok: boolean
+      id: string
+      rolledBack: boolean
+      version: string
+    }
+    expect(okJson).toEqual({
+      ok: true,
+      id: 'patch',
+      rolledBack: true,
+      version: initialVersion,
+    })
+    expect(patch.version).toBe(initialVersion)
+  })
+
+  it('removes temporary directories created by health() and benchmark()', async () => {
+    const { readdirSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const dir = tmpdir()
+    const beforeHealth = new Set(
+      readdirSync(dir).filter((name) => name.startsWith('mira-patch-health-')),
+    )
+    const beforeBench = new Set(
+      readdirSync(dir).filter((name) => name.startsWith('mira-patch-bench-')),
+    )
+
+    const patch = new PatchEngine({
+      snapshotCount: () => {
+        throw new Error('snapshot db unavailable')
+      },
+    })
+    const health = await patch.health()
+    expect(health.status).toBe('degraded')
+    const bench = await patch.benchmark()
+    expect(bench.successRate).toBe(1)
+
+    const afterHealth = readdirSync(dir).filter(
+      (name) => name.startsWith('mira-patch-health-') && !beforeHealth.has(name),
+    )
+    const afterBench = readdirSync(dir).filter(
+      (name) => name.startsWith('mira-patch-bench-') && !beforeBench.has(name),
+    )
+    expect(afterHealth).toEqual([])
+    expect(afterBench).toEqual([])
+  })
+})
+
+describe('LedgerEngine integrity verification', () => {
+  it('treats missing integrityOk callback as unverified and does not claim tamperEvident', async () => {
+    const ledger = new LedgerEngine({ entryCount: () => 5 })
+    const report = await ledger.health()
+    expect(report.status).toBe('degraded')
+    expect(report.message).toContain('unverified')
+    expect(report.message).not.toContain('integrity=verified')
+    const det = report.details as Record<string, unknown>
+    expect(det.entries).toBe(5)
+    expect(det.integrity).toBe('unverified')
+    expect(det.tamperEvident).toBe(false)
+  })
+
+  it('reports healthy and tamperEvident=true only when integrityOk returns true', async () => {
+    const ledger = new LedgerEngine({ entryCount: () => 3, integrityOk: () => true })
+    const report = await ledger.health()
+    expect(report.status).toBe('healthy')
+    expect(report.message).toContain('integrity=verified')
+    const det = report.details as Record<string, unknown>
+    expect(det.integrity).toBe('verified')
+    expect(det.tamperEvident).toBe(true)
+  })
+
+  it('reports degraded and tamperEvident=false when integrityOk returns false or throws', async () => {
+    const failing = new LedgerEngine({ entryCount: () => 2, integrityOk: () => false })
+    const failReport = await failing.health()
+    expect(failReport.status).toBe('degraded')
+    expect((failReport.details as Record<string, unknown>).integrity).toBe('failed')
+    expect((failReport.details as Record<string, unknown>).tamperEvident).toBe(false)
+
+    const throwing = new LedgerEngine({
+      entryCount: () => 2,
+      integrityOk: () => {
+        throw new Error('corrupt hash chain')
+      },
+    })
+    const throwReport = await throwing.health()
+    expect(throwReport.status).toBe('degraded')
+    expect(throwReport.message).toContain('corrupt hash chain')
+    expect((throwReport.details as Record<string, unknown>).integrity).toBe('failed')
+    expect((throwReport.details as Record<string, unknown>).tamperEvident).toBe(false)
+  })
+
+  it('integrates with ImprovementLedger.verifyIntegrity() and detects tampering', async () => {
+    const { createDatabase } = await import('../storage/db.js')
+    const { Bus } = await import('../bus/index.js')
+    const { ImprovementLedger } = await import('../evolution/ledger.js')
+    const db = createDatabase(':memory:')
+    const bus = new Bus()
+    const realLedger = new ImprovementLedger(db as unknown as import('../storage/db.js').MiraDB, bus)
+    realLedger.remember({
+      id: 'prop_1',
+      proposal: {
+        id: 'prop_1',
+        title: 'Test proposal',
+        type: 'fix',
+        risk: 'low',
+        priority: 'P1',
+        affectedEngine: 'patch',
+        evidence: {},
+        expectedImpact: 'none',
+        cause: 'test',
+        confidence: 0.9,
+        createdAt: Date.now(),
+        createdBy: 'test',
+        rollbackPlan: { strategy: 'snapshot', steps: ['revert'], lossless: true },
+      },
+      verdict: 'verified',
+      evidence: {},
+    })
+
+    const engine = new LedgerEngine({
+      entryCount: () => realLedger.count(),
+      integrityOk: () => realLedger.verifyIntegrity().valid,
+    })
+
+    const okReport = await engine.health()
+    expect(okReport.status).toBe('healthy')
+    expect((okReport.details as Record<string, unknown>).tamperEvident).toBe(true)
+
+    db.sqlite.exec('DROP TRIGGER evolution_ledger_events_no_update')
+    db.sqlite.prepare(`UPDATE evolution_ledger_events SET event_hash = 'tampered'`).run()
+    const badReport = await engine.health()
+    expect(badReport.status).toBe('degraded')
+    expect((badReport.details as Record<string, unknown>).tamperEvident).toBe(false)
+    expect((badReport.details as Record<string, unknown>).integrity).toBe('failed')
+    db.sqlite.close()
+  })
+})
+
+describe('MemoryEngine and RetrievalEngine non-mutating probes', () => {
+  it('does not create fresh MIRA_MEMORY_DIR or files during health/benchmark and detects unreadable or non-regular paths', async () => {
+    const {
+      mkdtempSync,
+      rmSync,
+      existsSync,
+      readdirSync,
+      mkdirSync,
+      writeFileSync,
+      chmodSync,
+      symlinkSync,
+    } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+
+    const prevDir = process.env.MIRA_MEMORY_DIR
+    const sandbox = mkdtempSync(join(tmpdir(), 'mira-mem-probe-'))
+    const memory = new MemoryEngine()
+    const retrieval = new RetrievalEngine()
+
+    try {
+      // 1. Completely non-existent MIRA_MEMORY_DIR stays absent
+      const absentDir = join(sandbox, 'nonexistent-store')
+      process.env.MIRA_MEMORY_DIR = absentDir
+      const memFresh = await memory.health()
+      const retFresh = await retrieval.health()
+      expect(existsSync(absentDir)).toBe(false)
+      expect(memFresh.status).toBe('degraded')
+      expect(memFresh.message).toContain('fresh')
+      expect(retFresh.status).toBe('degraded')
+      expect(retFresh.message).toContain('fresh')
+
+      const memFreshBench = await memory.benchmark()
+      const retFreshBench = await retrieval.benchmark()
+      expect(existsSync(absentDir)).toBe(false)
+      expect(memFreshBench.successRate).toBe(0)
+      expect(retFreshBench.successRate).toBe(0)
+      expect((memFreshBench.details as Record<string, unknown>).measured).toBe(false)
+      expect((retFreshBench.details as Record<string, unknown>).measured).toBe(false)
+
+      // 2. Empty existing MIRA_MEMORY_DIR remains empty
+      const emptyDir = join(sandbox, 'empty-store')
+      mkdirSync(emptyDir)
+      process.env.MIRA_MEMORY_DIR = emptyDir
+      expect((await memory.health()).status).toBe('degraded')
+      expect((await retrieval.health()).status).toBe('degraded')
+      expect(readdirSync(emptyDir)).toEqual([])
+
+      // 3. MIRA_MEMORY_DIR pointing to a regular file (non-directory) is degraded
+      const fileAsDir = join(sandbox, 'not-a-dir')
+      writeFileSync(fileAsDir, 'oops', 'utf-8')
+      process.env.MIRA_MEMORY_DIR = fileAsDir
+      expect((await memory.health()).status).toBe('degraded')
+      expect((await retrieval.health()).status).toBe('degraded')
+
+      // 4. Non-regular store path (directory at episodic_memory.jsonl) is degraded
+      const nonRegularStore = join(sandbox, 'non-regular-store')
+      mkdirSync(nonRegularStore)
+      mkdirSync(join(nonRegularStore, 'episodic_memory.jsonl'))
+      process.env.MIRA_MEMORY_DIR = nonRegularStore
+      const nonRegMem = await memory.health()
+      const nonRegRet = await retrieval.health()
+      expect(nonRegMem.status).toBe('degraded')
+      expect(nonRegMem.message).toContain('not a regular file')
+      expect(nonRegRet.status).toBe('degraded')
+      expect(nonRegRet.message).toContain('not a regular file')
+
+      // 5. Broken symlink at episodic_memory.jsonl is degraded
+      const symlinkStore = join(sandbox, 'symlink-store')
+      mkdirSync(symlinkStore)
+      symlinkSync(join(sandbox, 'missing-target'), join(symlinkStore, 'episodic_memory.jsonl'))
+      process.env.MIRA_MEMORY_DIR = symlinkStore
+      expect((await memory.health()).status).toBe('degraded')
+      expect((await retrieval.health()).status).toBe('degraded')
+
+      // 6. Unreadable file (mode 000) is degraded
+      const unreadableStore = join(sandbox, 'unreadable-store')
+      mkdirSync(unreadableStore)
+      const unreadableEp = join(unreadableStore, 'episodic_memory.jsonl')
+      writeFileSync(unreadableEp, '', 'utf-8')
+      chmodSync(unreadableEp, 0o000)
+      process.env.MIRA_MEMORY_DIR = unreadableStore
+      try {
+        const unrdMem = await memory.health()
+        const unrdRet = await retrieval.health()
+        expect(unrdMem.status).toBe('degraded')
+        expect(unrdRet.status).toBe('degraded')
+        expect((unrdMem.details as Record<string, unknown>).hasEpisodic).toBe(false)
+      } finally {
+        chmodSync(unreadableEp, 0o600)
+      }
+
+      // 7. Valid populated store reports healthy and measures benchmark
+      const validStore = join(sandbox, 'valid-store')
+      const { MemoryController } = await import('../memory/memory_controller.js')
+      const mc = new MemoryController({ memoryDir: validStore })
+      await mc.store_experience('health probe', 'run check', 'ok')
+      process.env.MIRA_MEMORY_DIR = validStore
+      expect((await memory.health()).status).toBe('healthy')
+      expect((await retrieval.health()).status).toBe('healthy')
+      const validMemBench = await memory.benchmark()
+      const validRetBench = await retrieval.benchmark()
+      expect(validMemBench.successRate).toBe(1)
+      expect(validRetBench.successRate).toBe(1)
+      expect((validMemBench.details as Record<string, unknown>).measured).toBe(true)
+      expect((validRetBench.details as Record<string, unknown>).measured).toBe(true)
+    } finally {
+      if (prevDir === undefined) delete process.env.MIRA_MEMORY_DIR
+      else process.env.MIRA_MEMORY_DIR = prevDir
+      rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('PlanningEngine and ShadowEngine benchmark measurement accuracy', () => {
+  it('PlanningEngine does not infer success from a truthy stub export and ShadowBenchmark excludes unmeasured reports', async () => {
+    const { ShadowBenchmark } = await import('../shadow/benchmark.js')
+    const stubPlanning = new PlanningEngine({
+      loadTodoModule: async () => ({
+        tool: { name: 'truthy-stub' },
+        default: { name: 'truthy-stub' },
+      }),
+    })
+    const health = await stubPlanning.health()
+    expect(health.status).toBe('degraded')
+
+    const stubBench = await stubPlanning.benchmark()
+    expect(stubBench.successRate).toBe(0)
+    expect((stubBench.details as Record<string, unknown>).measured).toBe(false)
+    expect((stubBench.details as Record<string, unknown>).unavailable).toBe(true)
+
+    const reg = new EngineRegistry()
+    reg.register(stubPlanning)
+    reg.register(new ToolEngine({ count: () => 22 }))
+    const sb = new ShadowBenchmark()
+    const agg = await sb.benchmarkAll(reg, 'planning')
+    // ToolEngine measured 1.0; unmeasured stubPlanning (0) must be excluded from aggregation
+    expect(agg.aggregated.production.successRate).toBe(1)
+
+    // Real PlanningEngine executes planning workload and reports measured=true
+    const realPlanning = new PlanningEngine()
+    const realBench = await realPlanning.benchmark()
+    expect((realBench.details as Record<string, unknown>).measured).toBe(true)
+    expect(realBench.successRate).toBe(1)
+  })
+
+  it('ShadowEngine reports unavailable when unmeasured and reflects changed/failed measurements', async () => {
+    const { ShadowBenchmark } = await import('../shadow/benchmark.js')
+
+    const unmeasured = new ShadowEngine()
+    const unmBench = await unmeasured.benchmark()
+    expect(unmBench.successRate).toBe(0)
+    expect(unmBench.latencyMs).toBe(0)
+    expect((unmBench.details as Record<string, unknown>).measured).toBe(false)
+    expect((unmBench.details as Record<string, unknown>).unavailable).toBe(true)
+
+    const reg = new EngineRegistry()
+    reg.register(unmeasured)
+    const sb = new ShadowBenchmark()
+    const unmAgg = await sb.benchmarkAll(reg, 'shadow')
+    expect(unmAgg.aggregated.production.successRate).toBe(0)
+
+    let currentMeasurements = [
+      {
+        baseline: { latencyMs: 100, successRate: 0.9, costPerTask: 0.1, regressionRate: 0.02, securityViolations: 0, securityPassed: true },
+        candidate: { latencyMs: 80, successRate: 0.95, costPerTask: 0.09, regressionRate: 0.01, securityViolations: 0, securityPassed: true },
+        latencyMs: 80,
+      },
+    ]
+    const measured = new ShadowEngine({
+      getMeasurements: () => currentMeasurements,
+    })
+    const passBench = await measured.benchmark()
+    expect((passBench.details as Record<string, unknown>).measured).toBe(true)
+    expect(passBench.successRate).toBe(1)
+    expect(passBench.latencyMs).toBe(80)
+
+    // Failing measurement (regression + security violation + high latency) changes report
+    currentMeasurements = [
+      ...currentMeasurements,
+      {
+        baseline: { latencyMs: 100, successRate: 0.9, costPerTask: 0.1, regressionRate: 0.02, securityViolations: 0, securityPassed: true },
+        candidate: { latencyMs: 250, successRate: 0.6, costPerTask: 0.25, regressionRate: 0.15, securityViolations: 1, securityPassed: false },
+        latencyMs: 250,
+      },
+    ]
+    const mixedBench = await measured.benchmark()
+    expect((mixedBench.details as Record<string, unknown>).measured).toBe(true)
+    expect(mixedBench.successRate).toBe(0.5)
+    expect(mixedBench.latencyMs).toBe(165)
+  })
+})
+
+

@@ -8,7 +8,7 @@ import {
 import { sanitizePath, isPathAllowed } from '../guardrails/index.js'
 import type { MiraConfig, JsonValue, ProviderConfig, BusEvent } from '../types/index.js'
 import type { Context } from 'hono'
-import { readMiraEnv } from '../providers/auth.js'
+import { readMiraEnv, expandHeaders, isRedactionSentinel } from '../providers/auth.js'
 
 function expandEnv(value: string | undefined | null): string {
   if (typeof value !== 'string' || !value) return value ?? ''
@@ -46,12 +46,13 @@ function expandApiKeyFirst(
 ): string {
   if (Array.isArray(value)) {
     for (const v of value) {
-      const e = expandEnv(v)
-      if (e) return e
+      if (isRedactionSentinel(v)) continue
+      const e = expandEnv(v).trim()
+      if (e && !isRedactionSentinel(e) && !/^\{env:[^}]+\}$/.test(e)) return e
     }
-  } else if (value) {
-    const e = expandEnv(value)
-    if (e) return e
+  } else if (value && !isRedactionSentinel(value)) {
+    const e = expandEnv(value).trim()
+    if (e && !isRedactionSentinel(e) && !/^\{env:[^}]+\}$/.test(e)) return e
   }
   if (providerId) {
     const key = providerId.toLowerCase()
@@ -470,8 +471,9 @@ export function mountConfigRoutes(
         200,
       )
     const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
-    const headers = ((prov as { options?: { headers?: Record<string, string> } }).options
-      ?.headers ?? {}) as Record<string, string>
+    const headers = expandHeaders(
+      (prov as { options?: { headers?: Record<string, string> } }).options?.headers,
+    )
     try {
       const { listModels } = await import('../gateway/models.js')
       const models = await listModels({ baseURL, apiKey, headers, providerKey: id })
@@ -580,8 +582,9 @@ export function mountConfigRoutes(
         return c.json({ ok: false, error: 'missing apiKey (check {env:VAR} + mira.env)' }, 400)
       }
       const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
-      const headers = ((prov as { options?: { headers?: Record<string, string> } }).options
-        ?.headers ?? {}) as Record<string, string>
+      const headers = expandHeaders(
+        (prov as { options?: { headers?: Record<string, string> } }).options?.headers,
+      )
       const { listModels } = await import('../gateway/models.js')
       const upstream = await listModels({ baseURL, apiKey, headers, providerKey: id, bypassCache })
       const models = (upstream as Array<string | { id?: string; name?: string }>)

@@ -342,13 +342,29 @@ export function createSessionStore() {
     }
   }
 
-  async function createSession(title?: string, model?: string, agent?: string) {
+  async function createSession(
+    title?: string,
+    model?: string,
+    agent?: string,
+    opts?: {
+      cwd?: string
+      projectId?: string
+      projectName?: string
+      targetFolder?: string
+      workspaceId?: string
+    },
+  ) {
     setState('error', null)
     try {
-      const body: Partial<Pick<Session, 'title' | 'model' | 'parentID' | 'agent'>> = {}
+      const body: Parameters<typeof rpc.createSession>[0] = {}
       if (title) body.title = title
       if (model) body.model = model
       if (agent) body.agent = agent
+      if (opts?.cwd) body.cwd = opts.cwd
+      if (opts?.projectId) body.projectId = opts.projectId
+      if (opts?.projectName) body.projectName = opts.projectName
+      if (opts?.targetFolder) body.targetFolder = opts.targetFolder
+      if (opts?.workspaceId) body.workspaceId = opts.workspaceId
       const s = await rpc.createSession(body)
       setState('sessions', (prev) => [s, ...prev])
       await selectSession(s.id)
@@ -360,9 +376,24 @@ export function createSessionStore() {
   }
 
   async function createSessionWithAgent(
-    opts: { title?: string; model?: string; agent?: string } = {},
+    opts: {
+      title?: string
+      model?: string
+      agent?: string
+      cwd?: string
+      projectId?: string
+      projectName?: string
+      targetFolder?: string
+      workspaceId?: string
+    } = {},
   ) {
-    return createSession(opts.title, opts.model, opts.agent)
+    return createSession(opts.title, opts.model, opts.agent, {
+      cwd: opts.cwd,
+      projectId: opts.projectId,
+      projectName: opts.projectName,
+      targetFolder: opts.targetFolder,
+      workspaceId: opts.workspaceId,
+    })
   }
 
   async function selectSession(id: string) {

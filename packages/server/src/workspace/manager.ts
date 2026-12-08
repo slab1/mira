@@ -605,7 +605,7 @@ export class WorkspaceManager {
       const target = resolveCanonicalPath(attempted.cwd)
       const boundWork = resolveCanonicalPath(bound.workingDirectory)
       const boundRepo = resolveCanonicalPath(bound.repositoryPath)
-      if (target !== boundWork && target !== boundRepo) {
+      if (!isWithinDirectory(target, boundWork) && !isWithinDirectory(target, boundRepo)) {
         throw new WorkspaceLifecycleError(
           `Session ${sessionId} is locked to workspace directory ${bound.workingDirectory}; cannot switch cwd to ${attempted.cwd}`,
           409,

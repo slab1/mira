@@ -6,8 +6,7 @@
 import { z } from "zod"
 import type { ToolDef } from "./registry.js"
 import type { JsonValue } from "../types/index.js"
-import { symbolIndex, getSymbolIndex } from "../symbols/index.js"
-import { guardEdit } from "../symbols/semantic.js"
+import { getSymbolIndex } from "../symbols/index.js"
 import { resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import { clientForFile, type LSPClient } from "../lsp/client.js"
@@ -64,7 +63,7 @@ export const lspTool = {
   async execute({ operation, file, line, character, symbol, newName }, ctx) {
     const mode = operation === "rename" ? "write" : "read";
     const resolvedFile = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, file, mode).resolvedPath
+      ? confineToolPath(ctx.workspaceContext, file, mode, ctx.cwd).resolvedPath
       : file;
     const root = ctx.workspaceContext
       ? ctx.workspaceContext.workingDirectory

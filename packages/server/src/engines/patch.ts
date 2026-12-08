@@ -5,7 +5,7 @@
  * pre-edit snapshot creation, verification diffing, and zero-regression patch guarantees.
  */
 
-import { writeFileSync, unlinkSync, mkdtempSync } from 'node:fs'
+import { writeFileSync, rmSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
@@ -42,10 +42,10 @@ export class PatchEngine implements MiraEngine {
       errMessage = String(e)
     }
 
-    let tmpPath: string | null = null
+    let tmpDir: string | null = null
     try {
-      const dir = mkdtempSync(join(tmpdir(), 'mira-patch-health-'))
-      tmpPath = join(dir, 'test.txt')
+      tmpDir = mkdtempSync(join(tmpdir(), 'mira-patch-health-'))
+      const tmpPath = join(tmpDir, 'test.txt')
       writeFileSync(tmpPath, 'line 1\nline 2\nline 3\n', 'utf-8')
 
       const res = await applyEditWithFallback(tmpPath, 'line 2', 'line 2 updated')
@@ -55,8 +55,8 @@ export class PatchEngine implements MiraEngine {
       isDegraded = true
       errMessage = errMessage ? `${errMessage}; ${String(e)}` : String(e)
     } finally {
-      if (tmpPath) {
-        try { unlinkSync(tmpPath) } catch {}
+      if (tmpDir) {
+        try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
       }
     }
 
@@ -85,10 +85,10 @@ export class PatchEngine implements MiraEngine {
     const iterations = 5
     let passes = 0
 
-    let tmpPath: string | null = null
+    let tmpDir: string | null = null
     try {
-      const dir = mkdtempSync(join(tmpdir(), 'mira-patch-bench-'))
-      tmpPath = join(dir, 'test.txt')
+      tmpDir = mkdtempSync(join(tmpdir(), 'mira-patch-bench-'))
+      const tmpPath = join(tmpDir, 'test.txt')
       const doc = Array.from({ length: 20 }, (_, i) => `const val_${i} = ${i * 2}`).join('\n')
       writeFileSync(tmpPath, doc, 'utf-8')
 
@@ -97,8 +97,8 @@ export class PatchEngine implements MiraEngine {
         if (res.ok) passes++
       }
     } catch {} finally {
-      if (tmpPath) {
-        try { unlinkSync(tmpPath) } catch {}
+      if (tmpDir) {
+        try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
       }
     }
 
@@ -138,7 +138,10 @@ export class PatchEngine implements MiraEngine {
 
   async rollback(): Promise<void> {
     if (this.deps?.rollbackLatestSnapshot) {
-      await this.deps.rollbackLatestSnapshot()
+      const restored = await this.deps.rollbackLatestSnapshot()
+      if (restored === false) {
+        throw new Error('PatchEngine rollback failed: snapshot restoration failed')
+      }
     }
     if (this.prior) {
       this.version = this.prior

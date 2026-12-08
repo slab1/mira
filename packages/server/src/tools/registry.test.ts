@@ -269,3 +269,59 @@ describe('ToolRegistry.execute — misc guards', () => {
     expect(() => reg.register(fakeTool({ name: 'dup' }))).toThrow('already registered')
   })
 })
+
+describe('ToolRegistry.execute — LLM arg coercion', () => {
+  test('coerces JSON-stringified arrays, numeric/boolean strings, and null optional fields', async () => {
+    const reg = makeRegistry()
+    reg.register(
+      fakeTool({
+        name: 'coerced_tool',
+        schema: z.object({
+          todos: z.array(
+            z.object({
+              content: z.string(),
+              status: z.enum(['pending', 'in_progress', 'completed']).default('pending'),
+            }),
+          ),
+          count: z.number().optional(),
+          verbose: z.boolean().optional(),
+        }),
+        execute: async (args) => args as never,
+      }),
+    )
+    const out = (await reg.execute(
+      'coerced_tool',
+      {
+        todos: JSON.stringify([{ content: 'Research sector 1', status: null }]),
+        count: '7',
+        verbose: 'true',
+      },
+      ctx(),
+    )) as { todos: Array<{ content: string; status: string }>; count: number; verbose: boolean }
+
+    expect(out.todos).toEqual([{ content: 'Research sector 1', status: 'pending' }])
+    expect(out.count).toBe(7)
+    expect(out.verbose).toBe(true)
+  })
+
+  test('strips null optional primitive arguments so Zod defaults apply cleanly', async () => {
+    const reg = makeRegistry()
+    reg.register(
+      fakeTool({
+        name: 'nullable_count_tool',
+        schema: z.object({
+          query: z.string(),
+          count: z.number().optional(),
+        }),
+        execute: async (args) => args as never,
+      }),
+    )
+    const out = (await reg.execute(
+      'nullable_count_tool',
+      { query: 'semiconductors', count: null },
+      ctx(),
+    )) as { query: string; count?: number }
+
+    expect(out).toEqual({ query: 'semiconductors' })
+  })
+})

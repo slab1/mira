@@ -29,7 +29,7 @@ export const planTool = {
     const cwd = ctx.cwd ?? process.cwd()
     const file = planFile ?? `.mira/plans/${topic.replace(/\s+/g, '-').toLowerCase()}.md`
     const abs = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, file, 'write').resolvedPath
+      ? confineToolPath(ctx.workspaceContext, file, 'write', ctx.cwd).resolvedPath
       : resolve(cwd, file)
     if (!ctx.workspaceContext) {
       assertCoreProtectedForWorkspace(undefined, abs, 'write', cwd)
@@ -217,7 +217,7 @@ export const diagnoseTool = {
   async execute({ checks = ['typecheck'], cwd }, ctx) {
     const baseCwd = ctx.cwd ?? process.cwd()
     const workdir = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, cwd ?? '.', 'read').resolvedPath
+      ? confineToolPath(ctx.workspaceContext, cwd ?? '.', 'read', ctx.cwd).resolvedPath
       : resolve(baseCwd, cwd ?? '.')
     if (!ctx.workspaceContext) {
       assertCoreProtectedForWorkspace(undefined, workdir, 'read', baseCwd)
@@ -277,7 +277,7 @@ export const imageTool = {
     if (!data && path) {
       const baseCwd = ctx.cwd ?? process.cwd()
       const resolvedPath = ctx.workspaceContext
-        ? confineToolPath(ctx.workspaceContext, path, 'read').resolvedPath
+        ? confineToolPath(ctx.workspaceContext, path, 'read', ctx.cwd).resolvedPath
         : resolve(baseCwd, path)
       if (!ctx.workspaceContext) {
         assertCoreProtectedForWorkspace(undefined, resolvedPath, 'read', baseCwd)
@@ -331,7 +331,7 @@ export const documentTool = {
   async execute({ path, maxChars = 20_000 }, ctx) {
     const baseCwd = ctx.cwd ?? process.cwd()
     const resolvedPath = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, path, 'read').resolvedPath
+      ? confineToolPath(ctx.workspaceContext, path, 'read', ctx.cwd).resolvedPath
       : resolve(baseCwd, path)
     if (!ctx.workspaceContext) {
       assertCoreProtectedForWorkspace(undefined, resolvedPath, 'read', baseCwd)

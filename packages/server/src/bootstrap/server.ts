@@ -377,7 +377,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
 
   mountMcpRoutes(app, mcp)
   mountConfigRoutes(app, { bus, gateway })
-  mountToolsRoutes(app, { tools, permissions: services.permissions, guardrails: services.guardrails, gateway, bus })
+  mountToolsRoutes(app, { tools, permissions: services.permissions, guardrails: services.guardrails, gateway, bus, workspaceManager })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
     resolveOwner,
@@ -403,7 +403,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     orgOfOwner,
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
   })
-  mountSymbolRoutes(app)
+  mountSymbolRoutes(app, { workspaceManager })
   mountDashboardRoutes(app, {
     db,
     bus,

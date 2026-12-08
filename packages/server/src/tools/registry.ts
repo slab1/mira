@@ -33,6 +33,11 @@ import type { WorkspaceManager } from '../workspace/manager.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
+import {
+  buildAgentProjectContext,
+  getEffectiveIsolatedCwd,
+  type AgentProjectContext,
+} from '../workspace/project-context.js'
 
 const PROJECT_ISOLATED_TOOLS = new Set([
   'read',
@@ -56,6 +61,108 @@ export function toolError(code: string, message: string): Error {
   const err = new Error(message) as Error & { code: string }
   err.code = code
   return err
+}
+
+function tryParseJsonRelaxed(raw: string): { ok: true; value: JsonValue } | { ok: false } {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return { ok: false }
+  try {
+    return { ok: true, value: JSON.parse(trimmed) as JsonValue }
+  } catch {
+    try {
+      const noTrailingCommas = trimmed.replace(/,\s*([\]}])/g, '$1')
+      return { ok: true, value: JSON.parse(noTrailingCommas) as JsonValue }
+    } catch {
+      return { ok: false }
+    }
+  }
+}
+
+function coerceToolArgs(rawArgs: JsonValue, issues: readonly z.ZodIssue[]): JsonValue {
+  let root: JsonValue = rawArgs
+  let changed = false
+
+  if (typeof root === 'string') {
+    const parsed = tryParseJsonRelaxed(root)
+    if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
+      root = parsed.value
+      changed = true
+    }
+  }
+
+  if (!root || typeof root !== 'object' || Array.isArray(root)) {
+    return changed ? root : rawArgs
+  }
+
+  const clone = { ...(root as Record<string, JsonValue>) }
+  for (const issue of issues) {
+    if (issue.path.length === 0) continue
+    // Walk to parent container
+    let target: Record<string, JsonValue> | JsonValue[] = clone
+    let validWalk = true
+    for (let i = 0; i < issue.path.length - 1; i++) {
+      const seg = issue.path[i]
+      if (typeof seg === 'symbol') {
+        validWalk = false
+        break
+      }
+      const next = (target as Record<string | number, JsonValue>)[seg]
+      if (Array.isArray(next)) {
+        const copy = [...next]
+        ;(target as Record<string | number, JsonValue>)[seg] = copy
+        target = copy
+      } else if (next && typeof next === 'object') {
+        const copy = { ...(next as Record<string, JsonValue>) }
+        ;(target as Record<string | number, JsonValue>)[seg] = copy
+        target = copy
+      } else {
+        validWalk = false
+        break
+      }
+    }
+    if (!validWalk) continue
+
+    const leaf = issue.path[issue.path.length - 1]
+    if (typeof leaf === 'symbol') continue
+    const val = (target as Record<string | number, JsonValue>)[leaf]
+    const expected = (issue as { expected?: string }).expected
+
+    if (val === null && !Array.isArray(target)) {
+      delete target[String(leaf)]
+      changed = true
+      continue
+    }
+
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (
+        (expected === 'array' || expected === 'object' || expected === undefined) &&
+        (trimmed.startsWith('[') || trimmed.startsWith('{'))
+      ) {
+        const parsed = tryParseJsonRelaxed(trimmed)
+        if (parsed.ok) {
+          ;(target as Record<string | number, JsonValue>)[leaf] = parsed.value
+          changed = true
+          continue
+        }
+      }
+      if ((expected === 'number' || expected === 'int') && /^-?\d+(\.\d+)?$/.test(trimmed)) {
+        const num = Number(trimmed)
+        if (Number.isFinite(num)) {
+          ;(target as Record<string | number, JsonValue>)[leaf] = num
+          changed = true
+          continue
+        }
+      }
+      if (expected === 'boolean' && (trimmed === 'true' || trimmed === 'false')) {
+        ;(target as Record<string | number, JsonValue>)[leaf] = trimmed === 'true'
+        changed = true
+        continue
+      }
+    }
+  }
+
+  return changed ? clone : rawArgs
 }
 
 // ── Tool Definition ────────────────────────────────────────────────
@@ -93,7 +200,10 @@ export interface ToolContext {
   signal?: AbortSignal
   agent?: string | null
   workspaceId?: string
+  projectId?: string
+  targetFolder?: string
   workspaceContext?: WorkspaceContext
+  projectContext?: AgentProjectContext
   workspaceManager?: WorkspaceManager
   /** injected by ToolRegistry — spawns an isolated subagent session */
   subagentRunner?: (opts: {
@@ -103,6 +213,9 @@ export interface ToolContext {
     model?: string
     title?: string
     cwd?: string
+    projectId?: string
+    projectName?: string
+    targetFolder?: string
     workspaceId?: string
     signal?: AbortSignal
     onSessionCreated?: (childSessionID: string) => void | Promise<void>
@@ -404,7 +517,15 @@ export class ToolRegistry {
     if (activeWorkspace) {
       fullCtx.workspaceContext = activeWorkspace
       fullCtx.workspaceId = activeWorkspace.workspaceId
-      fullCtx.cwd = activeWorkspace.workingDirectory
+      fullCtx.projectId = activeWorkspace.projectId
+      const projectCtx =
+        fullCtx.projectContext && fullCtx.projectContext.workspaceId === activeWorkspace.workspaceId
+          ? fullCtx.projectContext
+          : buildAgentProjectContext(activeWorkspace, {
+              project: wsManager?.getProject(activeWorkspace.projectId),
+            })
+      fullCtx.projectContext = projectCtx
+      fullCtx.cwd = getEffectiveIsolatedCwd(projectCtx)
     } else if (wsManager && PROJECT_ISOLATED_TOOLS.has(name)) {
       throw new WorkspaceConfinementError(
         `Refusing unisolated execution of "${name}": session ${ctx.sessionID} has no bound isolated workspace`,
@@ -478,8 +599,16 @@ export class ToolRegistry {
       })
     }
 
-    // Zod validation — fail fast with structured error (LLM sees it as tool-result isError)
-    const parsed = await tool.schema.safeParseAsync(args)
+    // Zod validation — iteratively coerce common LLM serialization quirks (e.g. a stringified
+    // JSON array whose elements contain `null` optional fields) before failing fast.
+    let currentArgs: JsonValue = args
+    let parsed = await tool.schema.safeParseAsync(currentArgs)
+    for (let pass = 0; pass < 3 && !parsed.success; pass++) {
+      const coerced = coerceToolArgs(currentArgs, parsed.error.issues)
+      if (coerced === currentArgs) break
+      currentArgs = coerced
+      parsed = await tool.schema.safeParseAsync(currentArgs)
+    }
     if (!parsed.success) {
       throw new Error(`Invalid args for ${name}: ${parsed.error.message}`)
     }
@@ -491,6 +620,7 @@ export class ToolRegistry {
     }
 
     if (activeWorkspace) {
+      const toolBaseCwd = fullCtx.cwd ?? activeWorkspace.workingDirectory
       if (name === 'read' || name === 'write' || name === 'edit') {
         const target =
           typeof parsedArgs.path === 'string'
@@ -499,18 +629,18 @@ export class ToolRegistry {
               ? parsedArgs.file
               : ''
         if (target) {
-          confineToolPath(activeWorkspace, target, name === 'read' ? 'read' : 'write')
+          confineToolPath(activeWorkspace, target, name === 'read' ? 'read' : 'write', toolBaseCwd)
         }
       } else if (name === 'patch') {
         if (typeof parsedArgs.cwd === 'string' && parsedArgs.cwd) {
-          confineToolPath(activeWorkspace, parsedArgs.cwd, 'write')
+          confineToolPath(activeWorkspace, parsedArgs.cwd, 'write', toolBaseCwd)
         } else {
-          confineToolPath(activeWorkspace, '.', 'write')
+          confineToolPath(activeWorkspace, '.', 'write', toolBaseCwd)
         }
         if (typeof parsedArgs.patch === 'string' && parsedArgs.patch) {
           const { extractPatchPaths } = await import('../guardrails/index.js')
           for (const rel of extractPatchPaths(parsedArgs.patch)) {
-            confineToolPath(activeWorkspace, rel, 'write')
+            confineToolPath(activeWorkspace, rel, 'write', toolBaseCwd)
           }
         }
       } else if (name === 'glob' || name === 'grep') {
@@ -520,11 +650,11 @@ export class ToolRegistry {
             : typeof parsedArgs.cwd === 'string'
               ? parsedArgs.cwd
               : '.'
-        confineToolPath(activeWorkspace, dirArg || '.', 'read')
+        confineToolPath(activeWorkspace, dirArg || '.', 'read', toolBaseCwd)
       } else if (name === 'bash') {
         const workdirArg =
           typeof parsedArgs.workdir === 'string' && parsedArgs.workdir ? parsedArgs.workdir : '.'
-        confineToolPath(activeWorkspace, workdirArg, 'read')
+        confineToolPath(activeWorkspace, workdirArg, 'read', toolBaseCwd)
         if (activeWorkspace.rolePolicy === 'readonly') {
           throw toolError(
             'WORKSPACE_READONLY',

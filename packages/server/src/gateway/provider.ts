@@ -43,10 +43,14 @@ export function buildRegistry(config: MiraConfig): ProviderRegistry {
       continue
     }
     // Case-duplicate: prefer the entry that actually has an apiKey configured.
-    const existingKey = existing.options.apiKey
-    const entryKey = entry.options.apiKey
-    const existingHasKey = Array.isArray(existingKey) ? existingKey.length > 0 : !!existingKey
-    const entryHasKey = Array.isArray(entryKey) ? entryKey.length > 0 : !!entryKey
+    const hasConfiguredKey = (val: unknown): boolean => {
+      if (Array.isArray(val)) {
+        return val.some((v) => typeof v === 'string' && Boolean(v.trim()) && !/^\*+$/.test(v.trim()))
+      }
+      return typeof val === 'string' && Boolean(val.trim()) && !/^\*+$/.test(val.trim())
+    }
+    const existingHasKey = hasConfiguredKey(existing.options.apiKey)
+    const entryHasKey = hasConfiguredKey(entry.options.apiKey)
     if (entryHasKey && !existingHasKey) {
       providerMap[key] = entry
     } else if (entryHasKey && existingHasKey) {

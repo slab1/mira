@@ -903,6 +903,9 @@ async function main() {
       model: opts.model,
       title: opts.title,
       cwd: opts.cwd,
+      projectId: opts.projectId,
+      projectName: opts.projectName,
+      targetFolder: opts.targetFolder,
       workspaceId: opts.workspaceId,
       signal: opts.signal,
       onSessionCreated: opts.onSessionCreated,
@@ -1098,7 +1101,7 @@ async function main() {
 
   mountMcpRoutes(app, mcp)
   mountConfigRoutes(app, { bus, gateway })
-  mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus })
+  mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus, workspaceManager })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
     resolveOwner,
@@ -1126,7 +1129,7 @@ async function main() {
     orgOfOwner,
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
   })
-  mountSymbolRoutes(app)
+  mountSymbolRoutes(app, { workspaceManager })
   mountDashboardRoutes(app, {
     db,
     bus,
@@ -1350,7 +1353,33 @@ async function main() {
         },
       }),
     )
-    engineRegistry.register(new ShadowEngine())
+    let shadowRef: ShadowMira | null = null
+    engineRegistry.register(
+      new ShadowEngine({
+        activeRuns: () => shadowRef?.count() ?? 0,
+        checkIsolation: () => Boolean(shadowRef?.health().isolated),
+        getMeasurements: () => {
+          if (!shadowRef) return []
+          return shadowRef
+            .list()
+            .filter((rec) => rec.benchmark?.aggregated && rec.measurementProvenance === 'measured')
+            .map((rec) => ({
+              baseline: {
+                ...rec.benchmark!.aggregated.production,
+                securityPassed: true,
+              },
+              candidate: {
+                ...rec.benchmark!.aggregated.candidate,
+                securityPassed: rec.benchmark!.verifier?.security.passed ?? true,
+              },
+              latencyMs: rec.benchmark!.aggregated.candidate.latencyMs,
+              costDelta:
+                rec.benchmark!.aggregated.candidate.costPerTask -
+                rec.benchmark!.aggregated.production.costPerTask,
+            }))
+        },
+      }),
+    )
     engineRegistry.register(
       new LedgerEngine({
         entryCount: async () => {
@@ -1359,6 +1388,10 @@ async function main() {
           } catch {
             return 0
           }
+        },
+        integrityOk: () => {
+          if (!evolutionLedgerInstance) return false
+          return evolutionLedgerInstance.verifyIntegrity().valid
         },
       }),
     )
@@ -1379,6 +1412,7 @@ async function main() {
         metrics,
         gatewayRegistry: registry as unknown as { healthSnapshot: () => unknown },
       })
+      shadowRef = shadowMira
       // Late-bind into evolution observe pipeline (see shadowMiraForEvolution above)
       shadowMiraForEvolution = shadowMira
       mountShadowRoutes(app, { shadow: shadowMira, repoRoot: miraRepoRoot, workspaceManager })

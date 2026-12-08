@@ -105,6 +105,7 @@ export function classifyActionClass(
       'question',
       'webfetch',
       'websearch',
+      'deep_research',
       'lsp',
     ].includes(lower)
   ) {

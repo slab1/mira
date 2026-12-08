@@ -10,7 +10,13 @@ import type { MiraConfig } from '../types/index.js'
 import type { Gateway, GatewayChunk, GatewayMessage, StreamOptions, GatewayStats } from './types.js'
 import { ProviderError } from './errors.js'
 import { ProviderRegistry } from '../providers/registry.js'
-import { KeyRing, classifyError, chatCompletionsUrl } from '../providers/auth.js'
+import {
+  KeyRing,
+  classifyError,
+  chatCompletionsUrl,
+  isApiKeyAuthError,
+  isValidApiKey,
+} from '../providers/auth.js'
 import { liveOpenAIStream } from './stream.js'
 import { backoffWithJitter, parseRetryAfter } from './retry.js'
 import { summarizeWithFallback, extractiveFallback } from './summarize.js'
@@ -540,7 +546,7 @@ export class Subgateway implements Gateway {
       // Try each key with retries before moving to next candidate
       let candidateFailed = false
       for (const key of keysToTry) {
-        if (!key) {
+        if (!isValidApiKey(key)) {
           lastError = new SubgatewayError({
             message: `No API key configured for provider "${cand.providerKey}" (model "${opts.model}") lane "${this.lane}"`,
             code: 'NO_API_KEY',
@@ -692,14 +698,15 @@ export class Subgateway implements Gateway {
 
             // If rotatable and more keys available, try next key immediately
             if (isRotatable) {
+              const isRateLimit = status === 429 || /\b429\b|rate.?limit/i.test(msg)
+              const isAuthError = status === 401 || isApiKeyAuthError(msg)
               lastError = new SubgatewayError({
                 message: msg,
-                code:
-                  status === 429
-                    ? 'RATE_LIMITED'
-                    : status === 401
-                      ? 'UNAUTHORIZED'
-                      : 'PROVIDER_ERROR',
+                code: isRateLimit
+                  ? 'RATE_LIMITED'
+                  : isAuthError
+                    ? 'UNAUTHORIZED'
+                    : 'PROVIDER_ERROR',
                 provider: cand.providerKey,
                 lane: this.lane,
                 status,
@@ -930,7 +937,7 @@ export class Subgateway implements Gateway {
 
     let lastError: Error | null = null
     for (const resolved of candidates) {
-      if (!resolved.apiKey) {
+      if (!isValidApiKey(resolved.apiKey)) {
         lastError = new SubgatewayError({
           message: `No API key configured for provider "${resolved.providerKey}" lane "${this.lane}"`,
           code: 'NO_API_KEY',
@@ -954,6 +961,7 @@ export class Subgateway implements Gateway {
       const keysToTry = allKeys.length ? allKeys : [resolved.apiKey]
       const timeout = this.subConfig.timeout ?? resolved.timeout
       for (const key of keysToTry) {
+        if (!isValidApiKey(key)) continue
         try {
           const fetchUrl = chatCompletionsUrl(resolved.baseURL)
           const ssrfBlock = isBlockedFetchUrl(fetchUrl)
@@ -1013,21 +1021,22 @@ export class Subgateway implements Gateway {
               const txt = responseText.slice(0, 500)
               const status = res.status
               if (
-                (status === 429 || status === 401) &&
+                KeyRing.isRotatableError(status, txt) &&
                 keysToTry.length > 1 &&
                 key !== keysToTry[keysToTry.length - 1]
               ) {
                 lastError = new Error(`Gateway ${status}: ${txt}`)
                 continue
               }
+              const isRateLimit = status === 429 || /\b429\b|rate.?limit/i.test(txt)
+              const isAuthError = status === 401 || isApiKeyAuthError(txt)
               throw new SubgatewayError({
                 message: `complete() ${status}: ${txt}`,
-                code:
-                  status === 429
-                    ? 'RATE_LIMITED'
-                    : status === 401
-                      ? 'UNAUTHORIZED'
-                      : 'PROVIDER_ERROR',
+                code: isRateLimit
+                  ? 'RATE_LIMITED'
+                  : isAuthError
+                    ? 'UNAUTHORIZED'
+                    : 'PROVIDER_ERROR',
                 provider: resolved.providerKey,
                 lane: this.lane,
                 status,

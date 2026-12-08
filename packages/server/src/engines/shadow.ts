@@ -7,7 +7,14 @@
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import type { JsonValue } from '../types/index.js'
-import { ShadowComparison } from '../shadow/comparison.js'
+import { ShadowComparison, type ComparisonInput } from '../shadow/comparison.js'
+
+export interface ShadowBenchmarkMeasurement {
+  baseline: ComparisonInput
+  candidate: ComparisonInput
+  latencyMs?: number
+  costDelta?: number
+}
 
 export class ShadowEngine implements MiraEngine {
   id = 'shadow'
@@ -20,6 +27,8 @@ export class ShadowEngine implements MiraEngine {
       activeRuns?: () => number
       divergenceThreshold?: number
       checkIsolation?: () => boolean
+      getMeasurements?: () => Promise<ShadowBenchmarkMeasurement[]> | ShadowBenchmarkMeasurement[]
+      runShadowWorkload?: () => Promise<ShadowBenchmarkMeasurement | null> | ShadowBenchmarkMeasurement | null
     },
   ) {}
 
@@ -64,34 +73,98 @@ export class ShadowEngine implements MiraEngine {
   }
 
   async benchmark(): Promise<BenchmarkReport> {
-    const t0 = Date.now()
     const threshold = this.deps?.divergenceThreshold ?? 0.05
     const probe = new ShadowComparison()
+    const measurements: ShadowBenchmarkMeasurement[] = []
 
-    // Empirical benchmark comparison: simulate baseline vs candidate telemetry
-    const iterations = 5
-    let passes = 0
-    for (let i = 0; i < iterations; i++) {
-      const cmp = probe.compare(
-        { latencyMs: 50, successRate: 1.0, costPerTask: 0.01, regressionRate: 0, securityViolations: 0, securityPassed: true },
-        { latencyMs: 51 + i, successRate: 1.0, costPerTask: 0.01, regressionRate: 0, securityViolations: 0, securityPassed: true },
-      )
-      if (cmp.allPass && cmp.verdict !== 'worse') passes++
+    try {
+      if (this.deps?.runShadowWorkload) {
+        const t0 = Date.now()
+        const run = await this.deps.runShadowWorkload()
+        const elapsedMs = Date.now() - t0
+        if (run) {
+          measurements.push({
+            ...run,
+            latencyMs: run.latencyMs ?? Math.max(1, elapsedMs),
+          })
+        }
+      }
+      if (this.deps?.getMeasurements) {
+        const extra = await this.deps.getMeasurements()
+        if (Array.isArray(extra)) {
+          measurements.push(...extra)
+        }
+      }
+    } catch (e) {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: 0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          measured: false,
+          unavailable: true,
+          reason: String(e).slice(0, 200),
+          measurementsCount: 0,
+          divergenceThreshold: threshold,
+          initiatives: ['shadow-mira', 'candidate-eval'],
+        } as unknown as JsonValue,
+      }
     }
 
-    const latencyMs = Math.max(1, Math.round((Date.now() - t0) / iterations))
-    const successRate = passes / iterations
+    if (measurements.length === 0) {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: 0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          measured: false,
+          unavailable: true,
+          reason: 'no measured shadow workload or telemetry available',
+          measurementsCount: 0,
+          divergenceThreshold: threshold,
+          initiatives: ['shadow-mira', 'candidate-eval'],
+        } as unknown as JsonValue,
+      }
+    }
+
+    let passes = 0
+    let totalLatencyMs = 0
+    let totalCostDelta = 0
+    const verdicts: string[] = []
+
+    for (const m of measurements) {
+      const cmp = probe.compare(m.baseline, m.candidate)
+      verdicts.push(cmp.verdict)
+      if (cmp.allPass && cmp.verdict !== 'worse') {
+        passes++
+      }
+      totalLatencyMs += m.latencyMs ?? m.candidate.latencyMs
+      totalCostDelta += m.costDelta ?? m.candidate.costPerTask - m.baseline.costPerTask
+    }
+
+    const latencyMs = Math.max(1, Math.round(totalLatencyMs / measurements.length))
+    const successRate = Math.round((passes / measurements.length) * 1000) / 1000
+    const costDelta = Math.round((totalCostDelta / measurements.length) * 1000) / 1000
 
     return {
       id: this.id,
       version: this.version,
       latencyMs,
       successRate,
-      costDelta: 0,
+      costDelta,
       timestamp: Date.now(),
       details: {
-        iterations,
+        measured: true,
+        unavailable: false,
+        measurementsCount: measurements.length,
         passes,
+        verdicts,
         divergenceThreshold: threshold,
         initiatives: ['shadow-mira', 'candidate-eval'],
       } as unknown as JsonValue,

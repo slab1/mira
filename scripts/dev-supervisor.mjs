@@ -7,13 +7,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = resolve(__dirname, '..')
 
 const STALE_PATTERNS = [
-  '/app/applet/packages/web/node_modules/.bin/vite',
-  '/app/applet/packages/tui/node_modules/.bin/vite',
-  '/app/applet/packages/cli/node_modules/.bin/tsc --watch',
+  'packages/web/node_modules/.bin/vite',
+  'packages/tui/node_modules/.bin/vite',
+  'packages/cli/node_modules/.bin/tsc --watch',
   './scripts/dev-watch.ts',
   'src/index.ts --port=4096',
   'packages/server/src/index.ts',
-  'turbo dev --continue --filter=!@mira/slack',
+  'turbo dev --continue',
 ]
 
 function getAncestorPids() {

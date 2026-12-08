@@ -38,6 +38,9 @@ export type Session = {
   tokensOut?: number | null
   cwd?: string | null
   projectId?: string | null
+  workspaceId?: string | null
+  selectedWorkingDirectory?: string | null
+  projectContext?: AgentProjectContext | null
   /**
    * Parent session for subagent spawns (DB column `parent_id`, storage/db.ts).
    * `GET /session` returns the Drizzle property name `parentID`; exported /
@@ -575,11 +578,45 @@ export type CommunityEntry = {
   author?: string
 }
 
+export type AgentProjectContext = {
+  projectId: string
+  projectName: string
+  repositoryRoot: string
+  selectedWorkingDirectory: string
+  selectedSubpath?: string
+  workspaceId: string
+  isolatedWorkingDirectory: string
+  branch: string
+  baseCommit: string
+  rolePolicy: 'readonly' | 'writable' | 'review-snapshot'
+  autonomyLevel: string
+}
+
+export type DiscoveredProject = {
+  projectId?: string
+  name: string
+  repositoryRoot: string
+  canonicalPath: string
+  gitRemote: string | null
+  branch: string
+  isGitRepo: boolean
+  manifestKind?: string
+  isMiraCore: boolean
+  registered: boolean
+  source: 'user' | 'env' | 'system' | 'discovered'
+}
+
 export type WorkspaceEntry = {
   id: string
   path: string
   name: string
   addedAt: number
+  projectId?: string
+  branch?: string
+  isGitRepo?: boolean
+  isMiraCore?: boolean
+  manifestKind?: string
+  source?: 'user' | 'env' | 'system'
 }
 
 /** One guardrail/audit decision row (GET /admin/audit). args/result are pre-parsed JSON when possible. */
@@ -1462,7 +1499,13 @@ export const api = {
     req<Session[] | { sessions: Session[] }>('/session').then((r) =>
       Array.isArray(r) ? r : ((r as any)?.sessions ?? []),
     ),
-  createSession: (body: Partial<Session> = {}) =>
+  createSession: (
+    body: Partial<Session> & {
+      targetFolder?: string
+      projectName?: string
+      allocateWorkspace?: boolean
+    } = {},
+  ) =>
     req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => req<Session>(`/session/${id}`),
   listChildren: (id: string) =>
@@ -1903,6 +1946,37 @@ export const api = {
       `/workspaces/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
     ),
+  listProjects: (roots?: string[]) => {
+    const qs =
+      roots && roots.length > 0 ? `?roots=${encodeURIComponent(roots.join(','))}` : ''
+    return req<{ projects: DiscoveredProject[] }>(`/workspaces/projects${qs}`).then(
+      (r) => r.projects,
+    )
+  },
+  discoverProjects: (roots?: string[]) =>
+    req<{ projects: DiscoveredProject[] }>('/workspaces/projects/discover', {
+      method: 'POST',
+      body: JSON.stringify(roots ? { roots } : {}),
+    }).then((r) => r.projects),
+  resolveProject: (body: {
+    projectId?: string
+    projectName?: string
+    workspaceId?: string
+    cwd?: string
+    targetFolder?: string
+    repositoryPath?: string
+  }) =>
+    req<{
+      ok: boolean
+      project: { id: string; name: string; repoPath: string; canonicalPath: string; defaultBranch: string }
+      repositoryRoot: string
+      selectedWorkingDirectory: string
+      selectedSubpath: string | null
+      matchedBy: string
+    }>('/workspaces/projects/resolve', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   listAgents: () =>
     req<AgentEntry[] | { agents: AgentEntry[] }>('/agents').then((r) =>

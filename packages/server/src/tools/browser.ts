@@ -208,7 +208,7 @@ async function pwFetch(url: string, maxChars: number): Promise<JsonValue> {
       truncated,
       status: response?.status() ?? 0,
     } as JsonValue
-  } catch (err) {
+  } catch {
     // Fallback to native fetch on Playwright failure
     return nativeFetch(url, maxChars)
   } finally {

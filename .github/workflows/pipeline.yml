@@ -32,7 +32,7 @@ jobs:
     needs: [setup]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -48,7 +48,7 @@ jobs:
     needs: [setup]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -63,7 +63,7 @@ jobs:
     needs: [setup]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -78,7 +78,7 @@ jobs:
     needs: [setup]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -93,7 +93,7 @@ jobs:
     needs: [setup]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -107,7 +107,7 @@ jobs:
     needs: [setup, lint-and-typecheck]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -121,7 +121,7 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -136,7 +136,7 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -181,14 +181,15 @@ jobs:
               'deployment-checks': jobs['deployment-checks']?.result,
             };
             const passed = Object.values(results).filter(r => r === 'success').length;
-            const failed = Object.values(results).filter(r => r === 'failure').length;
+            const failed = Object.values(results).filter(r => r === 'failure' || r === 'cancelled').length;
+            const skipped = Object.values(results).filter(r => r === 'skipped').length;
             const total = Object.keys(results).length;
             let summary = '\n## CI Summary\n\n| Job | Status |\n|-----|--------|\n';
             Object.entries(results).forEach(([job, result]) => {
-              const status = result === 'success' ? '✅' : result === 'failure' ? '❌' : '⚠️';
+              const status = result === 'success' ? '✅' : result === 'skipped' ? '⏭️' : (result === 'failure' || result === 'cancelled') ? '❌' : '⚠️';
               summary += `| ${job} | ${status} |\n`;
             });
-            summary += `\n**Total:** ${passed}/${total} passed, ${failed} failed\n`;
+            summary += `\n**Total:** ${passed}/${total} passed, ${skipped} skipped, ${failed} failed\n`;
             console.log(summary);
             if (failed > 0) {
               core.setFailed(`${failed} jobs failed`);

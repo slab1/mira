@@ -21,7 +21,7 @@ export const readTool = {
   schema: readSchema,
   async execute({ path, offset = 1, limit = 2000 }, ctx) {
     const abs = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, path, "read").resolvedPath
+      ? confineToolPath(ctx.workspaceContext, path, "read", ctx.cwd).resolvedPath
       : (() => {
           const cwd = ctx.cwd ?? process.cwd()
           return isAbsolute(path) ? path : join(cwd, path)

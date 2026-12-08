@@ -21,6 +21,7 @@ export type IsolationAuditCategory =
   | 'network-policy'
   | 'change-gate'
   | 'l5-maintainer'
+  | 'delegation'
 
 export interface IsolationAuditEvent {
   category: IsolationAuditCategory

@@ -21,6 +21,15 @@ import {
 import { CorruptRegistryError } from '../workspace/registry.js'
 import { resolveCanonicalPath } from '../workspace/isolation.js'
 import { assertMaintainerAuthorizedForL5Action } from '../workspace/credential-broker.js'
+import {
+  discoverProjects,
+  getGitHeadAndBranch,
+  inspectProjectManifest,
+  isGitRepo,
+  isMiraCoreRepository,
+  resolveProjectSelection,
+  syncConfiguredProjects,
+} from '../workspace/index.js'
 
 const MAX_PREVIEW_BYTES = 512 * 1024
 const BROWSER_EDITOR_SESSION_ID = '__browser_editor__'
@@ -265,15 +274,63 @@ function envWorkspaces(): WorkspaceEntry[] {
   return out
 }
 
-function allWorkspaces(): WorkspaceEntry[] {
+export type EnrichedWorkspaceEntry = WorkspaceEntry & {
+  projectId?: string
+  branch?: string
+  isGitRepo?: boolean
+  isMiraCore?: boolean
+  manifestKind?: string
+  source?: 'user' | 'env' | 'system'
+}
+
+function allWorkspaces(manager?: WorkspaceManager, actor?: WorkspaceActor): EnrichedWorkspaceEntry[] {
   const file = loadWorkspacesFromFile()
   const env = envWorkspaces()
-  const map = new Map<string, WorkspaceEntry>()
-  for (const w of file) map.set(w.path, w)
+  const map = new Map<string, EnrichedWorkspaceEntry>()
+  for (const w of file) map.set(w.path, { ...w, source: 'user' })
   for (const w of env) {
-    if (!map.has(w.path)) map.set(w.path, w)
+    if (!map.has(w.path)) map.set(w.path, { ...w, source: 'env' })
   }
-  return [...map.values()].sort((a, b) => b.addedAt - a.addedAt)
+
+  if (manager) {
+    syncConfiguredProjects(manager, { actor })
+    for (const proj of manager.listProjects({ actor })) {
+      const existingByPath = map.get(proj.canonicalPath) ?? map.get(proj.repoPath)
+      if (existingByPath) {
+        existingByPath.projectId = proj.id
+        existingByPath.branch = proj.defaultBranch
+        existingByPath.source = proj.source === 'system' ? 'system' : existingByPath.source
+      } else {
+        map.set(proj.canonicalPath, {
+          id: proj.id,
+          projectId: proj.id,
+          path: proj.canonicalPath,
+          name: proj.name,
+          addedAt: proj.createdAt,
+          branch: proj.defaultBranch,
+          source: proj.source,
+        })
+      }
+    }
+  }
+
+  const out: EnrichedWorkspaceEntry[] = []
+  for (const entry of map.values()) {
+    const canonical = existsSync(entry.path) ? resolveCanonicalPath(entry.path) : entry.path
+    const registered = manager?.getProject(entry.projectId ?? canonical) ?? manager?.getProject(canonical)
+    const git = existsSync(canonical) ? isGitRepo(canonical) : false
+    const branch = entry.branch ?? (git ? getGitHeadAndBranch(canonical).branch : 'main')
+    const manifest = existsSync(canonical) ? inspectProjectManifest(canonical) : {}
+    out.push({
+      ...entry,
+      projectId: registered?.id ?? entry.projectId ?? entry.id,
+      branch,
+      isGitRepo: git,
+      isMiraCore: isMiraCoreRepository(canonical),
+      ...(manifest.kind ? { manifestKind: manifest.kind } : {}),
+    })
+  }
+  return out.sort((a, b) => b.addedAt - a.addedAt)
 }
 
 export interface WorkspaceRouteDeps {
@@ -335,8 +392,83 @@ export function mountWorkspaceRoutes(
   // ── Workspaces CRUD ──────────────────────────────────────────────
   app.get('/workspaces', async (c) => {
     try {
-      const workspaces = allWorkspaces()
+      const actor = actorFromReq(c)
+      const workspaces = allWorkspaces(manager, actor)
       return c.json({ workspaces })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.get('/workspaces/projects', async (c) => {
+    try {
+      const actor = actorFromReq(c)
+      const rootsParam = c.req.query('roots')
+      const roots = rootsParam
+        ? rootsParam
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined
+      const projects = discoverProjects({ manager, actor, roots })
+      return c.json({ projects })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/projects/discover', async (c) => {
+    let body: { roots?: string[] } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const actor = actorFromReq(c)
+      const projects = discoverProjects({
+        manager,
+        actor,
+        roots: Array.isArray(body.roots) ? body.roots : undefined,
+      })
+      return c.json({ projects })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/projects/resolve', async (c) => {
+    let body: {
+      projectId?: string
+      projectName?: string
+      workspaceId?: string
+      cwd?: string
+      targetFolder?: string
+      repositoryPath?: string
+    } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return c.json({ error: 'invalid JSON body' }, 400)
+    }
+    try {
+      const actor = actorFromReq(c)
+      const resolved = resolveProjectSelection(manager, {
+        projectId: body.projectId,
+        projectName: body.projectName,
+        workspaceId: body.workspaceId,
+        cwd: body.cwd,
+        targetFolder: body.targetFolder,
+        repositoryPath: body.repositoryPath,
+        actor,
+      })
+      return c.json({
+        ok: true,
+        project: resolved.project,
+        repositoryRoot: resolved.repositoryRoot,
+        selectedWorkingDirectory: resolved.selectedWorkingDirectory,
+        selectedSubpath: resolved.selectedSubpath ?? null,
+        workspace: resolved.workspace ?? null,
+        matchedBy: resolved.matchedBy,
+      })
     } catch (err) {
       return handleWorkspaceErr(c, err)
     }
@@ -389,7 +521,7 @@ export function mountWorkspaceRoutes(
       const found = existing.find(
         (w) => w.path === absPath || resolveCanonicalPath(w.path) === canonical,
       )!
-      manager.registerProject({
+      const proj = manager.registerProject({
         id: found.id,
         name: found.name,
         repoPath: absPath,
@@ -397,7 +529,14 @@ export function mountWorkspaceRoutes(
         orgId: actor?.orgId ?? null,
         source: 'user',
       })
-      return c.json({ workspace: found, workspaces: allWorkspaces() }, 200)
+      return c.json(
+        {
+          workspace: { ...found, projectId: proj.id },
+          project: proj,
+          workspaces: allWorkspaces(manager, actor),
+        },
+        200,
+      )
     }
     const entry: WorkspaceEntry = {
       id: workspaceIdForPath(absPath),
@@ -407,7 +546,7 @@ export function mountWorkspaceRoutes(
     }
     const next = [...existing, entry]
     await saveWorkspacesToFile(next)
-    manager.registerProject({
+    const proj = manager.registerProject({
       id: entry.id,
       name: entry.name,
       repoPath: absPath,
@@ -415,7 +554,14 @@ export function mountWorkspaceRoutes(
       orgId: actor?.orgId ?? null,
       source: 'user',
     })
-    return c.json({ workspace: entry, workspaces: allWorkspaces() }, 201)
+    return c.json(
+      {
+        workspace: { ...entry, projectId: proj.id },
+        project: proj,
+        workspaces: allWorkspaces(manager, actor),
+      },
+      201,
+    )
   })
 
   app.delete('/workspaces/:id', async (c) => {
@@ -436,6 +582,7 @@ export function mountWorkspaceRoutes(
       return handleWorkspaceErr(c, err)
     }
 
+    const actor = actorFromReq(c)
     const idx = existing.findIndex(
       (w) => w.id === id || w.path === id || (decoded && w.path === decoded),
     )
@@ -447,17 +594,24 @@ export function mountWorkspaceRoutes(
           403,
         )
       }
+      try {
+        if (manager.removeProject(id, actor)) {
+          return c.json({ ok: true, removed: { id }, workspaces: allWorkspaces(manager, actor) })
+        }
+      } catch (err) {
+        return handleWorkspaceErr(c, err)
+      }
       return c.json({ error: 'workspace not found' }, 404)
     }
     const removed = existing[idx]
     try {
-      manager.removeProject(removed.path, actorFromReq(c))
+      manager.removeProject(removed.path, actor)
     } catch (err) {
       return handleWorkspaceErr(c, err)
     }
     const next = existing.filter((_, i) => i !== idx)
     await saveWorkspacesToFile(next)
-    return c.json({ ok: true, removed, workspaces: allWorkspaces() })
+    return c.json({ ok: true, removed, workspaces: allWorkspaces(manager, actor) })
   })
 
   // ── Isolated Agent Workspace Lifecycle Routes ────────────────────
@@ -754,7 +908,7 @@ export function mountWorkspaceRoutes(
     const cursor = c.req.query('cursor')
     const includeDirsStr = c.req.query('includeDirs')
 
-    const cwdRes = resolveWorkspaceCwd(cwdQuery, projectId)
+    const cwdRes = resolveWorkspaceCwd(cwdQuery, projectId, { workspaceManager: manager })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
@@ -838,7 +992,9 @@ export function mountWorkspaceRoutes(
 
   // GET /workspace/file?path=...&cwd=... — confined read-only text preview
   app.get('/workspace/file', async (c) => {
-    const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'))
+    const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'), {
+      workspaceManager: manager,
+    })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
@@ -912,7 +1068,7 @@ export function mountWorkspaceRoutes(
     } catch {
       return c.json({ error: 'invalid JSON body' }, 400)
     }
-    const cwdRes = resolveWorkspaceCwd(body.cwd, body.projectId)
+    const cwdRes = resolveWorkspaceCwd(body.cwd, body.projectId, { workspaceManager: manager })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
@@ -972,7 +1128,9 @@ export function mountWorkspaceRoutes(
 
   // GET /workspace/git-status?cwd=... — porcelain status + current branch
   app.get('/workspace/git-status', async (c) => {
-    const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'))
+    const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'), {
+      workspaceManager: manager,
+    })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
