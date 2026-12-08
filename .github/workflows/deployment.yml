@@ -61,8 +61,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # Per-package via turbo (same as CI). A repo-wide `bun test` runs every package in
+      # one process and some suites leak env/timer state into each other.
       - name: Run tests
-        run: bun test
+        run: bun run test
 
       - name: Build application
         run: bun run build
