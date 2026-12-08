@@ -336,6 +336,9 @@ export const envToConfigMap: Record<string, string> = {
  * `{env:VAR}` template already resolves through that template instead, and the
  * merge below leaves an explicit env value in place either way.
  */
+const ENV_PLACEHOLDER_RE =
+  /^(?:MY|YOUR|INSERT|ENTER|PUT|ADD)_[A-Z0-9_]*(?:KEY|TOKEN|SECRET)[A-Z0-9_]*$|^(?:your|my)[-_](?:[a-z]+[-_])*(?:key|secret|token)(?:[-_].*)?$|^(?:replace[-_]?me|change[-_]?me|placeholder|<[^>]+>|\[[^\]]+\])$|^[A-Za-z0-9_-]{2,8}\*{3,}[A-Za-z0-9_-]{2,8}$|^\*+$/i
+
 export function parseEnvConfig(
   env: Record<string, string | undefined> = process.env,
 ): PartialMiraConfig {
@@ -343,9 +346,14 @@ export function parseEnvConfig(
   for (const [key, path] of Object.entries(envToConfigMap)) {
     const value = env[key]
     if (value === undefined || value === '') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (key.endsWith('_API_KEY') && ENV_PLACEHOLDER_RE.test(trimmed)) {
+      continue
+    }
     if (
       (key === 'GOOGLE_API_KEY' || key === 'GOOGLE_GENERATIVE_AI_API_KEY') &&
-      value.trim().startsWith('AQ.')
+      trimmed.startsWith('AQ.')
     ) {
       continue
     }

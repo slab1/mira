@@ -993,12 +993,37 @@ export function createAppStore(
         },
       })
     } catch (e) {
-      if (
-        streams.get(sessionId) === stream &&
-        state.currentId === sessionId &&
-        (e as Error).name !== 'AbortError'
-      )
-        setState('error', (e as Error).message)
+      const isAbort = (e as Error)?.name === 'AbortError'
+      if (streams.get(sessionId) === stream && !isAbort) {
+        const err = e as { status?: number; code?: string; message?: string }
+        const message = err?.message || String(e)
+        if (!stream.text && state.currentId === sessionId) {
+          setState('messages', (msgs) =>
+            msgs.filter((m) => m.id !== userMsg.id && m.id !== asstId),
+          )
+          if (prompt && !input()) {
+            setInput(prompt)
+          }
+        }
+        if (state.currentId === sessionId) {
+          setState('error', message)
+          if (
+            err?.status === 409 ||
+            err?.code === 'WORKSPACE_LIFECYCLE_ERROR' ||
+            /WORKSPACE_LIFECYCLE_ERROR|Isolated working directory .* is missing/i.test(message)
+          ) {
+            toast.error(
+              'Session workspace directory is missing or unavailable after restart. Start a new chat or select a project to continue.',
+            )
+          } else if (err?.status === 403 || err?.code === 'WORKSPACE_FORBIDDEN' || err?.code === 'WORKSPACE_CONFINEMENT_VIOLATION') {
+            toast.error(`Workspace access denied: ${message}`)
+          } else if (err?.status === 404) {
+            toast.error('Session not found. Start a new chat to continue.')
+          } else {
+            toast.error(message)
+          }
+        }
+      }
     } finally {
       // Sync fresh messages from server first so parts and tool calls are populated in store before clearing liveStreamEvents
       try {

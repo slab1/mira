@@ -1,0 +1,145 @@
+import { describe, test, expect, afterEach } from 'bun:test'
+import { Hono } from 'hono'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  isValidApiKey,
+  isMaskedApiKey,
+  isPlaceholderApiKey,
+  isApiKeyAuthError,
+  KeyRing,
+  expandApiKey,
+} from './auth.js'
+import { mountConfigRoutes } from '../routes/config.js'
+import { resetConfigCache } from '../config/index.js'
+
+describe('providers/auth key validation & placeholder rejection', () => {
+  test('rejects template placeholder keys, masked keys, env references, and malformed JWTs', () => {
+    const invalid = [
+      '',
+      '   ',
+      '***',
+      '*****',
+      'MY_***_KEY',
+      'nva***1234',
+      '{env:NVIDIA_API_KEY}',
+      'MY_GEMINI_API_KEY',
+      'YOUR_OPENAI_API_KEY',
+      'YOUR_API_KEY',
+      'your-secret-api-key-share-with-team',
+      'change-me',
+      'replace-me',
+      '<YOUR_API_KEY>',
+      '[API_KEY]',
+      'sk-...',
+      'nvapi-xxxx',
+      'eyJhbGciOiJIUzI1NiJ9broken',
+      'eyjheader.payloadwithoutsignature',
+    ]
+    for (const k of invalid) {
+      expect(isValidApiKey(k)).toBe(false)
+    }
+    expect(isMaskedApiKey('MY_***_KEY')).toBe(true)
+    expect(isPlaceholderApiKey('MY_GEMINI_API_KEY')).toBe(true)
+  })
+
+  test('accepts real-looking keys and unit-test dummy keys', () => {
+    const valid = [
+      'k',
+      'k-aaa',
+      'gkey-value',
+      'sk-test',
+      'nvapi-test-123456',
+      'nvapi-AbCdEf1234567890_xyz',
+      'AIzaSyDummyTestKey12345',
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123',
+      'mock-gemini-key-for-testing-12345',
+    ]
+    for (const k of valid) {
+      expect(isValidApiKey(k)).toBe(true)
+    }
+  })
+
+  test('recognizes NVIDIA Invalid JWT serialization error as auth/rotatable error', () => {
+    const msg =
+      'Gateway 401: {"status":401,"title":"Unauthorized","detail":"Invalid JWT serialization: Missing dot delimiter(s)"}'
+    expect(isApiKeyAuthError(msg)).toBe(true)
+    expect(KeyRing.isRotatableError(401, msg)).toBe(true)
+    expect(KeyRing.isRotatableError(undefined, 'Invalid JWT serialization: Missing dot delimiter(s)')).toBe(true)
+  })
+
+  test('expandApiKey skips placeholder env vars and returns empty', () => {
+    const prevGoogle = process.env.GOOGLE_API_KEY
+    const prevGemini = process.env.GEMINI_API_KEY
+    delete process.env.GOOGLE_API_KEY
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY'
+    try {
+      expect(expandApiKey(['{env:GOOGLE_API_KEY}'], 'google')).toEqual([])
+    } finally {
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY
+      else process.env.GOOGLE_API_KEY = prevGoogle
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = prevGemini
+    }
+  })
+})
+
+describe('GET /providers placeholder env isolation', () => {
+  let dir: string
+  let server: { stop: (c?: boolean) => void; port: number | undefined }
+
+  afterEach(() => {
+    resetConfigCache()
+    try {
+      server.stop(true)
+    } catch {}
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  })
+
+  test('does not report google as configured when GEMINI_API_KEY is MY_GEMINI_API_KEY', async () => {
+    const prevGoogle = process.env.GOOGLE_API_KEY
+    const prevGemini = process.env.GEMINI_API_KEY
+    const prevGenAi = process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    delete process.env.GOOGLE_API_KEY
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY'
+
+    try {
+      dir = mkdtempSync(join(tmpdir(), 'mira-placeholder-prov-'))
+      writeFileSync(join(dir, 'mira.json'), JSON.stringify({}))
+      resetConfigCache()
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountConfigRoutes(app)
+      server = Bun.serve({ port: 0, fetch: app.fetch })
+      const base = `http://127.0.0.1:${server.port}`
+
+      const res = await fetch(`${base}/providers?cwd=${encodeURIComponent(dir)}`)
+      expect(res.status).toBe(200)
+      const list = (await res.json()) as Array<{ id: string; hasKey: boolean; status: string }>
+      const google = list.find((p) => p.id === 'google')
+      expect(google).toBeDefined()
+      expect(google!.hasKey).toBe(false)
+      expect(google!.status).toBe('missing-key')
+
+      const testCredRes = await fetch(`${base}/providers/test-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'google', apiKey: 'MY_GEMINI_API_KEY' }),
+      })
+      expect(testCredRes.status).toBe(200)
+      const testCred = (await testCredRes.json()) as { ok: boolean; error?: string }
+      expect(testCred.ok).toBe(false)
+      expect(testCred.error).toContain('placeholder')
+    } finally {
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY
+      else process.env.GOOGLE_API_KEY = prevGoogle
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = prevGemini
+      if (prevGenAi === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+      else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGenAi
+    }
+  })
+})

@@ -5,6 +5,7 @@
  */
 
 import { ProviderError } from './errors.js'
+import { isValidApiKey } from '../providers/auth.js'
 
 export interface ModelInfo {
   id: string
@@ -77,6 +78,14 @@ export async function listModels(opts: {
   const cacheKey = `${opts.providerKey}:${opts.baseURL}`
   const cached = cache.get(cacheKey)
   if (!opts.bypassCache && cached && Date.now() < cached.expiresAt) return cached.models
+
+  if (!isValidApiKey(opts.apiKey)) {
+    throw new ProviderError({
+      message: `No valid API key configured for provider "${opts.providerKey}"`,
+      code: 'NO_API_KEY',
+      provider: opts.providerKey,
+    })
+  }
 
   const key = opts.providerKey.toLowerCase()
   const base = (opts.baseURL || 'https://api.openai.com/v1').replace(/\/$/, '')

@@ -255,8 +255,12 @@ export async function liveOpenAIStream(ctx: {
           : status === 408
             ? 'TIMEOUT'
             : 'PROVIDER_ERROR'
+    const jwtHint =
+      status === 401 && /invalid jwt|missing dot delimiter/i.test(errText)
+        ? ' (provider rejected the API key/token format — verify NVIDIA_API_KEY starts with nvapi- or use a valid provider key)'
+        : ''
     const err = new ProviderError({
-      message: `Gateway ${status}: ${errText.slice(0, 500)}`,
+      message: `Gateway ${status}: ${errText.slice(0, 500)}${jwtHint}`,
       code,
       provider: modelID,
       status,

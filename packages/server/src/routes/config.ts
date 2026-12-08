@@ -8,7 +8,12 @@ import {
 import { sanitizePath, isPathAllowed } from '../guardrails/index.js'
 import type { MiraConfig, JsonValue, ProviderConfig, BusEvent } from '../types/index.js'
 import type { Context } from 'hono'
-import { readMiraEnv, expandHeaders, isRedactionSentinel } from '../providers/auth.js'
+import {
+  readMiraEnv,
+  expandHeaders,
+  expandApiKey,
+  isValidApiKey,
+} from '../providers/auth.js'
 
 function expandEnv(value: string | undefined | null): string {
   if (typeof value !== 'string' || !value) return value ?? ''
@@ -18,52 +23,19 @@ function expandEnv(value: string | undefined | null): string {
     return envs[name] ?? process.env[name] ?? ''
   })
 }
-const PROVIDER_ENV_FALLBACKS: Record<string, string[]> = {
-  nvidia: ['NVIDIA_API_KEY', 'NVAPI_KEY', 'NIM_API_KEY'],
-  openai: ['OPENAI_API_KEY'],
-  anthropic: ['ANTHROPIC_API_KEY'],
-  google: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'],
-  openrouter: ['OPENROUTER_API_KEY'],
-  deepseek: ['DEEPSEEK_API_KEY'],
-  mistral: ['MISTRAL_API_KEY'],
-  groq: ['GROQ_API_KEY'],
-  together: ['TOGETHER_API_KEY'],
-  cohere: ['COHERE_API_KEY'],
-  fireworks: ['FIREWORKS_API_KEY'],
-  replicate: ['REPLICATE_API_KEY'],
-}
 
 /**
  * First usable key from a provider's `apiKey`, which may be a single string or
- * an array of fallbacks (google lists two). If unconfigured or empty, checks
- * standard provider environment variable fallbacks (e.g. NVIDIA_API_KEY).
- * Consults both process.env and readMiraEnv() for dynamic updates.
+ * an array of fallbacks (google lists two). Delegates to expandApiKey() so
+ * placeholders (e.g. MY_GEMINI_API_KEY), masked keys, and malformed JWTs are
+ * rejected consistently across routes and the gateway.
  * Returns '' when none is configured.
  */
 function expandApiKeyFirst(
   value: string | string[] | undefined | null,
   providerId?: string,
 ): string {
-  if (Array.isArray(value)) {
-    for (const v of value) {
-      if (isRedactionSentinel(v)) continue
-      const e = expandEnv(v).trim()
-      if (e && !isRedactionSentinel(e) && !/^\{env:[^}]+\}$/.test(e)) return e
-    }
-  } else if (value && !isRedactionSentinel(value)) {
-    const e = expandEnv(value).trim()
-    if (e && !isRedactionSentinel(e) && !/^\{env:[^}]+\}$/.test(e)) return e
-  }
-  if (providerId) {
-    const key = providerId.toLowerCase()
-    const envVars = PROVIDER_ENV_FALLBACKS[key] ?? [`${key.toUpperCase()}_API_KEY`]
-    for (const envVar of envVars) {
-      if (process.env[envVar]) return process.env[envVar]!
-      const envs = readMiraEnv()
-      if (envs[envVar]) return envs[envVar]!
-    }
-  }
-  return ''
+  return expandApiKey(value ?? undefined, providerId)[0] ?? ''
 }
 function maskApiKey(key: string): string {
   if (!key) return ''
@@ -519,6 +491,17 @@ export function mountConfigRoutes(
     const id = body.providerId.trim().toLowerCase()
     const apiKey = body.apiKey.trim()
     const baseURL = body.baseURL?.trim() ?? ''
+    if (!isValidApiKey(apiKey)) {
+      return c.json(
+        {
+          ok: false,
+          providerId: id,
+          error: 'Invalid or placeholder API key',
+          latencyMs: Date.now() - started,
+        },
+        200,
+      )
+    }
     try {
       const { listModels } = await import('../gateway/models.js')
       const models = await listModels({ baseURL, apiKey, headers: {}, providerKey: id, bypassCache: true })

@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { warn, log } from '../util/logger.js'
 import { parseEnvConfig } from '../../../shared/src/schemas/config.js'
 import { validateConfig as validateConfigEnhanced, checkForSecretsInConfig } from './validation.js'
-import { writeMiraEnvKey } from '../providers/auth.js'
+import { writeMiraEnvKey, isValidApiKey, isMaskedApiKey } from '../providers/auth.js'
 
 const configCache = new Map<string, MiraConfig>()
 let cached: MiraConfig | null = null
@@ -257,10 +257,8 @@ function isPlainObject(
 function isRedactionSentinel(v: unknown): boolean {
   return (
     v === '***' ||
-    (typeof v === 'string' && /^\*+$/.test(v.trim())) ||
-    (Array.isArray(v) &&
-      v.length > 0 &&
-      v.every((item) => typeof item === 'string' && /^\*+$/.test(item.trim())))
+    isMaskedApiKey(v) ||
+    (Array.isArray(v) && v.length > 0 && v.every((item) => isMaskedApiKey(item)))
   )
 }
 
@@ -529,21 +527,28 @@ export async function saveConfig(
 
       if (typeof opts.apiKey === 'string') {
         const key = opts.apiKey.trim()
-        if (key && !key.startsWith('{env:') && !/^\*+$/.test(key)) {
+        if (key && !key.startsWith('{env:') && isValidApiKey(key)) {
           writeMiraEnvKey(defaultEnvVar, key)
           opts.apiKey = `{env:${defaultEnvVar}}`
+        } else if (key && !key.startsWith('{env:') && !isValidApiKey(key)) {
+          delete opts.apiKey
         }
       } else if (Array.isArray(opts.apiKey)) {
-        opts.apiKey = (opts.apiKey as unknown[]).map((item, idx) => {
-          if (typeof item !== 'string') return item
-          const k = item.trim()
-          if (k && !k.startsWith('{env:') && !/^\*+$/.test(k)) {
-            const varName = idx === 0 ? defaultEnvVar : `${defaultEnvVar}_${idx + 1}`
-            writeMiraEnvKey(varName, k)
-            return `{env:${varName}}`
-          }
-          return item
-        })
+        const cleaned = (opts.apiKey as unknown[])
+          .map((item, idx) => {
+            if (typeof item !== 'string') return item
+            const k = item.trim()
+            if (!k || (!k.startsWith('{env:') && !isValidApiKey(k))) return null
+            if (!k.startsWith('{env:') && isValidApiKey(k)) {
+              const varName = idx === 0 ? defaultEnvVar : `${defaultEnvVar}_${idx + 1}`
+              writeMiraEnvKey(varName, k)
+              return `{env:${varName}}`
+            }
+            return item
+          })
+          .filter((item): item is string => typeof item === 'string')
+        if (cleaned.length > 0) opts.apiKey = cleaned
+        else delete opts.apiKey
       }
     }
   }

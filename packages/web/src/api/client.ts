@@ -874,11 +874,13 @@ function tokenWasCleared(): boolean {
 export class ApiError extends Error {
   status: number
   body: string
-  constructor(status: number, message: string, body = '') {
+  code?: string
+  constructor(status: number, message: string, body = '', code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.body = body
+    if (code) this.code = code
   }
 }
 
@@ -1081,12 +1083,14 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
         if (!res.ok) {
           const text = await res.text().catch(() => '')
           let msg = `${res.status} ${res.statusText}${text ? `: ${text}` : ''}`
+          let code: string | undefined
           try {
-            const j = JSON.parse(text) as { error?: string; message?: string }
+            const j = JSON.parse(text) as { error?: string; message?: string; code?: string }
             if (typeof j.error === 'string' && j.error) msg = `${res.status} ${j.error}`
             else if (typeof j.message === 'string' && j.message) msg = `${res.status} ${j.message}`
+            if (typeof j.code === 'string' && j.code) code = j.code
           } catch {}
-          throw new ApiError(res.status, msg, text)
+          throw new ApiError(res.status, msg, text, code)
         }
         const ct = res.headers.get('content-type') || ''
         if (ct.includes('application/json')) return (await res.json()) as T
@@ -2256,11 +2260,13 @@ export const api = {
     if (!res.ok) {
       const t = await res.text().catch(() => '')
       let msg = `prompt failed ${res.status}: ${t}`
+      let code: string | undefined
       try {
-        const j = JSON.parse(t) as { error?: string }
+        const j = JSON.parse(t) as { error?: string; code?: string }
         if (j.error) msg = `prompt failed ${res.status}: ${j.error}`
+        if (typeof j.code === 'string' && j.code) code = j.code
       } catch {}
-      throw new ApiError(res.status, msg, t)
+      throw new ApiError(res.status, msg, t, code)
     }
     if (!res.body) {
       const t = await res.text()

@@ -7,6 +7,11 @@ import { isKnownAgent } from '../agents/templates.js'
 import type { JsonValue } from '../types/index.js'
 import type { TodoStatus, TodoPriority } from '../types/index.js'
 import { sessionVisibleTo } from '../auth/session-access.js'
+import {
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
+} from '../workspace/errors.js'
 import { z } from 'zod'
 
 const importSessionSchema = z
@@ -158,10 +163,23 @@ export function mountSessionExtrasRoutes(
     if (!cleanText.trim() && validAttachments.length === 0) {
       if (lastEventId !== undefined) {
         if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
-        const resumed = await prompt.resumeStreamResponse(id, lastEventId, {
-          signal: (c.req.raw as Request & { signal?: AbortSignal })?.signal,
-        })
-        if (resumed) return resumed
+        try {
+          const resumed = await prompt.resumeStreamResponse(id, lastEventId, {
+            signal: (c.req.raw as Request & { signal?: AbortSignal })?.signal,
+          })
+          if (resumed) return resumed
+        } catch (err) {
+          if (err instanceof WorkspaceLifecycleError) {
+            return c.json(
+              { error: err.message, code: err.code },
+              (err.status as 400 | 404 | 409) || 409,
+            )
+          }
+          if (err instanceof WorkspaceAuthorizationError || err instanceof WorkspaceConfinementError) {
+            return c.json({ error: err.message, code: err.code }, 403)
+          }
+          throw err
+        }
       }
       return c.json({ error: 'empty prompt' }, 400)
     }
@@ -179,13 +197,29 @@ export function mountSessionExtrasRoutes(
     // Who is present (P3.3): the driving owner may be a same-org member, not
     // the session's creator — agents address whoever is actually here.
     const callerOwner = deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? null
-    return prompt.streamResponse(id, cleanText, model as string | undefined, {
-      maxSteps: maxSteps as number | undefined,
-      agent: (agent as string | undefined) ?? undefined,
-      attachments: validAttachments.length > 0 ? validAttachments : undefined,
-      signal,
-      callerOwner,
-    })
+    try {
+      return await prompt.streamResponse(id, cleanText, model as string | undefined, {
+        maxSteps: maxSteps as number | undefined,
+        agent: (agent as string | undefined) ?? undefined,
+        attachments: validAttachments.length > 0 ? validAttachments : undefined,
+        signal,
+        callerOwner,
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceLifecycleError) {
+        return c.json(
+          { error: err.message, code: err.code },
+          (err.status as 400 | 404 | 409) || 409,
+        )
+      }
+      if (err instanceof WorkspaceAuthorizationError || err instanceof WorkspaceConfinementError) {
+        return c.json({ error: err.message, code: err.code }, 403)
+      }
+      if (err instanceof Error && err.message === 'session not found') {
+        return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
+      }
+      throw err
+    }
   })
 
   // Resumable SSE chat stream — reconnect to live generation and replay missed events (CHT-02)

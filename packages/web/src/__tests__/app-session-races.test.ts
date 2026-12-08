@@ -160,4 +160,30 @@ describe('app store session race regressions', () => {
     streamResolvers.get('A')!()
     await sendA
   })
+
+  test('pre-stream workspace error restores prompt input and clears optimistic placeholders', async () => {
+    const store = createAppStore(
+      {
+        ...api,
+        streamPrompt: async () => {
+          const err = new Error('prompt failed 409: workspace missing') as Error & {
+            status?: number
+            code?: string
+          }
+          err.status = 409
+          err.code = 'WORKSPACE_LIFECYCLE_ERROR'
+          throw err
+        },
+      } as any,
+      socketFactory as any,
+    )
+    await store.selectSession('empty-session')
+    store.setInput('restore my unsent prompt')
+    await store.sendPrompt()
+
+    expect(store.state.messages).toEqual([])
+    expect(store.input()).toBe('restore my unsent prompt')
+    expect(store.state.error).toContain('409')
+    expect(store.state.streaming).toBe(false)
+  })
 })

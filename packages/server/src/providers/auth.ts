@@ -110,12 +110,35 @@ export function isRedactionSentinel(value: unknown): boolean {
   return typeof value === 'string' && /^\*+$/.test(value.trim())
 }
 
+const MASKED_API_KEY_RE = /^[A-Za-z0-9_-]{2,8}\*{3,}[A-Za-z0-9_-]{2,8}$/
+
+const PLACEHOLDER_API_KEY_PATTERNS = [
+  /^(?:MY|YOUR|INSERT|ENTER|PUT|ADD)_[A-Z0-9_]*(?:KEY|TOKEN|SECRET)[A-Z0-9_]*$/i,
+  /^(?:your|my)[-_](?:[a-z]+[-_])*(?:key|secret|token)(?:[-_].*)?$/i,
+  /^(?:replace[-_]?me|change[-_]?me|placeholder|todo|fixme|none|null|undefined|example[-_]?key|dummy[-_]?key|sample[-_]?key|<[^>]+>|\[[^\]]+\])$/i,
+  /^(?:sk|nvapi|AIza|xai|gsk)[-_]?(?:\.{2,}|x{4,}|0{6,}|your[-_]|placeholder).*$/i,
+]
+
+export function isMaskedApiKey(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const t = value.trim()
+  return isRedactionSentinel(t) || MASKED_API_KEY_RE.test(t)
+}
+
+export function isPlaceholderApiKey(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const t = value.trim()
+  if (!t) return false
+  return PLACEHOLDER_API_KEY_PATTERNS.some((re) => re.test(t))
+}
+
 export function isValidApiKey(key: unknown): boolean {
   if (typeof key !== 'string') return false
   const t = key.trim()
   if (!t) return false
-  if (isRedactionSentinel(t)) return false
+  if (isMaskedApiKey(t)) return false
   if (/^\{env:[^}]+\}$/.test(t)) return false
+  if (isPlaceholderApiKey(t)) return false
   if (/^ey[Jj]/i.test(t)) {
     const dotCount = (t.match(/\./g) || []).length
     if (dotCount < 2) return false
@@ -124,7 +147,7 @@ export function isValidApiKey(key: unknown): boolean {
 }
 
 const API_KEY_AUTH_ERROR_RE =
-  /invalid.?api.?key|please pass a valid api key|api[_ ]?key not valid|API_KEY_INVALID|incorrect api key|invalid authentication|authentication failed|unauthorized/i
+  /invalid.?api.?key|please pass a valid api key|api[_ ]?key not valid|API_KEY_INVALID|incorrect api key|invalid authentication|authentication failed|unauthorized|invalid jwt|missing dot delimiter/i
 
 export function isApiKeyAuthError(message: string): boolean {
   return API_KEY_AUTH_ERROR_RE.test(message)
