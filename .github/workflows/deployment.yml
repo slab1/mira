@@ -343,13 +343,16 @@ jobs:
       - deploy-production
       - rollback
     if: always()
+    env:
+      HAS_SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK != '' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # Skipped (not failed) when the SLACK_WEBHOOK secret is not configured.
       - name: Send Slack notification
-        if: always()
+        if: ${{ always() && env.HAS_SLACK_WEBHOOK == 'true' }}
         uses: rtCamp/action-slack-notify@v2
         env:
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}

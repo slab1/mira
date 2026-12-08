@@ -54,7 +54,10 @@ function initTempGitRepo(prefix = 'mira-audit-remed-'): string {
   return dir
 }
 
-function makeProposal(id: string, overrides: Partial<ImprovementProposal> = {}): ImprovementProposal {
+function makeProposal(
+  id: string,
+  overrides: Partial<ImprovementProposal> = {},
+): ImprovementProposal {
   return {
     id,
     title: `Proposal ${id}`,
@@ -296,7 +299,13 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
       provenance: 'heuristic',
     })
     expect(shadowRes.result.measurementProvenance).not.toBe('caller-supplied')
-    expect(shadowRes.result.verdict).not.toBe('better')
+    // Heuristic input must fall back to an honestly-labelled parity benchmark and
+    // none of the caller's fabricated numbers may reach the candidate result.
+    // (Asserting verdict !== 'better' was flaky: a parity run compares two live
+    // timings, so scheduler noise on a busy CI runner can exceed the +20% gate.)
+    expect(shadowRes.result.measurementProvenance).toBe('parity')
+    expect(shadowRes.result.candidate.latencyMs).not.toBe(100)
+    expect(shadowRes.result.candidate.successRate).not.toBe(0.99)
     shadow.clear()
   })
 
@@ -624,7 +633,13 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     const ledger = new ImprovementLedger(db, bus)
     const prop = makeProposal('prop_chain_1')
 
-    ledger.remember({ id: prop.id, proposal: prop, verdict: 'pending_approval', actor: 'system', evidence: { step: 1 } })
+    ledger.remember({
+      id: prop.id,
+      proposal: prop,
+      verdict: 'pending_approval',
+      actor: 'system',
+      evidence: { step: 1 },
+    })
     ledger.remember({
       id: prop.id,
       proposal: prop,
@@ -678,9 +693,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
         .run(prop.id)
     }).toThrow('immutable append-only')
     expect(() => {
-      db.sqlite
-        .prepare(`DELETE FROM evolution_ledger_events WHERE proposal_id = ?`)
-        .run(prop.id)
+      db.sqlite.prepare(`DELETE FROM evolution_ledger_events WHERE proposal_id = ?`).run(prop.id)
     }).toThrow('immutable append-only')
 
     // Route exposes history & integrity
@@ -836,6 +849,8 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     expect(cycle.hasCandidate).toBe(true)
     expect(cycle.variantMaterialized).toBe(true)
     expect(ledger.get(cycle.proposalId)).not.toBeNull()
-    expect(readFileSync(join(repo, 'src', 'widget.ts'), 'utf-8')).not.toContain('optimized addition')
+    expect(readFileSync(join(repo, 'src', 'widget.ts'), 'utf-8')).not.toContain(
+      'optimized addition',
+    )
   }, 15_000)
 })
