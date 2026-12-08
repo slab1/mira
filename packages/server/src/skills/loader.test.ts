@@ -271,6 +271,14 @@ describe('recommendSkills', () => {
     expect(top).toBeDefined()
     expect(top!.instructions.length).toBeGreaterThan(50)
   })
+
+  test('code-review requests recommend the manifest completeness contract', async () => {
+    const review = await recommendSkills('Please review this code diff')
+    const codeReview = review.find((skill) => skill.name === 'code-review')
+    expect(codeReview).toBeDefined()
+    expect(codeReview!.instructions).toContain('Mandatory coverage manifest')
+    expect(codeReview!.instructions).toContain('action: "status"')
+  })
 })
 
 describe('listSkillIndex', () => {

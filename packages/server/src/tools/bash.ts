@@ -14,6 +14,8 @@ import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { ExecutionBoundary } from '../workspace/execution-boundary.js'
 import { assertShellCommandSafeForCore } from '../workspace/integrity-monitor.js'
 import { confineToolPath } from '../workspace/permissions.js'
+import { fingerprintWorkspace } from '../workspace-fingerprint.js'
+import { classifyBashCommand } from '../verification.js'
 
 const READONLY_REVIEW_BASH_PREFIXES = [
   'git status',
@@ -64,7 +66,17 @@ export const bashTool = {
     // Sanitize command at the tool layer — defense in depth beyond guardrails
     const sanitized = sanitizeCommand(command)
     if (!sanitized.ok) {
-      return { stdout: '', stderr: `Command rejected: ${sanitized.reason}`, exitCode: 1, command }
+      return {
+        stdout: '',
+        stderr: `Command rejected: ${sanitized.reason}`,
+        exitCode: 1,
+        command,
+        status: 'BLOCKED',
+        runtime: 'not-started',
+        durationMs: 0,
+        candidateHash: null,
+        baseHash: null,
+      }
     }
 
     const ws = ctx.workspaceContext
@@ -115,6 +127,8 @@ export const bashTool = {
     // Clamp caller-provided timeout: never allow more than 2 minutes
     const BASH_TIMEOUT_MAX_MS = 120_000
     const effectiveTimeout = Math.min(timeout, BASH_TIMEOUT_MAX_MS)
+    const fingerprint = classifyBashCommand(command) ? await fingerprintWorkspace(cwd) : undefined
+    const commandStartedAt = Date.now()
 
     // Pre-check Mira Core & host escape guards even when a mock sandbox is active
     try {
@@ -125,6 +139,11 @@ export const bashTool = {
         stderr: err instanceof Error ? err.message : String(err),
         exitCode: 1,
         command,
+        status: 'BLOCKED',
+        runtime: 'not-started',
+        durationMs: Date.now() - commandStartedAt,
+        candidateHash: fingerprint?.candidateHash ?? null,
+        baseHash: fingerprint?.baseHash ?? null,
       }
     }
 
@@ -145,14 +164,27 @@ export const bashTool = {
           exitCode: result.code,
           command,
           isolated: result.isolated,
-          ...(result.runtime ? { runtime: result.runtime } : {}),
+          runtime: result.runtime ?? 'sandbox',
+          durationMs: Date.now() - commandStartedAt,
+          candidateHash: fingerprint?.candidateHash ?? null,
+          baseHash: fingerprint?.baseHash ?? null,
         }
       } catch (e) {
         const msg =
           e instanceof SandboxError
             ? e.message
             : `Sandbox execution failed: ${e instanceof Error ? e.message : String(e)}`
-        return { stdout: '', stderr: msg, exitCode: 1, command }
+        return {
+          stdout: '',
+          stderr: msg,
+          exitCode: 1,
+          command,
+          status: 'BLOCKED',
+          runtime: 'sandbox',
+          durationMs: Date.now() - commandStartedAt,
+          candidateHash: fingerprint?.candidateHash ?? null,
+          baseHash: fingerprint?.baseHash ?? null,
+        }
       }
     }
 
@@ -183,7 +215,10 @@ export const bashTool = {
         command,
         isolated: outcome.isolated,
         provider: outcome.provider,
-        ...(outcome.runtime ? { runtime: outcome.runtime } : {}),
+        runtime: outcome.runtime ?? `host:bun-${Bun.version}+bash`,
+        durationMs: Date.now() - commandStartedAt,
+        candidateHash: fingerprint?.candidateHash ?? null,
+        baseHash: fingerprint?.baseHash ?? null,
       }
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : String(e)
@@ -193,7 +228,17 @@ export const bashTool = {
       const msg = isIsolationErr
         ? `${rawMsg} Use read, write, edit, glob, grep, or diagnose tools directly instead of bash.`
         : rawMsg
-      return { stdout: '', stderr: msg, exitCode: 1, command }
+      return {
+        stdout: '',
+        stderr: msg,
+        exitCode: 1,
+        command,
+        status: 'BLOCKED',
+        runtime: 'not-started',
+        durationMs: Date.now() - commandStartedAt,
+        candidateHash: fingerprint?.candidateHash ?? null,
+        baseHash: fingerprint?.baseHash ?? null,
+      }
     }
   },
 } satisfies ToolDef<typeof bashSchema>

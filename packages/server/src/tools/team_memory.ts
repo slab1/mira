@@ -11,6 +11,8 @@ import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { appendTeamMemory } from '../memory/memory_controller.js'
 
+import { createSessionMemoryScope, type MemoryScope } from '../memory/scope.js'
+
 const teamMemoryWriteSchema = z.object({
   file: z
     .enum(['decisions', 'conventions', 'tech_debt'])
@@ -40,12 +42,33 @@ const teamMemoryWrite = {
     isIdempotent: false,
   },
   async execute({ file, summary, detail }, ctx) {
+    let scope: MemoryScope | undefined = undefined
+    if (ctx.db && ctx.sessionID) {
+      try {
+        const row = ctx.db.sqlite.prepare('SELECT * FROM sessions WHERE id = ?').get(ctx.sessionID) as any
+        if (row && row.owner_id && row.cwd) {
+          if (row.cwd === ctx.cwd) {
+            scope = createSessionMemoryScope({
+              id: row.id,
+              ownerID: row.owner_id,
+              orgID: row.org_id ?? null,
+              projectID: row.project_id ?? null,
+              cwd: row.cwd,
+            })
+          }
+        }
+      } catch {}
+    }
+    if (!scope) {
+      return { ok: false, message: 'missing persisted scope or cwd mismatch' }
+    }
     await appendTeamMemory({
       file,
       summary,
       detail,
       source: `agent:${ctx.agent ?? 'unknown'}`,
       cwd: ctx.cwd,
+      scope,
     })
     return { ok: true, file, persisted: summary.slice(0, 200) }
   },

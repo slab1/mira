@@ -24,6 +24,8 @@ import {
   sharedKnowledge,
 } from '../learning/knowledge.js'
 import { MemoryController } from './memory_controller.js'
+import { createOwnerMemoryScope, SYSTEM_MEMORY_SCOPE } from './scope.js'
+import { createDatabase, migrate } from '../storage/db.js'
 import { memorySearchTool, memoryWriteTool } from '../tools/memory.js'
 import type { ToolContext } from '../tools/registry.js'
 
@@ -261,15 +263,23 @@ describe('backfillEvidence (§2.4)', () => {
 // ── §5 surface: memory_write / memory_search round-trip ───────────────
 
 describe('memory tools expose provenance (§5 / §4)', () => {
-  const ctx = {
-    sessionID: 'sess_prov_rt',
-    messageID: 'msg_prov_rt',
-    agent: 'reviewer',
-  } as ToolContext
+  let ctx: ToolContext
   const content = 'provenance roundtrip sentinel zebraquark remembers the flag'
   let prev: ReturnType<typeof sharedKnowledge>
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const now = Date.now()
+    db.sqlite
+      .prepare('INSERT INTO sessions (id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('sess_prov_rt', 'default', now, now)
+    ctx = {
+      sessionID: 'sess_prov_rt',
+      messageID: 'msg_prov_rt',
+      agent: 'reviewer',
+      db,
+    } as ToolContext
     // isolate: swap the process-wide singleton for a fresh DB-less KB
     prev = sharedKnowledge()
     setSharedKnowledge(new KnowledgeBase())
@@ -335,7 +345,9 @@ describe('MemoryController file stores carry provenance (§6.4)', () => {
   })
 
   test('store_experience writes provenance defaults into episodic_memory.jsonl', async () => {
-    await mc.store_experience('test task', 'ran suite', 'green', { k: 'v' })
+    await mc.store_experience('test task', 'ran suite', 'green', SYSTEM_MEMORY_SCOPE, 'system', {
+      k: 'v',
+    })
     const lines = fs
       .readFileSync(path.join(dir, 'episodic_memory.jsonl'), 'utf-8')
       .split('\n')
@@ -355,7 +367,7 @@ describe('MemoryController file stores carry provenance (§6.4)', () => {
   })
 
   test('store_fact writes provenance defaults into semantic_memory.json', async () => {
-    await mc.store_fact('Mira', 'uses', 'SQLite')
+    await mc.store_fact('Mira', 'uses', 'SQLite', SYSTEM_MEMORY_SCOPE, 'system')
     const data = JSON.parse(fs.readFileSync(path.join(dir, 'semantic_memory.json'), 'utf-8')) as {
       relations: Array<{ s: string; provenance?: string; confidence?: number; sourceKind?: string }>
     }
@@ -364,6 +376,40 @@ describe('MemoryController file stores carry provenance (§6.4)', () => {
     expect(last.provenance).toBe('agent-generated')
     expect(last.confidence).toBe(0.5)
     expect(last.sourceKind).toBe('agent-authored')
+  })
+
+  test('episodic and semantic records are isolated by persisted scope; legacy rows fail closed', async () => {
+    const ownerA = createOwnerMemoryScope('owner-a')
+    const ownerB = createOwnerMemoryScope('owner-b')
+    await mc.store_experience(
+      'private scope sentinel',
+      'verify access',
+      'owner A only',
+      ownerA,
+      'owner',
+    )
+    await mc.store_fact('PrivateEntityA', 'belongs-to', 'owner-a', ownerA, 'owner')
+
+    expect(
+      (await mc.retrieve_similar_experiences('private scope sentinel', ownerA)).some(
+        (entry) => entry.outcome === 'owner A only',
+      ),
+    ).toBe(true)
+    expect(await mc.retrieve_similar_experiences('private scope sentinel', ownerB)).toHaveLength(0)
+    expect(await mc.query_semantic('PrivateEntityA', ownerA)).toHaveLength(1)
+    expect(await mc.query_semantic('PrivateEntityA', ownerB)).toHaveLength(0)
+
+    await fs.promises.appendFile(
+      mc.episodicPath,
+      JSON.stringify({
+        task: 'private scope sentinel',
+        action: 'legacy',
+        outcome: 'must stay hidden',
+      }) + '\n',
+    )
+    expect(
+      await mc.retrieve_similar_experiences('private scope sentinel', ownerA),
+    ).not.toContainEqual(expect.objectContaining({ outcome: 'must stay hidden' }))
   })
 
   test('provenanceDimensions separates user-stated authenticity from factual claimVerification', () => {

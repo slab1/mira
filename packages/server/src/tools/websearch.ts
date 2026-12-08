@@ -91,21 +91,27 @@ function resolveGeminiSearchKey(): string {
 }
 
 function decodeHtmlAndXmlEntities(raw: string): string {
-  return raw
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&#x27;|&#39;|&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = Number(dec)
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
-    })
-    .replace(/\s+/g, ' ')
-    .trim()
+  let current = raw
+  let previous: string
+  do {
+    previous = current
+    current = current
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&#x27;|&#39;|&apos;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const code = Number(dec)
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+      })
+      .replace(/\s+/g, ' ')
+      .trim()
+  } while (current !== previous)
+  return current
 }
 
 export function parseRssSearchItems(

@@ -28,6 +28,7 @@ import type { Bus } from '../bus/index.js'
 import type { Insight } from './online.js'
 import type { UsageAnalysis } from './usage.js'
 import type { MiraDB } from '../storage/db.js'
+import type { MemoryScope } from '../memory/scope.js'
 import type { JsonValue } from '../types/index.js'
 import {
   backfillEvidence,
@@ -117,6 +118,8 @@ export interface StoreInput {
   userUtterances?: string[]
   /** Fail-closed quote origin validation for personal/user-stated facts. */
   requireQuoteOrigin?: boolean
+  scope?: MemoryScope
+  visibility?: string
 }
 
 export interface RetrieveOptions {
@@ -128,6 +131,7 @@ export interface RetrieveOptions {
   /** provenance gate (§4): drop results whose effective confidence is below
    *  this. P0 ships it unset (= off) — retrieval flags, never hides by default. */
   minConfidence?: number
+  scope?: MemoryScope
 }
 
 export interface KnowledgeBaseDeps {
@@ -329,7 +333,7 @@ export class KnowledgeBase {
 
   // ── Write ──────────────────────────────────────────────────────────
 
-  async store(input: StoreInput): Promise<MemoryEntry> {
+  async store(input: StoreInput, scope?: MemoryScope): Promise<MemoryEntry> {
     await this.load()
     const now = Date.now()
     let extraEvidence = input.evidence ?? []
@@ -555,7 +559,7 @@ export class KnowledgeBase {
    * + tier filter + rerank with temporal decay + graph bonus. Works offline;
    * upgrades to real embeddings when an embedder is injected.
    */
-  async retrieve(opts: RetrieveOptions): Promise<MemoryEntry[]> {
+  async retrieve(opts: RetrieveOptions, scope?: MemoryScope): Promise<MemoryEntry[]> {
     await this.load()
     const qEmb = embedKeyword(opts.query)
     const limit = opts.limit ?? 8
@@ -683,7 +687,7 @@ export class KnowledgeBase {
    * restarts — retrieval/list paths skip tombstoned rows) and drop from the
    * live index. Returns false when the id is unknown.
    */
-  remove(id: string): boolean {
+  remove(id: string, scope?: MemoryScope): boolean {
     const e = this.entries.get(id)
     if (!e) return false
     e.metadata = { ...e.metadata, tombstone: 1 }
@@ -697,6 +701,7 @@ export class KnowledgeBase {
   async update(
     id: string,
     patch: { title?: string; content?: string; tags?: string[]; metadata?: Record<string, JsonValue> },
+    scope?: MemoryScope,
   ): Promise<MemoryEntry | null> {
     await this.load()
     const e = this.entries.get(id)
@@ -716,7 +721,7 @@ export class KnowledgeBase {
   }
 
   /** Restore a tombstoned entry (e.g. from SQLite or undo token). */
-  async restore(id: string): Promise<MemoryEntry | null> {
+  async restore(id: string, scope?: MemoryScope): Promise<MemoryEntry | null> {
     await this.load()
     const sqlite = this.deps.db?.sqlite
     if (!this.entries.has(id) && sqlite) {

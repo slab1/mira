@@ -41,7 +41,7 @@ import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
-import { loadSkills } from '../skills/loader.js'
+import { loadSkills, recommendSkills } from '../skills/loader.js'
 import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
 import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/provider.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
@@ -3260,6 +3260,29 @@ export class SessionPrompt {
           content: `Active skills:\n${Object.values(skills)
             .map((s) => `- ${s.name}: ${s.description.slice(0, 200)}`)
             .join('\n')}`,
+        })
+      }
+      const recentUserText = messages
+        .filter((message) => message.role === 'user')
+        .slice(-4)
+        .map(
+          (message) =>
+            message.parts
+              ?.filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('\n') ?? '',
+        )
+        .join('\n')
+      const reviewPersona = ['reviewer', 'review', 'mira-reviewer'].includes(session?.agent ?? '')
+      const reviewRequested =
+        reviewPersona ||
+        (await recommendSkills(recentUserText, { cwd: sessionCwd, skills })).some(
+          (skill) => skill.name === 'code-review',
+        )
+      if (reviewRequested) {
+        context.push({
+          role: 'system',
+          content: `Mandatory review-completeness contract: inspect all required diff and graph coverage, use review_coverage to generate a durable manifest before reviewing, record every finding and disposition with evidence (mark_section, mark_item, record_finding), and verify status until state is complete. Do not report a complete review or approve while any required section or finding is unresolved. The reviewer is read-only and must not modify the workspace.\n\n${skills['code-review']?.instructions ?? ''}`,
         })
       }
     } catch {}

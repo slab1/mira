@@ -14,9 +14,12 @@ import type { BenchmarkResult } from './benchmarks.js'
 
 export type TierName = 'pr' | 'nightly' | 'prod'
 
+export type CheckStatus = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIPPED'
+
 export interface TierCheck {
   id: string
   label: string
+  required?: boolean
   /** budget in ms — PR checks must be fast */
   budgetMs: number
   /** run the check, throw on failure */
@@ -34,6 +37,7 @@ export interface TierContext {
 export interface CheckResult {
   checkId: string
   passed: boolean
+  status?: CheckStatus
   score?: number // 0..1
   latencyMs: number
   costUsd?: number
@@ -44,6 +48,7 @@ export interface CheckResult {
 export interface TierReport {
   tier: TierName
   passed: boolean
+  status?: CheckStatus
   durationMs: number
   checks: CheckResult[]
   summary: string
@@ -74,10 +79,16 @@ function timedCheck(check: TierCheck, ctx: TierContext): Promise<CheckResult> {
       ),
     ),
   ])
-    .then((r) => ({ ...r, latencyMs: Date.now() - t0 }))
+    .then((r) => ({
+      ...r,
+      checkId: check.id,
+      status: r.status ?? (r.passed ? 'PASS' : 'FAIL'),
+      latencyMs: Date.now() - t0,
+    }))
     .catch((e) => ({
       checkId: check.id,
       passed: false,
+      status: 'BLOCKED',
       latencyMs: Date.now() - t0,
       message: (e as Error).message,
     }))
@@ -94,10 +105,34 @@ export async function runTier(config: TierConfig, ctx: TierContext): Promise<Tie
   } else {
     for (const c of config.checks) results.push(await timedCheck(c, ctx))
   }
-  const passed = results.every((r) => r.passed)
+
+  for (let i = 0; i < config.checks.length; i++) {
+    const configuredCheck = config.checks[i]!
+    const res = results[i]!
+    res.checkId = configuredCheck.id
+    if (!res.status) {
+      res.status = res.passed ? 'PASS' : 'FAIL'
+    }
+    const isRequired = configuredCheck.required !== false
+    if (res.status === 'SKIPPED') {
+      res.passed = false
+      if (!isRequired) {
+        res.passed = true
+      }
+    }
+  }
+
+  const hasBlocked = results.some((r, idx) => {
+    const c = config.checks[idx]
+    const isRequired = c?.required !== false
+    return (r.status === 'SKIPPED' && isRequired) || r.status === 'BLOCKED'
+  })
+  const hasFail = results.some((r) => r.status === 'FAIL' || !r.passed)
+  const passed = !hasBlocked && !hasFail && results.every((r) => r.passed)
+  const status: CheckStatus = hasBlocked ? 'BLOCKED' : hasFail ? 'FAIL' : 'PASS'
   const durationMs = Date.now() - t0
-  const summary = `${config.label} ${passed ? 'PASS' : 'FAIL'} — ${results.filter((r) => r.passed).length}/${results.length} checks in ${durationMs}ms`
-  return { tier: config.name, passed, durationMs, checks: results, summary }
+  const summary = `${config.label} ${status} — ${results.filter((r) => r.passed).length}/${results.length} checks in ${durationMs}ms`
+  return { tier: config.name, passed, status, durationMs, checks: results, summary }
 }
 
 // ── Tier 1: PR Fast Checks ─────────────────────────────────────────

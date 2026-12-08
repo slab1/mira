@@ -1,5 +1,5 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ToolContext } from './registry.js'
@@ -36,6 +36,10 @@ type BashResult = {
   exitCode?: number
   isolated?: boolean
   runtime?: string
+  durationMs?: number
+  candidateHash?: string | null
+  baseHash?: string | null
+  status?: string
 }
 
 function baseCtx(overrides: Partial<ToolContext> = {}): ToolContext {
@@ -85,6 +89,30 @@ describe('bash tool — ContainerSandbox wiring', () => {
     expect(mockRun).not.toHaveBeenCalled()
     expect(res.stdout).toContain('host-hello')
     expect(res.exitCode).toBe(0)
+  })
+
+  test('host result carries an exact candidate/base fingerprint and runtime', async () => {
+    sandboxEnabled = false
+    writeFileSync(join(dir, 'tracked.txt'), 'baseline\n')
+    for (const args of [
+      ['init', '-q'],
+      ['config', 'user.email', 'test@example.invalid'],
+      ['config', 'user.name', 'Mira Test'],
+      ['add', 'tracked.txt'],
+      ['commit', '-qm', 'base'],
+    ]) {
+      const p = Bun.spawn(['git', ...args], { cwd: dir, stdout: 'ignore', stderr: 'ignore' })
+      expect(await p.exited).toBe(0)
+    }
+    const res = (await bashTool.execute(
+      { command: 'bun test --help >/dev/null' },
+      baseCtx({ cwd: dir }),
+    )) as BashResult
+    expect(res.exitCode).toBe(0)
+    expect(res.candidateHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(res.baseHash).toMatch(/^[0-9a-f]{40,64}$/)
+    expect(res.runtime).toContain('host:bun-')
+    expect(res.durationMs).toBeGreaterThanOrEqual(0)
   })
 
   test('SandboxError fails closed: error returned to agent, no host fallback', async () => {

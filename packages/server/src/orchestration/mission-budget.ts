@@ -345,17 +345,11 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 
 const missionStorage = new AsyncLocalStorage<MissionBudget>()
 
-export function setAmbientMission(b: MissionBudget | undefined): void {
-  if (b) {
-    missionStorage.enterWith(b)
-  }
-}
-
 export function getAmbientMission(): MissionBudget | undefined {
   return missionStorage.getStore()
 }
 
-/** Run `fn` with `b` as the ambient mission using AsyncLocalStorage. */
+/** Run `fn` with `b` in this async execution context only. */
 export async function withAmbientMission<T>(b: MissionBudget, fn: () => Promise<T>): Promise<T> {
   return missionStorage.run(b, fn)
 }

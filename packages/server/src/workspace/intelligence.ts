@@ -11,6 +11,7 @@
  */
 
 import type { MiraDB } from '../storage/db.js'
+import type { MemoryScope } from '../memory/scope.js'
 
 export type WorkspaceItemKind = 'roadmap' | 'issue' | 'tech-debt' | 'ci-status' | 'decision'
 
@@ -148,32 +149,64 @@ export class WorkspaceIntelligence {
     return item
   }
 
-  /** Query workspace items, optionally filtered by kind, status, workspaceId, or projectId. */
-  query(filter?: {
-    kind?: WorkspaceItemKind
-    status?: WorkspaceItem['status']
-    workspaceId?: string
-    projectId?: string
-  }): WorkspaceItem[] {
+  /** Query workspace items, optionally filtered by scope, kind, status, workspaceId, or projectId. */
+  query(
+    scopeOrFilter?:
+      | MemoryScope
+      | {
+          kind?: WorkspaceItemKind
+          status?: WorkspaceItem['status']
+          workspaceId?: string
+          projectId?: string
+        },
+    maybeFilter?: {
+      kind?: WorkspaceItemKind
+      status?: WorkspaceItem['status']
+      workspaceId?: string
+      projectId?: string
+    },
+  ): WorkspaceItem[] {
     const sqlite = this.deps.db?.sqlite
     if (!sqlite) return []
+
+    let filterObj: {
+      kind?: WorkspaceItemKind
+      status?: WorkspaceItem['status']
+      workspaceId?: string
+      projectId?: string
+    } = {}
+
+    if (scopeOrFilter && typeof scopeOrFilter === 'object' && 'ownerID' in scopeOrFilter) {
+      if (scopeOrFilter.workspaceID) {
+        filterObj.workspaceId = scopeOrFilter.workspaceID
+      }
+      if (scopeOrFilter.projectID) {
+        filterObj.projectId = scopeOrFilter.projectID
+      }
+      if (maybeFilter) {
+        filterObj = { ...filterObj, ...maybeFilter }
+      }
+    } else if (scopeOrFilter) {
+      filterObj = scopeOrFilter
+    }
+
     const conditions: string[] = []
     const params: string[] = []
-    if (filter?.kind) {
+    if (filterObj?.kind) {
       conditions.push('kind = ?')
-      params.push(filter.kind)
+      params.push(filterObj.kind)
     }
-    if (filter?.status) {
+    if (filterObj?.status) {
       conditions.push('status = ?')
-      params.push(filter.status)
+      params.push(filterObj.status)
     }
-    if (filter?.workspaceId) {
+    if (filterObj?.workspaceId) {
       conditions.push('workspace_id = ?')
-      params.push(filter.workspaceId)
+      params.push(filterObj.workspaceId)
     }
-    if (filter?.projectId) {
+    if (filterObj?.projectId) {
       conditions.push('project_id = ?')
-      params.push(filter.projectId)
+      params.push(filterObj.projectId)
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     const rows = sqlite

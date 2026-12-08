@@ -2,7 +2,8 @@ import { describe, test, expect, afterAll } from "bun:test"
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { tools as otherTools, documentTool, imageTool } from "./other.js"
+import { tools as otherTools, documentTool, imageTool, diagnoseTool } from "./other.js"
+import type { ToolContext } from "./registry.js"
 
 const docTool = otherTools.find(t => t.name === "parse_document")! as typeof documentTool
 const dir = mkdtempSync(join(tmpdir(), "mira-doc-"))
@@ -47,6 +48,24 @@ describe("parse_document (real extraction)", () => {
   })
 
   afterAll(() => { try { rmSync(dir, { recursive: true, force: true }) } catch {} })
+})
+
+describe("diagnose validation dispositions", () => {
+  test("omitted validation classes are explicitly NOT_RUN", async () => {
+    const out = (await diagnoseTool.execute(
+      { checks: [], cwd: dir },
+      { sessionID: "diagnose-test", messageID: "diagnose-test", cwd: dir } as ToolContext,
+    )) as unknown as {
+      status: string
+      results: Array<{ check: string; status: string; ok: boolean }>
+    }
+    expect(out.status).toBe("NOT_RUN")
+    expect(out.results.map((result) => [result.check, result.status, result.ok])).toEqual([
+      ["typecheck", "NOT_RUN", false],
+      ["test", "NOT_RUN", false],
+      ["build", "NOT_RUN", false],
+    ])
+  })
 })
 
 // ── Live vision roundtrip (skips without NVIDIA key) ─────────────────

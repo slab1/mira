@@ -16,6 +16,7 @@ const taskResultSchema = z.object({
   failed: z.number().optional(),
   skipped: z.number().optional(),
   denseFallback: z.boolean().optional(),
+  denseGraph: z.boolean().optional(),
   merged: z.string().optional(),
   jobIDs: z.array(z.object({ taskID: z.string(), jobID: z.string() })).optional(),
   results: z.array(z.object({ id: z.string(), status: z.string(), preview: z.string().optional() })).optional(),
@@ -193,8 +194,22 @@ describe("orchestrate execute", () => {
     expect(String(raw["error"])).toContain("cycle")
   })
 
-  test("dense graph preserves topological waves instead of collapsing", async () => {
-    const runner: Runner = async (opts) => ({ sessionID: "s", text: `done:${opts.prompt.slice(0, 20)}` })
+  test("dense graphs preserve dependency order instead of flattening to one wave", async () => {
+    const completed = new Set<string>()
+    const dependencies = new Map([
+      ["t1", []],
+      ["t2", ["t1"]],
+      ["t3", ["t1", "t2"]],
+    ])
+    const runner: Runner = async (opts) => {
+      const id = opts.prompt.match(/:: ([a-z0-9_-]+)\]/)?.[1] ?? ""
+      for (const dependency of dependencies.get(id) ?? []) {
+        expect(completed.has(dependency)).toBe(true)
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      completed.add(id)
+      return { sessionID: "s", text: `done:${id}` }
+    }
     const raw = await orchestrateTool.execute(
       {
         goal: "dense goal",
@@ -202,15 +217,16 @@ describe("orchestrate execute", () => {
           { id: "t1", prompt: "one", budgetSteps: 10 },
           { id: "t2", prompt: "two", budgetSteps: 10, dependsOn: ["t1"] },
           { id: "t3", prompt: "three", budgetSteps: 10, dependsOn: ["t1", "t2"] },
-          { id: "t4", prompt: "four", budgetSteps: 10, dependsOn: ["t1", "t2", "t3"] },
         ],
         mergeStrategy: "lead-synthesis",
       },
       baseCtx({ subagentRunner: runner }),
     )
     const out = taskResultSchema.parse(raw)
-    expect(out.waves).toBe(4)
-    expect(out.completed).toBe(4)
+    expect(out.waves).toBe(3)
+    expect(out.denseFallback).toBe(false)
+    expect(out.denseGraph).toBe(true)
+    expect(out.completed).toBe(3)
   }, 10_000)
 
   test("background mode acknowledges immediately and runs waves deferred", async () => {

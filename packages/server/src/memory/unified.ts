@@ -10,6 +10,11 @@ import type { JsonValue } from '../types/index.js'
 import type { KnowledgeBase, MemoryEntry, MemoryTier, ProvenanceLevel } from '../learning/knowledge.js'
 import type { MemoryController, EpisodicEntry, SemanticRelation } from './memory_controller.js'
 import {
+  SYSTEM_MEMORY_SCOPE,
+  type MemoryScope,
+  type MemoryVisibility,
+} from './scope.js'
+import {
   effectiveConfidence,
   cautionFlag,
   provenanceDimensions,
@@ -153,7 +158,11 @@ function toUnifiedFromSemantic(r: SemanticRelation, now = Date.now()): UnifiedMe
 
 /** Wraps KnowledgeBase under UnifiedMemoryContract. */
 export class KnowledgeUnifiedAdapter implements UnifiedMemoryContract {
-  constructor(private readonly kb: KnowledgeBase) {}
+  constructor(
+    private readonly kb: KnowledgeBase,
+    private readonly scope: MemoryScope = SYSTEM_MEMORY_SCOPE,
+    private readonly visibility: Exclude<MemoryVisibility, 'quarantined'> = 'system',
+  ) {}
 
   async write(input: UnifiedWriteInput): Promise<UnifiedMemoryRecord> {
     const entry = await this.kb.store({
@@ -162,6 +171,8 @@ export class KnowledgeUnifiedAdapter implements UnifiedMemoryContract {
       title: input.title,
       content: input.content,
       tags: input.tags,
+      scope: this.scope,
+      visibility: this.visibility,
       provenance: input.provenance,
       confidence: input.confidence,
       sourceKind: input.sourceKind,
@@ -181,6 +192,7 @@ export class KnowledgeUnifiedAdapter implements UnifiedMemoryContract {
   ): Promise<UnifiedMemoryRecord[]> {
     const docs = await this.kb.retrieve({
       query,
+      scope: this.scope,
       tier: opts?.tier,
       limit: opts?.limit ?? 8,
       minScore: 0.05,
@@ -194,24 +206,28 @@ export class KnowledgeUnifiedAdapter implements UnifiedMemoryContract {
     id: string,
     patch: { title?: string; content?: string; tags?: string[] },
   ): Promise<boolean> {
-    const updated = await this.kb.update(id, patch)
+    const updated = await this.kb.update(id, patch, this.scope)
     return updated !== null
   }
 
   async delete(id: string): Promise<{ ok: boolean; undoToken?: string }> {
-    const ok = this.kb.remove(id)
+    const ok = this.kb.remove(id, this.scope)
     return ok ? { ok: true, undoToken: id } : { ok: false }
   }
 
   async restore(idOrUndoToken: string): Promise<boolean> {
-    const restored = await this.kb.restore(idOrUndoToken)
+    const restored = await this.kb.restore(idOrUndoToken, this.scope)
     return restored !== null
   }
 }
 
 /** Wraps file-backed MemoryController under UnifiedMemoryContract. */
 export class FileMemoryUnifiedAdapter implements UnifiedMemoryContract {
-  constructor(private readonly mc: MemoryController) {}
+  constructor(
+    private readonly mc: MemoryController,
+    private readonly scope: MemoryScope = SYSTEM_MEMORY_SCOPE,
+    private readonly visibility: MemoryVisibility = 'system',
+  ) {}
 
   async write(input: UnifiedWriteInput): Promise<UnifiedMemoryRecord> {
     if (input.tier === 'semantic') {
@@ -220,7 +236,7 @@ export class FileMemoryUnifiedAdapter implements UnifiedMemoryContract {
         p: 'states',
         o: input.content,
       }
-      const rel = await this.mc.store_fact(triple.s, triple.p, triple.o, {
+      const rel = await this.mc.store_fact(triple.s, triple.p, triple.o, this.scope, this.visibility, {
         provenance: input.provenance,
         confidence: input.confidence,
         sourceKind: input.sourceKind,
@@ -237,6 +253,8 @@ export class FileMemoryUnifiedAdapter implements UnifiedMemoryContract {
       input.title,
       input.tier,
       input.content,
+      this.scope,
+      this.visibility,
       { tags: (input.tags ?? []) as JsonValue },
       {
         provenance: input.provenance,
@@ -261,13 +279,13 @@ export class FileMemoryUnifiedAdapter implements UnifiedMemoryContract {
     const limit = opts?.limit ?? 8
     const out: UnifiedMemoryRecord[] = []
     if (!opts?.tier || opts.tier === 'episodic' || opts.tier === 'procedural') {
-      const eps = await this.mc.retrieve_similar_experiences(query, limit, {
+      const eps = await this.mc.retrieve_similar_experiences(query, this.scope, limit, {
         minConfidence: opts?.minConfidence,
       })
       out.push(...eps.map((e) => toUnifiedFromEpisodic(e, now)))
     }
     if (!opts?.tier || opts.tier === 'semantic') {
-      const rels = await this.mc.query_semantic(query, {
+      const rels = await this.mc.query_semantic(query, this.scope, {
         minConfidence: opts?.minConfidence,
       })
       out.push(...rels.slice(0, limit).map((r) => toUnifiedFromSemantic(r, now)))
@@ -280,25 +298,33 @@ export class FileMemoryUnifiedAdapter implements UnifiedMemoryContract {
     patch: { title?: string; content?: string; tags?: string[] },
   ): Promise<boolean> {
     if (id.startsWith('sem_')) {
-      const updated = await this.mc.update_fact(id, {
-        ...(patch.title !== undefined ? { s: patch.title } : {}),
-        ...(patch.content !== undefined ? { o: patch.content } : {}),
-      })
+      const updated = await this.mc.update_fact(
+        id,
+        {
+          ...(patch.title !== undefined ? { s: patch.title } : {}),
+          ...(patch.content !== undefined ? { o: patch.content } : {}),
+        },
+        this.scope,
+      )
       return updated !== null
     }
-    const updated = await this.mc.update_experience(id, {
-      ...(patch.title !== undefined ? { task: patch.title } : {}),
-      ...(patch.content !== undefined ? { outcome: patch.content } : {}),
-    })
+    const updated = await this.mc.update_experience(
+      id,
+      {
+        ...(patch.title !== undefined ? { task: patch.title } : {}),
+        ...(patch.content !== undefined ? { outcome: patch.content } : {}),
+      },
+      this.scope,
+    )
     return updated !== null
   }
 
   async delete(id: string): Promise<{ ok: boolean; undoToken?: string }> {
-    return this.mc.forget(id)
+    return this.mc.forget(id, this.scope)
   }
 
   async restore(idOrUndoToken: string): Promise<boolean> {
-    return this.mc.restore(idOrUndoToken)
+    return this.mc.restore(idOrUndoToken, this.scope)
   }
 }
 
@@ -316,6 +342,8 @@ export interface MigrationReport {
 export async function migrateLegacyMemoryToKnowledge(
   mc: MemoryController,
   kb: KnowledgeBase,
+  scope: MemoryScope = SYSTEM_MEMORY_SCOPE,
+  visibility: Exclude<MemoryVisibility, 'quarantined'> = 'system',
 ): Promise<MigrationReport> {
   let episodicMigrated = 0
   let semanticMigrated = 0
@@ -328,11 +356,16 @@ export async function migrateLegacyMemoryToKnowledge(
       skippedTombstoned++
       continue
     }
+    const targetScope = e.scope ?? scope
+    const targetVisibility: Exclude<MemoryVisibility, 'quarantined'> =
+      e.visibility && e.visibility !== 'quarantined' ? e.visibility : visibility
     const stored = await kb.store({
       tier: 'episodic',
       source: 'system',
       title: e.task.slice(0, 120),
       content: `${e.task} -> ${e.action} (${e.outcome})`,
+      scope: targetScope,
+      visibility: targetVisibility,
       metadata: {
         ...(e.metadata as Record<string, JsonValue> | undefined),
         migratedFrom: 'memory_controller:episodic',
@@ -356,11 +389,16 @@ export async function migrateLegacyMemoryToKnowledge(
       skippedTombstoned++
       continue
     }
+    const targetScope = r.scope ?? scope
+    const targetVisibility: Exclude<MemoryVisibility, 'quarantined'> =
+      r.visibility && r.visibility !== 'quarantined' ? r.visibility : visibility
     const stored = await kb.store({
       tier: 'semantic',
       source: r.sourceKind === 'user-stated' ? 'user' : 'system',
       title: `${r.s} ${r.p}`,
       content: `${r.s} ${r.p} ${r.o}`,
+      scope: targetScope,
+      visibility: targetVisibility,
       metadata: {
         migratedFrom: 'memory_controller:semantic',
         legacyId: r.id ?? null,

@@ -14,6 +14,7 @@ import {
 import { verifyUserQuoteOrigin } from './provenance.js'
 import { memoryWriteTool } from '../tools/memory.js'
 import type { ToolContext } from '../tools/registry.js'
+import { SYSTEM_MEMORY_SCOPE } from './scope.js'
 
 describe('Unified memory lifecycle & user-quote origin guard (M-02)', () => {
   let tmpDir: string
@@ -52,6 +53,8 @@ describe('Unified memory lifecycle & user-quote origin guard (M-02)', () => {
         source: 'user',
         title: 'User prefers tabs',
         content: 'User prefers tabs over spaces',
+        scope: SYSTEM_MEMORY_SCOPE,
+        visibility: 'system',
         sourceKind: 'user-stated',
         userQuote: 'I always use tabs',
         userUtterances: ['Please inspect the server logs for errors.'],
@@ -60,7 +63,7 @@ describe('Unified memory lifecycle & user-quote origin guard (M-02)', () => {
     ).rejects.toThrow(/User-stated memory rejected/i)
 
     await expect(
-      mc.store_fact('user', 'prefers', 'tabs', {
+      mc.store_fact('user', 'prefers', 'tabs', SYSTEM_MEMORY_SCOPE, 'system', {
         sourceKind: 'user-stated',
         userQuote: 'I always use tabs',
         userUtterances: ['Please inspect the server logs for errors.'],
@@ -69,7 +72,11 @@ describe('Unified memory lifecycle & user-quote origin guard (M-02)', () => {
     ).rejects.toThrow(/User-stated memory rejected/i)
 
     // memoryWriteTool also enforces quote origin when sourceKind='user-stated'
-    const ctx: ToolContext = { sessionID: 's1', messageID: 'm1', agent: 'assistant' }
+    const now = Date.now()
+    db.sqlite
+      .prepare('INSERT INTO sessions (id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('s1', 'default', now, now)
+    const ctx: ToolContext = { sessionID: 's1', messageID: 'm1', agent: 'assistant', db }
     await expect(
       memoryWriteTool.execute(
         {
@@ -130,25 +137,50 @@ describe('Unified memory lifecycle & user-quote origin guard (M-02)', () => {
   })
 
   test('migrateLegacyMemoryToKnowledge preserves active trust metadata and skips tombstoned records', async () => {
-    await mc.store_experience('diagnose crash', 'check logs', 'found null deref', {}, {
-      sourceKind: 'tool-output',
-      evidence: [{ kind: 'ci', ref: 'ci-run-42', at: Date.now() }],
-    })
-    const activeFact = await mc.store_fact('mira-core', 'uses', 'bun sqlite WAL', {
-      sourceKind: 'user-stated',
-      userQuote: 'uses bun sqlite WAL',
-      userUtterances: ['mira-core uses bun sqlite WAL'],
-      requireQuoteOrigin: true,
-    })
-    const deletedFact = await mc.store_fact('temp-host', 'uses', 'deprecated flag')
-    await mc.forget(deletedFact.id!)
+    await mc.store_experience(
+      'diagnose crash',
+      'check logs',
+      'found null deref',
+      SYSTEM_MEMORY_SCOPE,
+      'system',
+      {},
+      {
+        sourceKind: 'tool-output',
+        evidence: [{ kind: 'ci', ref: 'ci-run-42', at: Date.now() }],
+      },
+    )
+    const activeFact = await mc.store_fact(
+      'mira-core',
+      'uses',
+      'bun sqlite WAL',
+      SYSTEM_MEMORY_SCOPE,
+      'system',
+      {
+        sourceKind: 'user-stated',
+        userQuote: 'uses bun sqlite WAL',
+        userUtterances: ['mira-core uses bun sqlite WAL'],
+        requireQuoteOrigin: true,
+      },
+    )
+    const deletedFact = await mc.store_fact(
+      'temp-host',
+      'uses',
+      'deprecated flag',
+      SYSTEM_MEMORY_SCOPE,
+      'system',
+    )
+    await mc.forget(deletedFact.id!, SYSTEM_MEMORY_SCOPE)
 
     const report = await migrateLegacyMemoryToKnowledge(mc, kb)
     expect(report.episodicMigrated).toBe(1)
     expect(report.semanticMigrated).toBe(1)
     expect(report.skippedTombstoned).toBe(1)
 
-    const migratedHits = await kb.retrieve({ query: 'mira-core bun sqlite WAL', minScore: 0.05 })
+    const migratedHits = await kb.retrieve({
+      query: 'mira-core bun sqlite WAL',
+      scope: SYSTEM_MEMORY_SCOPE,
+      minScore: 0.05,
+    })
     const match = migratedHits.find((h) => h.content.includes('bun sqlite WAL'))
     expect(match).toBeDefined()
     expect(match!.provenance).toBe('user-stated')

@@ -241,6 +241,11 @@ export async function migrate(db: MiraDB) {
       id TEXT PRIMARY KEY,
       session_id TEXT,
       kind TEXT,
+      owner_id TEXT,
+      org_id TEXT,
+      project_id TEXT,
+      workspace_id TEXT,
+      scope_level TEXT NOT NULL DEFAULT 'quarantined',
       tier TEXT,
       source TEXT,
       title TEXT,
@@ -573,6 +578,13 @@ export async function migrate(db: MiraDB) {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS audit_entries_org_idx ON audit_entries(org_id);`)
   } catch {}
   // H2-1 Memory v2: temporal decay + entity graph columns
+  // Legacy memory rows have no trustworthy ownership provenance; the default
+  // scope_level quarantines them instead of treating them as shared memory.
+  addColumn('knowledge_entries', 'owner_id', 'TEXT')
+  addColumn('knowledge_entries', 'org_id', 'TEXT')
+  addColumn('knowledge_entries', 'project_id', 'TEXT')
+  addColumn('knowledge_entries', 'workspace_id', 'TEXT')
+  addColumn('knowledge_entries', 'scope_level', "TEXT NOT NULL DEFAULT 'quarantined'")
   addColumn('knowledge_entries', 'tier', 'TEXT')
   addColumn('knowledge_entries', 'source', 'TEXT')
   addColumn('knowledge_entries', 'title', 'TEXT')
@@ -631,6 +643,11 @@ export async function migrate(db: MiraDB) {
   try {
     sqlite.exec(
       `CREATE INDEX IF NOT EXISTS knowledge_entries_source_idx ON knowledge_entries(source);`,
+    )
+  } catch {}
+  try {
+    sqlite.exec(
+      `CREATE INDEX IF NOT EXISTS knowledge_entries_scope_idx ON knowledge_entries(owner_id, org_id, project_id, workspace_id, session_id, scope_level);`,
     )
   } catch {}
   // Retention: prune old knowledge_entries >30d if table large

@@ -116,6 +116,10 @@ export function isValidApiKey(key: unknown): boolean {
   if (!t) return false
   if (isRedactionSentinel(t)) return false
   if (/^\{env:[^}]+\}$/.test(t)) return false
+  if (/^ey[Jj]/i.test(t)) {
+    const dotCount = (t.match(/\./g) || []).length
+    if (dotCount < 2) return false
+  }
   return true
 }
 

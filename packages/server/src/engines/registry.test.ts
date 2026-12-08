@@ -421,7 +421,8 @@ describe('MemoryEngine and RetrievalEngine non-mutating probes', () => {
       const validStore = join(sandbox, 'valid-store')
       const { MemoryController } = await import('../memory/memory_controller.js')
       const mc = new MemoryController({ memoryDir: validStore })
-      await mc.store_experience('health probe', 'run check', 'ok')
+      const { SYSTEM_MEMORY_SCOPE } = await import('../memory/scope.js')
+      await mc.store_experience('health probe', 'run check', 'ok', SYSTEM_MEMORY_SCOPE, 'system')
       process.env.MIRA_MEMORY_DIR = validStore
       expect((await memory.health()).status).toBe('healthy')
       expect((await retrieval.health()).status).toBe('healthy')
