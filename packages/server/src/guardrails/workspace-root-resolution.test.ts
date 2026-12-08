@@ -1,12 +1,9 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { resetConfigCache } from '../config/store.js'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import {
-  GuardrailsManager,
-  isPathAllowed,
-  getEffectiveAllowedRoots,
-} from './index.js'
+import { GuardrailsManager, isPathAllowed, getEffectiveAllowedRoots } from './index.js'
 import { resolveWorkspaceCwd, isBlockedWorkspaceRoot } from '../workspace/permissions.js'
 import { WorkspaceManager } from '../workspace/manager.js'
 import { createDatabase, migrate, type MiraDB } from '../storage/db.js'
@@ -43,6 +40,9 @@ describe('Workspace root resolution & unified confinement', () => {
   }
 
   beforeEach(() => {
+    // config/store.ts keeps a module-level cache that earlier test files can populate;
+    // getEffectiveAllowedRoots() reads it, so start from a clean one.
+    resetConfigCache()
     savedEnv = {}
     for (const k of ENV_KEYS) {
       savedEnv[k] = process.env[k]
@@ -52,6 +52,7 @@ describe('Workspace root resolution & unified confinement', () => {
   })
 
   afterEach(() => {
+    resetConfigCache()
     try {
       db?.sqlite?.close?.()
     } catch {}
@@ -73,7 +74,11 @@ describe('Workspace root resolution & unified confinement', () => {
     const outsideDir = makeTmp('mira-ws-outside-')
     mkdirSync(join(workspaceDir, 'packages', 'web', 'src'), { recursive: true })
     writeFileSync(join(workspaceDir, 'README.md'), '# Hello\n', 'utf-8')
-    writeFileSync(join(workspaceDir, 'packages', 'web', 'src', 'App.tsx'), 'export const App = 1\n', 'utf-8')
+    writeFileSync(
+      join(workspaceDir, 'packages', 'web', 'src', 'App.tsx'),
+      'export const App = 1\n',
+      'utf-8',
+    )
     writeFileSync(join(outsideDir, 'secret.txt'), 'nope\n', 'utf-8')
     symlinkSync(join(outsideDir, 'secret.txt'), join(workspaceDir, 'leak.txt'))
 
@@ -189,7 +194,10 @@ describe('Workspace root resolution & unified confinement', () => {
     })
 
     const permissions = new PermissionManager({})
-    const guardrails = new GuardrailsManager({ enforce: true, auditLogPath: join(scratch, 'audit.log') })
+    const guardrails = new GuardrailsManager({
+      enforce: true,
+      auditLogPath: join(scratch, 'audit.log'),
+    })
     const gateway = {} as unknown as Gateway
     const tools = new ToolRegistry({ db, bus, permissions, gateway, guardrails })
     tools.register(globTool)
@@ -226,7 +234,9 @@ describe('Workspace root resolution & unified confinement', () => {
     await expect(tools.execute('glob', { pattern: '../*.ts' }, ctx)).rejects.toThrow()
 
     // Searching outside workingDirectory must be rejected
-    await expect(tools.execute('grep', { pattern: 'secretToken', path: outside }, ctx)).rejects.toThrow()
+    await expect(
+      tools.execute('grep', { pattern: 'secretToken', path: outside }, ctx),
+    ).rejects.toThrow()
   })
 
   test('resolveMiraRepoRoot, ImprovementEngine, and Patcher resolve monorepo server files', () => {
@@ -298,7 +308,15 @@ describe('Workspace root resolution & unified confinement', () => {
       .prepare(
         'INSERT INTO sessions (id, title, model, provider, cwd, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run('sess-evo-patch', 'patch-test', 'claude-sonnet-4', 'anthropic', ws.workingDirectory, now, now)
+      .run(
+        'sess-evo-patch',
+        'patch-test',
+        'claude-sonnet-4',
+        'anthropic',
+        ws.workingDirectory,
+        now,
+        now,
+      )
 
     const dryOk = await dryRunPatch(db, {
       path: 'src/target.ts',
@@ -329,7 +347,9 @@ describe('Workspace root resolution & unified confinement', () => {
     expect(applied.checkpointId).toBeDefined()
     // Source repo untouched; isolated workspace modified
     expect(await Bun.file(join(repo, 'src', 'target.ts')).text()).toContain('value = 1')
-    expect(await Bun.file(join(ws.workingDirectory, 'src', 'target.ts')).text()).toContain('value = 2')
+    expect(await Bun.file(join(ws.workingDirectory, 'src', 'target.ts')).text()).toContain(
+      'value = 2',
+    )
 
     const escapedApply = await applyPatch(db, {
       path: '../outside.ts',

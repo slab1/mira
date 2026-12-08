@@ -49,6 +49,8 @@ export class RealtimeLayer {
   private ws: WebSocket | null = null
   private config: WebSocketConfig
   private reconnectAttempts = 0
+  /** Set by disconnect(); suppresses the auto-reconnect that ws.close() would otherwise arm. */
+  private intentionallyClosed = false
   private heartbeatTimer: number | null = null
   private reconnectTimer: number | null = null
   private eventStore: ReconciledEvent[] = []
@@ -70,6 +72,7 @@ export class RealtimeLayer {
 
   connect(): void {
     if (this.ws?.readyState === WebSocket.OPEN) return
+    this.intentionallyClosed = false
     this._connectionState = 'connecting'
     try {
       const targetUrl = this.config.url || getWsUrl()
@@ -87,6 +90,7 @@ export class RealtimeLayer {
   }
 
   disconnect(): void {
+    this.intentionallyClosed = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.ws?.close()
@@ -175,7 +179,12 @@ export class RealtimeLayer {
           missing: [],
           reset: true,
         })
-      } else if (hasServerSeq && raw.type === 'server.heartbeat' && raw.sequence > this.lastServerSequence && this.lastServerSequence > 0) {
+      } else if (
+        hasServerSeq &&
+        raw.type === 'server.heartbeat' &&
+        raw.sequence > this.lastServerSequence &&
+        this.lastServerSequence > 0
+      ) {
         const prev = this.lastServerSequence
         const missing: number[] = []
         for (let s = prev + 1; s <= raw.sequence; s++) missing.push(s)
@@ -247,13 +256,15 @@ export class RealtimeLayer {
   }
 
   private scheduleReconnect(): void {
+    if (this.intentionallyClosed) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.reconnectAttempts >= this.config.maxReconnectAttempts) {
       console.warn('[realtime] max reconnect attempts reached')
       return
     }
     this.reconnectAttempts++
-    const backoff = this.config.reconnectIntervalMs * Math.pow(1.5, Math.min(this.reconnectAttempts - 1, 8))
+    const backoff =
+      this.config.reconnectIntervalMs * Math.pow(1.5, Math.min(this.reconnectAttempts - 1, 8))
     const delay = Math.min(backoff, 30000)
     this.reconnectTimer = window.setTimeout(() => this.connect(), delay)
   }

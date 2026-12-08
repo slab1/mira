@@ -2,584 +2,13 @@
   "version": "1.0",
   "decisions": [
     {
-      "id": "dec_mvukot2c_87dc",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
-      "at": "2026-10-30T06:09:57.540Z",
-      "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvukot2e_lt07",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator op-a",
-      "at": "2026-10-30T06:09:57.542Z",
-      "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvukot2k_p619",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T06:09:57.548Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvukot2m_hkz8",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T06:09:57.550Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvukot2q_1lit",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T06:09:57.554Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqo3_prw6",
-      "decision": "approval:approved",
-      "context": "Proposal proposal_cand_prop_9_1793343953664 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.667Z",
-      "by": "alice",
-      "evidence": [
-        "candidate change is eligible for promotion"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqoc_i02d",
-      "decision": "approval:approved",
-      "context": "Proposal proposal_cand_prop_9_1793343953675 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.676Z",
-      "by": "alice",
-      "evidence": [
-        "candidate change is eligible for promotion"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqq0_9bwj",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.737Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqq8_or39",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.744Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqqe_54hw",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.750Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqqp_b63l",
-      "decision": "approval:denied",
-      "context": "Proposal prop_1 (level 1) denied by human operator alice",
-      "at": "2026-10-30T07:05:53.761Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvumoqr2_asf1",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 1) approved by human operator alice",
-      "at": "2026-10-30T07:05:53.774Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvuofkdi_oekn",
-      "decision": "governance:promoted",
-      "context": "Proposal p1 transitioned CANARY_PASSED → PROMOTED",
-      "at": "2026-10-30T07:54:44.838Z",
-      "by": "governance",
-      "evidence": [
-        "stage=n/a"
-      ],
-      "alternatives": [
-        "remain in CANARY_PASSED"
-      ]
-    },
-    {
-      "id": "dec_mvuofkdo_aym6",
-      "decision": "governance:rejected",
-      "context": "Proposal p2 transitioned PROPOSED → REJECTED — security",
-      "at": "2026-10-30T07:54:44.844Z",
-      "by": "governance",
-      "evidence": [
-        "stage=n/a",
-        "reason=security"
-      ],
-      "alternatives": [
-        "remain in PROPOSED"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpd4_pugm",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator alice",
-      "at": "2026-10-30T15:51:31.432Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpda_mpwn",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator alice",
-      "at": "2026-10-30T15:51:31.438Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpdf_jnss",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator alice",
-      "at": "2026-10-30T15:51:31.443Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpdj_qjvc",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator alice",
-      "at": "2026-10-30T15:51:31.447Z",
-      "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpdq_nf5n",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 0) approved by human operator human",
-      "at": "2026-10-30T15:51:31.454Z",
-      "by": "human",
-      "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpdv_8qny",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T15:51:31.459Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpdz_ibog",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
-      "at": "2026-10-30T15:51:31.463Z",
-      "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpe4_jo23",
-      "decision": "approval:denied",
-      "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
-      "at": "2026-10-30T15:51:31.468Z",
-      "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpe8_g234",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
-      "at": "2026-10-30T15:51:31.472Z",
-      "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpeb_kull",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator solo",
-      "at": "2026-10-30T15:51:31.475Z",
-      "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpef_0uqj",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T15:51:31.479Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpej_xla7",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
-      "at": "2026-10-30T15:51:31.483Z",
-      "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpen_7got",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator op-a",
-      "at": "2026-10-30T15:51:31.487Z",
-      "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gper_6a2j",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T15:51:31.491Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpev_kdtq",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T15:51:31.495Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpez_b1we",
-      "decision": "approval:approved",
-      "context": "Proposal prop_1 (level 3) approved by human operator human",
-      "at": "2026-10-30T15:51:31.499Z",
-      "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpgl_navg",
-      "decision": "approval:approved",
-      "context": "Proposal prop_high (level 4) approved by human operator human-test",
-      "at": "2026-10-30T15:51:31.557Z",
-      "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gpiy_f6y3",
-      "decision": "approval:approved",
-      "context": "Proposal prop_mvv5gpiv_xveo (level 1) approved by human operator test-human",
-      "at": "2026-10-30T15:51:31.642Z",
-      "by": "test-human",
-      "evidence": [
-        "changedFiles 6 >5 — large blast radius",
-        "sensitive files: packages/server/src/guardrails/index.ts",
-        "permission scope \"guardrails\" requires approval (§18)",
-        "P0 priority — higher stakes than P1",
-        "affectedEngine \"guardrails\" is high-risk per §18",
-        "proposer risk=high"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5guq7_sf5n",
-      "decision": "approval:denied",
-      "context": "Proposal prop_mvv5guq2_z5k8 (level 1) denied by human operator test-human",
-      "at": "2026-10-30T15:51:38.383Z",
-      "by": "test-human",
-      "evidence": [
-        "changedFiles 6 >5 — large blast radius",
-        "permission scope \"guardrails\" requires approval (§18)",
-        "P0 priority — higher stakes than P1",
-        "affectedEngine \"guardrails\" is high-risk per §18",
-        "proposer risk=high"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx10_i91h",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator op",
-      "at": "2026-10-30T15:51:41.364Z",
-      "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx15_48sq",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator ad",
-      "at": "2026-10-30T15:51:41.369Z",
-      "by": "ad",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx1b_udiv",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator bob",
-      "at": "2026-10-30T15:51:41.375Z",
-      "by": "bob",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx3c_2adp",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator op",
-      "at": "2026-10-30T15:51:41.448Z",
-      "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx3i_znlq",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator op",
-      "at": "2026-10-30T15:51:41.454Z",
-      "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx45_vdxd",
-      "decision": "approval:approved",
-      "context": "Proposal prop_cap (level 1) approved by human operator op",
-      "at": "2026-10-30T15:51:41.477Z",
-      "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
-    },
-    {
-      "id": "dec_mvv5gx6a_kyg9",
-      "decision": "approval:denied",
-      "context": "Proposal prop_cap (level 1) denied by human operator op",
-      "at": "2026-10-30T15:51:41.554Z",
-      "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
-    },
-    {
       "id": "dec_mvv5gx6o_fsbf",
       "decision": "approval:approved",
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:51:41.568Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5gx70_amy3",
@@ -587,13 +16,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:51:41.580Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3l0_6djn",
@@ -601,13 +25,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:49.860Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3nd_hieq",
@@ -615,13 +34,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:49.945Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3nk_2lxm",
@@ -629,13 +43,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:49.952Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3ns_m83y",
@@ -643,13 +52,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:49.960Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3o1_h5nn",
@@ -657,13 +61,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:49.969Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3q8_nkcg",
@@ -671,13 +70,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:50.048Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5h3qi_scwp",
@@ -685,13 +79,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:51:50.058Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbck_3edh",
@@ -699,13 +88,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:51:59.924Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbcq_gk8z",
@@ -713,13 +97,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:51:59.930Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbcx_7br2",
@@ -727,13 +106,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:51:59.937Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbd6_nqwt",
@@ -741,13 +115,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:51:59.946Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbdb_av5n",
@@ -756,10 +125,7 @@
       "at": "2026-10-30T15:51:59.951Z",
       "by": "human",
       "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbdf_5u9i",
@@ -767,13 +133,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:51:59.955Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbdj_0hq1",
@@ -781,13 +142,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
       "at": "2026-10-30T15:51:59.959Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbdn_vrto",
@@ -795,13 +151,8 @@
       "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
       "at": "2026-10-30T15:51:59.963Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5hbds_jj32",
@@ -809,13 +160,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-10-30T15:51:59.968Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbdx_8uv2",
@@ -823,13 +169,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator solo",
       "at": "2026-10-30T15:51:59.973Z",
       "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbe2_629v",
@@ -837,13 +178,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:51:59.978Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbe7_wgfr",
@@ -851,13 +187,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-10-30T15:51:59.983Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbeb_fwkw",
@@ -865,13 +196,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator op-a",
       "at": "2026-10-30T15:51:59.987Z",
       "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbeg_xp8u",
@@ -879,13 +205,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:51:59.992Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbej_se8i",
@@ -893,13 +214,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:51:59.995Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbeo_c508",
@@ -907,13 +223,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:00.000Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbg8_hu0s",
@@ -921,13 +232,8 @@
       "context": "Proposal prop_high (level 4) approved by human operator human-test",
       "at": "2026-10-30T15:52:00.056Z",
       "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hbio_unl1",
@@ -943,10 +249,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hgmb_p6uc",
@@ -961,10 +264,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5hh9b_z1yl",
@@ -972,13 +272,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.583Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hh9f_3bda",
@@ -986,13 +281,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator ad",
       "at": "2026-10-30T15:52:07.587Z",
       "by": "ad",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hh9k_qatq",
@@ -1000,13 +290,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator bob",
       "at": "2026-10-30T15:52:07.592Z",
       "by": "bob",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hha5_uezu",
@@ -1014,13 +299,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.613Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hhad_fw0p",
@@ -1028,13 +308,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.621Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hhar_qnpt",
@@ -1042,13 +317,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.635Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hhay_tvhj",
@@ -1056,13 +326,8 @@
       "context": "Proposal prop_cap (level 1) denied by human operator op",
       "at": "2026-10-30T15:52:07.642Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5hhb5_egz1",
@@ -1070,13 +335,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.649Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hhbe_9spr",
@@ -1084,13 +344,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:07.658Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hj90_wtw8",
@@ -1098,13 +353,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.164Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hj9a_kce0",
@@ -1112,13 +362,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.174Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hj9i_ynk7",
@@ -1126,13 +371,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.182Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hj9p_pfda",
@@ -1140,13 +380,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.189Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hj9w_xo00",
@@ -1154,13 +389,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.196Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hja4_w7of",
@@ -1168,13 +398,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.204Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hjaf_9y0d",
@@ -1182,13 +407,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:10.215Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5hoqm_ny7a",
@@ -1196,12 +416,8 @@
       "context": "Proposal p1 transitioned CANARY_PASSED → PROMOTED",
       "at": "2026-10-30T15:52:17.278Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a"
-      ],
-      "alternatives": [
-        "remain in CANARY_PASSED"
-      ]
+      "evidence": ["stage=n/a"],
+      "alternatives": ["remain in CANARY_PASSED"]
     },
     {
       "id": "dec_mvv5hoqs_5cy6",
@@ -1209,13 +425,8 @@
       "context": "Proposal p2 transitioned PROPOSED → REJECTED — security",
       "at": "2026-10-30T15:52:17.284Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a",
-        "reason=security"
-      ],
-      "alternatives": [
-        "remain in PROPOSED"
-      ]
+      "evidence": ["stage=n/a", "reason=security"],
+      "alternatives": ["remain in PROPOSED"]
     },
     {
       "id": "dec_mvv5i043_jof5",
@@ -1223,12 +434,8 @@
       "context": "Proposal p1 transitioned CANARY_PASSED → PROMOTED",
       "at": "2026-10-30T15:52:32.019Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a"
-      ],
-      "alternatives": [
-        "remain in CANARY_PASSED"
-      ]
+      "evidence": ["stage=n/a"],
+      "alternatives": ["remain in CANARY_PASSED"]
     },
     {
       "id": "dec_mvv5i04b_kqd5",
@@ -1236,13 +443,8 @@
       "context": "Proposal p2 transitioned PROPOSED → REJECTED — security",
       "at": "2026-10-30T15:52:32.027Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a",
-        "reason=security"
-      ],
-      "alternatives": [
-        "remain in PROPOSED"
-      ]
+      "evidence": ["stage=n/a", "reason=security"],
+      "alternatives": ["remain in PROPOSED"]
     },
     {
       "id": "dec_mvv5i6et_jkyg",
@@ -1250,13 +452,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:52:40.181Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6ez_6zry",
@@ -1264,13 +461,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:52:40.187Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6f5_i3va",
@@ -1278,13 +470,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:52:40.193Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6fe_9oyo",
@@ -1292,13 +479,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-10-30T15:52:40.202Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6fl_53o0",
@@ -1307,10 +489,7 @@
       "at": "2026-10-30T15:52:40.209Z",
       "by": "human",
       "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6fq_h33x",
@@ -1318,13 +497,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:40.214Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6fw_e7y5",
@@ -1332,13 +506,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
       "at": "2026-10-30T15:52:40.220Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6g1_rep1",
@@ -1346,13 +515,8 @@
       "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
       "at": "2026-10-30T15:52:40.225Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5i6g8_88e7",
@@ -1360,13 +524,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-10-30T15:52:40.232Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6gg_mvcz",
@@ -1374,13 +533,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator solo",
       "at": "2026-10-30T15:52:40.240Z",
       "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6gl_oge8",
@@ -1388,13 +542,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:40.245Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6gq_uujr",
@@ -1402,13 +551,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-10-30T15:52:40.250Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6gu_8ryy",
@@ -1416,13 +560,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator op-a",
       "at": "2026-10-30T15:52:40.254Z",
       "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6gy_tly6",
@@ -1430,13 +569,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:40.258Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6h0_gdit",
@@ -1444,13 +578,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:40.260Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6h3_v500",
@@ -1458,13 +587,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-10-30T15:52:40.263Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6it_rhr9",
@@ -1472,13 +596,8 @@
       "context": "Proposal prop_high (level 4) approved by human operator human-test",
       "at": "2026-10-30T15:52:40.325Z",
       "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5i6kx_rk8a",
@@ -1494,10 +613,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ibd6_izmi",
@@ -1512,10 +628,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5ibzr_ajbd",
@@ -1523,13 +636,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.415Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ibzx_1ujr",
@@ -1537,13 +645,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator ad",
       "at": "2026-10-30T15:52:47.421Z",
       "by": "ad",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic03_o52f",
@@ -1551,13 +654,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator bob",
       "at": "2026-10-30T15:52:47.427Z",
       "by": "bob",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic09_9ikn",
@@ -1565,13 +663,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.433Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic0i_snuf",
@@ -1579,13 +672,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.442Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic0r_qcx4",
@@ -1593,13 +681,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.451Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic0y_g5mo",
@@ -1607,13 +690,8 @@
       "context": "Proposal prop_cap (level 1) denied by human operator op",
       "at": "2026-10-30T15:52:47.458Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mvv5ic15_t9xy",
@@ -1621,13 +699,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.465Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5ic1e_hu7v",
@@ -1635,13 +708,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-10-30T15:52:47.474Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idj6_mt5n",
@@ -1649,13 +717,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.410Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idjh_01tl",
@@ -1663,13 +726,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.421Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idjo_ctsv",
@@ -1677,13 +735,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.428Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idjw_lx6j",
@@ -1691,13 +744,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.436Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idk3_kqkp",
@@ -1705,13 +753,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.443Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idka_h9js",
@@ -1719,13 +762,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.450Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5idkl_jwlr",
@@ -1733,13 +771,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-10-30T15:52:49.461Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mvv5itwr_0v0g",
@@ -1747,12 +780,8 @@
       "context": "Proposal p1 transitioned CANARY_PASSED → PROMOTED",
       "at": "2026-10-30T15:53:10.635Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a"
-      ],
-      "alternatives": [
-        "remain in CANARY_PASSED"
-      ]
+      "evidence": ["stage=n/a"],
+      "alternatives": ["remain in CANARY_PASSED"]
     },
     {
       "id": "dec_mvv5itwy_2r8x",
@@ -1760,13 +789,8 @@
       "context": "Proposal p2 transitioned PROPOSED → REJECTED — security",
       "at": "2026-10-30T15:53:10.642Z",
       "by": "governance",
-      "evidence": [
-        "stage=n/a",
-        "reason=security"
-      ],
-      "alternatives": [
-        "remain in PROPOSED"
-      ]
+      "evidence": ["stage=n/a", "reason=security"],
+      "alternatives": ["remain in PROPOSED"]
     },
     {
       "id": "dec_mw2eh6fo_09jw",
@@ -1774,13 +798,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:13.332Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6fv_sma6",
@@ -1788,13 +807,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:13.339Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6fz_gkq6",
@@ -1802,13 +816,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:13.343Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6g3_6blo",
@@ -1816,13 +825,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:13.347Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gd_xqpr",
@@ -1831,10 +835,7 @@
       "at": "2026-11-04T17:38:13.357Z",
       "by": "human",
       "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gh_egwv",
@@ -1842,13 +843,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:13.361Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gk_z8s4",
@@ -1856,13 +852,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
       "at": "2026-11-04T17:38:13.364Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gm_zyq5",
@@ -1870,13 +861,8 @@
       "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
       "at": "2026-11-04T17:38:13.366Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gr_s0sr",
@@ -1884,13 +870,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:38:13.371Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6gw_09ky",
@@ -1898,13 +879,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator solo",
       "at": "2026-11-04T17:38:13.376Z",
       "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6h0_1wjq",
@@ -1912,13 +888,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:13.380Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6h3_2nm9",
@@ -1926,13 +897,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:38:13.383Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6h8_z6rw",
@@ -1940,13 +906,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator op-a",
       "at": "2026-11-04T17:38:13.388Z",
       "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6hi_7rpu",
@@ -1954,13 +915,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:13.398Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6hn_izoi",
@@ -1968,13 +924,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:13.403Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eh6hs_e815",
@@ -1982,13 +933,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:13.408Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehih4_zgm1",
@@ -1996,13 +942,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:28.936Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehihf_rewu",
@@ -2010,13 +951,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:28.947Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehihk_q6r5",
@@ -2024,13 +960,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:28.952Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiho_gpnh",
@@ -2038,13 +969,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:38:28.956Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiht_flwf",
@@ -2053,10 +979,7 @@
       "at": "2026-11-04T17:38:28.961Z",
       "by": "human",
       "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehihz_8qrp",
@@ -2064,13 +987,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:28.967Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehii4_pk6x",
@@ -2078,13 +996,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
       "at": "2026-11-04T17:38:28.972Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehii8_izkj",
@@ -2092,13 +1005,8 @@
       "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
       "at": "2026-11-04T17:38:28.976Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2ehiia_hhd3",
@@ -2106,13 +1014,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:38:28.978Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiih_fv1j",
@@ -2120,13 +1023,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator solo",
       "at": "2026-11-04T17:38:28.985Z",
       "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiim_wt6m",
@@ -2134,13 +1032,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:28.990Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiiq_frh0",
@@ -2148,13 +1041,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:38:28.994Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiit_dp5m",
@@ -2162,13 +1050,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator op-a",
       "at": "2026-11-04T17:38:28.997Z",
       "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiix_yowf",
@@ -2176,13 +1059,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:29.001Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehiiz_p5r4",
@@ -2190,13 +1068,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:29.003Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehij2_ia86",
@@ -2204,13 +1077,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:38:29.006Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehijb_8jrj",
@@ -2218,13 +1086,8 @@
       "context": "Proposal prop_high (level 4) approved by human operator human-test",
       "at": "2026-11-04T17:38:29.015Z",
       "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehikz_mt8r",
@@ -2240,10 +1103,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehn7a_fo2i",
@@ -2258,10 +1118,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2ehnml_63jx",
@@ -2269,13 +1126,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.613Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnmr_0chf",
@@ -2283,13 +1135,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.619Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnmx_b725",
@@ -2297,13 +1144,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.625Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnn7_y8kp",
@@ -2311,13 +1153,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.635Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnnf_hufm",
@@ -2325,13 +1162,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.643Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnnl_itwe",
@@ -2339,13 +1171,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.649Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehnns_0y3v",
@@ -2353,13 +1180,8 @@
       "context": "Proposal p1 (level 1) approved by human operator alice",
       "at": "2026-11-04T17:38:35.656Z",
       "by": "alice",
-      "evidence": [
-        "x"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehow9_btcq",
@@ -2367,13 +1189,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.257Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehowe_he2p",
@@ -2381,13 +1198,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator ad",
       "at": "2026-11-04T17:38:37.262Z",
       "by": "ad",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehowj_7m7a",
@@ -2395,13 +1207,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator bob",
       "at": "2026-11-04T17:38:37.267Z",
       "by": "bob",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehown_wk9d",
@@ -2409,13 +1216,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.271Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehows_rzgt",
@@ -2423,13 +1225,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.276Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehox0_fmpq",
@@ -2437,13 +1234,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.284Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehox6_1koy",
@@ -2451,13 +1243,8 @@
       "context": "Proposal prop_cap (level 1) denied by human operator op",
       "at": "2026-11-04T17:38:37.290Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2ehoxe_p3e0",
@@ -2465,13 +1252,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.298Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ehoxl_5jlh",
@@ -2479,13 +1261,8 @@
       "context": "Proposal prop_cap (level 1) approved by human operator op",
       "at": "2026-11-04T17:38:37.305Z",
       "by": "op",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eilxk_h4ne",
@@ -2493,13 +1270,8 @@
       "context": "Proposal prop_high (level 4) approved by human operator human-test",
       "at": "2026-11-04T17:39:20.072Z",
       "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eilzt_y1wm",
@@ -2515,10 +1287,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2eiqju_ya7o",
@@ -2533,10 +1302,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2ej85m_hcu5",
@@ -2552,10 +1318,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2elkn5_6ef5",
@@ -2571,10 +1334,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ewm51_sq42",
@@ -2582,13 +1342,8 @@
       "context": "Proposal prop_high (level 4) approved by human operator human-test",
       "at": "2026-11-04T17:50:13.525Z",
       "by": "human-test",
-      "evidence": [
-        "guardrails"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ewm7a_3qh8",
@@ -2604,10 +1359,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2ewrrr_3jlk",
@@ -2622,10 +1374,7 @@
         "affectedEngine \"guardrails\" is high-risk per §18",
         "proposer risk=high"
       ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2exb9v_01zo",
@@ -2633,13 +1382,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:50:46.099Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exba0_8hqn",
@@ -2647,13 +1391,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:50:46.104Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exba4_gxq7",
@@ -2661,13 +1400,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:50:46.108Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exba8_p5b7",
@@ -2675,13 +1409,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator alice",
       "at": "2026-11-04T17:50:46.112Z",
       "by": "alice",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbae_gxnm",
@@ -2690,10 +1419,7 @@
       "at": "2026-11-04T17:50:46.118Z",
       "by": "human",
       "evidence": [],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbak_k68s",
@@ -2701,13 +1427,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:50:46.124Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exban_7h55",
@@ -2715,13 +1436,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
       "at": "2026-11-04T17:50:46.127Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbas_fixe",
@@ -2729,13 +1445,8 @@
       "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
       "at": "2026-11-04T17:50:46.132Z",
       "by": "the-operator",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "approve",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
     },
     {
       "id": "dec_mw2exbaz_dis7",
@@ -2743,13 +1454,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:50:46.139Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbb3_gzn7",
@@ -2757,13 +1463,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator solo",
       "at": "2026-11-04T17:50:46.143Z",
       "by": "solo",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbb6_inqd",
@@ -2771,13 +1472,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:50:46.146Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbba_cx4j",
@@ -2785,13 +1481,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
       "at": "2026-11-04T17:50:46.150Z",
       "by": "op-b",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbbe_sm76",
@@ -2799,13 +1490,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator op-a",
       "at": "2026-11-04T17:50:46.154Z",
       "by": "op-a",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbbn_65zt",
@@ -2813,13 +1499,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:50:46.163Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbbq_gd5f",
@@ -2827,13 +1508,8 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:50:46.166Z",
       "by": "human",
-      "evidence": [
-        "touches auth"
-      ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
     },
     {
       "id": "dec_mw2exbbt_lai5",
@@ -2841,13 +1517,381 @@
       "context": "Proposal prop_1 (level 3) approved by human operator human",
       "at": "2026-11-04T17:50:46.169Z",
       "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74lv4_brz4",
+      "decision": "Merged branch \"SQLite WAL\" into session fa297a6c",
+      "context": "Branch kind: research; citations: 0",
+      "at": "2026-12-08T21:13:12.112Z",
+      "by": "owner-1",
+      "evidence": []
+    },
+    {
+      "id": "dec_mxf74o62_muc2",
+      "decision": "governance:promoted",
+      "context": "Proposal p1 transitioned CANARY_PASSED → PROMOTED",
+      "at": "2026-12-08T21:13:15.098Z",
+      "by": "governance",
+      "evidence": ["stage=n/a"],
+      "alternatives": ["remain in CANARY_PASSED"]
+    },
+    {
+      "id": "dec_mxf74o63_ldzs",
+      "decision": "governance:rejected",
+      "context": "Proposal p2 transitioned PROPOSED → REJECTED — security",
+      "at": "2026-12-08T21:13:15.099Z",
+      "by": "governance",
+      "evidence": ["stage=n/a", "reason=security"],
+      "alternatives": ["remain in PROPOSED"]
+    },
+    {
+      "id": "dec_mxf74s8q_aaeu",
+      "decision": "approval:approved",
+      "context": "Proposal p_phase1 (level 3) approved by human operator alice",
+      "at": "2026-12-08T21:13:20.378Z",
+      "by": "alice",
+      "evidence": ["high risk test"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74s8t_zgva",
+      "decision": "approval:approved",
+      "context": "Proposal p_phase1 (level 3) approved by human operator bob",
+      "at": "2026-12-08T21:13:20.381Z",
+      "by": "bob",
+      "evidence": ["high risk test"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zig_8x6a",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator alice",
+      "at": "2026-12-08T21:13:29.800Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zii_egod",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator alice",
+      "at": "2026-12-08T21:13:29.802Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zij_fto2",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator alice",
+      "at": "2026-12-08T21:13:29.803Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zil_1wq3",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator alice",
+      "at": "2026-12-08T21:13:29.805Z",
+      "by": "alice",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zim_xtqw",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 0) approved by human operator human",
+      "at": "2026-12-08T21:13:29.806Z",
+      "by": "human",
+      "evidence": [],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zio_hosc",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator human",
+      "at": "2026-12-08T21:13:29.808Z",
+      "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74ziq_eops",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator the-operator",
+      "at": "2026-12-08T21:13:29.810Z",
+      "by": "the-operator",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zir_zahh",
+      "decision": "approval:denied",
+      "context": "Proposal prop_1 (level 3) denied by human operator the-operator",
+      "at": "2026-12-08T21:13:29.811Z",
+      "by": "the-operator",
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zit_2fvu",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
+      "at": "2026-12-08T21:13:29.813Z",
+      "by": "op-b",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74ziv_wi4o",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator solo",
+      "at": "2026-12-08T21:13:29.815Z",
+      "by": "solo",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zix_e2w8",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator human",
+      "at": "2026-12-08T21:13:29.817Z",
+      "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74ziz_ff9i",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operators op-a + op-b (two-person rule)",
+      "at": "2026-12-08T21:13:29.819Z",
+      "by": "op-b",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zj1_1ygv",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator op-a",
+      "at": "2026-12-08T21:13:29.821Z",
+      "by": "op-a",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zj3_f5u4",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator human",
+      "at": "2026-12-08T21:13:29.823Z",
+      "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zj5_zkwa",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator human",
+      "at": "2026-12-08T21:13:29.825Z",
+      "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf74zj6_004c",
+      "decision": "approval:approved",
+      "context": "Proposal prop_1 (level 3) approved by human operator human",
+      "at": "2026-12-08T21:13:29.826Z",
+      "by": "human",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750h6_apqv",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.050Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750ha_gxz4",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.054Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750hm_b6h7",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.066Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750hq_dwnk",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.070Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750ht_nmn7",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.073Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750hw_da3s",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.076Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750i0_j89t",
+      "decision": "approval:approved",
+      "context": "Proposal p1 (level 1) approved by human operator alice",
+      "at": "2026-12-08T21:13:31.080Z",
+      "by": "alice",
+      "evidence": ["x"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750i6_akmz",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.086Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750i7_uegf",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator ad",
+      "at": "2026-12-08T21:13:31.087Z",
+      "by": "ad",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750i9_po0g",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator bob",
+      "at": "2026-12-08T21:13:31.089Z",
+      "by": "bob",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750ib_xv0q",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.091Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750ic_tg6d",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.092Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750ii_ak8l",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.098Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750iv_znna",
+      "decision": "approval:denied",
+      "context": "Proposal prop_cap (level 1) denied by human operator op",
+      "at": "2026-12-08T21:13:31.111Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["approve", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750iz_uy1s",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.115Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750j4_0nh5",
+      "decision": "approval:approved",
+      "context": "Proposal prop_cap (level 1) approved by human operator op",
+      "at": "2026-12-08T21:13:31.120Z",
+      "by": "op",
+      "evidence": ["touches auth"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750kt_vqda",
+      "decision": "approval:approved",
+      "context": "Proposal prop_high (level 4) approved by human operator human-test",
+      "at": "2026-12-08T21:13:31.181Z",
+      "by": "human-test",
+      "evidence": ["guardrails"],
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750mf_t9tb",
+      "decision": "approval:approved",
+      "context": "Proposal prop_mxf750mc_exd0 (level 1) approved by human operator test-human",
+      "at": "2026-12-08T21:13:31.239Z",
+      "by": "test-human",
       "evidence": [
-        "touches auth"
+        "protected control-plane path \"packages/server/src/guardrails/index.ts\" requires maintainer authorization",
+        "changedFiles 6 >5 — large blast radius",
+        "sensitive files: packages/server/src/guardrails/index.ts",
+        "permission scope \"guardrails\" requires approval (§18)",
+        "P0 priority — higher stakes than P1",
+        "affectedEngine \"guardrails\" is high-risk per §18",
+        "proposer risk=high"
       ],
-      "alternatives": [
-        "deny",
-        "keep pending"
-      ]
+      "alternatives": ["deny", "keep pending"]
+    },
+    {
+      "id": "dec_mxf750n3_9dke",
+      "decision": "approval:denied",
+      "context": "Proposal prop_mxf750n0_l9l4 (level 1) denied by human operator test-human",
+      "at": "2026-12-08T21:13:31.263Z",
+      "by": "test-human",
+      "evidence": [
+        "changedFiles 6 >5 — large blast radius",
+        "permission scope \"guardrails\" requires approval (§18)",
+        "P0 priority — higher stakes than P1",
+        "affectedEngine \"guardrails\" is high-risk per §18",
+        "proposer risk=high"
+      ],
+      "alternatives": ["approve", "keep pending"]
     }
   ],
   "strategy_log": [
@@ -4464,6 +3508,186 @@
       "agent_target": "researcher",
       "outcome": "completed:UNVERIFIED",
       "at": "2026-11-06T18:48:50.683Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:12:57.337Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:12:57.355Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:12:57.369Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:12:57.427Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "failed",
+      "at": "2026-12-08T21:12:57.461Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:12:57.480Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:12:57.502Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "failed",
+      "at": "2026-12-08T21:12:57.505Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:12:57.509Z"
+    },
+    {
+      "strategy_chosen": "agent:coder-ok-1796764391552-kypf9kgpd2a",
+      "agent_target": "coder-ok-1796764391552-kypf9kgpd2a",
+      "outcome": "completed:VERIFIED",
+      "at": "2026-12-08T21:13:11.554Z"
+    },
+    {
+      "strategy_chosen": "agent:coder-unverified",
+      "agent_target": "coder-unverified",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:13:11.565Z"
+    },
+    {
+      "strategy_chosen": "agent:fixer-failed",
+      "agent_target": "fixer-failed",
+      "outcome": "failed goal=goal_ship",
+      "at": "2026-12-08T21:13:11.577Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "cancelled",
+      "at": "2026-12-08T21:13:11.589Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:UNVERIFIED goal=goal_p25",
+      "at": "2026-12-08T21:13:11.606Z"
+    },
+    {
+      "strategy_chosen": "agent:fixer",
+      "agent_target": "fixer",
+      "outcome": "failed",
+      "at": "2026-12-08T21:13:11.617Z"
+    },
+    {
+      "strategy_chosen": "agent:researcher",
+      "agent_target": "researcher",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:13:11.628Z"
+    },
+    {
+      "strategy_chosen": "agent:code",
+      "agent_target": "code",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:13:14.024Z"
+    },
+    {
+      "strategy_chosen": "agent:ask",
+      "agent_target": "ask",
+      "outcome": "completed",
+      "at": "2026-12-08T21:13:16.332Z"
+    },
+    {
+      "strategy_chosen": "agent:code",
+      "agent_target": "code",
+      "outcome": "completed",
+      "at": "2026-12-08T21:13:16.723Z"
+    },
+    {
+      "strategy_chosen": "agent:code",
+      "agent_target": "code",
+      "outcome": "completed",
+      "at": "2026-12-08T21:13:16.799Z"
+    },
+    {
+      "strategy_chosen": "agent:researcher",
+      "agent_target": "researcher",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:13:17.640Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "completed:UNVERIFIED",
+      "at": "2026-12-08T21:13:34.624Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "cancelled",
+      "at": "2026-12-08T21:13:34.723Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "cancelled",
+      "at": "2026-12-08T21:13:38.475Z"
+    },
+    {
+      "strategy_chosen": "agent:general",
+      "agent_target": "general",
+      "outcome": "cancelled",
+      "at": "2026-12-08T21:13:38.488Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:13:39.612Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:13:39.740Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:13:39.874Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:13:39.994Z"
+    },
+    {
+      "strategy_chosen": "agent:coder",
+      "agent_target": "coder",
+      "outcome": "completed:FAILED_VERIFICATION",
+      "at": "2026-12-08T21:13:40.106Z"
     }
   ],
   "active_tasks": [
@@ -4476,9 +3700,7 @@
     }
   ],
   "artifacts": {
-    "files_created": [
-      "shared/simulation_sandbox.ts"
-    ],
+    "files_created": ["shared/simulation_sandbox.ts"],
     "files_modified": [
       "packages/server/src/learning/ledger.ts",
       "packages/server/src/mcp/http-client.ts:186-197 split !res.ok vs !res.body with distinct messages",
@@ -4592,35 +3814,70 @@
       "last_updated": "2026-09-27T19:39:18.867875+00:00"
     },
     "agent:general": {
-      "count": 199,
-      "completed": 199,
-      "successes": 100,
-      "success_rate": 0.5,
-      "last_updated": "2026-11-06T18:48:50.620Z"
+      "count": 213,
+      "completed": 213,
+      "successes": 105,
+      "success_rate": 0.49,
+      "last_updated": "2026-12-08T21:13:38.487Z"
     },
     "agent:coder": {
-      "count": 40,
-      "completed": 40,
+      "count": 46,
+      "completed": 46,
       "successes": 0,
       "success_rate": 0,
-      "last_updated": "2026-11-06T18:48:50.642Z"
+      "last_updated": "2026-12-08T21:13:40.104Z"
     },
     "agent:fixer": {
-      "count": 5,
-      "completed": 5,
+      "count": 6,
+      "completed": 6,
       "successes": 0,
       "success_rate": 0,
-      "last_updated": "2026-11-06T18:48:50.661Z"
+      "last_updated": "2026-12-08T21:13:11.616Z"
     },
     "agent:researcher": {
-      "count": 5,
-      "completed": 5,
+      "count": 7,
+      "completed": 7,
       "successes": 0,
       "success_rate": 0,
-      "last_updated": "2026-11-06T18:48:50.677Z"
+      "last_updated": "2026-12-08T21:13:17.639Z"
+    },
+    "agent:coder-ok-1796764391552-kypf9kgpd2a": {
+      "count": 1,
+      "completed": 1,
+      "successes": 1,
+      "success_rate": 1,
+      "last_updated": "2026-12-08T21:13:11.552Z"
+    },
+    "agent:coder-unverified": {
+      "count": 1,
+      "completed": 1,
+      "successes": 0,
+      "success_rate": 0,
+      "last_updated": "2026-12-08T21:13:11.564Z"
+    },
+    "agent:fixer-failed": {
+      "count": 1,
+      "completed": 1,
+      "successes": 0,
+      "success_rate": 0,
+      "last_updated": "2026-12-08T21:13:11.575Z"
+    },
+    "agent:code": {
+      "count": 3,
+      "completed": 3,
+      "successes": 2,
+      "success_rate": 0.67,
+      "last_updated": "2026-12-08T21:13:16.798Z"
+    },
+    "agent:ask": {
+      "count": 1,
+      "completed": 1,
+      "successes": 1,
+      "success_rate": 1,
+      "last_updated": "2026-12-08T21:13:16.330Z"
     }
   },
-  "last_updated": "2026-11-06T18:48:50.683Z",
+  "last_updated": "2026-12-08T21:13:40.106Z",
   "workflow_trace": [
     {
       "agent": "fixer",
@@ -4628,11 +3885,7 @@
       "task": "P1 MCP CI flake Legacy SSE listen failed (HTTP 200)",
       "status": "completed",
       "timestamp": "2026-09-09T18:05:26.207624+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/mcp/http-client.ts:186-197 split !res.ok vs !res.body with distinct messages",
@@ -4655,11 +3908,7 @@
       "task": "P1 MCP CI flake Legacy SSE listen failed (HTTP 200)",
       "status": "completed",
       "timestamp": "2026-09-09T19:30:00.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/mcp/http-client.ts:186-197 split !res.ok vs !res.body with distinct messages",
@@ -4681,11 +3930,7 @@
       "task": "P1 workspace @ mentions — real workspace tree via GET /workspace/tree",
       "status": "completed",
       "timestamp": "2026-09-09T19:06:28.241103+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/routes/workspace.ts (new) — GET /workspace/tree via Bun.Glob('**/*') + isPathAllowed/sanitizePath, .gitignore + defaults (.git, node_modules, dist, .turbo, data, *.db, .mira, coverage), sorted 500",
@@ -4707,11 +3952,7 @@
       "task": "P1 CORS MIRA_ALLOW_LOCALHOST gate",
       "status": "completed",
       "timestamp": "2026-09-09T20:05:06.509550+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/middleware/index.ts:36-64 corsOrigin function with MIRA_ALLOW_LOCALHOST gate + normalizedAllowSet + header-smuggling protection",
@@ -4731,11 +3972,7 @@
       "task": "P2 queue rail reorder/cancel — QueueRail polling + App.tsx placement + api/client verification",
       "status": "completed",
       "timestamp": "2026-09-09T20:58:58.684555+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/web/src/components/QueueRail.tsx:1-35 polling 3s visibility-aware onCleanup + ↑↓ reorder and ✕ cancel per-item (existing styling)",
@@ -4756,12 +3993,7 @@
       "task": "TUI vs web parity crosscheck @80a6e743 (8 fixes)",
       "status": "completed",
       "timestamp": "2026-09-09T21:44:43Z",
-      "stages": [
-        "parse_context",
-        "examine_tui",
-        "examine_web",
-        "verify"
-      ],
+      "stages": ["parse_context", "examine_tui", "examine_web", "verify"],
       "verdict": "REVISE",
       "artifacts": {
         "report": "/tmp/report_tui_crosscheck.md",
@@ -4777,11 +4009,7 @@
       "task": "Fix CI gaps.test.ts auth 401 — GET /providers hasKey",
       "status": "completed",
       "timestamp": "2026-09-09T22:30:00.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/e2e/gaps.test.ts: beforeAll MIRA_TOKEN=test-gaps-token deterministic + AUTH headers on GET /providers, POST /providers/:id/test, GET /terminal, GET /health, WS /terminal + WS vscode-webview (header + auth message fallback), WS timeout 15s",
@@ -4804,11 +4032,7 @@
       "task": "TUI P0 slash preload + skeleton + P1 workspace @",
       "status": "completed",
       "timestamp": "2026-09-10T06:00:24.509200+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/tui/src/App.tsx:95-96 slashVisible fix + preload createEffect + workspace @ (MOCK_FILES, workspaceFiles, fetchWorkspaceFiles, atVisible/atFiltered, AtMentionAutocomplete, onInput/onFocus/onKeyDown)",
@@ -4829,11 +4053,7 @@
       "task": "TUI P1 cost + queue — per-session cost/cap bar + queue polling + proxy",
       "status": "completed",
       "timestamp": "2026-09-10T06:33:51.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/tui/src/rpc/client.ts:13-23 Session costUsd/tokensIn/tokensOut",
@@ -4857,11 +4077,7 @@
       "task": "P1 auth gaps ora-3: CORS WS vs HTTP, api_keys schema, placeholder token",
       "status": "completed",
       "timestamp": "2026-09-10T07:25:25.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/storage/schema.ts: apiKeys table added (key TEXT PK, owner TEXT, created_at INTEGER, created_by TEXT DEFAULT default) + index api_keys_owner_idx, schema export includes apiKeys",
@@ -4886,11 +4102,7 @@
       "task": "TUI P2 history grouping + abortPrompt",
       "status": "completed",
       "timestamp": "2026-09-10T07:40:00.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/tui/src/components/HistoryView.tsx:198-351 grouped Map<string,Snapshot[]> by messageID (__no_message__ sentinel), per-group header msg 8chars/no message + earliest timestamp + file count + ↩ rewind to here -> rpc.revertSession + refetch + toast, per-file card path+time+edit/new file+diff -> rpc.getSnapshot -> DiffViewer before/after + line-count delta",
@@ -4912,11 +4124,7 @@
       "task": "TUI P2 history grouping + abortPrompt",
       "status": "completed",
       "timestamp": "2026-09-10T08:35:23.513735+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/tui/src/components/HistoryView.tsx:198-351 grouped Map<string,Snapshot[]> by messageID (__no_message__ sentinel), per-group header msg 8chars/no message + earliest timestamp + file count + ↩ rewind to here -> rpc.revertSession + refetch + toast, per-file card path+time+edit/new file+diff -> rpc.getSnapshot -> DiffViewer before/after + line-count delta",
@@ -4938,11 +4146,7 @@
       "task": "P0-2 workspace tree project-aware + prod bug",
       "status": "completed",
       "timestamp": "2026-09-10T10:35:44.628986+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/routes/workspace.ts:63-82 project-aware with cwd/projectId/limit/cursor/includeDirs, sanitizePath+isPathAllowed with real allowedRoots, pagination, return {files:[{path,isDir,size,mtime}], truncated, cwd}",
@@ -4964,11 +4168,7 @@
       "task": "P0-1 Add projectId/cwd to sessions + thread through prompt/tools",
       "status": "completed",
       "timestamp": "2026-09-10T11:08:50.872685+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/storage/schema.ts:11 cwd: text(\"cwd\"), projectId: text(\"project_id\") + index sessions_project_id_idx",
@@ -4997,11 +4197,7 @@
       "run_id": "run_20260909_96b605",
       "task": "P2-1 Workspace-aware symbols/LSP/memory",
       "status": "completed",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "timestamp": "2026-09-10T20:45:00.000000+00:00",
       "artifacts": {
         "checkpoint_dir": "~/.config/opencode/shared/checkpoints/fixer/run_20260909_96b605",
@@ -5026,11 +4222,7 @@
       "task": "P2-2 project lifecycle — create/switch/templates/recent",
       "status": "completed",
       "timestamp": "2026-09-11T00:29:53.681711+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/routes/workspace.ts (already had GET/POST/DELETE /workspaces with sanitizePath+isPathAllowed+getConfig guardrails, ~/.mira/workspaces.json + MIRA_WORKSPACE_ROOTS)",
@@ -5055,11 +4247,7 @@
       "task": "P2-3 CLI env-only + P3-3 VITE_MIRA_TOKEN prod bake",
       "status": "completed",
       "timestamp": "2026-09-11T06:54:36.238176+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/cli/src/cli.ts:68-95 readMiraEnvFile() (MIRA_DIR, XDG_CONFIG_HOME/mira/mira.env, ~/.mira/mira.env) + token() now process.env.MIRA_TOKEN ?? readMiraEnvFile() ?? \"\"",
@@ -5084,11 +4272,7 @@
       "task": "P2-2 validateToken double 401 — single gated endpoint",
       "status": "completed",
       "timestamp": "2026-09-11T08:16:50.719522+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/web/src/api/client.ts:440-449 validateToken single gated endpoint GET /config only (was /health then /config double 401, now 1 RTT saved)",
@@ -5110,11 +4294,7 @@
       "task": "P3 auth gaps — api_keys hash, admin loopback gate, tokenEquals hash, isPublicUiPath normalize, ?api= validate",
       "status": "completed",
       "timestamp": "2026-09-11T10:11:59.270194+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/index.ts: tokenEquals hash-then-compare (createHash sha256 32B constant time, P3-4)",
@@ -5142,11 +4322,7 @@
       "task": "F1 Sync Vite proxies to server route table",
       "status": "completed",
       "timestamp": "2026-09-11T15:33:35.462703+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/web/vite.config.ts:79-99 add 7 proxies /admin /workspaces /workspace /complete /autocomplete /terminal /metrics + keep WS catch-all last",
@@ -5170,11 +4346,7 @@
       "task": "F2 Make slack#dev opt-in, not persistent",
       "status": "completed",
       "timestamp": "2026-09-11T20:15:00.000000+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "package.json: dev -> turbo dev --continue --filter=!@mira/slack + dev:all: turbo dev --continue",
@@ -5198,11 +4370,7 @@
       "task": "F2 Make slack#dev opt-in, not persistent",
       "status": "completed",
       "timestamp": "2026-09-12T01:35:47.379650+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "package.json: dev -> turbo dev --continue --filter=!@mira/slack + dev:all: turbo dev --continue",
@@ -5226,11 +4394,7 @@
       "task": "F5 Align WS isOriginAllowed with HTTP CORS",
       "status": "completed",
       "timestamp": "2026-09-12T04:26:16.115820+00:00",
-      "stages": [
-        "parse_context",
-        "apply_changes",
-        "verify_changes"
-      ],
+      "stages": ["parse_context", "apply_changes", "verify_changes"],
       "artifacts": {
         "files_modified": [
           "packages/server/src/middleware/index.ts:32-101 isLocalDevOrigin now ws/wss + isVscodeOrigin + corsOrigin vscode allowlist both branches",
