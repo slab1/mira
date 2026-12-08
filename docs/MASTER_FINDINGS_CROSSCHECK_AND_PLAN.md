@@ -133,7 +133,7 @@ The addendum's "Vision Risk" section is correct and is the actual root prioritiz
 - **Primary:** Autonomous engineering agent platform (governed self-improvement + deep repo intelligence)
 - **Secondary:** Agent-OS substrate for verticals (defer marketplace/vertical work until primary is excellent)
 
-**Resolved (2026-10-11):** owner confirmed the recommendation. ADR recorded at `docs/ADR/0001-core-identity.md`. All subsequent priorities below follow this ordering.
+**Resolved (2026-10-11):** owner confirmed the recommendation. ADR recorded at `docs/adr/0001-core-identity.md`. All subsequent priorities below follow this ordering.
 
 ---
 
