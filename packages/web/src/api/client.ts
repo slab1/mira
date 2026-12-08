@@ -281,12 +281,7 @@ export type PatchProposal = {
 }
 
 export type GenerationStatus =
-  | 'candidate'
-  | 'verifying'
-  | 'promoted_pending_approval'
-  | 'promoted'
-  | 'rejected'
-  | 'pruned'
+  'candidate' | 'verifying' | 'promoted_pending_approval' | 'promoted' | 'rejected' | 'pruned'
 
 export type GenerationNodeDTO = {
   id: string
@@ -521,10 +516,7 @@ export type SkillEntry = {
 }
 
 export type SkillTrustTier =
-  | 'packaged-core'
-  | 'project-verified'
-  | 'community-installed'
-  | 'unverified'
+  'packaged-core' | 'project-verified' | 'community-installed' | 'unverified'
 
 export type SkillDiagnosticsEntry = {
   name: string
@@ -1145,12 +1137,7 @@ function invalidateToolCache(): void {
 // ── Online Deep Research DTOs ──────────────────────────────────────
 export type ResearchMode = 'quick-grounded' | 'deep-investigation'
 export type ResearchStatus =
-  | 'planning'
-  | 'awaiting_approval'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
+  'planning' | 'awaiting_approval' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export type ResearchPlanTrack = {
   id: string
@@ -1327,12 +1314,7 @@ export type ReviewSectionId =
   | 'expected_tests'
   | 'analysis_limitations'
 
-export type ReviewDisposition =
-  | 'pending'
-  | 'inspected'
-  | 'tested'
-  | 'not_applicable'
-  | 'unresolved'
+export type ReviewDisposition = 'pending' | 'inspected' | 'tested' | 'not_applicable' | 'unresolved'
 
 export type ReviewCoverageManifest = {
   version: 1
@@ -1448,7 +1430,10 @@ async function consumeWebSseResponse(
     }
 
     if (eventType && opts.onEvent) {
-      opts.onEvent({ type: eventType, payload: parsedOk ? parsed! : (data as unknown as JsonValue) })
+      opts.onEvent({
+        type: eventType,
+        payload: parsedOk ? parsed! : (data as unknown as JsonValue),
+      })
     }
 
     if (!eventType || eventType === 'text_delta' || eventType === 'text-delta') {
@@ -1509,8 +1494,7 @@ export const api = {
       projectName?: string
       allocateWorkspace?: boolean
     } = {},
-  ) =>
-    req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
+  ) => req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => req<Session>(`/session/${id}`),
   listChildren: (id: string) =>
     req<Session[] | { sessions: Session[] }>(`/session/${id}/children`).then((r) =>
@@ -1518,12 +1502,17 @@ export const api = {
     ),
   forkSession: (
     id: string,
-    body: { messageID?: string; title?: string; branchKind?: string; hypothesisLabel?: string } = {},
+    body: {
+      messageID?: string
+      title?: string
+      branchKind?: string
+      hypothesisLabel?: string
+    } = {},
   ) =>
-    req<{ id: string; session: Session | null; copiedMessages: number }>(
-      `/session/${id}/fork`,
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
+    req<{ id: string; session: Session | null; copiedMessages: number }>(`/session/${id}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateSession: (id: string, patch: Partial<{ title: string; model: string; agent: string }>) =>
     req<Session>(`/session/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/session/${id}`, { method: 'DELETE' }),
@@ -1683,7 +1672,9 @@ export const api = {
 
   listPendingPermissions: (sessionID?: string) =>
     req<{ pending: PendingPermission[] }>(
-      sessionID ? `/permission/pending?sessionID=${encodeURIComponent(sessionID)}` : '/permission/pending',
+      sessionID
+        ? `/permission/pending?sessionID=${encodeURIComponent(sessionID)}`
+        : '/permission/pending',
     ),
 
   replyPermission: (body: { toolCallID: string; nonce: string; decision: 'allow' | 'deny' }) =>
@@ -1854,10 +1845,13 @@ export const api = {
       latencyMs?: number
       error?: string
     }>('/providers/test-credentials', { method: 'POST', body: JSON.stringify(body) }),
-   listProviderModels: (id: string, refresh = false) =>
-     req<{ ok: boolean; models?: { id: string; name?: string }[]; warning?: string; error?: string }>(
-       `/providers/${encodeURIComponent(id)}/models${refresh ? '?refresh=1' : ''}`
-     ),
+  listProviderModels: (id: string, refresh = false) =>
+    req<{
+      ok: boolean
+      models?: { id: string; name?: string }[]
+      warning?: string
+      error?: string
+    }>(`/providers/${encodeURIComponent(id)}/models${refresh ? '?refresh=1' : ''}`),
   removeProvider: (id: string) =>
     req<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -1951,8 +1945,7 @@ export const api = {
       { method: 'DELETE' },
     ),
   listProjects: (roots?: string[]) => {
-    const qs =
-      roots && roots.length > 0 ? `?roots=${encodeURIComponent(roots.join(','))}` : ''
+    const qs = roots && roots.length > 0 ? `?roots=${encodeURIComponent(roots.join(','))}` : ''
     return req<{ projects: DiscoveredProject[] }>(`/workspaces/projects${qs}`).then(
       (r) => r.projects,
     )
@@ -1972,7 +1965,13 @@ export const api = {
   }) =>
     req<{
       ok: boolean
-      project: { id: string; name: string; repoPath: string; canonicalPath: string; defaultBranch: string }
+      project: {
+        id: string
+        name: string
+        repoPath: string
+        canonicalPath: string
+        defaultBranch: string
+      }
       repositoryRoot: string
       selectedWorkingDirectory: string
       selectedSubpath: string | null
@@ -2288,12 +2287,7 @@ export const api = {
     }
 
     let attempt = 0
-    while (
-      !progress.sawTerminal &&
-      !opts.signal?.aborted &&
-      progress.lastEventId &&
-      attempt < 3
-    ) {
+    while (!progress.sawTerminal && !opts.signal?.aborted && progress.lastEventId && attempt < 3) {
       attempt++
       await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
       if (opts.signal?.aborted) break
@@ -2451,9 +2445,7 @@ export const api = {
 
   listResearchRuns: (sessionId?: string) =>
     req<{ ok: boolean; runs: ResearchRunDTO[] }>(
-      sessionId
-        ? `/research/runs?sessionId=${encodeURIComponent(sessionId)}`
-        : '/research/runs',
+      sessionId ? `/research/runs?sessionId=${encodeURIComponent(sessionId)}` : '/research/runs',
     ).then((r) => r.runs ?? []),
 
   getResearchRun: (id: string) =>
@@ -2474,19 +2466,15 @@ export const api = {
     }).then((r) => r.run),
 
   approveResearchRun: (id: string, plan?: ResearchPlanTrack[]) =>
-    req<{ ok: boolean; run: ResearchRunDTO }>(
-      `/research/runs/${encodeURIComponent(id)}/approve`,
-      {
-        method: 'POST',
-        body: JSON.stringify(plan ? { plan } : {}),
-      },
-    ).then((r) => r.run),
+    req<{ ok: boolean; run: ResearchRunDTO }>(`/research/runs/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(plan ? { plan } : {}),
+    }).then((r) => r.run),
 
   cancelResearchRun: (id: string) =>
-    req<{ ok: boolean; run: ResearchRunDTO }>(
-      `/research/runs/${encodeURIComponent(id)}/cancel`,
-      { method: 'POST' },
-    ).then((r) => r.run),
+    req<{ ok: boolean; run: ResearchRunDTO }>(`/research/runs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }).then((r) => r.run),
 
   promoteResearchToMemory: (id: string, title?: string) =>
     req<{ ok: boolean; entry: { id: string; title: string } }>(
@@ -2598,7 +2586,13 @@ export const api = {
 
   createCheckpoint: (
     id: string,
-    body: { label?: string; note?: string; messageID?: string; kind?: 'manual' | 'auto'; paths?: string[] } = {},
+    body: {
+      label?: string
+      note?: string
+      messageID?: string
+      kind?: 'manual' | 'auto'
+      paths?: string[]
+    } = {},
   ) =>
     req<{ ok: boolean; checkpoint: CheckpointDTO }>(
       `/session/${encodeURIComponent(id)}/checkpoints`,
@@ -2616,7 +2610,11 @@ export const api = {
   restoreCheckpoint: (
     id: string,
     checkpointId: string,
-    body: { restoreFiles?: boolean; restoreConversation?: boolean; createSafetyCheckpoint?: boolean } = {},
+    body: {
+      restoreFiles?: boolean
+      restoreConversation?: boolean
+      createSafetyCheckpoint?: boolean
+    } = {},
   ) =>
     req<RestoreCheckpointResponse>(
       `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
@@ -2631,7 +2629,13 @@ export const api = {
     checkpointId: string,
     body: { title?: string; hypothesisLabel?: string } = {},
   ) =>
-    req<{ ok: boolean; id: string; session: Session | null; copiedMessages: number; checkpointId: string }>(
+    req<{
+      ok: boolean
+      id: string
+      session: Session | null
+      copiedMessages: number
+      checkpointId: string
+    }>(
       `/session/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/branch`,
       {
         method: 'POST',
@@ -2654,14 +2658,13 @@ export const api = {
     ).then((r) => r.manifests ?? []),
 
   getSessionReviewManifest: (sessionId: string) =>
-    req<{ ok: boolean; latest: ReviewCoverageManifest | null; manifests: ReviewCoverageManifest[] }>(
-      `/review/coverage/session/${encodeURIComponent(sessionId)}`,
-    ),
+    req<{
+      ok: boolean
+      latest: ReviewCoverageManifest | null
+      manifests: ReviewCoverageManifest[]
+    }>(`/review/coverage/session/${encodeURIComponent(sessionId)}`),
 
-  generateReviewManifest: (
-    sessionID: string,
-    opts?: { baseRef?: string; headRef?: string },
-  ) =>
+  generateReviewManifest: (sessionID: string, opts?: { baseRef?: string; headRef?: string }) =>
     req<{ ok: boolean; manifest: ReviewCoverageManifest }>('/review/coverage/generate', {
       method: 'POST',
       body: JSON.stringify({ sessionID, ...opts }),
@@ -2780,7 +2783,8 @@ export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): 
   let ws: WebSocket | null = null
 
   function doConnect(): WebSocket {
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return ws
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
+      return ws
     ws = new WebSocket(getTerminalWsUrl())
     ws.onopen = async () => {
       let t = getToken()
@@ -2824,10 +2828,14 @@ export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): 
   }
 
   return {
-    get ws() { return ws },
+    get ws() {
+      return ws
+    },
     connect: doConnect,
     disconnect() {
-      try { ws?.close() } catch {}
+      try {
+        ws?.close()
+      } catch {}
       ws = null
     },
     sendInput(data: string) {
@@ -2844,7 +2852,7 @@ export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): 
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'terminal.resize', cols, rows }))
       }
-    }
+    },
   }
 }
 
@@ -2883,14 +2891,19 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
     ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(String(ev.data)) as BusEvent
-        const seq = typeof data.sequence === 'number' && Number.isFinite(data.sequence) ? data.sequence : undefined
+        const seq =
+          typeof data.sequence === 'number' && Number.isFinite(data.sequence)
+            ? data.sequence
+            : undefined
         if (seq !== undefined) {
           if (seq > 0 && lastSequence > 0) {
             if (seq < lastSequence) {
               handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
             } else if (
               (data.type === 'server.heartbeat' && seq > lastSequence) ||
-              (data.type !== 'server.heartbeat' && data.type !== 'server.sync' && seq > lastSequence + 1)
+              (data.type !== 'server.heartbeat' &&
+                data.type !== 'server.sync' &&
+                seq > lastSequence + 1)
             ) {
               handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
             }
@@ -2937,10 +2950,13 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
       return doConnect()
     },
     disconnect() {
-      try {
-        ws?.close()
-      } catch {}
+      // Clear first: a close handler that runs synchronously must see no socket,
+      // so the store does not treat an intentional disconnect as a drop and arm a reconnect.
+      const old = ws
       ws = null
+      try {
+        old?.close()
+      } catch {}
     },
     reconnect() {
       try {
