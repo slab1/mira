@@ -5,6 +5,7 @@
 
 import { Hono, type Context } from 'hono'
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { isDevLike } from '../auth/dev-mode'
 import type { Services } from './services.js'
 import type { MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
@@ -50,7 +51,8 @@ export interface ServerConfig {
   services: Services
   apiKeys: Map<string, string>
   orgs: Map<string, string>
-  memberships: Map<string, OrgMembership> | Array<{ owner: string; org: string; role: 'admin' | 'member' }>
+  memberships:
+    Map<string, OrgMembership> | Array<{ owner: string; org: string; role: 'admin' | 'member' }>
   requiredToken?: string
   credentialRoles?: Map<string, Role>
   expiresAt?: Map<string, number | null>
@@ -111,7 +113,9 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     apiKeys.size === 0 &&
     process.env.MIRA_STRICT_AUTH !== '0'
   ) {
-    throw new Error('MIRA_TOKEN or MIRA_API_KEYS required in production — refusing to start without auth')
+    throw new Error(
+      'MIRA_TOKEN or MIRA_API_KEYS required in production — refusing to start without auth',
+    )
   }
 
   const credentialRoles = serverConfig.credentialRoles ?? new Map<string, Role>()
@@ -129,7 +133,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   const resolveOwner = (token: string): string | undefined => {
     if (!token) return undefined
     if (requiredToken && tokenEquals(token, requiredToken)) return 'default'
-    if (process.env.NODE_ENV !== 'production') {
+    if (isDevLike()) {
       if (tokenEquals(token, 'dev-local-token-not-secret')) return 'default'
       const devToken = process.env.VITE_MIRA_TOKEN?.trim()
       if (devToken && tokenEquals(token, devToken)) return 'default'
@@ -146,7 +150,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     if (!token) return 'operator'
     const devToken = process.env.VITE_MIRA_TOKEN?.trim()
     const isDevMasterToken =
-      process.env.NODE_ENV !== 'production' &&
+      isDevLike() &&
       (tokenEquals(token, 'dev-local-token-not-secret') ||
         (!!devToken && tokenEquals(token, devToken)))
     if ((requiredToken && tokenEquals(token, requiredToken)) || isDevMasterToken) {
@@ -227,7 +231,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
       .filter(Boolean)
 
   const app = new Hono<{ Variables: { requestId: string } }>()
-  let bunServer: ReturnType<typeof Bun.serve> | null = null
+  const bunServer: ReturnType<typeof Bun.serve> | null = null
 
   const { metrics } = mountMiddleware(app, {
     CORS_ORIGIN_LIST: corsOriginList,
@@ -260,7 +264,9 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     gateway,
     metrics,
     TERMINAL_ENABLED: process.env.MIRA_TERMINAL_ENABLED !== '0',
-    TERMINAL_SANDBOX: process.env.MIRA_TERMINAL_SANDBOX === '1',
+    TERMINAL_SANDBOX:
+      process.env.MIRA_TERMINAL_SANDBOX === '1' ||
+      (process.env.MIRA_TERMINAL_SANDBOX !== '0' && !isDevLike()),
     REQUIRED_TOKEN: requiredToken,
     API_KEY_OWNERS: apiKeys,
     CORS_ORIGIN_LIST: corsOriginList,
@@ -377,7 +383,14 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
 
   mountMcpRoutes(app, mcp)
   mountConfigRoutes(app, { bus, gateway })
-  mountToolsRoutes(app, { tools, permissions: services.permissions, guardrails: services.guardrails, gateway, bus, workspaceManager })
+  mountToolsRoutes(app, {
+    tools,
+    permissions: services.permissions,
+    guardrails: services.guardrails,
+    gateway,
+    bus,
+    workspaceManager,
+  })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
     resolveOwner,
