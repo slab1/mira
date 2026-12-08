@@ -2,7 +2,9 @@
   "name": "mira",
   "private": true,
   "packageManager": "bun@1.4.0",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "prepare": "husky || true",
     "dev": "node scripts/dev-supervisor.mjs",
@@ -12,7 +14,7 @@
     "test": "turbo test",
     "eval": "turbo eval --",
     "typecheck": "bun install --frozen-lockfile && turbo typecheck",
-    "lint": "eslint . || true",
+    "lint": "eslint .",
     "deps:install": "scripts/install.sh",
     "deps:check": "node scripts/verify-install.js",
     "scripts:chmod": "chmod +x oc-aether-pulse.sh opencode_improvement/track.py scripts/*.sh scripts/gen-mira-token.sh scripts/*.fish scripts/verify-install.js scripts/ci/*.js scripts/gc-db.ts .husky/*",

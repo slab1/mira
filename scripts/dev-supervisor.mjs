@@ -97,7 +97,7 @@ async function main() {
     cwd: ROOT_DIR,
     stdio: 'inherit',
     detached: true,
-    env: { ...process.env },
+    env: { ...process.env, MIRA_DEV_MODE: process.env.MIRA_DEV_MODE ?? '1' },
   })
 
   let shuttingDown = false

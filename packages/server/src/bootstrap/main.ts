@@ -486,19 +486,26 @@ function isOriginAllowed(origin: string | null | undefined, hostHeader?: string 
     const u = new URL(origin)
     if (hostHeader) {
       const cleanHost = hostHeader.toLowerCase().trim()
-      if (u.host.toLowerCase() === cleanHost || u.hostname.toLowerCase() === cleanHost.split(':')[0]) {
+      if (
+        u.host.toLowerCase() === cleanHost ||
+        u.hostname.toLowerCase() === cleanHost.split(':')[0]
+      ) {
         return true
       }
     }
-    const h = u.hostname.toLowerCase()
-    if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1') return true
-    if (
-      h.endsWith('.run.app') ||
-      h.endsWith('.trycloudflare.com') ||
-      h.endsWith('.github.dev') ||
-      h.endsWith('.app.github.dev')
-    ) {
-      return true
+    // Dev default (empty allowlist): localhost and common dev-tunnel hosts.
+    // With an explicit allowlist (prod) these are NOT trusted, since anyone can
+    // host a page on those domains.
+    if (CORS_ORIGIN_LIST.length === 0) {
+      const h = u.hostname.toLowerCase()
+      if (
+        h.endsWith('.run.app') ||
+        h.endsWith('.trycloudflare.com') ||
+        h.endsWith('.github.dev') ||
+        h.endsWith('.app.github.dev')
+      ) {
+        return true
+      }
     }
   } catch {}
   if (CORS_ORIGIN_LIST.length === 0) {
@@ -531,6 +538,7 @@ function terminalToolConfig(): TerminalToolConfig | undefined {
     return undefined
   }
 }
+import { isDevLike } from '../auth/dev-mode'
 function terminalEnabled(): boolean {
   if (process.env.MIRA_TERMINAL_ENABLED === '0') return false
   if (terminalToolConfig()?.enabled === false) return false
@@ -538,7 +546,12 @@ function terminalEnabled(): boolean {
 }
 function terminalSandboxed(): boolean {
   if (process.env.MIRA_TERMINAL_SANDBOX === '1') return true
-  return terminalToolConfig()?.sandbox === true
+  if (process.env.MIRA_TERMINAL_SANDBOX === '0') return false
+  const cfg = terminalToolConfig()?.sandbox
+  if (typeof cfg === 'boolean') return cfg
+  // Secure by default: outside dev/test, the raw interactive shell requires an
+  // explicit opt-in (MIRA_TERMINAL_SANDBOX=0 or tools.terminal.sandbox=false).
+  return !isDevLike()
 }
 function terminalTimeoutMs(): number | null {
   const ms = terminalToolConfig()?.timeoutMs
@@ -1711,8 +1724,7 @@ async function main() {
         try {
           const cfg = getConfig() as MiraConfig
           const t = (cfg.tools as Record<string, JsonValue> | undefined)?.terminal as
-            | Record<string, JsonValue>
-            | undefined
+            Record<string, JsonValue> | undefined
           const list = t?.allowedCommands as string[] | undefined
           return Array.isArray(list) ? list : undefined
         } catch {
@@ -1746,7 +1758,13 @@ async function main() {
             )
           } else if (parsed.cmd === 'exit') {
             try {
-              ws.send(JSON.stringify({ type: 'terminal.exit', payload: { code: 0 }, timestamp: Date.now() }))
+              ws.send(
+                JSON.stringify({
+                  type: 'terminal.exit',
+                  payload: { code: 0 },
+                  timestamp: Date.now(),
+                }),
+              )
             } catch {}
             try {
               ws.close(1000, 'terminal exit')
@@ -1786,7 +1804,10 @@ async function main() {
             child.exited,
           ])
         } catch (e) {
-          sendChunk('stderr', `sandbox: failed to execute "${parsed.cmd}": ${e instanceof Error ? e.message : String(e)}\n`)
+          sendChunk(
+            'stderr',
+            `sandbox: failed to execute "${parsed.cmd}": ${e instanceof Error ? e.message : String(e)}\n`,
+          )
         } finally {
           running = false
           activeChild = null
@@ -2068,7 +2089,8 @@ async function main() {
               })
             }
             const queryToken = url.searchParams.get('token') ?? undefined
-            const authHeader = req.headers.get('authorization') ?? (queryToken ? `Bearer ${queryToken}` : undefined)
+            const authHeader =
+              req.headers.get('authorization') ?? (queryToken ? `Bearer ${queryToken}` : undefined)
             const { authenticated, owner } = authenticateUpgrade(wsAuthCtx(), authHeader)
             const token = authenticated ? bearerOf(authHeader) : (queryToken ?? undefined)
             if (isTerminal && authenticated && token && !terminalRoleAllowed(resolveRole(token))) {

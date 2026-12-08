@@ -80,18 +80,12 @@ export function mountMiddleware(
           origin: (origin: string | undefined) => {
             if (!origin) return ''
             if (isVscodeOrigin(origin)) return origin
+            // No hosting-provider wildcards here: anyone can publish a page on
+            // *.run.app / *.trycloudflare.com / *.github.dev, so only the explicit
+            // allowlist (or MIRA_ALLOW_LOCALHOST=1) is trusted in production.
             let normalized: string
             try {
               normalized = new URL(origin).origin
-              const h = new URL(origin).hostname.toLowerCase()
-              if (
-                h.endsWith('.run.app') ||
-                h.endsWith('.trycloudflare.com') ||
-                h.endsWith('.github.dev') ||
-                h.endsWith('.app.github.dev')
-              ) {
-                return normalized
-              }
             } catch {
               return ''
             }
