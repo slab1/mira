@@ -49,6 +49,8 @@ export function mountCanaryRoutes(
       hardware: 'no local hardware required (colibri opportunistic)',
       count: h.count,
       running: h.running,
+      persisted: h.persisted,
+      lastRecovery: h.lastRecovery,
       lanes: h.lanes,
       traffic: '5% via lane canary vs default (SubgatewayRegistry)',
       monitor: h.monitor,
@@ -83,8 +85,21 @@ export function mountCanaryRoutes(
     if (!Number.isFinite(duration) || duration < 1000) {
       return c.json({ error: 'duration must be >=1000 ms' }, 400)
     }
+    const minSamplesRaw = body?.['minSamples']
+    const minWindowRaw = body?.['minWindowMs']
+    const minSamples =
+      typeof minSamplesRaw === 'number' && Number.isFinite(minSamplesRaw) && minSamplesRaw >= 1
+        ? Math.floor(minSamplesRaw)
+        : undefined
+    const minWindowMs =
+      typeof minWindowRaw === 'number' && Number.isFinite(minWindowRaw) && minWindowRaw >= 0
+        ? Math.floor(minWindowRaw)
+        : undefined
     try {
-      const out = manager.startCanary(candidateId, traffic, duration)
+      const out = manager.startCanary(candidateId, traffic, duration, {
+        ...(minSamples !== undefined ? { minSamples } : {}),
+        ...(minWindowMs !== undefined ? { minWindowMs } : {}),
+      })
       return c.json({
         ok: true,
         canaryId: out.canaryId,
@@ -141,6 +156,7 @@ export function mountCanaryRoutes(
     if (!rec) return c.json({ error: 'not found', id }, 404)
     const metrics = manager.getMetrics(id)
     const health = manager.getMonitorStatus(id)
+    const attribution = manager.getAttribution(id)
     const evaluation = (() => { try { return manager.evaluate(id) } catch { return null } })()
     return c.json({
       ok: true,
@@ -160,6 +176,7 @@ export function mountCanaryRoutes(
         latest: metrics.slice(-1)[0] ?? rec.baseline,
         metrics,
         health: health ?? 'healthy',
+        attribution,
         evaluation,
       },
       timestamp: Date.now(),

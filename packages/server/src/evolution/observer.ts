@@ -49,12 +49,21 @@ export class EvolutionObserver {
   private bus: Bus
   private deps: ObserverDeps
   private unsubs: Array<() => void> = []
+  private observedListeners = new Set<(entry: ObservedFailure) => void>()
   private recent: ObservedFailure[] = []
   private maxRecent = 100
 
   constructor(deps: ObserverDeps) {
     this.bus = deps.bus
     this.deps = deps
+  }
+
+  /** Register a listener invoked whenever an observation is recorded. */
+  onObserved(listener: (entry: ObservedFailure) => void): () => void {
+    this.observedListeners.add(listener)
+    return () => {
+      this.observedListeners.delete(listener)
+    }
   }
 
   /** Active observation: emit evolution.observed {failure, evidence, sessionID} */
@@ -86,6 +95,15 @@ export class EvolutionObserver {
       } as unknown as import('../types/index.js').BusEvent)
     } catch {}
 
+    // Notify autonomous coordinator/listeners non-blockingly so observe() stays sync
+    if (this.observedListeners.size > 0) {
+      for (const listener of this.observedListeners) {
+        try {
+          listener(entry)
+        } catch {}
+      }
+    }
+
     // opportunistic memory append — never blocks, never requires hardware
     try {
       void appendActiveWork({
@@ -108,9 +126,30 @@ export class EvolutionObserver {
       timestamp: number
     }) => {
       const t = String(event.type)
-      // Only watch error-like streams
+      const payload = (event.payload ?? null) as Record<string, unknown> | null
+      if (t === 'server.heartbeat') {
+        // Observe heartbeats only when they signal degradation or failure
+        const isDegraded =
+          payload?.ok === false ||
+          payload?.healthy === false ||
+          payload?.degraded === true ||
+          Boolean(payload?.error)
+        if (!isDegraded) return
+        const failure =
+          (payload?.error as string) ??
+          (payload?.reason as string) ??
+          'server.heartbeat degraded'
+        const evidence: JsonValue = {
+          busType: t,
+          payload: truncateJson(payload as JsonValue, 4000),
+          hasKey: this.snapshotHasKey(),
+          timestamp: event.timestamp,
+        } as JsonValue
+        this.observe(String(failure).slice(0, 300), evidence, event.sessionID)
+        return
+      }
+      // Watch error-like streams
       if (t === 'server.error' || t === 'cost.warning' || t === 'gateway.fallback') {
-        const payload = event.payload as Record<string, unknown> | null
         const failure = (payload?.error as string) ?? (payload?.reason as string) ?? t
         const evidence: JsonValue = {
           busType: t,
@@ -121,8 +160,8 @@ export class EvolutionObserver {
         this.observe(String(failure).slice(0, 300), evidence, event.sessionID)
       }
     }
-    // Subscribe to known error types — keep nvidia primary, colibri probe inside snapshotHasKey
-    for (const type of ['server.error', 'cost.warning', 'gateway.fallback'] as const) {
+    // Subscribe to error streams + degraded server.heartbeat
+    for (const type of ['server.error', 'cost.warning', 'gateway.fallback', 'server.heartbeat'] as const) {
       try {
         const unsub = this.bus.subscribe(
           type as import('../types/index.js').BusEventType,

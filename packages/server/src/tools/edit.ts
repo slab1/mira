@@ -103,9 +103,9 @@ export const editTool = {
   needsPermission: true,
   schema: editSchema,
   async execute({ path, oldString, newString, replaceAll, near }, ctx) {
-    const cwd = ctx.workspaceContext?.workingDirectory ?? ctx.cwd ?? process.cwd()
+    const cwd = ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd()
     const abs = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, path, 'write').resolvedPath
+      ? confineToolPath(ctx.workspaceContext, path, 'write', ctx.cwd).resolvedPath
       : isAbsolute(path)
         ? path
         : join(cwd, path)
@@ -277,15 +277,13 @@ export const patchTool = {
   needsPermission: true,
   schema: patchSchema,
   async execute({ patch, cwd }, ctx) {
-    let targetDir = ctx.workspaceContext?.workingDirectory ?? cwd ?? ctx.cwd ?? process.cwd()
+    let targetDir = cwd
+      ? join(ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd(), cwd)
+      : (ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd())
     if (ctx.workspaceContext) {
-      if (cwd) {
-        targetDir = confineToolPath(ctx.workspaceContext, cwd, 'write').resolvedPath
-      } else {
-        confineToolPath(ctx.workspaceContext, '.', 'write')
-      }
+      targetDir = confineToolPath(ctx.workspaceContext, cwd ?? '.', 'write', ctx.cwd).resolvedPath
       for (const rel of extractPatchPaths(patch)) {
-        confineToolPath(ctx.workspaceContext, rel, 'write')
+        confineToolPath(ctx.workspaceContext, rel, 'write', targetDir)
       }
     }
     const { safeTempFile } = await import('../../../shared/src/utils/paths.js')

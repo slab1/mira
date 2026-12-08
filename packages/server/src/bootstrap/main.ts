@@ -903,6 +903,9 @@ async function main() {
       model: opts.model,
       title: opts.title,
       cwd: opts.cwd,
+      projectId: opts.projectId,
+      projectName: opts.projectName,
+      targetFolder: opts.targetFolder,
       workspaceId: opts.workspaceId,
       signal: opts.signal,
       onSessionCreated: opts.onSessionCreated,
@@ -1098,7 +1101,7 @@ async function main() {
 
   mountMcpRoutes(app, mcp)
   mountConfigRoutes(app, { bus, gateway })
-  mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus })
+  mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus, workspaceManager })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
     resolveOwner,
@@ -1126,7 +1129,7 @@ async function main() {
     orgOfOwner,
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
   })
-  mountSymbolRoutes(app)
+  mountSymbolRoutes(app, { workspaceManager })
   mountDashboardRoutes(app, {
     db,
     bus,
@@ -1350,7 +1353,33 @@ async function main() {
         },
       }),
     )
-    engineRegistry.register(new ShadowEngine())
+    let shadowRef: ShadowMira | null = null
+    engineRegistry.register(
+      new ShadowEngine({
+        activeRuns: () => shadowRef?.count() ?? 0,
+        checkIsolation: () => Boolean(shadowRef?.health().isolated),
+        getMeasurements: () => {
+          if (!shadowRef) return []
+          return shadowRef
+            .list()
+            .filter((rec) => rec.benchmark?.aggregated && rec.measurementProvenance === 'measured')
+            .map((rec) => ({
+              baseline: {
+                ...rec.benchmark!.aggregated.production,
+                securityPassed: true,
+              },
+              candidate: {
+                ...rec.benchmark!.aggregated.candidate,
+                securityPassed: rec.benchmark!.verifier?.security.passed ?? true,
+              },
+              latencyMs: rec.benchmark!.aggregated.candidate.latencyMs,
+              costDelta:
+                rec.benchmark!.aggregated.candidate.costPerTask -
+                rec.benchmark!.aggregated.production.costPerTask,
+            }))
+        },
+      }),
+    )
     engineRegistry.register(
       new LedgerEngine({
         entryCount: async () => {
@@ -1359,6 +1388,10 @@ async function main() {
           } catch {
             return 0
           }
+        },
+        integrityOk: () => {
+          if (!evolutionLedgerInstance) return false
+          return evolutionLedgerInstance.verifyIntegrity().valid
         },
       }),
     )
@@ -1379,6 +1412,7 @@ async function main() {
         metrics,
         gatewayRegistry: registry as unknown as { healthSnapshot: () => unknown },
       })
+      shadowRef = shadowMira
       // Late-bind into evolution observe pipeline (see shadowMiraForEvolution above)
       shadowMiraForEvolution = shadowMira
       mountShadowRoutes(app, { shadow: shadowMira, repoRoot: miraRepoRoot, workspaceManager })
@@ -1420,8 +1454,12 @@ async function main() {
           bus,
           ledger: canaryLedger,
           metrics,
+          db: db as unknown as import('../storage/db.js').MiraDB,
           gatewayRegistry: registry as unknown as never,
           shadow: shadowMira,
+        })
+        await canaryManager.recoverOnStartup().catch((e) => {
+          warn('canary startup recovery failed:', String(e))
         })
         mountCanaryRoutes(app, { manager: canaryManager })
         ;(globalThis as unknown as Record<string, unknown>).__miraCanary = canaryManager
@@ -1589,10 +1627,12 @@ async function main() {
         })
       } catch {}
     })
+    const seq = bus.currentSequence()
     ws.send(
       JSON.stringify({
         type: 'server.heartbeat',
-        payload: { connected: true },
+        payload: { connected: true, sequence: seq },
+        sequence: seq,
         timestamp: Date.now(),
       }),
     )
@@ -2159,6 +2199,84 @@ async function main() {
               }
               if (event?.type === 'permission.reply' || event?.type === 'question.reply')
                 bus.publish(event as BusEvent)
+              return
+            }
+            if (event?.type === 'ping') {
+              const seq = bus.currentSequence()
+              sendToSocket(
+                w,
+                JSON.stringify({
+                  type: 'server.heartbeat',
+                  payload: { pong: true, sequence: seq },
+                  sequence: seq,
+                  timestamp: Date.now(),
+                }),
+              )
+              return
+            }
+            if (event?.type === 'sync') {
+              const rawSeq = (event as { sinceSequence?: unknown }).sinceSequence
+              const sinceSeq = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : 0
+              const headSeq = bus.currentSequence()
+              if (sinceSeq > headSeq) {
+                sendToSocket(
+                  w,
+                  JSON.stringify({
+                    type: 'server.sync',
+                    payload: { reset: true, currentSequence: headSeq, replayed: 0 },
+                    sequence: headSeq,
+                    timestamp: Date.now(),
+                  }),
+                )
+                return
+              }
+              const missed = bus.recent(200, undefined, sinceSeq)
+              const tenancyEnabled = API_KEY_OWNERS.size > 0
+              void (async () => {
+                let replayed = 0
+                for (const ev of missed) {
+                  if (!w.__active) return
+                  const mode = deliveryModeFor(
+                    { type: ev.type, sessionID: ev.sessionID, payload: ev.payload },
+                    tenancyEnabled,
+                  )
+                  if (mode === 'drop') continue
+                  if (mode === 'broadcast') {
+                    sendToSocket(w, JSON.stringify(ev))
+                    replayed++
+                    continue
+                  }
+                  const ids = referencedSessionIds({
+                    type: ev.type,
+                    sessionID: ev.sessionID,
+                    payload: ev.payload,
+                  })
+                  const results = await Promise.all(
+                    ids.map(async (sid) => {
+                      const o = await ownerOfSession(sid)
+                      if (!w.__active) return false
+                      if (o === null || o === w.__owner) return true
+                      const g = await orgOfSession(sid)
+                      return sessionVisibleTo({ ownerID: o, orgID: g }, w.__owner, orgOfOwner)
+                    }),
+                  )
+                  if (w.__active && results.some(Boolean)) {
+                    sendToSocket(w, JSON.stringify(ev))
+                    replayed++
+                  }
+                }
+                if (w.__active) {
+                  sendToSocket(
+                    w,
+                    JSON.stringify({
+                      type: 'server.sync',
+                      payload: { reset: false, currentSequence: headSeq, replayed },
+                      sequence: headSeq,
+                      timestamp: Date.now(),
+                    }),
+                  )
+                }
+              })()
               return
             }
             if (event?.type !== 'permission.reply' && event?.type !== 'question.reply') return

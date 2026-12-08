@@ -29,7 +29,6 @@ import { artifactHash } from '../evolution/artifact-hash.js'
 
 const TOKEN = 'wiring-token-4b21'
 const DIFF = '--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-secret\n+rotated\n'
-const OTHER_DIFF = '--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-secret\n+BACKDOOR\n'
 
 let dir = ''
 let db: ReturnType<typeof createDatabase>

@@ -569,3 +569,36 @@ test('getConfig (sync path) also honors MIRA_MODEL', () => {
     resetConfigCache()
   }
 })
+
+test('loadConfig ignores redacted "***" sentinels so default {env:...} key templates survive', async () => {
+  writeFileSync(
+    join(testDir, 'mira.json'),
+    JSON.stringify({
+      provider: {
+        google: {
+          name: 'Google',
+          options: {
+            baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+            apiKey: ['***', '***'],
+          },
+          models: {},
+        },
+        openrouter: {
+          name: 'OpenRouter',
+          options: {
+            baseURL: 'https://openrouter.ai/api/v1',
+            apiKey: '***',
+          },
+          models: {},
+        },
+      },
+    }),
+  )
+  const config = await loadConfig(testDir)
+  expect(config.provider.google?.options?.apiKey).toEqual([
+    '{env:GOOGLE_GENERATIVE_AI_API_KEY}',
+    '{env:GOOGLE_API_KEY}',
+  ])
+  expect(config.provider.openrouter?.options?.apiKey).toBe('{env:OPENROUTER_API_KEY}')
+})
+

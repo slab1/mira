@@ -3,7 +3,6 @@ import { brioTool } from './brio.js'
 
 let server: ReturnType<typeof Bun.serve> | null = null
 const PORT = 18080
-const BASE = `http://127.0.0.1:${PORT}`
 
 function mockBrioHandler(req: Request): Response {
   const url = new URL(req.url)

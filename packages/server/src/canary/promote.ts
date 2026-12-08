@@ -45,7 +45,9 @@ export interface PromoteOpts {
         candidateVersion: string
         traffic: number
         baseline: import('./monitor.js').CanaryMetrics
+        startedAt?: number
         minSamples?: number
+        minWindowMs?: number
         executesCandidate?: boolean
       }
     | undefined
@@ -109,6 +111,18 @@ export class CanaryPromoter {
       return {
         decision: 'rollback',
         reason: `rollback: insufficient candidate traffic samples (${sampleCount}/${minSamples}) for ${canaryId} — real candidate execution required`,
+      }
+    }
+    const envMinWindow = Number(process.env.MIRA_CANARY_MIN_WINDOW_MS ?? 0)
+    const minWindowMs =
+      rec.minWindowMs ?? (Number.isFinite(envMinWindow) && envMinWindow > 0 ? envMinWindow : 0)
+    if (minWindowMs > 0 && typeof rec.startedAt === 'number') {
+      const elapsedMs = Date.now() - rec.startedAt
+      if (elapsedMs < minWindowMs) {
+        return {
+          decision: 'rollback',
+          reason: `rollback: canary observation window incomplete (${elapsedMs}ms/${minWindowMs}ms) for ${canaryId}`,
+        }
       }
     }
 
@@ -202,6 +216,9 @@ export class CanaryPromoter {
     if (!eng) throw new Error(`Engine ${rec.candidateId} not found`)
     const fromVersion = eng.version
     const res = await this.registry.upgrade(rec.candidateId)
+    if (!res.upgraded) {
+      throw new Error(`Cannot promote: engine ${rec.candidateId} refused upgrade (${res.reason ?? 'no reason'})`)
+    }
     const toVersion = res.toVersion
 
     // Update ledger to promoted (via ImprovementLedger)

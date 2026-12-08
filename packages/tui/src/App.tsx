@@ -144,16 +144,22 @@ export default function App() {
   const [atDismissed, setAtDismissed] = createSignal(false)
   let workspaceFetchedForCwd: string | null = null
   let workspaceFetching: Promise<void> | null = null
-  const currentCwd = () => {
-    const sess = store.state.sessions.find((s) => s.id === store.state.currentId) as { cwd?: string | null } | undefined
-    return sess?.cwd ?? null
+  const currentSessionTarget = () => {
+    const sess = store.state.sessions.find((s) => s.id === store.state.currentId)
+    return {
+      cwd: sess?.cwd ?? sess?.selectedWorkingDirectory ?? null,
+      projectId: sess?.projectId ?? undefined,
+    }
   }
+  const currentCwd = () => currentSessionTarget().cwd
   const fetchWorkspaceFiles = (forceCwd?: string | null) => {
-    const cwd = forceCwd !== undefined ? forceCwd : currentCwd()
-    const cacheKey = cwd ?? '__default__'
+    const target = currentSessionTarget()
+    const cwd = forceCwd !== undefined ? forceCwd : target.cwd
+    const projectId = forceCwd !== undefined ? undefined : target.projectId
+    const cacheKey = `${projectId ?? ''}::${cwd ?? '__default__'}`
     if (workspaceFetchedForCwd === cacheKey || workspaceFetching) return workspaceFetching ?? Promise.resolve()
     workspaceFetching = import('./rpc/client')
-      .then(({ rpc }) => rpc.getWorkspaceTree(cwd ?? undefined))
+      .then(({ rpc }) => rpc.getWorkspaceTree(cwd ?? undefined, projectId))
       .then((files) => {
         if (files.length > 0) setWorkspaceFiles(files)
         workspaceFetchedForCwd = cacheKey

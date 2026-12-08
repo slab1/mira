@@ -118,6 +118,7 @@ export type BusEventType =
   | 'model.retired'
   | 'gateway.fallback'
   | 'server.heartbeat'
+  | 'server.sync'
   | 'server.error'
   | 'github.webhook'
   | 'config.updated'
@@ -146,6 +147,7 @@ export interface BusEvent<T = JsonValue> {
   type: BusEventType
   sessionID?: SessionID
   payload: T
+  sequence?: number
   timestamp: number
 }
 

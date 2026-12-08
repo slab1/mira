@@ -27,27 +27,167 @@ export class PlanningEngine implements MiraEngine {
   capabilities = ['todowrite', 'plan', 'orchestration']
   private prior: string | null = null
 
+  constructor(
+    private deps?: {
+      loadTodoModule?: () => Promise<Record<string, unknown>>
+    },
+  ) {}
+
+  private async loadTodoModule(): Promise<Record<string, unknown>> {
+    if (this.deps?.loadTodoModule) return this.deps.loadTodoModule()
+    return (await import('../tools/todowrite.js')) as unknown as Record<string, unknown>
+  }
+
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
     let details: JsonValue = null
     let status: HealthReport['status'] = 'healthy'
     let message = 'planning ready (todowrite + plan)'
     try {
-      const mod = await import('../tools/todowrite.js')
-      const hasTool = !!(mod as Record<string, unknown>).tool || !!(mod as Record<string, unknown>).default
-      details = { todowrite: hasTool } as unknown as JsonValue
-      if (!hasTool) { status = 'degraded'; message = 'todowrite not found' }
+      const mod = await this.loadTodoModule()
+      const candidate = (mod.tool ?? mod.default) as
+        | { schema?: { safeParse?: unknown }; execute?: unknown }
+        | undefined
+      const hasTool = !!candidate
+      const executable = Boolean(
+        candidate &&
+          typeof candidate.execute === 'function' &&
+          typeof candidate.schema?.safeParse === 'function',
+      )
+      details = { todowrite: hasTool, executable } as unknown as JsonValue
+      if (!hasTool) {
+        status = 'degraded'
+        message = 'todowrite not found'
+      } else if (!executable) {
+        status = 'degraded'
+        message = 'todowrite lacks executable schema/execute interface'
+      }
     } catch (e) {
-      status = 'degraded'; message = String(e).slice(0,200); details = { error: message } as unknown as JsonValue
+      status = 'degraded'
+      message = String(e).slice(0, 200)
+      details = { error: message } as unknown as JsonValue
     }
-    return { id: this.id, version: this.version, status, latencyMs: Date.now()-t0, message, details, timestamp: Date.now(), capabilities: this.capabilities }
+    return { id: this.id, version: this.version, status, latencyMs: Date.now() - t0, message, details, timestamp: Date.now(), capabilities: this.capabilities }
   }
 
   async benchmark(): Promise<BenchmarkReport> {
-    const t0 = Date.now(); const h = await this.health()
-    return { id: this.id, version: this.version, latencyMs: Date.now()-t0, successRate: h.status==='healthy'?1:0.6, costDelta:0, timestamp: Date.now(), details: { status: h.status } as unknown as JsonValue }
+    const t0 = Date.now()
+    let mod: Record<string, unknown>
+    try {
+      mod = await this.loadTodoModule()
+    } catch (e) {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: 0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          measured: false,
+          unavailable: true,
+          reason: String(e).slice(0, 200),
+        } as unknown as JsonValue,
+      }
+    }
+
+    const todoTool = (mod.tool ?? mod.default) as
+      | {
+          schema?: { safeParse?: (input: unknown) => { success: boolean; data?: unknown } }
+          execute?: (args: { todos: Array<Record<string, unknown>> }, ctx: Record<string, unknown>) => Promise<{ ok?: boolean; count?: number }>
+        }
+      | undefined
+
+    if (
+      !todoTool ||
+      typeof todoTool.execute !== 'function' ||
+      typeof todoTool.schema?.safeParse !== 'function'
+    ) {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: 0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          measured: false,
+          unavailable: true,
+          reason: 'todowrite tool missing executable planning interface',
+        } as unknown as JsonValue,
+      }
+    }
+
+    const iterations = 3
+    const checksPerIteration = 3
+    let passes = 0
+    for (let i = 0; i < iterations; i++) {
+      // 1. Validate & execute initial multi-step plan
+      try {
+        const planInput = {
+          todos: [
+            { id: `bench-${i}-1`, content: 'Analyze target', status: 'in_progress', priority: 'high' },
+            { id: `bench-${i}-2`, content: 'Apply verification', status: 'pending', priority: 'medium' },
+          ],
+        }
+        const parsed = todoTool.schema.safeParse(planInput)
+        if (parsed.success) {
+          const res = await todoTool.execute(parsed.data as { todos: Array<Record<string, unknown>> }, {})
+          if (res?.ok === true && res.count === 2) passes++
+        }
+      } catch {}
+
+      // 2. Validate & execute step transition
+      try {
+        const transitionInput = {
+          todos: [
+            { id: `bench-${i}-1`, content: 'Analyze target', status: 'completed', priority: 'high' },
+            { id: `bench-${i}-2`, content: 'Apply verification', status: 'in_progress', priority: 'medium' },
+          ],
+        }
+        const parsed = todoTool.schema.safeParse(transitionInput)
+        if (parsed.success) {
+          const res = await todoTool.execute(parsed.data as { todos: Array<Record<string, unknown>> }, {})
+          if (res?.ok === true && res.count === 2) passes++
+        }
+      } catch {}
+
+      // 3. Verify invariant guard rejects multiple concurrent in_progress todos
+      try {
+        await todoTool.execute(
+          {
+            todos: [
+              { id: `bench-${i}-a`, content: 'Task A', status: 'in_progress', priority: 'high' },
+              { id: `bench-${i}-b`, content: 'Task B', status: 'in_progress', priority: 'medium' },
+            ],
+          },
+          {},
+        )
+      } catch {
+        passes++
+      }
+    }
+
+    const totalChecks = iterations * checksPerIteration
+    const latencyMs = Math.max(1, Math.round((Date.now() - t0) / iterations))
+    const successRate = Math.round((passes / totalChecks) * 1000) / 1000
+    return {
+      id: this.id,
+      version: this.version,
+      latencyMs,
+      successRate,
+      costDelta: 0,
+      timestamp: Date.now(),
+      details: {
+        measured: true,
+        unavailable: false,
+        iterations,
+        checks: totalChecks,
+        passes,
+      } as unknown as JsonValue,
+    }
   }
 
-  async upgrade(): Promise<UpgradeResult> { const from=this.version; this.prior=from; const p=from.split('.').map(Number); p[2]=(p[2]??0)+1; this.version=p.join('.'); return { id:this.id, fromVersion: from, toVersion: this.version, upgraded:true, reason:'mock patch bump', timestamp: Date.now()} }
-  async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
+  async upgrade(): Promise<UpgradeResult> { const from = this.version; this.prior = from; const p = from.split('.').map(Number); p[2] = (p[2] ?? 0) + 1; this.version = p.join('.'); return { id: this.id, fromVersion: from, toVersion: this.version, upgraded: true, reason: 'mock patch bump', timestamp: Date.now() } }
+  async rollback(): Promise<void> { if (this.prior) { this.version = this.prior; this.prior = null } }
 }

@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, beforeAll } from 'bun:test'
+import { describe, test, expect, afterEach, beforeAll } from 'bun:test'
 import { browserTool, closeBrowser } from './browser.js'
 
 const ctx = { sessionID: 'test-browser', messageID: 'msg-1' }

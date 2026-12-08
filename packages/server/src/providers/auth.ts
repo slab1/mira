@@ -106,10 +106,32 @@ export function expandEnvArray(value: string | string[] | undefined): string[] {
   return [expanded]
 }
 
+export function isRedactionSentinel(value: unknown): boolean {
+  return typeof value === 'string' && /^\*+$/.test(value.trim())
+}
+
+export function isValidApiKey(key: unknown): boolean {
+  if (typeof key !== 'string') return false
+  const t = key.trim()
+  if (!t) return false
+  if (isRedactionSentinel(t)) return false
+  if (/^\{env:[^}]+\}$/.test(t)) return false
+  return true
+}
+
+const API_KEY_AUTH_ERROR_RE =
+  /invalid.?api.?key|please pass a valid api key|api[_ ]?key not valid|API_KEY_INVALID|incorrect api key|invalid authentication|authentication failed|unauthorized/i
+
+export function isApiKeyAuthError(message: string): boolean {
+  return API_KEY_AUTH_ERROR_RE.test(message)
+}
+
 export function expandHeaders(headers: Record<string, string> | undefined): Record<string, string> {
   if (!headers) return {}
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(headers)) {
+    if (typeof v !== 'string') continue
+    if (isRedactionSentinel(v)) continue
     out[k] = expandEnv(v)
   }
   return out
@@ -132,14 +154,16 @@ const PROVIDER_ENV_FALLBACKS: Record<string, string[]> = {
 
 export function expandApiKey(apiKey: string | string[] | undefined, providerId?: string): string[] {
   const keys = expandEnvArray(apiKey)
+    .map((k) => (typeof k === 'string' ? k.trim() : ''))
+    .filter(isValidApiKey)
   if (keys.length > 0) return keys
   if (providerId) {
     const key = providerId.toLowerCase()
     const envVars = PROVIDER_ENV_FALLBACKS[key] ?? [`${key.toUpperCase()}_API_KEY`]
     for (const envVar of envVars) {
-      if (process.env[envVar]) return [process.env[envVar]!]
+      if (process.env[envVar] && isValidApiKey(process.env[envVar])) return [process.env[envVar]!]
       const envs = readMiraEnv()
-      if (envs[envVar]) return [envs[envVar]!]
+      if (envs[envVar] && isValidApiKey(envs[envVar])) return [envs[envVar]!]
     }
   }
   return []
@@ -153,7 +177,7 @@ export class KeyRing {
   private index = 0
 
   constructor(apiKey: string | string[] | undefined, providerId?: string) {
-    this.keys = expandApiKey(apiKey, providerId).filter(Boolean)
+    this.keys = expandApiKey(apiKey, providerId).filter(isValidApiKey)
   }
 
   get current(): string {
@@ -185,10 +209,10 @@ export class KeyRing {
     return this.current
   }
 
-  /** Check if error is rotation-eligible (429 or 401) */
+  /** Check if error is rotation-eligible (429, 401, or explicit API key rejection) */
   static isRotatableError(status: number | undefined, message: string): boolean {
     if (status === 429 || status === 401) return true
-    return /429|401|rate.?limit|unauthorized|invalid.?api.?key/i.test(message)
+    return /429|401|rate.?limit/i.test(message) || isApiKeyAuthError(message)
   }
 
   /** Reset to first key */
@@ -222,6 +246,9 @@ export function classifyError(status: number, message: string): 'retryable' | 'f
       message,
     )
   ) {
+    return 'fallback'
+  }
+  if (status === 400 && isApiKeyAuthError(message)) {
     return 'fallback'
   }
   // Request-level errors — client mistakes, do NOT retry or fallback

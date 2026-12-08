@@ -96,6 +96,117 @@ export function diagnose(observed: ObservedFailure): Diagnosis {
   }
 }
 
+export interface CausalHypothesis {
+  cause: string
+  confidence: number
+  mechanism: string
+  affectedFiles: string[]
+}
+
+export interface PriorFailureWarning {
+  id: string
+  type: string
+  summary: string
+  createdAt: number
+}
+
+export interface CausalDiagnosis extends Diagnosis {
+  hypotheses: CausalHypothesis[]
+  suspectedFiles: string[]
+  priorFailureWarnings: PriorFailureWarning[]
+  consultedFailureHistory: boolean
+}
+
+const DEFAULT_SUSPECTED_FILES_BY_ENGINE: Record<AffectedEngine, string[]> = {
+  gateway: ['packages/server/src/gateway/engine.ts', 'packages/server/src/gateway/config.ts'],
+  memory: ['packages/server/src/memory/memory_controller.ts', 'packages/server/src/memory-evolution/evolution-memory.ts'],
+  tool: ['packages/server/src/tools/index.ts'],
+  session: ['packages/server/src/session/prompt.ts'],
+  guardrails: ['packages/server/src/evolution/security.ts', 'packages/server/src/policy/engine.ts'],
+  model: ['packages/server/src/engines/model.ts'],
+  metric: ['packages/server/src/metrics.ts'],
+  unknown: [],
+}
+
+/**
+ * Causal investigation enrichment on top of diagnose(): generates ranked causal
+ * hypotheses, extracts/maps suspected target files, and surfaces warnings from
+ * verified prior failures/rollbacks so repeated evolution attempts do not retry
+ * broken approaches blindly.
+ */
+export function investigate(
+  observed: ObservedFailure,
+  opts?: {
+    priorFailures?: Array<{
+      id: string
+      type: string
+      proposal: unknown
+      result?: unknown
+      createdAt: number
+    }>
+    candidateFiles?: string[]
+  },
+): CausalDiagnosis {
+  const base = diagnose(observed)
+  const evStr = (() => {
+    try {
+      return JSON.stringify(observed.evidence)
+    } catch {
+      return String(observed.evidence ?? "")
+    }
+  })()
+  const hay = `${base.failure} ${evStr}`
+
+  // Extract explicit file mentions from failure/evidence + engine defaults
+  const fileMatches = new Set<string>(opts?.candidateFiles ?? [])
+  const pathRe = /\b(?:packages\/[a-zA-Z0-9_./-]+\.ts|src\/[a-zA-Z0-9_./-]+\.ts)\b/g
+  for (const m of hay.matchAll(pathRe)) {
+    if (m[0]) fileMatches.add(m[0])
+  }
+  for (const def of DEFAULT_SUSPECTED_FILES_BY_ENGINE[base.affectedEngine] ?? []) {
+    fileMatches.add(def)
+  }
+  const suspectedFiles = [...fileMatches].slice(0, 10)
+
+  const hypotheses: CausalHypothesis[] = PATTERNS.filter((p) => p.re.test(hay)).map((p) => ({
+    cause: p.cause,
+    confidence: p.confidence,
+    mechanism: `failure signal matched ${p.engine} pattern (${p.re.source})`,
+    affectedFiles: DEFAULT_SUSPECTED_FILES_BY_ENGINE[p.engine] ?? [],
+  }))
+  if (hypotheses.length === 0) {
+    hypotheses.push({
+      cause: base.cause,
+      confidence: base.confidence,
+      mechanism: "no deterministic taxonomy match — requires targeted code/evidence investigation",
+      affectedFiles: suspectedFiles,
+    })
+  }
+
+  const priorFailureWarnings: PriorFailureWarning[] = (opts?.priorFailures ?? []).map((f) => {
+    const reason =
+      (f.result as { reason?: string; cause?: string } | null)?.reason ??
+      (f.result as { reason?: string; cause?: string } | null)?.cause ??
+      (f.proposal as { title?: string; cause?: string } | null)?.cause ??
+      (f.proposal as { title?: string } | null)?.title ??
+      f.type
+    return {
+      id: f.id,
+      type: f.type,
+      summary: String(reason).slice(0, 240),
+      createdAt: f.createdAt,
+    }
+  })
+
+  return {
+    ...base,
+    hypotheses,
+    suspectedFiles,
+    priorFailureWarnings,
+    consultedFailureHistory: Boolean(opts?.priorFailures),
+  }
+}
+
 /** Batch diagnose helper */
 export function diagnoseBatch(observedList: ObservedFailure[]): Diagnosis[] {
   return observedList.map(diagnose)

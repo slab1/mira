@@ -107,6 +107,17 @@ export function createSessionStore() {
     open: () => setState('connected', true),
     close: () => setState('connected', false),
     error: () => setState('connected', false),
+    gap: (info) => {
+      if (!info.reset && info.expected > 0) {
+        try {
+          socket.send({ type: 'sync', sinceSequence: info.expected - 1 } as JsonValue)
+        } catch {}
+      }
+      if (state.currentId) {
+        scheduleLoadMessages(state.currentId, true)
+        void loadTodos(state.currentId)
+      }
+    },
     event: (e: BusEvent) => handleBusEvent(e),
   })
 
@@ -274,6 +285,14 @@ export function createSessionStore() {
         setState('connected', true)
         break
       }
+      case 'server.sync': {
+        const p = payload as { reset?: boolean } | null
+        if (p?.reset && state.currentId) {
+          scheduleLoadMessages(state.currentId, true)
+          void loadTodos(state.currentId)
+        }
+        break
+      }
       case 'server.error': {
         const p = payload as {
           source?: string
@@ -323,13 +342,29 @@ export function createSessionStore() {
     }
   }
 
-  async function createSession(title?: string, model?: string, agent?: string) {
+  async function createSession(
+    title?: string,
+    model?: string,
+    agent?: string,
+    opts?: {
+      cwd?: string
+      projectId?: string
+      projectName?: string
+      targetFolder?: string
+      workspaceId?: string
+    },
+  ) {
     setState('error', null)
     try {
-      const body: Partial<Pick<Session, 'title' | 'model' | 'parentID' | 'agent'>> = {}
+      const body: Parameters<typeof rpc.createSession>[0] = {}
       if (title) body.title = title
       if (model) body.model = model
       if (agent) body.agent = agent
+      if (opts?.cwd) body.cwd = opts.cwd
+      if (opts?.projectId) body.projectId = opts.projectId
+      if (opts?.projectName) body.projectName = opts.projectName
+      if (opts?.targetFolder) body.targetFolder = opts.targetFolder
+      if (opts?.workspaceId) body.workspaceId = opts.workspaceId
       const s = await rpc.createSession(body)
       setState('sessions', (prev) => [s, ...prev])
       await selectSession(s.id)
@@ -341,9 +376,24 @@ export function createSessionStore() {
   }
 
   async function createSessionWithAgent(
-    opts: { title?: string; model?: string; agent?: string } = {},
+    opts: {
+      title?: string
+      model?: string
+      agent?: string
+      cwd?: string
+      projectId?: string
+      projectName?: string
+      targetFolder?: string
+      workspaceId?: string
+    } = {},
   ) {
-    return createSession(opts.title, opts.model, opts.agent)
+    return createSession(opts.title, opts.model, opts.agent, {
+      cwd: opts.cwd,
+      projectId: opts.projectId,
+      projectName: opts.projectName,
+      targetFolder: opts.targetFolder,
+      workspaceId: opts.workspaceId,
+    })
   }
 
   async function selectSession(id: string) {

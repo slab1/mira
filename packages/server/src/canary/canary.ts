@@ -23,12 +23,24 @@
 import type { Bus } from '../bus/index.js'
 import type { EngineRegistry } from '../engines/registry.js'
 import type { ImprovementLedger } from '../evolution/ledger.js'
+import { RollbackManager } from '../evolution/rollback.js'
 import type { MetricsCollector } from '../metrics.js'
 import type { ShadowMira } from '../shadow/shadow.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
+import type { MiraDB } from '../storage/db.js'
 import type { JsonValue, BusEventType } from '../types/index.js'
 import { CanaryMonitor, type CanaryMetrics, type CanaryHealth } from './monitor.js'
 import { CanaryPromoter } from './promote.js'
+
+export type CanaryStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'stopped'
+  | 'promoting'
+  | 'promoted'
+  | 'rolling_back'
+  | 'rolledback'
 
 export interface CanaryRecord {
   canaryId: string
@@ -39,11 +51,271 @@ export interface CanaryRecord {
   durationMs: number
   startedAt: number
   expiresAt: number
-  status: 'running' | 'completed' | 'failed' | 'stopped' | 'promoted' | 'rolledback'
+  status: CanaryStatus
   baseline: CanaryMetrics
   lane: 'canary' | 'default'
   minSamples?: number
+  minWindowMs?: number
   executesCandidate?: boolean
+  auto?: boolean
+  pendingAction?: 'promote' | 'rollback' | null
+}
+
+export interface CanaryPersistedSample {
+  metrics: CanaryMetrics
+  health: CanaryHealth
+  lane: 'canary' | 'default'
+  recordedAt: number
+}
+
+export interface CanaryRecoveryReport {
+  recoveredCount: number
+  resumedTimers: number
+  settledExpired: number
+  completedTransitions: number
+  recoveredIds: string[]
+  timestamp: number
+}
+
+export interface CanaryStore {
+  upsertCanary(rec: CanaryRecord, routed?: { canary: number; default: number }): void
+  appendSample(
+    canaryId: string,
+    lane: 'canary' | 'default',
+    metrics: CanaryMetrics,
+    health: CanaryHealth,
+  ): void
+  incrementRouted(canaryId: string, lane: 'canary' | 'default'): void
+  loadAll(): Array<{
+    record: CanaryRecord
+    samples: CanaryPersistedSample[]
+    routed: { canary: number; default: number }
+  }>
+}
+
+export function createSqliteCanaryStore(db: MiraDB): CanaryStore {
+  const ensureTables = () => {
+    const sqlite = db?.sqlite
+    if (!sqlite) return
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS evolution_canaries (
+        canary_id TEXT PRIMARY KEY,
+        candidate_id TEXT NOT NULL,
+        candidate_version TEXT NOT NULL,
+        parent_version TEXT NOT NULL,
+        traffic REAL NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        baseline_json TEXT NOT NULL,
+        lane TEXT NOT NULL,
+        min_samples INTEGER NOT NULL DEFAULT 1,
+        min_window_ms INTEGER NOT NULL DEFAULT 0,
+        executes_candidate INTEGER NOT NULL DEFAULT 1,
+        auto_mode INTEGER NOT NULL DEFAULT 0,
+        routed_canary INTEGER NOT NULL DEFAULT 0,
+        routed_default INTEGER NOT NULL DEFAULT 0,
+        pending_action TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS evolution_canary_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        canary_id TEXT NOT NULL,
+        lane TEXT NOT NULL DEFAULT 'canary',
+        metrics_json TEXT NOT NULL,
+        health TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS evolution_canary_samples_cid_idx
+        ON evolution_canary_samples(canary_id, recorded_at);
+    `)
+  }
+  ensureTables()
+
+  return {
+    upsertCanary(rec, routed) {
+      const sqlite = db?.sqlite
+      if (!sqlite) return
+      ensureTables()
+      const now = Date.now()
+      sqlite
+        .prepare(
+          `INSERT INTO evolution_canaries (
+            canary_id, candidate_id, candidate_version, parent_version, traffic,
+            duration_ms, started_at, expires_at, status, baseline_json, lane,
+            min_samples, min_window_ms, executes_candidate, auto_mode,
+            routed_canary, routed_default, pending_action, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(canary_id) DO UPDATE SET
+            candidate_version = excluded.candidate_version,
+            parent_version = excluded.parent_version,
+            traffic = excluded.traffic,
+            duration_ms = excluded.duration_ms,
+            expires_at = excluded.expires_at,
+            status = excluded.status,
+            baseline_json = excluded.baseline_json,
+            lane = excluded.lane,
+            min_samples = excluded.min_samples,
+            min_window_ms = excluded.min_window_ms,
+            executes_candidate = excluded.executes_candidate,
+            auto_mode = excluded.auto_mode,
+            pending_action = excluded.pending_action,
+            updated_at = excluded.updated_at`,
+        )
+        .run(
+          rec.canaryId,
+          rec.candidateId,
+          rec.candidateVersion,
+          rec.parentVersion,
+          rec.traffic,
+          rec.durationMs,
+          rec.startedAt,
+          rec.expiresAt,
+          rec.status,
+          JSON.stringify(rec.baseline),
+          rec.lane,
+          rec.minSamples ?? 1,
+          rec.minWindowMs ?? 0,
+          rec.executesCandidate === false ? 0 : 1,
+          rec.auto ? 1 : 0,
+          routed?.canary ?? 0,
+          routed?.default ?? 0,
+          rec.pendingAction ?? null,
+          now,
+        )
+    },
+
+    appendSample(canaryId, lane, metrics, health) {
+      const sqlite = db?.sqlite
+      if (!sqlite) return
+      ensureTables()
+      sqlite
+        .prepare(
+          `INSERT INTO evolution_canary_samples (canary_id, lane, metrics_json, health, recorded_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(canaryId, lane, JSON.stringify(metrics), health, metrics.timestamp ?? Date.now())
+    },
+
+    incrementRouted(canaryId, lane) {
+      const sqlite = db?.sqlite
+      if (!sqlite) return
+      ensureTables()
+      const col = lane === 'canary' ? 'routed_canary' : 'routed_default'
+      sqlite
+        .prepare(
+          `UPDATE evolution_canaries SET ${col} = ${col} + 1, updated_at = ? WHERE canary_id = ?`,
+        )
+        .run(Date.now(), canaryId)
+    },
+
+    loadAll() {
+      const sqlite = db?.sqlite
+      if (!sqlite) return []
+      ensureTables()
+      const rows = sqlite
+        .prepare(
+          `SELECT canary_id, candidate_id, candidate_version, parent_version, traffic,
+                  duration_ms, started_at, expires_at, status, baseline_json, lane,
+                  min_samples, min_window_ms, executes_candidate, auto_mode,
+                  routed_canary, routed_default, pending_action
+           FROM evolution_canaries
+           ORDER BY started_at DESC`,
+        )
+        .all() as Array<{
+        canary_id: string
+        candidate_id: string
+        candidate_version: string
+        parent_version: string
+        traffic: number
+        duration_ms: number
+        started_at: number
+        expires_at: number
+        status: string
+        baseline_json: string
+        lane: string
+        min_samples: number
+        min_window_ms: number
+        executes_candidate: number
+        auto_mode: number
+        routed_canary: number
+        routed_default: number
+        pending_action: string | null
+      }>
+
+      const sampleStmt = sqlite.prepare(
+        `SELECT lane, metrics_json, health, recorded_at
+         FROM evolution_canary_samples
+         WHERE canary_id = ?
+         ORDER BY recorded_at ASC, id ASC
+         LIMIT 1000`,
+      )
+
+      return rows.map((r) => {
+        let baseline: CanaryMetrics
+        try {
+          baseline = JSON.parse(r.baseline_json) as CanaryMetrics
+        } catch {
+          baseline = {
+            success: 0.87,
+            errors: 0,
+            regression: 0.04,
+            latency: 12000,
+            cost: 0.18,
+            timestamp: r.started_at,
+          }
+        }
+        const sampleRows = sampleStmt.all(r.canary_id) as Array<{
+          lane: string
+          metrics_json: string
+          health: string
+          recorded_at: number
+        }>
+        const samples: CanaryPersistedSample[] = []
+        for (const sr of sampleRows) {
+          try {
+            const metrics = JSON.parse(sr.metrics_json) as CanaryMetrics
+            samples.push({
+              metrics,
+              health: (sr.health as CanaryHealth) || 'healthy',
+              lane: sr.lane === 'default' ? 'default' : 'canary',
+              recordedAt: sr.recorded_at,
+            })
+          } catch {}
+        }
+        const record: CanaryRecord = {
+          canaryId: r.canary_id,
+          candidateId: r.candidate_id,
+          candidateVersion: r.candidate_version,
+          parentVersion: r.parent_version,
+          traffic: r.traffic,
+          durationMs: r.duration_ms,
+          startedAt: r.started_at,
+          expiresAt: r.expires_at,
+          status: r.status as CanaryStatus,
+          baseline,
+          lane: r.lane === 'default' ? 'default' : 'canary',
+          minSamples: r.min_samples,
+          minWindowMs: r.min_window_ms,
+          executesCandidate: r.executes_candidate !== 0,
+          auto: r.auto_mode === 1,
+          pendingAction:
+            r.pending_action === 'promote' || r.pending_action === 'rollback'
+              ? r.pending_action
+              : null,
+        }
+        return {
+          record,
+          samples,
+          routed: {
+            canary: r.routed_canary ?? 0,
+            default: r.routed_default ?? 0,
+          },
+        }
+      })
+    },
+  }
 }
 
 function randomId(prefix: string): string {
@@ -58,6 +330,10 @@ export interface CanaryManagerOpts {
   metrics?: MetricsCollector
   gatewayRegistry?: SubgatewayRegistry | unknown
   shadow?: ShadowMira
+  db?: MiraDB
+  store?: CanaryStore
+  rollbackManager?: RollbackManager
+  autoRecover?: boolean
 }
 
 export class CanaryManager {
@@ -67,11 +343,14 @@ export class CanaryManager {
   private metrics?: MetricsCollector
   private gatewayRegistry?: SubgatewayRegistry | unknown
   private shadow?: ShadowMira
+  private store?: CanaryStore
   readonly monitor: CanaryMonitor
   readonly promoter: CanaryPromoter
   private canaries = new Map<string, CanaryRecord>()
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
   private autoRollbackInFlight = new Set<string>()
+  private recoveryInFlight: Promise<CanaryRecoveryReport> | null = null
+  private lastRecoveryReport: CanaryRecoveryReport | null = null
 
   constructor(opts: CanaryManagerOpts) {
     this.registry = opts.registry
@@ -80,10 +359,21 @@ export class CanaryManager {
     this.metrics = opts.metrics
     this.gatewayRegistry = opts.gatewayRegistry
     this.shadow = opts.shadow
+    try {
+      this.store = opts.store ?? (opts.db ? createSqliteCanaryStore(opts.db) : undefined)
+    } catch {
+      this.store = opts.store
+    }
+
     this.monitor = new CanaryMonitor({
       bus: this.bus as unknown as Bus,
       metrics: this.metrics as unknown as MetricsCollector,
       gatewayRegistry: this.gatewayRegistry as unknown as { healthSnapshot: () => unknown },
+      onSampleRecorded: (canaryId, metrics, health, lane) => {
+        try {
+          this.store?.appendSample(canaryId, lane, metrics, health)
+        } catch {}
+      },
       onHealthUpdate: (canaryId, health) => {
         if (health !== 'failed') return
         const rec = this.canaries.get(canaryId)
@@ -94,15 +384,26 @@ export class CanaryManager {
           .finally(() => this.autoRollbackInFlight.delete(canaryId))
       },
     })
+
+    const rollbackManager =
+      opts.rollbackManager ??
+      new RollbackManager({
+        db: opts.db,
+        bus: this.bus,
+        ledger: this.ledger,
+      })
+
     this.promoter = new CanaryPromoter({
       registry: this.registry,
       ledger: this.ledger,
       bus: this.bus,
       shadow: this.shadow,
       monitor: this.monitor,
+      rollbackManager,
       getCanary: (id: string) => this.canaries.get(id),
       gatewayRegistry: this.gatewayRegistry,
     })
+
     // Ensure SubgatewayRegistry has canary lane (opportunistic, nvidia primary stays)
     try {
       const reg = this.gatewayRegistry as unknown as {
@@ -113,6 +414,181 @@ export class CanaryManager {
         // lane will be created lazily on next syncFromConfig or via getOrDefault; no hard requirement
       }
     } catch {}
+
+    if (this.store) {
+      this.loadPersistedSync()
+      if (opts.autoRecover !== false) {
+        void this.recoverOnStartup().catch(() => {})
+      }
+    }
+  }
+
+  private persistRecord(rec: CanaryRecord): void {
+    if (!this.store) return
+    try {
+      const attr = this.monitor.getAttribution(rec.canaryId)
+      this.store.upsertCanary(rec, attr.routed)
+    } catch {}
+  }
+
+  private loadPersistedSync(): void {
+    if (!this.store) return
+    try {
+      const loaded = this.store.loadAll()
+      for (const item of loaded) {
+        if (!this.canaries.has(item.record.canaryId)) {
+          this.canaries.set(item.record.canaryId, item.record)
+          this.monitor.restoreState(
+            item.record.canaryId,
+            item.record.baseline,
+            item.samples.map((s) => ({ metrics: s.metrics, health: s.health, lane: s.lane })),
+            item.routed,
+          )
+        }
+      }
+    } catch {}
+  }
+
+  private async settleExpiry(canaryId: string, auto: boolean): Promise<void> {
+    const rec = this.canaries.get(canaryId)
+    if (!rec || rec.status !== 'running') return
+    const status = this.monitor.getStatus(canaryId) ?? 'healthy'
+    if (status === 'failed') {
+      rec.status = 'failed'
+      this.persistRecord(rec)
+      try {
+        this.bus?.publish({
+          type: 'canary.failed' as unknown as BusEventType,
+          payload: {
+            canaryId,
+            candidateId: rec.candidateId,
+            reason: 'monitor failed at expiry',
+            status,
+          } as unknown as JsonValue,
+          timestamp: Date.now(),
+        } as unknown as import('../types/index.js').BusEvent)
+      } catch {}
+    } else {
+      rec.status = 'completed'
+      this.persistRecord(rec)
+      try {
+        this.bus?.publish({
+          type: 'canary.completed' as unknown as BusEventType,
+          payload: { canaryId, candidateId: rec.candidateId, status } as unknown as JsonValue,
+          timestamp: Date.now(),
+        } as unknown as import('../types/index.js').BusEvent)
+      } catch {}
+    }
+    if (auto) {
+      const d = this.promoter.evaluate(canaryId)
+      if (d.decision === 'promote') {
+        await this.promote(canaryId).catch((e) =>
+          console.warn('[canary] auto promote failed:', String(e)),
+        )
+      } else {
+        await this.rollback(canaryId).catch((e) =>
+          console.warn('[canary] auto rollback failed:', String(e)),
+        )
+      }
+    }
+  }
+
+  private armExpiryTimer(canaryId: string, delayMs: number, auto: boolean): void {
+    const existing = this.timers.get(canaryId)
+    if (existing) clearTimeout(existing)
+    const clampedDelay = Math.max(10, delayMs)
+    const timer = setTimeout(() => {
+      this.timers.delete(canaryId)
+      void this.settleExpiry(canaryId, auto)
+    }, clampedDelay)
+    try {
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+    } catch {}
+    this.timers.set(canaryId, timer)
+  }
+
+  /**
+   * Recover persisted canary state across server restarts:
+   * - reloads persisted canaries, samples, and lane attribution from SQLite
+   * - resumes timers + monitor polling for unexpired running canaries
+   * - settles expired running canaries deterministically
+   * - resumes interrupted 'promoting' or 'rolling_back' transitions
+   */
+  async recoverOnStartup(): Promise<CanaryRecoveryReport> {
+    if (this.recoveryInFlight) return this.recoveryInFlight
+    const run = async (): Promise<CanaryRecoveryReport> => {
+      const report: CanaryRecoveryReport = {
+        recoveredCount: 0,
+        resumedTimers: 0,
+        settledExpired: 0,
+        completedTransitions: 0,
+        recoveredIds: [],
+        timestamp: Date.now(),
+      }
+      if (!this.store) {
+        this.lastRecoveryReport = report
+        return report
+      }
+
+      const loaded = this.store.loadAll()
+      report.recoveredCount = loaded.length
+      for (const item of loaded) {
+        const rec = item.record
+        report.recoveredIds.push(rec.canaryId)
+        this.canaries.set(rec.canaryId, rec)
+        this.monitor.restoreState(
+          rec.canaryId,
+          rec.baseline,
+          item.samples.map((s) => ({ metrics: s.metrics, health: s.health, lane: s.lane })),
+          item.routed,
+        )
+
+        if (rec.status === 'promoting') {
+          const decision = this.promoter.evaluate(rec.canaryId)
+          if (decision.decision === 'promote') {
+            try {
+              await this.promote(rec.canaryId)
+            } catch {
+              await this.rollback(rec.canaryId).catch(() => {})
+            }
+          } else {
+            await this.rollback(rec.canaryId).catch(() => {})
+          }
+          report.completedTransitions++
+          continue
+        }
+
+        if (rec.status === 'rolling_back') {
+          await this.rollback(rec.canaryId).catch(() => {})
+          report.completedTransitions++
+          continue
+        }
+
+        if (rec.status === 'running') {
+          const remaining = rec.expiresAt - Date.now()
+          if (remaining <= 0) {
+            await this.settleExpiry(rec.canaryId, Boolean(rec.auto))
+            report.settledExpired++
+          } else {
+            this.monitor.startPolling(rec.canaryId, 60_000)
+            this.armExpiryTimer(rec.canaryId, remaining, Boolean(rec.auto))
+            report.resumedTimers++
+          }
+        }
+      }
+
+      this.lastRecoveryReport = report
+      return report
+    }
+
+    this.recoveryInFlight = run().finally(() => {
+      this.recoveryInFlight = null
+    })
+    return this.recoveryInFlight
+  }
+
+  getLastRecovery(): CanaryRecoveryReport | null {
+    return this.lastRecoveryReport
   }
 
   /**
@@ -124,7 +600,7 @@ export class CanaryManager {
     candidateId: string,
     trafficPercent = 5,
     durationMs: number = 24 * 60 * 60 * 1000,
-    opts?: { auto?: boolean; minSamples?: number; executesCandidate?: boolean },
+    opts?: { auto?: boolean; minSamples?: number; minWindowMs?: number; executesCandidate?: boolean },
   ): {
     canaryId: string
     candidateVersion: string
@@ -145,6 +621,7 @@ export class CanaryManager {
     const traffic = Math.max(0, Math.min(100, trafficPercent))
     const dur = Math.max(50, durationMs)
     const expiresAt = startedAt + dur
+    const auto = opts?.auto === true || process.env.MIRA_CANARY_AUTO === '1'
 
     // Baseline snapshot per §16: success 0.87, regression 0.04, latency 12000, cost 0.18
     const baseline: CanaryMetrics = {
@@ -169,7 +646,10 @@ export class CanaryManager {
       baseline,
       lane: 'canary',
       minSamples: opts?.minSamples ?? 1,
+      minWindowMs: opts?.minWindowMs ?? 0,
       executesCandidate: opts?.executesCandidate ?? true,
+      auto,
+      pendingAction: null,
     }
     this.canaries.set(canaryId, record)
 
@@ -177,6 +657,8 @@ export class CanaryManager {
     try {
       this.monitor.start(canaryId, baseline)
     } catch {}
+
+    this.persistRecord(record)
 
     // Emit canary.started
     try {
@@ -196,55 +678,7 @@ export class CanaryManager {
       } as unknown as import('../types/index.js').BusEvent)
     } catch {}
 
-    // Schedule completion/failed check at duration expiry (24h default, but tests use short).
-    // Auto mode (MIRA_CANARY_AUTO=1): at expiry, ACT on the promoter's evaluate
-    // decision — promote or rollback automatically — closing the evolution loop
-    // (spec Phase 5: "rollback on circuit OPEN or costCap breach or entropy >0.8").
-    const auto = opts?.auto === true || process.env.MIRA_CANARY_AUTO === '1'
-    const timer = setTimeout(() => {
-      try {
-        const status = this.monitor.getStatus(canaryId) ?? 'healthy'
-        if (status === 'failed') {
-          const rec = this.canaries.get(canaryId)
-          if (rec) rec.status = 'failed'
-          try {
-            this.bus?.publish({
-              type: 'canary.failed' as unknown as BusEventType,
-              payload: {
-                canaryId,
-                candidateId,
-                reason: 'monitor failed at expiry',
-                status,
-              } as unknown as JsonValue,
-              timestamp: Date.now(),
-            } as unknown as import('../types/index.js').BusEvent)
-          } catch {}
-        } else {
-          const rec = this.canaries.get(canaryId)
-          if (rec && rec.status === 'running') rec.status = 'completed'
-          try {
-            this.bus?.publish({
-              type: 'canary.completed' as unknown as BusEventType,
-              payload: { canaryId, candidateId, status } as unknown as JsonValue,
-              timestamp: Date.now(),
-            } as unknown as import('../types/index.js').BusEvent)
-          } catch {}
-        }
-        if (auto) {
-          // The expiry check set terminal status; promote/rollback act on the
-          // §16 evaluate decision and emit canary.promoted / canary.rollback.
-          const d = this.promoter.evaluate(canaryId)
-          const acted = d.decision === 'promote' ? this.promote(canaryId) : this.rollback(canaryId)
-          void Promise.resolve(acted).catch((e) =>
-            console.warn('[canary] auto decision failed:', String(e)),
-          )
-        }
-      } catch {}
-    }, dur)
-    try {
-      ;(timer as unknown as { unref?: () => void }).unref?.()
-    } catch {}
-    this.timers.set(canaryId, timer)
+    this.armExpiryTimer(canaryId, dur, auto)
 
     // Ensure lane canary is reachable via SubgatewayRegistry (opportunistic)
     try {
@@ -274,6 +708,8 @@ export class CanaryManager {
       this.monitor.stop(id)
     } catch {}
     rec.status = 'stopped'
+    rec.pendingAction = null
+    this.persistRecord(rec)
     try {
       this.bus?.publish({
         type: 'canary.completed' as unknown as BusEventType,
@@ -304,11 +740,26 @@ export class CanaryManager {
       // No specific canary — sample across all running canaries
       const running = this.list().filter((c) => c.status === 'running')
       if (running.length === 0) return 'default'
-      return bucket < (running[0]?.traffic ?? 5) ? 'canary' : 'default'
+      const target = running[0]!
+      const lane: 'canary' | 'default' = bucket < target.traffic ? 'canary' : 'default'
+      this.monitor.trackLane(target.canaryId, lane)
+      try {
+        this.store?.incrementRouted(target.canaryId, lane)
+      } catch {}
+      return lane
     }
     const rec = this.canaries.get(canaryId)
     if (!rec || rec.status !== 'running') return 'default'
-    return bucket < rec.traffic ? 'canary' : 'default'
+    const lane: 'canary' | 'default' = bucket < rec.traffic ? 'canary' : 'default'
+    this.monitor.trackLane(canaryId, lane)
+    try {
+      this.store?.incrementRouted(canaryId, lane)
+    } catch {}
+    return lane
+  }
+
+  getAttribution(id: string) {
+    return this.monitor.getAttribution(id)
   }
 
   /** For promoter/monitor: count and health */
@@ -320,6 +771,8 @@ export class CanaryManager {
     phase: string
     count: number
     running: number
+    persisted: boolean
+    lastRecovery: CanaryRecoveryReport | null
     primary: string
     fallback: string
     lanes: string[]
@@ -338,6 +791,8 @@ export class CanaryManager {
       phase: 'Phase 5 Canary',
       count: this.canaries.size,
       running,
+      persisted: Boolean(this.store),
+      lastRecovery: this.lastRecoveryReport,
       primary: 'nvidia',
       fallback: 'colibri',
       lanes,
@@ -351,10 +806,31 @@ export class CanaryManager {
     const t = this.timers.get(id)
     if (t) clearTimeout(t)
     this.timers.delete(id)
-    const res = await this.promoter.promote(id)
+
     const rec = this.canaries.get(id)
-    if (rec) rec.status = 'promoted'
-    return res
+    const prevStatus = rec?.status ?? 'running'
+    if (rec) {
+      rec.status = 'promoting'
+      rec.pendingAction = 'promote'
+      this.persistRecord(rec)
+    }
+
+    try {
+      const res = await this.promoter.promote(id)
+      if (rec) {
+        rec.status = 'promoted'
+        rec.pendingAction = null
+        this.persistRecord(rec)
+      }
+      return res
+    } catch (err) {
+      if (rec && rec.status === 'promoting') {
+        rec.status = prevStatus
+        rec.pendingAction = null
+        this.persistRecord(rec)
+      }
+      throw err
+    }
   }
 
   async rollback(id: string): Promise<ReturnType<CanaryPromoter['rollback']>> {
@@ -362,10 +838,30 @@ export class CanaryManager {
     const t = this.timers.get(id)
     if (t) clearTimeout(t)
     this.timers.delete(id)
-    const res = await this.promoter.rollback(id)
+
     const rec = this.canaries.get(id)
-    if (rec) rec.status = 'rolledback'
-    return res
+    if (rec) {
+      rec.status = 'rolling_back'
+      rec.pendingAction = 'rollback'
+      this.persistRecord(rec)
+    }
+
+    try {
+      const res = await this.promoter.rollback(id)
+      if (rec) {
+        rec.status = 'rolledback'
+        rec.pendingAction = null
+        this.persistRecord(rec)
+      }
+      return res
+    } catch (err) {
+      if (rec && rec.status === 'rolling_back') {
+        rec.status = 'failed'
+        rec.pendingAction = null
+        this.persistRecord(rec)
+      }
+      throw err
+    }
   }
 
   evaluate(id: string): ReturnType<CanaryPromoter['evaluate']> {

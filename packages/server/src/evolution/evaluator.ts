@@ -25,7 +25,7 @@
  */
 
 import type { JsonValue } from "../types/index.js"
-import type { VerificationResult } from "./verifier.js"
+import type { MetricProvenance, VerificationResult } from "./verifier.js"
 
 export type Decision = "accept" | "reject" | "blocked"
 
@@ -46,11 +46,16 @@ export interface CandidateMetrics {
   verified: boolean
   /** Whether the metrics reflect measured evidence rather than synthetic heuristics */
   measured?: boolean
+  /** Provenance of candidate metrics ('measured' | 'derived' | 'heuristic' | 'unavailable') */
+  provenance?: MetricProvenance
+  metricProvenance?: Partial<Record<"successRate" | "latencyMs" | "costPerTask" | "regressionRate" | "securityViolations", MetricProvenance>>
 }
 
 export interface Evaluation {
   decision: Decision
   reason: string
+  provenance: MetricProvenance
+  metricProvenance?: Partial<Record<"successRate" | "latencyMs" | "costPerTask" | "regressionRate" | "securityViolations", MetricProvenance>>
   scores: {
     success: { baseline: number; candidate: number; delta: number; pass: boolean }
     latency: { baseline: number; candidate: number; deltaPct: number; pass: boolean }
@@ -81,23 +86,82 @@ export function evaluate(
   baseline: BaselineMetrics = DEFAULT_BASELINE,
   candidate?: Partial<CandidateMetrics>,
 ): Evaluation {
-  // Check if real candidate measurements are supplied either explicitly or via verification.benchmark
-  const hasRealMeasurement =
-    candidate?.measured ??
-    (candidate?.successRate !== undefined ||
-      (verification.benchmark?.successRate !== undefined && verification.benchmark.successRate > 0))
+  const explicitCandidateHasSuccess =
+    typeof candidate?.successRate === "number" && Number.isFinite(candidate.successRate)
+  const resolvedProvenance: MetricProvenance =
+    candidate?.provenance ??
+    (candidate?.measured === false
+      ? "heuristic"
+      : candidate?.measured === true && explicitCandidateHasSuccess
+        ? "measured"
+        : explicitCandidateHasSuccess
+          ? "measured"
+          : verification.benchmark?.provenance === "measured" &&
+              typeof verification.benchmark.successRate === "number"
+            ? "measured"
+            : verification.benchmark?.provenance ?? verification.provenance ?? "unavailable")
 
-  // Fail-closed (§4): Missing actual candidate measurements results in BLOCKED rather than PASS/heuristic
-  if (!hasRealMeasurement && !candidate?.successRate) {
-    const fallbackRate = verification.verified ? 0.91 : 0.82
-    const reason = `blocked: independent improvement verification requires measured candidate benchmarks — missing evidence (heuristic rate ${fallbackRate} is insufficient for promotion)`
+  const hasExplicitMeasuredFailure =
+    verification.kind === "investigation" &&
+    verification.verified === false &&
+    candidate?.measured === true &&
+    explicitCandidateHasSuccess
+
+  // Investigations cannot become verified or accepted candidates
+  if (verification.kind === "investigation" && !hasExplicitMeasuredFailure) {
     return {
       decision: "blocked",
+      provenance: "unavailable",
+      metricProvenance: {
+        successRate: "unavailable",
+        latencyMs: "unavailable",
+        costPerTask: "unavailable",
+        regressionRate: "unavailable",
+        securityViolations: verification.security.passed ? "derived" : "unavailable",
+      },
+      reason: "blocked: observation is an investigation without an appliable candidate patch",
+      scores: {
+        success: { baseline: baseline.successRate, candidate: 0, delta: -baseline.successRate, pass: false },
+        latency: { baseline: baseline.latencyMs, candidate: 0, deltaPct: 0, pass: false },
+        cost: { baseline: baseline.costPerTask, candidate: baseline.costPerTask, deltaPct: 0, pass: false },
+        regression: { baseline: baseline.regressionRate, candidate: verification.regression ? 1 : 0, delta: 0, pass: !verification.regression },
+        security: { baseline: baseline.securityViolations, candidate: verification.security.passed ? 0 : 1, pass: verification.security.passed },
+      },
+      timestamp: Date.now(),
+      details: {
+        ...(typeof verification.details === "object" && verification.details !== null ? verification.details : {}),
+        blocked: true,
+        provenance: "unavailable",
+        reason: "investigation_only",
+      } as unknown as JsonValue,
+    }
+  }
+
+  const hasRealMeasurement =
+    candidate?.measured !== false &&
+    resolvedProvenance === "measured" &&
+    (explicitCandidateHasSuccess ||
+      (verification.benchmark?.provenance === "measured" &&
+        typeof verification.benchmark?.successRate === "number"))
+
+  // Fail-closed (§4): Missing real measured candidate benchmarks results in BLOCKED
+  if (!hasRealMeasurement) {
+    const reason = `blocked: independent improvement verification requires measured candidate benchmarks — provenance=${resolvedProvenance} is insufficient for evaluation/promotion`
+    return {
+      decision: "blocked",
+      provenance: resolvedProvenance,
+      metricProvenance: {
+        successRate: resolvedProvenance,
+        latencyMs: verification.benchmark?.latencyMs !== undefined ? "derived" : "unavailable",
+        costPerTask: "unavailable",
+        regressionRate: "derived",
+        securityViolations: "derived",
+      },
       reason,
       scores: {
         success: { baseline: baseline.successRate, candidate: 0, delta: -baseline.successRate, pass: false },
         latency: { baseline: baseline.latencyMs, candidate: verification.benchmark?.latencyMs ?? 0, deltaPct: 0, pass: false },
-        cost: { baseline: baseline.costPerTask, candidate: baseline.costPerTask, deltaPct: 0, pass: true },
+        cost: { baseline: baseline.costPerTask, candidate: baseline.costPerTask, deltaPct: 0, pass: false },
         regression: { baseline: baseline.regressionRate, candidate: verification.regression ? 0.12 : 0.04, delta: 0, pass: !verification.regression },
         security: { baseline: baseline.securityViolations, candidate: verification.security.passed ? 0 : 1, pass: verification.security.passed },
       },
@@ -105,12 +169,13 @@ export function evaluate(
       details: {
         ...(typeof verification.details === "object" && verification.details !== null ? verification.details : {}),
         blocked: true,
+        provenance: resolvedProvenance,
         reason: "missing_measured_candidate_benchmark",
       } as unknown as JsonValue,
     }
   }
 
-  // Derive candidate from measured benchmark or explicit candidate metrics
+  // Derive candidate from measured metrics
   const cand: CandidateMetrics = {
     successRate: candidate?.successRate ?? verification.benchmark?.successRate ?? 0,
     latencyMs: candidate?.latencyMs ?? (verification.benchmark?.latencyMs ?? 200),
@@ -119,6 +184,15 @@ export function evaluate(
     securityViolations: candidate?.securityViolations ?? (verification.security.passed ? 0 : 1),
     verified: candidate?.verified ?? verification.verified,
     measured: true,
+    provenance: "measured",
+  }
+
+  const metricProvenance: CandidateMetrics["metricProvenance"] = {
+    successRate: candidate?.metricProvenance?.successRate ?? "measured",
+    latencyMs: candidate?.metricProvenance?.latencyMs ?? (candidate?.latencyMs !== undefined ? "measured" : "derived"),
+    costPerTask: candidate?.metricProvenance?.costPerTask ?? (candidate?.costPerTask !== undefined ? "measured" : "derived"),
+    regressionRate: candidate?.metricProvenance?.regressionRate ?? (candidate?.regressionRate !== undefined ? "measured" : "derived"),
+    securityViolations: candidate?.metricProvenance?.securityViolations ?? "derived",
   }
 
   // Thresholds per spec: canary +20% / -0.5pp hit (MIRA_EVOLUTION_SPEC.md Promote policy)
@@ -149,6 +223,8 @@ export function evaluate(
 
   return {
     decision: allPass ? "accept" : "reject",
+    provenance: "measured",
+    metricProvenance,
     reason,
     scores: {
       success: { baseline: baseline.successRate, candidate: cand.successRate, delta: cand.successRate - baseline.successRate, pass: successPass },

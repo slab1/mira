@@ -56,7 +56,16 @@ export class CanaryMonitor {
   private timers = new Map<string, ReturnType<typeof setInterval>>()
   private errorCounts = new Map<string, number>()
   private sampleCounts = new Map<string, number>()
+  private routedLanes = new Map<string, { canary: number; default: number; lastRoutedAt?: number }>()
+  private recordedLanes = new Map<string, { canary: number; default: number }>()
   private onHealthUpdate?: (canaryId: string, health: CanaryHealth, metrics: CanaryMetrics) => void
+  private onSampleRecorded?: (
+    canaryId: string,
+    metrics: CanaryMetrics,
+    health: CanaryHealth,
+    lane: 'canary' | 'default',
+  ) => void
+  private restoring = false
   private unsub?: () => void
 
   constructor(opts: {
@@ -64,11 +73,18 @@ export class CanaryMonitor {
     metrics?: MetricsCollector
     gatewayRegistry?: unknown
     onHealthUpdate?: (canaryId: string, health: CanaryHealth, metrics: CanaryMetrics) => void
+    onSampleRecorded?: (
+      canaryId: string,
+      metrics: CanaryMetrics,
+      health: CanaryHealth,
+      lane: 'canary' | 'default',
+    ) => void
   }) {
     this.bus = opts.bus as Bus | undefined
     this.metrics = opts.metrics as MetricsCollector | undefined
     this.gatewayRegistry = opts.gatewayRegistry as CanaryMonitor['gatewayRegistry']
     this.onHealthUpdate = opts.onHealthUpdate
+    this.onSampleRecorded = opts.onSampleRecorded
     // Subscribe to Bus for error signals (server.error, gateway.fallback, evolution.*) to track errors per canary
     try {
       if (this.bus) {
@@ -96,12 +112,75 @@ export class CanaryMonitor {
     this.statuses.set(canaryId, 'healthy')
     this.errorCounts.set(canaryId, 0)
     this.sampleCounts.set(canaryId, 0)
+    this.routedLanes.set(canaryId, { canary: 0, default: 0 })
+    this.recordedLanes.set(canaryId, { canary: 0, default: 0 })
     // poll every minute (60000ms) per spec: Bus + metrics + gateway stats
     this.startPolling(canaryId, 60_000)
   }
 
+  /** Restore persisted canary state on startup without fabricating new samples or triggering persistence writes */
+  restoreState(
+    canaryId: string,
+    baseline: CanaryMetrics,
+    samples: Array<{ metrics: CanaryMetrics; health?: CanaryHealth; lane?: 'canary' | 'default' }>,
+    routed?: { canary: number; default: number },
+  ): void {
+    this.restoring = true
+    try {
+      this.baselines.set(canaryId, { ...baseline })
+      const hist: CanaryMetrics[] = [{ ...baseline }]
+      const recLanes = { canary: 0, default: 0 }
+      let lastHealth: CanaryHealth = 'healthy'
+      for (const s of samples) {
+        hist.push({ ...s.metrics })
+        const lane = s.lane === 'default' ? 'default' : 'canary'
+        recLanes[lane]++
+        lastHealth = s.health ?? this.checkGates(baseline, s.metrics)
+      }
+      if (hist.length > 1000) hist.splice(0, hist.length - 1000)
+      this.history.set(canaryId, hist)
+      this.statuses.set(canaryId, lastHealth)
+      this.errorCounts.set(canaryId, samples.slice(-1)[0]?.metrics.errors ?? 0)
+      this.sampleCounts.set(canaryId, samples.length)
+      this.recordedLanes.set(canaryId, recLanes)
+      this.routedLanes.set(canaryId, {
+        canary: routed?.canary ?? 0,
+        default: routed?.default ?? 0,
+      })
+    } finally {
+      this.restoring = false
+    }
+  }
+
+  /** Record traffic routing decision for per-lane attribution */
+  trackLane(canaryId: string, lane: 'canary' | 'default'): void {
+    const cur = this.routedLanes.get(canaryId) ?? { canary: 0, default: 0 }
+    cur[lane]++
+    cur.lastRoutedAt = Date.now()
+    this.routedLanes.set(canaryId, cur)
+  }
+
+  getAttribution(canaryId: string): {
+    routed: { canary: number; default: number; sharePct: number }
+    recorded: { canary: number; default: number }
+    totalSamples: number
+  } {
+    const routed = this.routedLanes.get(canaryId) ?? { canary: 0, default: 0 }
+    const recorded = this.recordedLanes.get(canaryId) ?? { canary: 0, default: 0 }
+    const totalRouted = routed.canary + routed.default
+    return {
+      routed: {
+        canary: routed.canary,
+        default: routed.default,
+        sharePct: totalRouted > 0 ? Math.round((routed.canary / totalRouted) * 1000) / 10 : 0,
+      },
+      recorded: { canary: recorded.canary, default: recorded.default },
+      totalSamples: this.sampleCounts.get(canaryId) ?? 0,
+    }
+  }
+
   /** Record a new metric window and evaluate gates */
-  record(canaryId: string, metrics: CanaryMetrics): void {
+  record(canaryId: string, metrics: CanaryMetrics, lane: 'canary' | 'default' = 'canary'): void {
     const baseline = this.baselines.get(canaryId)
     if (!baseline) {
       // No baseline — initialize as baseline
@@ -115,9 +194,17 @@ export class CanaryMonitor {
     if (list.length > 1000) list.shift()
     this.history.set(canaryId, list)
     this.sampleCounts.set(canaryId, (this.sampleCounts.get(canaryId) ?? 0) + 1)
+    const recLane = this.recordedLanes.get(canaryId) ?? { canary: 0, default: 0 }
+    recLane[lane]++
+    this.recordedLanes.set(canaryId, recLane)
 
     const health = this.checkGates(base, metrics)
     this.statuses.set(canaryId, health)
+    if (!this.restoring) {
+      try {
+        this.onSampleRecorded?.(canaryId, metrics, health, lane)
+      } catch {}
+    }
     try {
       this.onHealthUpdate?.(canaryId, health, metrics)
     } catch {}
@@ -301,6 +388,8 @@ export class CanaryMonitor {
       this.statuses.delete(canaryId)
       this.errorCounts.delete(canaryId)
       this.sampleCounts.delete(canaryId)
+      this.routedLanes.delete(canaryId)
+      this.recordedLanes.delete(canaryId)
     } else {
       for (const id of [...this.timers.keys()]) this.stopPolling(id)
       this.history.clear()
@@ -308,6 +397,8 @@ export class CanaryMonitor {
       this.statuses.clear()
       this.errorCounts.clear()
       this.sampleCounts.clear()
+      this.routedLanes.clear()
+      this.recordedLanes.clear()
     }
   }
 

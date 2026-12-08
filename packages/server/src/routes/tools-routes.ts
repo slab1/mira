@@ -7,6 +7,7 @@ import { GlobalBus, type Bus } from '../bus/index.js'
 import { getAgentTemplates, AGENT_TEMPLATES } from '../agents/templates.js'
 import type { JsonValue, MiraConfig } from '../types/index.js'
 import { getConfig } from '../config/index.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
 import { z } from 'zod'
 
 const BUILTIN_AGENT_KEYS: Record<string, true> = Object.fromEntries(
@@ -30,6 +31,7 @@ export function mountToolsRoutes(
     guardrails: GuardrailsManager
     gateway: Gateway
     bus?: Bus
+    workspaceManager?: WorkspaceManager
   },
 ) {
   const { tools, permissions, guardrails, gateway } = deps
@@ -45,10 +47,13 @@ export function mountToolsRoutes(
   // (raw server filesystem sourcePath is omitted to avoid leaking host paths)
   app.get('/skills/diagnostics', async (c: Context) => {
     const rawCwd = c.req.query('cwd')?.trim()
+    const projectId = c.req.query('projectId')?.trim()
     let targetCwd = process.cwd()
-    if (rawCwd) {
+    if (rawCwd || projectId) {
       const { resolveWorkspaceCwd } = await import('../workspace/permissions.js')
-      const resolved = resolveWorkspaceCwd(rawCwd)
+      const resolved = resolveWorkspaceCwd(rawCwd, projectId, {
+        workspaceManager: deps.workspaceManager,
+      })
       if (!resolved.ok) {
         return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)
       }

@@ -42,6 +42,7 @@ export class Bus {
   private sessionHandlers = new Map<SessionID, Set<Handler>>()
   private history: BusEvent[] = []
   private readonly maxHistory = 1000
+  private sequenceCounter = 0
 
   // Pending permission waiters: toolCallID → { resolve, reject, timer, nonce, meta }
   private waiters = new Map<
@@ -59,6 +60,7 @@ export class Bus {
 
   publish<T>(event: BusEvent<T>): void {
     event.timestamp ??= Date.now()
+    event.sequence = ++this.sequenceCounter
     // Append to ring buffer
     this.history.push(event as BusEvent)
     if (this.history.length > this.maxHistory) this.history.shift()
@@ -261,10 +263,16 @@ export class Bus {
     })
   }
 
+  /** Current monotonic sequence watermark published on this bus */
+  currentSequence(): number {
+    return this.sequenceCounter
+  }
+
   /** Recent history (for debugging / new WS clients that want catch-up) */
-  recent(limit = 50, filter?: BusEventType): BusEvent[] {
+  recent(limit = 50, filter?: BusEventType, sinceSequence?: number): BusEvent[] {
     let h = this.history
     if (filter) h = h.filter((e) => e.type === filter)
+    if (sinceSequence !== undefined) h = h.filter((e) => (e.sequence ?? 0) > sinceSequence)
     return h.slice(-limit)
   }
 
@@ -274,6 +282,7 @@ export class Bus {
     this.typedHandlers.clear()
     this.sessionHandlers.clear()
     this.history = []
+    this.sequenceCounter = 0
     for (const w of this.waiters.values()) {
       clearTimeout(w.timer)
     }

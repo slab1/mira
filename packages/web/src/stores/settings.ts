@@ -622,8 +622,7 @@ export function createSettingsStore() {
     if (!r.ok || !r.models) {
       return { ok: false, models: [], error: r.error ?? 'Failed to fetch models' }
     }
-    const providers = { ...((state.config?.provider ?? {}) as Record<string, ProviderConfig>) }
-    const existing = providers[id]
+    const existing = state.config?.provider?.[id]
     const NON_CHAT_MODEL_RE =
       /starcoder|embed|retriever|rerank|nvclip|nemoguard|safety[-_]?guard|content[-_]?safety|video[-_]?detector|ising-calibration|cosmos-reason2|whisper|\btts\b|-tts$|transcribe|robotics|computer-use|-image$|nano-banana|lyria|antigravity|deep-research|sdxl|flux|bria|gemma-3-(?:4b|12b)-it/i
     const merged: Record<string, { name: string; limit: { context: number; output: number } }> = {}
@@ -646,14 +645,35 @@ export function createSettingsStore() {
       }
     }
     const defaults = resolveProviderDefaults(id)
+    const nextOptions: Record<string, unknown> = {
+      ...(existing?.options ?? {}),
+      baseURL: existing?.options?.baseURL || defaults.baseURL,
+    }
+    const curApiKey = nextOptions.apiKey
+    const isRedactedOrEmptyKey =
+      !curApiKey ||
+      (typeof curApiKey === 'string' && (!curApiKey.trim() || /^\*+$/.test(curApiKey.trim()))) ||
+      (Array.isArray(curApiKey) &&
+        curApiKey.every((k) => typeof k !== 'string' || !k.trim() || /^\*+$/.test(k.trim())))
+    if (isRedactedOrEmptyKey) {
+      delete nextOptions.apiKey
+    }
+    if (nextOptions.headers && typeof nextOptions.headers === 'object') {
+      const cleanHeaders: Record<string, string> = {}
+      for (const [hk, hv] of Object.entries(nextOptions.headers as Record<string, unknown>)) {
+        if (typeof hv === 'string' && !/^\*+$/.test(hv.trim())) {
+          cleanHeaders[hk] = hv
+        }
+      }
+      nextOptions.headers = cleanHeaders
+    }
     const patch: Partial<MiraConfig> = {
       provider: {
-        ...providers,
         [id]: {
           npm: existing?.npm ?? defaults.npm,
           ...(existing?.kind ? { kind: existing.kind } : defaults.kind ? { kind: defaults.kind } : {}),
           name: existing?.name ?? id,
-          options: existing?.options ?? { baseURL: defaults.baseURL, apiKey: '' },
+          options: nextOptions as ProviderConfig['options'],
           models: merged,
         },
       },
@@ -693,7 +713,6 @@ export function createSettingsStore() {
 
     const initialPatch: Partial<MiraConfig> = {
       provider: {
-        ...(state.config?.provider ?? {}),
         [id]: {
           npm,
           ...(kind ? { kind } : {}),

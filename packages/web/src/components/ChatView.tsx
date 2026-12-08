@@ -1,6 +1,8 @@
 import {
   For,
   Show,
+  Switch,
+  Match,
   createSignal,
   createEffect,
   createMemo,
@@ -177,34 +179,6 @@ export function ChatView(props: {
     return rawText ? `${rawText}\n${mentions.join(' ')}` : mentions.join(' ')
   }
 
-  // Idle keyboard shortcuts tip (appears after 10s of inactivity on chat interface)
-  const [showKeyboardTip, setShowKeyboardTip] = createSignal(false)
-  let idleTimer: ReturnType<typeof setTimeout> | undefined
-
-  const resetIdleTimer = () => {
-    setShowKeyboardTip(false)
-    if (idleTimer) clearTimeout(idleTimer)
-    idleTimer = setTimeout(() => {
-      if (!s().streaming) {
-        setShowKeyboardTip(true)
-      }
-    }, 10000)
-  }
-
-  onMount(() => {
-    const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll']
-    const handleActivity = () => resetIdleTimer()
-    for (const ev of activityEvents) {
-      window.addEventListener(ev, handleActivity, { passive: true })
-    }
-    resetIdleTimer()
-    onCleanup(() => {
-      if (idleTimer) clearTimeout(idleTimer)
-      for (const ev of activityEvents) {
-        window.removeEventListener(ev, handleActivity)
-      }
-    })
-  })
 
   // Inline HITL selections (mirrors QuestionPrompt but anchored above composer so mobile keeps it visible)
   const [inlineSel, setInlineSel] = createSignal<Record<string, string[]>>({})
@@ -700,10 +674,12 @@ export function ChatView(props: {
       void props.store
         .forkSession(m.id, title)
         .then(() => toast.success('Branched into child session'))
-        .catch(() => {})
+        .catch((err) => toast.error((err as Error).message || 'Failed to fork session'))
       return
     }
-    void props.store.createSession(title, { parentID: s().currentId ?? undefined }).catch(() => {})
+    void props.store
+      .createSession(title, { parentID: s().currentId ?? undefined })
+      .catch((err) => toast.error((err as Error).message || 'Failed to create session'))
   }
 
   // Save a checkpoint anchored at a specific message turn
@@ -843,7 +819,11 @@ export function ChatView(props: {
           <button
             type="button"
             class="btn btn-ghost"
-            onClick={() => void props.store.createSession().catch(() => {})}
+            onClick={() => {
+              void props.store.createSession().catch((err) => {
+                toast.error((err as Error).message || 'Failed to create session')
+              })
+            }}
             title="Start a new session"
             style={{
               padding: '4px 9px',
@@ -882,6 +862,100 @@ export function ChatView(props: {
           </Show>
         </div>
       </div>
+
+      {/* Authoritative Project & Workspace Boundary Strip */}
+      <Switch>
+        <Match when={activeSession()?.projectContext}>
+          {(ctx) => (
+            <div
+              aria-label="Project workspace context"
+              title={`Repo: ${ctx().repositoryRoot}\nSelected: ${ctx().selectedWorkingDirectory}\nIsolated: ${ctx().isolatedWorkingDirectory}\nWorkspace: ${ctx().workspaceId}`}
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                gap: '10px',
+                'flex-wrap': 'wrap',
+                padding: '5px 14px',
+                'border-bottom': '1px solid var(--border)',
+                background: 'var(--bg-surface)',
+                'font-size': 'var(--fs-2xs)',
+                'font-family': 'var(--font-mono)',
+                color: 'var(--fg-muted)',
+              }}
+            >
+              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+                {ctx().projectName}
+              </span>
+              <span style={{ color: 'var(--fg-faint)' }}>id:{ctx().projectId.slice(0, 12)}</span>
+              <span>branch:{ctx().branch}</span>
+              <span>folder:{ctx().selectedSubpath || '.'}</span>
+              <span>
+                policy:{ctx().rolePolicy}·{ctx().autonomyLevel}
+              </span>
+              <span style={{ color: 'var(--fg-faint)' }}>
+                ws:{ctx().workspaceId.slice(0, 10)}
+              </span>
+            </div>
+          )}
+        </Match>
+        <Match when={activeSession()?.projectId || activeSession()?.cwd}>
+          <div
+            aria-label="Project workspace context"
+            title={`cwd: ${activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd ?? ''}`}
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              gap: '10px',
+              'flex-wrap': 'wrap',
+              padding: '5px 14px',
+              'border-bottom': '1px solid var(--border)',
+              background: 'var(--bg-surface)',
+              'font-size': 'var(--fs-2xs)',
+              'font-family': 'var(--font-mono)',
+              color: 'var(--fg-muted)',
+            }}
+          >
+            <Show when={activeSession()?.projectId}>
+              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+                project:{activeSession()?.projectId}
+              </span>
+            </Show>
+            <Show when={activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}>
+              <span style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+                dir:{activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}
+              </span>
+            </Show>
+            <Show when={activeSession()?.workspaceId}>
+              <span style={{ color: 'var(--fg-faint)' }}>ws:{activeSession()?.workspaceId}</span>
+            </Show>
+          </div>
+        </Match>
+        <Match when={props.store.selectedWorkspacePath() || props.store.selectedProjectId()}>
+          <div
+            aria-label="Selected target project"
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              gap: '10px',
+              'flex-wrap': 'wrap',
+              padding: '5px 14px',
+              'border-bottom': '1px solid var(--border)',
+              background: 'var(--bg-surface)',
+              'font-size': 'var(--fs-2xs)',
+              'font-family': 'var(--font-mono)',
+              color: 'var(--fg-muted)',
+            }}
+          >
+            <span>Target project:</span>
+            <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+              {props.store.selectedWorkspacePath() || props.store.selectedProjectId()}
+            </span>
+            <Show when={props.store.selectedTargetFolder()}>
+              <span>folder:{props.store.selectedTargetFolder()}</span>
+            </Show>
+          </div>
+        </Match>
+      </Switch>
 
       {/* Parent / child session lineage strip */}
       <Show when={parentSession() || childSessions().length > 0}>
@@ -1058,7 +1132,11 @@ export function ChatView(props: {
                     <button
                       type="button"
                       class="btn btn-solid"
-                      onClick={() => void props.store.createSession().catch(() => {})}
+                      onClick={() => {
+                        void props.store.createSession().catch((err) => {
+                          toast.error((err as Error).message || 'Failed to create session')
+                        })
+                      }}
                       style={{
                         padding: '8px 14px',
                         'font-size': 'var(--fs-sm)',
@@ -1969,64 +2047,7 @@ export function ChatView(props: {
           </form>
         </div>
       </Show>
-      <Show when={showKeyboardTip()}>
-        <div
-          style={{
-            position: 'absolute',
-            bottom: '90px',
-            right: '24px',
-            'z-index': 50,
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--accent-border)',
-            'border-radius': 'var(--r-lg)',
-            padding: '14px 18px',
-            'box-shadow': '0 8px 30px rgba(0,0,0,0.18)',
-            display: 'flex',
-            'align-items': 'center',
-            gap: '14px',
-            'max-width': '380px',
-            animation: 'fadeIn 0.25s ease-out',
-            'font-size': 'var(--fs-xs)',
-            color: 'var(--fg)',
-          }}
-        >
-          <div style={{ flex: '1' }}>
-            <div style={{ 'font-weight': '700', 'margin-bottom': '4px', display: 'flex', 'align-items': 'center', gap: '6px', color: 'var(--accent)' }}>
-              <span>💡</span> Need Help? Press <kbd style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', padding: '1px 5px', 'border-radius': '4px', 'font-family': 'var(--font-mono)', color: 'var(--accent)' }}>?</kbd>
-            </div>
-            <div style={{ color: 'var(--fg-muted)', 'line-height': '1.4' }}>
-              Press <kbd style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border)', padding: '1px 4px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>?</kbd> anytime for Quick Actions &amp; keybindings.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent('mira:open-help'))
-              setShowKeyboardTip(false)
-            }}
-            class="btn btn-solid"
-            style={{ padding: '6px 12px', 'font-size': '11px', 'font-weight': '600', 'flex-shrink': '0' }}
-          >
-            Open ?
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowKeyboardTip(false)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              cursor: 'pointer',
-              color: 'var(--fg-muted)',
-              'font-size': '16px',
-              padding: '2px 6px',
-              'border-radius': 'var(--r-sm)',
-            }}
-            title="Dismiss tip"
-          >
-            ✕
-          </button>
-        </div>
-      </Show>
+
     </section>
   )
 }

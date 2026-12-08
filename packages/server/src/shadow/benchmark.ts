@@ -58,13 +58,20 @@ function pctDelta(candidate: number, baseline: number): number {
   return ((candidate - baseline) / baseline) * 100
 }
 
+function isMeasuredReport(r: BenchmarkReport | undefined): r is BenchmarkReport {
+  if (!r) return false
+  const d = r.details as Record<string, unknown> | undefined
+  if (d && (d.measured === false || d.unavailable === true)) return false
+  return true
+}
+
 function avgReports(reports: Record<string, BenchmarkReport>): {
   latencyMs: number
   successRate: number
   costPerTask: number
 } {
-  const vals = Object.values(reports)
-  if (vals.length === 0) return { latencyMs: 0, successRate: 0.87, costPerTask: 0.18 }
+  const vals = Object.values(reports).filter(isMeasuredReport)
+  if (vals.length === 0) return { latencyMs: 0, successRate: 0, costPerTask: 0.18 }
   const latencyMs = Math.round(vals.reduce((a, r) => a + (r.latencyMs ?? 0), 0) / vals.length)
   const successRate = vals.reduce((a, r) => a + (r.successRate ?? 0.87), 0) / vals.length
   const costPerTask = vals.reduce((a, r) => a + (r.costDelta ?? 0), 0) / vals.length + 0.18
@@ -196,16 +203,16 @@ export class ShadowBenchmark {
       delta,
       aggregated: {
         production: {
-          latencyMs: prodAgg.latencyMs || 12_000,
-          successRate: prodAgg.successRate || 0.87,
-          costPerTask: prodAgg.costPerTask || 0.18,
+          latencyMs: prodAgg.latencyMs,
+          successRate: prodAgg.successRate,
+          costPerTask: prodAgg.costPerTask,
           regressionRate: prodRegressionRate,
           securityViolations: prodSec,
         },
         candidate: {
-          latencyMs: candAgg.latencyMs || 12_000,
-          successRate: candAgg.successRate || 0.87,
-          costPerTask: candAgg.costPerTask || 0.18,
+          latencyMs: candAgg.latencyMs,
+          successRate: candAgg.successRate,
+          costPerTask: candAgg.costPerTask,
           regressionRate: candRegressionRate,
           securityViolations: candSec,
         },

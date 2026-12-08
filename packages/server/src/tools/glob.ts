@@ -23,7 +23,7 @@ export const globTool = {
       throw new WorkspaceConfinementError(`Glob pattern "${pattern}" cannot contain ".." traversal`)
     }
     const base = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, cwd ?? ".", "read").resolvedPath
+      ? confineToolPath(ctx.workspaceContext, cwd ?? ".", "read", ctx.cwd).resolvedPath
       : resolve(ctx.cwd ?? process.cwd(), cwd ?? ".")
     const glob = new Glob(pattern)
     const results: string[] = []
@@ -49,7 +49,7 @@ export const grepTool = {
   schema: grepSchema,
   async execute({ pattern, include, path, limit = 50 }, ctx) {
     const cwd = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, path ?? ".", "read").resolvedPath
+      ? confineToolPath(ctx.workspaceContext, path ?? ".", "read", ctx.cwd).resolvedPath
       : resolve(ctx.cwd ?? process.cwd(), path ?? ".")
     const args = ["-rn", "--color=never", pattern, cwd]
     if (include) args.splice(1, 0, `--include=${include}`)

@@ -36,6 +36,7 @@ interface SessionRow {
   cwd: string | null
   projectId: string | null
   workspaceId?: string | null
+  selectedWorkingDirectory?: string | null
 }
 
 /** Zod schema for POST /session body validation. */
@@ -46,6 +47,8 @@ const createSessionSchema = z.object({
   parentID: z.string().min(1).optional(),
   cwd: z.string().optional(),
   projectId: z.string().optional(),
+  projectName: z.string().min(1).max(200).optional(),
+  targetFolder: z.string().max(500).optional(),
   workspaceId: z.string().min(1).optional(),
   allocateWorkspace: z.boolean().optional(),
 })
@@ -215,6 +218,11 @@ export function mountSessionRoutes(
     try {
       rawSession = await prompt.createSession({
         ...body,
+        allocateWorkspace:
+          body.allocateWorkspace ??
+          (deps.workspaceManager && (body.projectId || body.projectName || body.cwd)
+            ? true
+            : undefined),
         ownerID: owner,
         // Stamp the org the creating owner belongs to (P3.3); null when orgless
         // or when ownership is off (sessions are global then — no org needed).
@@ -248,8 +256,10 @@ export function mountSessionRoutes(
       cwd: (rawSession as Partial<SessionRow>).cwd ?? null,
       projectId: (rawSession as Partial<SessionRow>).projectId ?? null,
       workspaceId: (rawSession as Partial<SessionRow>).workspaceId ?? null,
+      selectedWorkingDirectory: (rawSession as Partial<SessionRow>).selectedWorkingDirectory ?? null,
     }
-    deps.sessionOwnerCache.set(session.id, {
+    const projectContext = (rawSession as { projectContext?: unknown }).projectContext
+    deps.sessionOwnerCache?.set(session.id, {
       owner: session.ownerID ?? null,
       org: session.orgID ?? null,
       ts: Date.now(),
@@ -259,13 +269,23 @@ export function mountSessionRoutes(
       payload: JSON.parse(JSON.stringify(session)) as JsonValue,
       timestamp: Date.now(),
     })
-    return c.json(session, 201)
+    return c.json(projectContext ? { ...session, projectContext } : session, 201)
   })
   app.get('/session/:id', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
     const session = await deps.authorizedSession(id, c)
     if (!session) return c.json({ error: 'not found' }, 404)
+    if (deps.workspaceManager && (session.workspaceId || session.projectId)) {
+      try {
+        const resolved = prompt.resolveSessionProjectContext(session)
+        if (resolved.projectContext) {
+          return c.json({ ...session, projectContext: resolved.projectContext })
+        }
+      } catch {
+        // Return session row even if workspace recovery/inspection is handled later
+      }
+    }
     return c.json(session)
   })
   app.get('/session/:id/children', async (c: Context) => {
@@ -315,7 +335,7 @@ export function mountSessionRoutes(
         .where(eq(sessions.id, forked.sessionID))
       const created = (await prompt.getSession(forked.sessionID)) as SessionRow | undefined
       if (created) {
-        deps.sessionOwnerCache.set(created.id, {
+        deps.sessionOwnerCache?.set(created.id, {
           owner: created.ownerID ?? null,
           org: created.orgID ?? null,
           ts: Date.now(),
@@ -529,18 +549,35 @@ export function mountSessionRoutes(
     const owner = isOwnershipEnabled()
       ? (deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? 'default')
       : null
-    const created = await prompt.createSession({
-      title,
-      model: model ?? undefined,
-      parentID,
-      agent: agent ?? undefined,
-      ownerID: owner,
-      orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
-      // Imported cwd is untrusted; snapshots are rebased into this server workspace.
-      cwd: process.cwd(),
-      projectId: srcSession.projectId ?? undefined,
-      emitEvent: false,
-    })
+    const importedProjectId = srcSession.projectId?.trim() || undefined
+    let created: Awaited<ReturnType<SessionPrompt['createSession']>>
+    try {
+      created = await prompt.createSession({
+        title,
+        model: model ?? undefined,
+        parentID,
+        agent: agent ?? undefined,
+        ownerID: owner,
+        orgID: owner ? (deps.orgOfOwner(owner) ?? null) : null,
+        // Imported cwd is untrusted; omit process.cwd() when binding to a projectId or workspaceManager.
+        cwd: !importedProjectId && !deps.workspaceManager ? process.cwd() : undefined,
+        projectId: importedProjectId,
+        allocateWorkspace: importedProjectId && deps.workspaceManager ? true : undefined,
+        emitEvent: false,
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceLifecycleError) {
+        return c.json({ error: err.message }, err.status as 400 | 404 | 409)
+      }
+      if (err instanceof WorkspaceAuthorizationError || err instanceof WorkspaceConfinementError) {
+        return c.json({ error: err.message }, 403)
+      }
+      throw err
+    }
+    const rebaseRoot =
+      created.cwd ??
+      (created as { selectedWorkingDirectory?: string | null }).selectedWorkingDirectory ??
+      process.cwd()
     let copiedMessages = 0
     let copiedParts = 0
     for (const m of body.messages ?? []) {
@@ -587,7 +624,7 @@ export function mountSessionRoutes(
     }
     let copiedSnapshots = 0
     for (const s of body.snapshots ?? []) {
-      const safePath = remapImportedSnapshotPath(s.path, srcSession.cwd, process.cwd())
+      const safePath = remapImportedSnapshotPath(s.path, srcSession.cwd, rebaseRoot)
       if (!safePath) continue
       try {
         await db.insert(db.schema.fileSnapshots).values({
@@ -603,7 +640,7 @@ export function mountSessionRoutes(
         /* skip malformed snapshot */
       }
     }
-    deps.sessionOwnerCache.set(created.id, {
+    deps.sessionOwnerCache?.set(created.id, {
       owner: (created as { ownerID?: string | null }).ownerID ?? owner,
       org: (created as { orgID?: string | null }).orgID ?? null,
       ts: Date.now(),

@@ -341,23 +341,22 @@ export class MissionBudget {
  * half of the anti-evasion property: even if a caller forgets to pass the budget
  * explicitly, the ambient one is found.
  */
-let ambient: MissionBudget | undefined
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+const missionStorage = new AsyncLocalStorage<MissionBudget>()
 
 export function setAmbientMission(b: MissionBudget | undefined): void {
-  ambient = b
+  if (b) {
+    missionStorage.enterWith(b)
+  }
 }
 
 export function getAmbientMission(): MissionBudget | undefined {
-  return ambient
+  return missionStorage.getStore()
 }
 
-/** Run `fn` with `b` as the ambient mission (restores the previous one). */
+/** Run `fn` with `b` as the ambient mission using AsyncLocalStorage. */
 export async function withAmbientMission<T>(b: MissionBudget, fn: () => Promise<T>): Promise<T> {
-  const prev = ambient
-  ambient = b
-  try {
-    return await fn()
-  } finally {
-    ambient = prev
-  }
+  return missionStorage.run(b, fn)
 }
+

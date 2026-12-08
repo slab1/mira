@@ -49,17 +49,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.0'
 
       - name: Install dependencies
-        run: bun install --production --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Run tests
         run: bun test
@@ -68,10 +68,10 @@ jobs:
         run: bun run build
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to Container Registry
-        uses: docker/login-action@v2
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -79,7 +79,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v4
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -91,7 +91,7 @@ jobs:
             type=sha,prefix={{branch}}-,format=long
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v4
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -112,7 +112,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Deploy to staging
         uses: appleboy/ssh-action@v1
@@ -159,7 +159,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Deploy canary
         uses: appleboy/ssh-action@v1
@@ -211,17 +211,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.0'
 
       - name: Run canary test suite
         run: |
           bun install --frozen-lockfile
-          bun test packages/server/src/patching/governance/canary.test.ts
+          bun test packages/server/src/canary/canary.test.ts
           bun test packages/server/src/patching/governance/
 
   # Promote to Production (manual approval required)
@@ -237,7 +237,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Wait for manual approval
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -282,7 +282,7 @@ jobs:
           sleep 60
           curl -f https://mira.slab1.com/api/health
           curl https://mira.slab1.com/api/governance/state
-          bun test packages/server/src/routes/health.test.ts
+          bun test packages/server/src/routes/metrics-access.test.ts
 
   # Rollback workflow
   rollback:
@@ -293,11 +293,11 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Get rollback target
         id: rollback
-        uses: actions/github-script@v6
+        uses: actions/github-script@v9
         with:
           script: |
             const { data: deployments } = await github.rest.actions.listWorkflowRuns({
@@ -346,7 +346,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Send Slack notification
         if: always()

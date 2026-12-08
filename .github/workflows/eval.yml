@@ -159,7 +159,7 @@ jobs:
           EVAL_RESULTS_GLOB: 'eval-results/**/*.json'
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
-          bun run eval -- --check-drift || echo "::warning::Drift check not configured or baseline missing"
+          bun run --cwd packages/server src/eval/index.ts --check-drift || echo "::warning::Drift check not configured or baseline missing"
       - name: Notify on drift
         if: failure()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

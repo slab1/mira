@@ -29,12 +29,15 @@ import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ShadowMira } from '../shadow/shadow.js'
 import { EvolutionObserver } from '../evolution/observer.js'
-import { diagnose } from '../evolution/diagnosis.js'
+import { investigate } from '../evolution/diagnosis.js'
 import { propose } from '../evolution/proposal.js'
 import { createExperiment } from '../evolution/experiment.js'
 import { verify } from '../evolution/verifier.js'
-import { evaluate, defaultBaseline, type BaselineMetrics } from '../evolution/evaluator.js'
+import { evaluate, defaultBaseline, type BaselineMetrics, type CandidateMetrics } from '../evolution/evaluator.js'
+import { measureVariant } from '../shadow/variant-benchmark.js'
 import { ImprovementLedger } from '../evolution/ledger.js'
+import { EvolutionMemory } from '../memory-evolution/evolution-memory.js'
+import { EvolutionCoordinator, type CandidateSynthesizer } from '../evolution/coordinator.js'
 import { RiskEngine } from '../evolution/risk.js'
 import { selectLevel, requiresApproval, AutonomyLevels } from '../evolution/autonomy.js'
 import {
@@ -119,6 +122,12 @@ export interface EvolutionRouteDeps {
   workspaceManager?: WorkspaceManager
   /** Require bearer authentication across mutating evolution endpoints. */
   requireAuth?: boolean
+  /** Optional EvolutionMemory instance for failure/research retrieval. */
+  evolutionMemory?: EvolutionMemory
+  /** Optional EvolutionCoordinator instance for autonomous observe→verify→evaluate cycles. */
+  coordinator?: EvolutionCoordinator
+  /** Optional candidate diff synthesizer used by POST /evolution/coordinate. */
+  candidateSynthesizer?: CandidateSynthesizer
 }
 
 /** Normalized shadow outcome recorded in ledger evidence + observe response.
@@ -507,6 +516,38 @@ export function mountEvolutionRoutes(
     }
   })()
 
+  const evolutionMemory =
+    deps.evolutionMemory ??
+    (() => {
+      try {
+        return new EvolutionMemory(db, bus)
+      } catch {
+        return undefined
+      }
+    })()
+
+  const coordinator =
+    deps.coordinator ??
+    new EvolutionCoordinator({
+      db,
+      bus,
+      observer,
+      ledger,
+      riskEngine,
+      approvalGate,
+      resourceLimits,
+      securityValidator,
+      rollbackManager,
+      systemRollback,
+      loopGuard,
+      researchGate,
+      evolutionMemory,
+      shadowMira: deps.shadowMira,
+      workspaceManager: deps.workspaceManager,
+      repoRoot: deps.repoRoot,
+      candidateSynthesizer: deps.candidateSynthesizer,
+    })
+
   // ── GET /evolution/health ────────────────────────────────────────
   app.get('/evolution/health', (c) => {
     return c.json({
@@ -518,6 +559,7 @@ export function mountEvolutionRoutes(
       fallback: 'colibri',
       hardware: 'no local hardware required (colibri opportunistic)',
       observer: observer.health(),
+      coordinator: coordinator.health(),
       ledger: ledger.health(),
       risk: 'RiskEngine wired',
       autonomy: 'AutonomyLevels 0-5 wired',
@@ -535,7 +577,9 @@ export function mountEvolutionRoutes(
       routes: [
         'GET /evolution/health',
         'POST /evolution/observe',
+        'POST /evolution/coordinate',
         'GET /evolution/ledger',
+        'GET /evolution/ledger/:id/history',
         'GET /evolution/metrics',
         'GET /evolution/complexity',
         'GET /evolution/risk/:id',
@@ -564,6 +608,41 @@ export function mountEvolutionRoutes(
       shadow: 'Implemented (Phase 4)',
       timestamp: Date.now(),
     })
+  })
+
+  // ── POST /evolution/coordinate — end-to-end autonomous cycle ─────
+  app.post('/evolution/coordinate', async (c) => {
+    const auth = enforceEvolutionAuth(c, true, 'run evolution coordinator cycle')
+    if (auth instanceof Response) return auth
+    let body: Record<string, unknown> | null = null
+    try {
+      body = (await c.req.json()) as Record<string, unknown> | null
+    } catch {
+      body = null
+    }
+    const failureRaw = body?.['failure']
+    if (typeof failureRaw !== 'string' || !failureRaw.trim()) {
+      return c.json({ error: 'body.failure string required' }, 400)
+    }
+    const evidence = (body?.['evidence'] ?? null) as JsonValue
+    const sessionRaw = body?.['sessionID']
+    const changedRaw = body?.['changedFiles']
+    const patchRaw = body?.['patch']
+    const permRaw = body?.['permissionScope']
+    const costRaw = body?.['cost']
+    const researchRaw = body?.['research']
+    const result = await coordinator.runCycle({
+      failure: failureRaw.slice(0, 500),
+      evidence,
+      sessionID: typeof sessionRaw === 'string' && sessionRaw ? sessionRaw.slice(0, 100) : undefined,
+      changedFiles: Array.isArray(changedRaw) ? changedRaw.map(String).slice(0, 20) : undefined,
+      patch: typeof patchRaw === 'string' ? patchRaw : undefined,
+      permissionScope: typeof permRaw === 'string' ? permRaw.slice(0, 200) : undefined,
+      cost: typeof costRaw === 'number' && Number.isFinite(costRaw) ? costRaw : undefined,
+      callerIdentity: auth.owner,
+      research: researchRaw as Parameters<EvolutionCoordinator['runCycle']>[0]['research'],
+    })
+    return c.json({ ok: true, cycle: result })
   })
 
   // ── POST /evolution/observe ──────────────────────────────────────
@@ -704,8 +783,12 @@ export function mountEvolutionRoutes(
         ? `session:${sessionID}`
         : 'system'
 
-    // Pipeline: Diagnosis → Proposal
-    const diagnosis = diagnose(observed)
+    // Pipeline: Failure Memory Lookup → Causal Diagnosis → Proposal
+    const priorFailures = evolutionMemory ? evolutionMemory.findPriorFailures(failure, 5) : []
+    const diagnosis = investigate(observed, {
+      priorFailures,
+      candidateFiles: changedFiles,
+    })
     const proposal = propose(diagnosis, callerIdentity)
 
     // ── §10 research trust boundary — Research → Validate → advisory evidence ──
@@ -796,11 +879,12 @@ export function mountEvolutionRoutes(
       candidate ? { targetFile: candidate.targetFile, appliable: true } : undefined,
     )
 
-    // Materialize the candidate tree up front so the shadow stage can measure
-    // the candidate BY EXECUTION (shadow/variant-benchmark.ts) rather than by
-    // caller-supplied numbers. Disposable; removed after measurement.
+    // Materialize the candidate tree up front so verification and shadow can
+    // measure the candidate BY EXECUTION rather than synthetic numbers.
+    // Fail-closed: if a candidate patch fails to materialize, block evolution.
     let variantWorkspace: VariantWorkspace | null = null
     let variantDir: string | undefined
+    let materializationError: string | null = null
     if (candidate) {
       try {
         // Same root the candidate validated against — the tree must be a copy
@@ -811,8 +895,14 @@ export function mountEvolutionRoutes(
           workspaceManager: deps.workspaceManager,
         })
         const mat = await variantWorkspace.materialize(proposal.id, candidate.patch)
-        if (mat.candidate) variantDir = mat.candidate.dir
-      } catch {}
+        if (mat.candidate) {
+          variantDir = mat.candidate.dir
+        } else {
+          materializationError = mat.reason || 'candidate workspace failed to materialize'
+        }
+      } catch (err) {
+        materializationError = `candidate materialization error: ${String(err).slice(0, 300)}`
+      }
     }
 
     // ── Phase 2 gates: Risk → Autonomy → Approval → Resources → Security → Verifier
@@ -896,6 +986,12 @@ export function mountEvolutionRoutes(
       gatedReason.push(`approval pending: ${approval.reason} (level ${level}, risk ${risk.level})`)
     }
 
+    if (candidate && materializationError) {
+      blocked = true
+      blockedBy = blockedBy ?? 'materialization'
+      gatedReason.push(materializationError)
+    }
+
     let verification: Awaited<ReturnType<typeof verify>> | null = null
     let evaluation: ReturnType<typeof evaluate> | null = null
     let shadowMeta: ShadowMeta | null = null
@@ -909,6 +1005,8 @@ export function mountEvolutionRoutes(
       // Do not run verifier when gated — record as pending/blocked for ledger
       verification = {
         verified: false,
+        kind: candidate ? 'candidate' : 'investigation',
+        provenance: 'unavailable',
         regression: false,
         security: { passed: securityPre.passed, issues: securityPre.findings },
         static: { passed: false, issues: gatedReason },
@@ -919,7 +1017,7 @@ export function mountEvolutionRoutes(
           casesPassed: 0,
           issues: gatedReason,
         },
-        benchmark: { latencyMs: 0, successRate: 0, costDelta: 0 },
+        benchmark: { latencyMs: 0, costDelta: 0, provenance: 'unavailable' },
         details: {
           blocked: true,
           blockedBy,
@@ -932,12 +1030,13 @@ export function mountEvolutionRoutes(
         timestamp: Date.now(),
       }
       evaluation = {
-        decision: 'reject',
+        decision: 'blocked',
+        provenance: 'unavailable',
         reason: `blocked by ${blockedBy}: ${gatedReason.join(' | ')}`,
         scores: {
           success: { baseline: 0.87, candidate: 0, delta: -0.87, pass: false },
-          latency: { baseline: 12000, candidate: 0, deltaPct: 0, pass: true },
-          cost: { baseline: 0.18, candidate: 0, deltaPct: 0, pass: true },
+          latency: { baseline: 12000, candidate: 0, deltaPct: 0, pass: false },
+          cost: { baseline: 0.18, candidate: 0, deltaPct: 0, pass: false },
           regression: { baseline: 0.08, candidate: 0, delta: 0, pass: true },
           security: { baseline: 2, candidate: 99, pass: false },
         },
@@ -945,55 +1044,90 @@ export function mountEvolutionRoutes(
         details: { blocked: true, blockedBy } as unknown as JsonValue,
       }
       verdict =
-        blockedBy === 'approval'
-          ? 'pending_approval'
-          : blockedBy === 'budget'
-            ? 'budget_blocked'
-            : 'security_blocked'
-    } else {
-      // §4: verify the CANDIDATE when there is one. A proposal with no real
-      // change has nothing to verify — the result says "unverified" rather
-      // than passing on a check that never looked at the patch.
+        blockedBy === 'materialization'
+          ? 'materialization_blocked'
+          : blockedBy === 'approval'
+            ? 'pending_approval'
+            : blockedBy === 'budget'
+              ? 'budget_blocked'
+              : 'security_blocked'
+    } else if (!candidate || !variantDir) {
+      // §24 + Audit Gap 2: An observation without a materialized appliable
+      // candidate is strictly an investigation — it cannot become a verified
+      // candidate or enter ShadowMira pretending to be one.
+      const invReason = 'investigation only — no appliable candidate patch was materialized'
       verification = await verify(experiment, {
-        runStatic: Boolean(variantDir),
+        runStatic: false,
         category: proposal.affectedEngine,
-        ...(variantDir ? { treeDir: variantDir } : {}),
       })
-      // Longitudinal evaluation (§16): use an evidence-based baseline derived
-      // from accepted ledger history when available — with drift detection:
-      // a metric whose recent window diverges from history adapts to the
-      // recent window and raises an alarm. Otherwise the evaluator's
-      // hardcoded DEFAULT_BASELINE applies.
+      evaluation = evaluate(verification)
+      shadowMeta = {
+        source: 'skipped',
+        verdict: 'skipped',
+        reasoning: invReason,
+      }
+      verdict = 'investigation'
+    } else {
+      // §4: verify the MATERIALIZED CANDIDATE tree directly.
+      verification = await verify(experiment, {
+        runStatic: true,
+        category: proposal.affectedEngine,
+        treeDir: variantDir,
+      })
       const derived = deriveLongitudinalBaselineDetailed(ledger.list(200))
       const longitudinalBaseline = derived.baseline
       baselineDrift = derived.drift
-      evaluation = evaluate(verification, longitudinalBaseline ?? undefined)
+
+      const measuredVariant = await measureVariant({
+        dir: variantDir,
+        version: experiment.simulationId,
+        profile: proposal.affectedEngine,
+      })
+      const effectiveBaseline = longitudinalBaseline ?? defaultBaseline()
+      const measuredCandidateMetrics: Partial<CandidateMetrics> | undefined = measuredVariant
+        ? {
+            successRate:
+              measuredVariant.profilePassed === false
+                ? Math.min(measuredVariant.successRate, measuredVariant.behavioralScore ?? 0.5, 0.5)
+                : measuredVariant.successRate,
+            latencyMs: measuredVariant.latencyMs,
+            costPerTask: effectiveBaseline.costPerTask,
+            regressionRate: verification.regression ? 0.12 : 0.04,
+            securityViolations: verification.security.passed ? 0 : 1,
+            verified: verification.verified,
+            measured: true,
+            provenance: 'measured',
+            metricProvenance: {
+              successRate: 'measured',
+              latencyMs: 'measured',
+              costPerTask: 'derived',
+              regressionRate: 'derived',
+              securityViolations: 'derived',
+            },
+          }
+        : undefined
+
+      evaluation = evaluate(
+        verification,
+        longitudinalBaseline ?? undefined,
+        measuredCandidateMetrics,
+      )
 
       // ── Shadow Mira (P0) — full shadow comparison with isolated benchmarking ──
-      // Only runs when the evaluator accepts: shadow can only downgrade an
-      // accept (worse→reject, neutral→annotate) — running a full isolated
-      // benchmark on an already-rejected candidate is wasted cost.
-      // On shadow error we fall back to the heuristic comparison AND mark the
-      // run failed — the unified gate below then refuses 'verified' (fail-closed:
-      // missing independent evidence must not stamp a candidate as verified).
+      // Only runs when the evaluator accepts with real measured variant evidence.
       let shadowErrored = false
-      if (shadowMira && evaluation.decision === 'accept') {
+      if (shadowMira && evaluation.decision === 'accept' && measuredVariant) {
         const engineId = SHADOW_ENGINE_BY_AFFECTED[proposal.affectedEngine] ?? 'agent'
         try {
-          // §5 candidate versioning: the candidate's benchmark numbers are the
-          // VERIFIER's real measurements of the sandbox experiment — the
-          // verify run IS the candidate executing, so candidate ≠ production
-          // by measurement, not by invention.
           const shadowRun = await shadowMira.startShadow(engineId, {
             versionSuffix: experiment.simulationId,
-            latencyMs: verification.benchmark?.latencyMs ?? 0,
-            successRate: verification.benchmark?.successRate ?? 0.9,
-            costDelta: verification.benchmark?.costDelta ?? 0,
+            latencyMs: measuredVariant.latencyMs,
+            successRate:
+              measuredCandidateMetrics?.successRate ?? measuredVariant.successRate,
+            costDelta: measuredVariant.costDelta,
+            provenance: 'measured',
             profile: proposal.affectedEngine,
-            // A real materialized candidate tree, when the proposal carried one:
-            // the shadow then measures the candidate BY EXECUTING checks inside
-            // that tree instead of trusting these numbers.
-            ...(variantDir ? { variantDir } : {}),
+            variantDir,
           })
           shadowMeta = {
             source: 'full',
@@ -1027,7 +1161,6 @@ export function mountEvolutionRoutes(
               } as unknown as JsonValue,
             }
           }
-          // verdict 'better' → evaluation decision stands
         } catch (e) {
           shadowErrored = true
           const errorReason = String(e).slice(0, 300)
@@ -1048,8 +1181,6 @@ export function mountEvolutionRoutes(
               timestamp: Date.now(),
             } as unknown as import('../types/index.js').BusEvent)
           } catch {}
-          // Heuristic comparison from evaluation scores — weak, self-referential
-          // evidence, recorded for observability only (never stamps verified).
           const heuristic = compareHeuristicShadow(evaluation, verification.security.passed)
           if (heuristic)
             shadowMeta = {
@@ -1059,14 +1190,12 @@ export function mountEvolutionRoutes(
             }
         }
       } else if (shadowMira) {
-        // Evaluator already rejected — no shadow needed for the decision
         shadowMeta = {
           source: 'skipped',
           candidateEngineId: SHADOW_ENGINE_BY_AFFECTED[proposal.affectedEngine] ?? 'agent',
           verdict: 'skipped',
         }
       } else {
-        // Shadow not bound (early boot / tests) — heuristic comparison only
         const heuristic = compareHeuristicShadow(evaluation, verification.security.passed)
         if (heuristic) {
           shadowMeta = {
@@ -1115,8 +1244,6 @@ export function mountEvolutionRoutes(
       }
 
       // ── Unified self-modification gate (P1.1) — final arm ──
-      // Even when verification + evaluation pass, never mark "verified"
-      // unless confidence ∧ validation ∧ rollback all hold. Fail-closed.
       const fullGate = checkSelfModificationGate(
         {
           confidence: diagnosis.confidence,
@@ -1128,10 +1255,11 @@ export function mountEvolutionRoutes(
         },
         DEFAULT_CONFIDENCE_THRESHOLD,
       )
-      if (fullGate.allowed) {
+      if (evaluation.decision === 'blocked') {
+        verdict = 'blocked'
+      } else if (fullGate.allowed) {
         verdict = 'verified'
       } else if (evaluation.decision === 'accept') {
-        // Evaluation accepted but the unified policy denied — downgrade.
         verdict = 'gated'
         evaluation = {
           ...evaluation,
@@ -1146,10 +1274,6 @@ export function mountEvolutionRoutes(
         verdict = 'rejected'
       }
 
-      // Fail-closed on shadow error (§5): 'verified' stamps independent
-      // evidence — a shadow run that failed to produce any must not earn it.
-      // Heuristic fallback evidence (self-referential) is recorded but is not
-      // independent, so the strongest downgrade is to 'gated' (pending evidence).
       if (shadowErrored && verdict === 'verified') {
         verdict = 'gated'
         evaluation = {
@@ -1167,6 +1291,26 @@ export function mountEvolutionRoutes(
     // every downstream reader (approvals, investigations, metrics, the
     // longitudinal baseline). A storage failure is a server error, not a
     // successful run with a phantom entry.
+    // §6 system rollback: capture post-change snapshot and verify restoration readiness
+    let systemAfter: ReturnType<typeof systemRollback.capture> | null = null
+    let restorationReadiness: ReturnType<typeof systemRollback.verifyRestorationReadiness> | null =
+      null
+    try {
+      if (systemBefore) {
+        systemAfter = systemRollback.capture()
+        systemRollback.recordCandidate(proposal.id, systemBefore, systemAfter)
+        restorationReadiness = systemRollback.verifyRestorationReadiness(proposal.id)
+        if (!restorationReadiness.ready && verdict === 'verified') {
+          verdict = 'gated'
+          evaluation = {
+            ...evaluation,
+            decision: 'reject',
+            reason: `system restoration readiness check failed: missing ${restorationReadiness.missingAdapters.join(', ')}`,
+          }
+        }
+      }
+    } catch {}
+
     try {
       ledger.remember({
         id: proposal.id,
@@ -1314,9 +1458,12 @@ export function mountEvolutionRoutes(
     const limitRaw = c.req.query('limit')
     const limit = limitRaw ? Math.min(100, Math.max(1, Number(limitRaw) || 50)) : 50
     const entries = ledger.list(limit)
+    const integrity = ledger.verifyIntegrity()
     return c.json({
       ok: true,
       count: ledger.count(),
+      eventCount: integrity.totalEvents,
+      integrity,
       limit,
       entries: entries.map((e) => ({
         id: e.id,
@@ -1329,6 +1476,24 @@ export function mountEvolutionRoutes(
         evidence: e.evidence,
         createdAt: e.createdAt,
       })),
+    })
+  })
+
+  // ── GET /evolution/ledger/:id/history ────────────────────────────
+  app.get('/evolution/ledger/:id/history', (c) => {
+    const id = c.req.param('id')
+    const limitRaw = c.req.query('limit')
+    const limit = limitRaw ? Math.min(200, Math.max(1, Number(limitRaw) || 100)) : 100
+    const events = ledger.history(id, limit)
+    if (events.length === 0 && !ledger.get(id)) {
+      return c.json({ error: 'not found', id }, 404)
+    }
+    return c.json({
+      ok: true,
+      id,
+      count: events.length,
+      integrity: ledger.verifyIntegrity(),
+      events,
     })
   })
 
@@ -1793,9 +1958,12 @@ export function mountEvolutionRoutes(
     const id = c.req.param('id')
     const meta = systemRollback.metadata(id)
     if (!meta) return c.json({ error: 'no system rollback metadata recorded', id }, 404)
+    const readiness = systemRollback.verifyRestorationReadiness(id)
     return c.json({
       ok: true,
       metadata: meta,
+      hasAfterSnapshot: systemRollback.hasAfterSnapshot(id),
+      restorationReadiness: readiness,
       note: '§6: file rollback ≠ system rollback — this metadata drives engine rollback()/config restore; systemRollbackMetadata is recorded in ledger evidence',
     })
   })
@@ -1957,6 +2125,7 @@ export function mountEvolutionRoutes(
     mountEvolutionProposalRoutes(app, {
       governance: deps.governance,
       rollbackManager,
+      systemRollback,
       canaryStart: deps.canaryStart,
       resourceLimits,
       ledger,
@@ -1980,6 +2149,8 @@ export function mountEvolutionProposalRoutes(
     governance: GovernanceGateLike
     /** Exact-point refresh after promote (snapshot linkage by patchId) */
     rollbackManager?: RollbackManager
+    /** §6 system rollback manager for pre/post capture + restoration readiness check */
+    systemRollback?: SystemRollbackManager
     /** Auto-canary (P3.6/Phase 5): start a canary for the patched engine after
      *  a successful promote. Returns the canary id, or null when skipped. */
     canaryStart?: (affectedEngine: string) => { canaryId: string } | null
@@ -2046,7 +2217,39 @@ export function mountEvolutionProposalRoutes(
     const id = c.req.param('id')
     const exists = await governance.get(id)
     if (!exists) return c.json({ error: 'not found', id }, 404)
+
+    let systemBefore: ReturnType<SystemRollbackManager['capture']> | null = null
+    if (deps.systemRollback) {
+      try {
+        systemBefore = deps.systemRollback.capture()
+      } catch {}
+    }
+
     const result = await governance.promote(id)
+
+    let readiness: ReturnType<SystemRollbackManager['verifyRestorationReadiness']> | undefined
+    if (result.applied && deps.systemRollback && systemBefore) {
+      try {
+        const systemAfter = deps.systemRollback.capture()
+        deps.systemRollback.recordCandidate(id, systemBefore, systemAfter)
+        readiness = deps.systemRollback.verifyRestorationReadiness(id)
+        if (!readiness.ready) {
+          try {
+            await governance.rollback(
+              id,
+              `missing system restoration mechanisms: ${readiness.missingAdapters.join(', ')}`,
+            )
+          } catch {}
+          return c.json({
+            applied: false,
+            rollbackTriggered: true,
+            reason: `system_restoration_unavailable: ${readiness.missingAdapters.join(', ')}`,
+            restorationReadiness: readiness,
+          })
+        }
+      } catch {}
+    }
+
     // Exact rollback linkage: the applier snapshots pre-images with
     // message_id = patchId under the evolution marker session; refresh the
     // point so POST /evolution/rollback/:id restores exactly this patch.
@@ -2084,6 +2287,7 @@ export function mountEvolutionProposalRoutes(
       prUrl: result.prUrl,
       regressionBlocked: result.regressionBlocked,
       reason: result.reason,
+      ...(readiness ? { restorationReadiness: readiness } : {}),
       ...(canary ? { canary: canary.canaryId } : {}),
     })
   })
