@@ -38,9 +38,9 @@ function isIgnored(file: string): boolean {
   return IGNORED_SEGMENTS.some((seg) => file.includes(seg))
 }
 
-function run(cmd: string[]): string {
+function run(cmd: string[], cwd?: string): string {
   try {
-    const proc = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe' })
+    const proc = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe', ...(cwd ? { cwd } : {}) })
     if (proc.exitCode !== 0) return ''
     return new TextDecoder().decode(proc.stdout)
   } catch {
@@ -51,7 +51,7 @@ function run(cmd: string[]): string {
 function changedFiles(cwd: string): string[] {
   const files = new Set<string>()
   // Working tree + staged changes
-  const status = run(['git', 'status', '--porcelain', '--untracked-files=normal'])
+  const status = run(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd)
   for (const line of status.split('\n')) {
     if (!line.trim()) continue
     // porcelain format: <XY> <path>
@@ -59,22 +59,19 @@ function changedFiles(cwd: string): string[] {
   }
   // Committed since the upstream merge-base (HEAD~1 when no upstream exists)
   let base = ''
-  const upstream = run([
-    'git',
-    'rev-parse',
-    '--abbrev-ref',
-    '--symbolic-full-name',
-    '@{upstream}',
-  ]).trim()
+  const upstream = run(
+    ['git', 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'],
+    cwd,
+  ).trim()
   if (upstream) {
-    base = run(['git', 'merge-base', 'HEAD', upstream]).trim()
+    base = run(['git', 'merge-base', 'HEAD', upstream], cwd).trim()
   }
   if (!base) {
-    const head = run(['git', 'rev-parse', '--verify', 'HEAD~1']).trim()
+    const head = run(['git', 'rev-parse', '--verify', 'HEAD~1'], cwd).trim()
     if (head) base = head
   }
   if (base) {
-    const diff = run(['git', 'diff', '--name-only', `${base}..HEAD`])
+    const diff = run(['git', 'diff', '--name-only', `${base}..HEAD`], cwd)
     for (const line of diff.split('\n')) if (line.trim()) files.add(line.trim())
   }
   const result: string[] = []
