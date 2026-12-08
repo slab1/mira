@@ -111,6 +111,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: build
+    # Deploy jobs run only when a deploy target is configured: set the repository
+    # variable DEPLOY_ENABLED=true (plus the STAGING_* secrets). Otherwise staging,
+    # canary and production are skipped and the build still validates.
+    if: ${{ vars.DEPLOY_ENABLED == 'true' }}
     environment:
       name: staging
       url: https://staging.mira.slab1.com
