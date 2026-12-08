@@ -23,6 +23,7 @@
  * | 10 | Known limitations | Implemented | no human UI yet (operator approves via API); two-person rule for high risk is Target; real human UI Target Phase 6 |
  */
 
+import { isDevLike } from '../auth/dev-mode.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ImprovementProposal } from './proposal.js'
@@ -185,7 +186,9 @@ export function createSqliteApprovalStore(db: MiraDB): ApprovalStore {
         tx()
       } catch (err) {
         if (result.authoritative) {
-          throw new Error(`failed to persist authoritative approval decision for ${id}: ${String(err)}`)
+          throw new Error(
+            `failed to persist authoritative approval decision for ${id}: ${String(err)}`,
+          )
         }
       }
     },
@@ -214,7 +217,9 @@ export function createSqliteApprovalStore(db: MiraDB): ApprovalStore {
         upsert.run(req.id, 'pending', JSON.stringify(req), Date.now())
       } catch (err) {
         if (req.risk?.level === 'high') {
-          throw new Error(`failed to persist high-risk pending approval for ${req.id}: ${String(err)}`)
+          throw new Error(
+            `failed to persist high-risk pending approval for ${req.id}: ${String(err)}`,
+          )
         }
       }
     },
@@ -228,7 +233,9 @@ export function createSqliteApprovalStore(db: MiraDB): ApprovalStore {
         upsert.run(id, 'decided', JSON.stringify(result), Date.now())
       } catch (err) {
         if (result.authoritative) {
-          throw new Error(`failed to persist authoritative approval decision for ${id}: ${String(err)}`)
+          throw new Error(
+            `failed to persist authoritative approval decision for ${id}: ${String(err)}`,
+          )
         }
       }
     },
@@ -472,9 +479,8 @@ export class ApprovalGate {
         return 7 * 24 * 3_600_000
       })()
     this.requireSignature =
-      opts?.requireSignature ??
-      (process.env.NODE_ENV === 'production' && process.env.MIRA_ALLOW_UNSIGNED_APPROVALS !== '1')
-    this.strictPersistence = opts?.strictPersistence ?? process.env.NODE_ENV === 'production'
+      opts?.requireSignature ?? (!isDevLike() && process.env.MIRA_ALLOW_UNSIGNED_APPROVALS !== '1')
+    this.strictPersistence = opts?.strictPersistence ?? !isDevLike()
     this.refreshPolicy()
     if (opts?.store) {
       this.store = opts.store
@@ -747,7 +753,12 @@ export class ApprovalGate {
       }
     }
     const decided = this.decided.get(hit.id)
-    if (decided && (!decided.approved || !decided.authoritative || (decided.artifactHash && decided.artifactHash !== h))) {
+    if (
+      decided &&
+      (!decided.approved ||
+        !decided.authoritative ||
+        (decided.artifactHash && decided.artifactHash !== h))
+    ) {
       return {
         ok: false,
         reason: `approval for ${hit.id} is no longer valid for artifact ${h} — re-approve the current artifact`,

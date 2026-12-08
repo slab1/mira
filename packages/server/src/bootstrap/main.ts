@@ -354,7 +354,7 @@ function orgOfOwner(owner: string | null | undefined): string | undefined {
 function resolveOwner(token: string): string | undefined {
   if (!token) return undefined
   if (REQUIRED_TOKEN && tokenEquals(token, REQUIRED_TOKEN)) return 'default'
-  if (process.env.NODE_ENV !== 'production') {
+  if (isDevLike()) {
     if (tokenEquals(token, 'dev-local-token-not-secret')) return 'default'
     const devToken = process.env.VITE_MIRA_TOKEN?.trim()
     if (devToken && tokenEquals(token, devToken)) return 'default'
@@ -377,7 +377,7 @@ function resolveRole(token: string): Role {
   if (!token) return 'operator'
   const devToken = process.env.VITE_MIRA_TOKEN?.trim()
   const isDevMasterToken =
-    process.env.NODE_ENV !== 'production' &&
+    isDevLike() &&
     (tokenEquals(token, 'dev-local-token-not-secret') ||
       (!!devToken && tokenEquals(token, devToken)))
   if ((REQUIRED_TOKEN && tokenEquals(token, REQUIRED_TOKEN)) || isDevMasterToken) {

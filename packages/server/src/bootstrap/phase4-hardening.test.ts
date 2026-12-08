@@ -7,10 +7,7 @@ import { createDatabase, migrate } from '../storage/db.js'
 import { DEFAULT_CONFIG } from '../config/defaults.js'
 import { initializeServices } from './services.js'
 import { createApp } from './server.js'
-import {
-  generateReviewCoverageManifest,
-  updateReviewManifest,
-} from '../review/coverage.js'
+import { generateReviewCoverageManifest, updateReviewManifest } from '../review/coverage.js'
 import { reviewCoverageTool } from '../tools/review-coverage.js'
 
 describe('Phase 4 Hardening: Auth/Route Alignment & Review Completeness', () => {
@@ -20,6 +17,7 @@ describe('Phase 4 Hardening: Auth/Route Alignment & Review Completeness', () => 
     MIRA_TOKEN: process.env.MIRA_TOKEN,
     VITE_MIRA_TOKEN: process.env.VITE_MIRA_TOKEN,
     MIRA_STRICT_AUTH: process.env.MIRA_STRICT_AUTH,
+    MIRA_DEV_MODE: process.env.MIRA_DEV_MODE,
   }
 
   afterEach(() => {
@@ -96,6 +94,40 @@ describe('Phase 4 Hardening: Auth/Route Alignment & Review Completeness', () => 
       }),
     )
     expect(coordRes.status).toBe(200)
+  })
+
+  test('an unset NODE_ENV is not dev-like: the built-in dev token is rejected', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-p4-nodeenv-'))
+    dirs.push(dir)
+    const db = createDatabase(join(dir, 'test.db'))
+    await migrate(db)
+    const config = structuredClone(DEFAULT_CONFIG)
+    const services = await initializeServices(config, db)
+
+    delete process.env.NODE_ENV
+    delete process.env.MIRA_DEV_MODE
+    delete process.env.MIRA_STRICT_AUTH
+    process.env.VITE_MIRA_TOKEN = 'dev-vite-secret'
+
+    const app = createApp({
+      config,
+      db,
+      services,
+      apiKeys: new Map(),
+      orgs: new Map(),
+      memberships: [],
+      requiredToken: 'real-secret',
+    })
+    for (const token of ['dev-local-token-not-secret', 'dev-vite-secret']) {
+      const res = await app.fetch(
+        new Request('http://localhost/engines', { headers: { Authorization: `Bearer ${token}` } }),
+      )
+      expect(res.status).toBe(401)
+    }
+    const ok = await app.fetch(
+      new Request('http://localhost/engines', { headers: { Authorization: 'Bearer real-secret' } }),
+    )
+    expect(ok.status).toBe(200)
   })
 
   test('review completeness blocks empty dispositions and unverified fixed findings', async () => {
