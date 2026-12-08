@@ -21,7 +21,6 @@
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import type { JsonValue } from '../types/index.js'
-import { existsSync } from 'node:fs'
 
 export class MemoryEngine implements MiraEngine {
   id = 'memory'
@@ -35,12 +34,20 @@ export class MemoryEngine implements MiraEngine {
     let status: HealthReport['status'] = 'healthy'
     let message = 'HCM ready'
     try {
-      const { MemoryController } = await import('../memory/memory_controller.js')
-      const mc = new MemoryController()
-      const hasEpisodic = existsSync(mc.episodicPath)
-      const hasSemantic = existsSync(mc.semanticPath)
-      details = { memoryDir: mc.memoryDir, episodic: mc.episodicPath, semantic: mc.semanticPath, hasEpisodic, hasSemantic } as unknown as JsonValue
-      if (!hasEpisodic && !hasSemantic) {
+      const { probeMemoryStorage } = await import('../memory/memory_controller.js')
+      const probe = probeMemoryStorage()
+      details = {
+        memoryDir: probe.memoryDir,
+        episodic: probe.episodicPath,
+        semantic: probe.semanticPath,
+        hasEpisodic: probe.hasEpisodic,
+        hasSemantic: probe.hasSemantic,
+        errors: probe.errors,
+      } as unknown as JsonValue
+      if (probe.errors.length > 0) {
+        status = 'degraded'
+        message = probe.errors.join('; ').slice(0, 200)
+      } else if (!probe.hasEpisodic && !probe.hasSemantic) {
         status = 'degraded'
         message = 'memory store empty (fresh)'
       }
@@ -55,7 +62,42 @@ export class MemoryEngine implements MiraEngine {
   async benchmark(): Promise<BenchmarkReport> {
     const t0 = Date.now()
     const h = await this.health()
-    return { id: this.id, version: this.version, latencyMs: Date.now() - t0, successRate: h.status === 'healthy' ? 1 : 0.7, costDelta: 0, timestamp: Date.now(), details: { status: h.status } as unknown as JsonValue }
+    if (h.status !== 'healthy') {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: Date.now() - t0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: { status: h.status, measured: false, unavailable: true, reason: h.message } as unknown as JsonValue,
+      }
+    }
+    let experiences = 0
+    try {
+      const { MemoryController } = await import('../memory/memory_controller.js')
+      const mc = new MemoryController({ readOnly: true })
+      experiences = (await mc.list_experiences()).length
+    } catch {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: Date.now() - t0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: { status: 'degraded', measured: false, unavailable: true } as unknown as JsonValue,
+      }
+    }
+    return {
+      id: this.id,
+      version: this.version,
+      latencyMs: Math.max(1, Date.now() - t0),
+      successRate: 1,
+      costDelta: 0,
+      timestamp: Date.now(),
+      details: { status: h.status, measured: true, experiences } as unknown as JsonValue,
+    }
   }
 
   async upgrade(): Promise<UpgradeResult> {

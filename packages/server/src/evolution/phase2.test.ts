@@ -602,76 +602,128 @@ describe('Phase 2 Safety — wired routes (Risk→Autonomy→Approval→Resource
   test('POST /evolution/observe — shadowMira worse verdict downgrades accept to rejected', async () => {
     const bus = new Bus()
     const app = new Hono()
-    const stubShadow = {
-      startShadow: async () => ({
-        shadowId: 'shdw_test_1',
-        candidateVersion: '1.0.0',
-        parentVersion: '0.9.0',
-        result: {
-          verdict: 'worse',
-          reasoning: 'test: shadow found regression',
-          comparison: {},
-          production: {},
-          candidate: {},
-        },
-        benchmark: { aggregated: { production: {}, candidate: {} } },
-        telemetry: {},
-      }),
-    } as unknown as import('../shadow/shadow.js').ShadowMira
-    mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
-      db: db as unknown as import('../storage/db.js').MiraDB,
-      bus,
-      shadowMira: stubShadow,
-      resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),
-      resolveRole: () => 'operator',
-    })
-    const res = await app.request('/evolution/observe', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ failure: 'timeout on lane default', evidence: { x: 1 } }),
-    })
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as {
-      ledger: { verdict: string }
-      shadow: { source: string; shadowId?: string; verdict: string } | null
+    const candRepo = mkdtempSync(join(tmpdir(), 'mira-p2-shadow-worse-'))
+    try {
+      mkdirSync(join(candRepo, 'src'), { recursive: true })
+      writeFileSync(join(candRepo, 'src', 'mod.ts'), 'export const value: number = 1\n', 'utf-8')
+      writeFileSync(
+        join(candRepo, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { strict: true, noEmit: true, skipLibCheck: true, types: [] }, include: ['src/**/*.ts'] }),
+        'utf-8',
+      )
+      writeFileSync(join(candRepo, 'package.json'), '{"name":"c"}\n', 'utf-8')
+      const stubShadow = {
+        startShadow: async () => ({
+          shadowId: 'shdw_test_1',
+          candidateVersion: '1.0.0',
+          parentVersion: '0.9.0',
+          result: {
+            verdict: 'worse',
+            reasoning: 'test: shadow found regression',
+            comparison: {},
+            production: {},
+            candidate: {},
+          },
+          benchmark: { aggregated: { production: {}, candidate: {} } },
+          telemetry: {},
+        }),
+      } as unknown as import('../shadow/shadow.js').ShadowMira
+      mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
+        db: db as unknown as import('../storage/db.js').MiraDB,
+        bus,
+        shadowMira: stubShadow,
+        repoRoot: candRepo,
+        resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),
+        resolveRole: () => 'operator',
+      })
+      const diff = [
+        '--- a/src/mod.ts',
+        '+++ b/src/mod.ts',
+        '@@ -1,1 +1,1 @@',
+        '-export const value: number = 1',
+        '+export const value: number = 42',
+      ].join('\n')
+      const res = await app.request('/evolution/observe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          failure: 'session compaction bug on lane default',
+          evidence: { x: 1 },
+          changedFiles: ['src/mod.ts'],
+          patch: diff,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        ledger: { verdict: string }
+        shadow: { source: string; shadowId?: string; verdict: string } | null
+      }
+      // Shadow 'worse' is fail-closed: an otherwise-accepted candidate is rejected
+      expect(body.ledger.verdict).toBe('rejected')
+      expect(body.shadow?.source).toBe('full')
+      expect(body.shadow?.shadowId).toBe('shdw_test_1')
+      expect(body.shadow?.verdict).toBe('worse')
+    } finally {
+      rmSync(candRepo, { recursive: true, force: true })
     }
-    // Shadow 'worse' is fail-closed: an otherwise-accepted candidate is rejected
-    expect(body.ledger.verdict).toBe('rejected')
-    expect(body.shadow?.source).toBe('full')
-    expect(body.shadow?.shadowId).toBe('shdw_test_1')
-    expect(body.shadow?.verdict).toBe('worse')
   })
 
   test('POST /evolution/observe — shadow error is fail-closed: never stamps verified', async () => {
     const bus = new Bus()
     const app = new Hono()
-    const stubShadow = {
-      startShadow: async () => {
-        throw new Error('engine registry unavailable in test')
-      },
-    } as unknown as import('../shadow/shadow.js').ShadowMira
-    mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
-      db: db as unknown as import('../storage/db.js').MiraDB,
-      bus,
-      shadowMira: stubShadow,
-      resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),
-      resolveRole: () => 'operator',
-    })
-    const res = await app.request('/evolution/observe', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ failure: 'timeout on lane default', evidence: { x: 1 } }),
-    })
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as {
-      ledger: { verdict: string }
-      shadow: { source: string; verdict: string; reasoning?: string } | null
+    const candRepo = mkdtempSync(join(tmpdir(), 'mira-p2-shadow-err-'))
+    try {
+      mkdirSync(join(candRepo, 'src'), { recursive: true })
+      writeFileSync(join(candRepo, 'src', 'mod.ts'), 'export const value: number = 1\n', 'utf-8')
+      writeFileSync(
+        join(candRepo, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { strict: true, noEmit: true, skipLibCheck: true, types: [] }, include: ['src/**/*.ts'] }),
+        'utf-8',
+      )
+      writeFileSync(join(candRepo, 'package.json'), '{"name":"c"}\n', 'utf-8')
+      const stubShadow = {
+        startShadow: async () => {
+          throw new Error('engine registry unavailable in test')
+        },
+      } as unknown as import('../shadow/shadow.js').ShadowMira
+      mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
+        db: db as unknown as import('../storage/db.js').MiraDB,
+        bus,
+        shadowMira: stubShadow,
+        repoRoot: candRepo,
+        resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),
+        resolveRole: () => 'operator',
+      })
+      const diff = [
+        '--- a/src/mod.ts',
+        '+++ b/src/mod.ts',
+        '@@ -1,1 +1,1 @@',
+        '-export const value: number = 1',
+        '+export const value: number = 42',
+      ].join('\n')
+      const res = await app.request('/evolution/observe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          failure: 'session compaction bug on lane default',
+          evidence: { x: 1 },
+          changedFiles: ['src/mod.ts'],
+          patch: diff,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        ledger: { verdict: string }
+        shadow: { source: string; verdict: string; reasoning?: string } | null
+      }
+      // Even when verification+evaluation+unified gate would pass, a failed
+      // shadow run must not earn 'verified' (fail-closed §5)
+      expect(body.ledger.verdict).not.toBe('verified')
+      expect(body.shadow?.source).toBe('error')
+      expect(body.shadow?.verdict).not.toBe('verified')
+    } finally {
+      rmSync(candRepo, { recursive: true, force: true })
     }
-    // Even when verification+evaluation+unified gate would pass, a failed
-    // shadow run must not earn 'verified' (fail-closed §5)
-    expect(body.ledger.verdict).not.toBe('verified')
-    expect(body.shadow?.source).toBe('error')
-    expect(body.shadow?.verdict).not.toBe('verified')
   })
 
   test('POST /evolution/observe — shadow skipped when evaluator already rejects', async () => {

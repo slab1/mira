@@ -35,36 +35,23 @@ import {
 } from './generalization.js'
 import { measureVariant, resolveEvaluationProfile } from '../shadow/variant-benchmark.js'
 
-/**
- * Resolve the REAL TypeScript compiler.
- *
- * Bare `npx tsc` in a tree without node_modules resolves the unrelated `tsc`
- * placeholder npm package, which prints a warning and EXITS 0 — so a broken
- * candidate "passes". Same trap already fixed in shadow/variant-benchmark.ts;
- * the verifier had the same latent defect.
- */
-function resolveTsc(): string[] | null {
-  let dir = process.cwd()
-  const seen = new Set<string>()
-  for (let i = 0; i < 8 && dir; i++) {
-    if (seen.has(dir)) break
-    seen.add(dir)
-    const local = join(dir, 'node_modules', '.bin', 'tsc')
-    if (existsSync(local)) return [local, '--noEmit']
-    const parent = join(dir, '..')
-    dir = parent === dir ? '' : parent
-  }
-  return null
-}
+export type MetricProvenance = 'measured' | 'derived' | 'heuristic' | 'unavailable'
 
 export interface BehavioralCheck {
   name: string
-  run: () => Promise<boolean> | boolean
+  run: () => Promise<boolean | 'pass' | 'fail' | 'skipped'> | boolean | 'pass' | 'fail' | 'skipped'
 }
 
 export interface VerificationResult {
   verified: boolean
-  benchmark?: { latencyMs?: number; successRate?: number; costDelta?: number }
+  kind?: 'investigation' | 'candidate'
+  provenance?: MetricProvenance
+  benchmark?: {
+    latencyMs?: number
+    successRate?: number
+    costDelta?: number
+    provenance?: MetricProvenance
+  }
   regression: boolean
   security: { passed: boolean; issues: string[] }
   static: { passed: boolean; issues: string[] }
@@ -73,6 +60,7 @@ export interface VerificationResult {
     profile: string
     casesRun: number
     casesPassed: number
+    casesSkipped?: number
     issues: string[]
   }
   generalization?: GeneralizationReport
@@ -94,6 +82,8 @@ export interface VerifierOpts {
   category?: string
   /** Behavioral probe callbacks executed independently against candidate behavior. */
   behavioralChecks?: BehavioralCheck[]
+  /** When true, marks the test suite as skipped and fails closed. */
+  skipTests?: boolean
 }
 
 export async function verify(
@@ -105,10 +95,15 @@ export async function verify(
   const securityIssues: string[] = []
   const behavioralIssues: string[] = []
   const profile = resolveEvaluationProfile(opts.category)
+  const isInvestigation = experiment.appliable === false
+  const kind: 'investigation' | 'candidate' = isInvestigation ? 'investigation' : 'candidate'
 
   // 1. Static analysis — risk_score + heuristic (independent of proposer)
   const risk = experiment.riskScore
-  let staticPassed = true
+  let staticPassed = !isInvestigation
+  if (isInvestigation) {
+    issues.push('investigation only — no appliable candidate patch to verify')
+  }
   if (risk >= 0.9) {
     // high-risk still allowed Phase 1 but flagged for evaluator
     issues.push(`high risk_score ${risk} (imports/class/interface mutation) — needs P0 review`)
@@ -119,7 +114,10 @@ export async function verify(
     staticPassed = false
   }
 
-  // Static analysis against the CANDIDATE, not the repository.
+  // Static analysis against the CANDIDATE, not the repository. Reuse the
+  // variant runner so compiler resolution, subprocess execution, and fail-closed
+  // handling are identical to the candidate benchmark path.
+  let staticMeasured = false
   if (opts.runStatic) {
     const treeDir = opts.treeDir
     if (!treeDir) {
@@ -128,30 +126,30 @@ export async function verify(
       )
       staticPassed = false
     } else {
-      const tsc = resolveTsc()
-      if (!tsc) {
-        issues.push(
-          'static check skipped — no real TypeScript compiler resolvable; bare npx tsc is the deprecated placeholder package and exits 0',
-        )
-        staticPassed = false
-      } else {
-        try {
-          const proc = Bun.spawn(tsc, {
-            cwd: treeDir,
-            stdout: 'pipe',
-            stderr: 'pipe',
-            timeout: opts.timeoutMs ?? 60_000,
-          })
-          const code = await proc.exited
-          if (code !== 0) {
-            const err = await new Response(proc.stderr).text().catch(() => '')
-            issues.push(`candidate tree fails typecheck (code ${code}): ${err.slice(0, 400)}`)
-            staticPassed = false
-          }
-        } catch (e) {
-          issues.push(`static check failed to run: ${String(e).slice(0, 200)}`)
+      try {
+        const measurement = await measureVariant({
+          dir: treeDir,
+          version: `verification:${experiment.simulationId}`,
+          checks: ['typecheck'],
+          timeoutMs: opts.timeoutMs,
+        })
+        const typecheck = measurement?.checks.find((check) => check.name === 'typecheck')
+        if (typecheck?.outcome === 'fail') {
+          issues.push(
+            `candidate tree fails typecheck (code ${typecheck.exitCode ?? 'unknown'}): ${(typecheck.detail ?? '').slice(0, 400)}`,
+          )
           staticPassed = false
+        } else if (typecheck?.outcome !== 'pass') {
+          issues.push(
+            `static check skipped — candidate typecheck produced no passing verdict${typecheck?.detail ? `: ${typecheck.detail}` : ''}`,
+          )
+          staticPassed = false
+        } else {
+          staticMeasured = true
         }
+      } catch (e) {
+        issues.push(`static check failed to run: ${String(e).slice(0, 200)}`)
+        staticPassed = false
       }
     }
   } else if (opts.treeDir) {
@@ -197,16 +195,29 @@ export async function verify(
   // category-targeted behavioral tests when a candidate tree carries them.
   let casesRun = 0
   let casesPassed = 0
+  let casesSkipped = 0
+  let behavioralMeasured = false
 
-  if (opts.behavioralChecks && opts.behavioralChecks.length > 0) {
+  if (opts.skipTests) {
+    casesRun++
+    casesSkipped++
+    behavioralIssues.push('behavioral test suite skipped — skipped checks never count as passing')
+  }
+
+  if (!opts.skipTests && opts.behavioralChecks && opts.behavioralChecks.length > 0) {
     for (const probe of opts.behavioralChecks) {
       casesRun++
       try {
-        const ok = await probe.run()
-        if (ok) {
+        const res = await probe.run()
+        if (res === true || res === 'pass') {
           casesPassed++
+          behavioralMeasured = true
+        } else if (res === 'skipped') {
+          casesSkipped++
+          behavioralIssues.push(`behavioral probe "${probe.name}" skipped — cannot count as pass`)
         } else {
           behavioralIssues.push(`behavioral probe "${probe.name}" failed`)
+          behavioralMeasured = true
         }
       } catch (err) {
         behavioralIssues.push(`behavioral probe "${probe.name}" threw: ${String(err).slice(0, 200)}`)
@@ -214,7 +225,7 @@ export async function verify(
     }
   }
 
-  if (opts.runStatic && opts.treeDir && profile.targetTests.length > 0) {
+  if (!opts.skipTests && opts.runStatic && opts.treeDir && profile.targetTests.length > 0) {
     const hasMatchingTests = profile.targetTests.some((rel) => existsSync(join(opts.treeDir!, rel)))
     if (hasMatchingTests) {
       casesRun++
@@ -228,34 +239,70 @@ export async function verify(
       const testCheck = variantTest?.checks.find((c) => c.name === 'test')
       if (testCheck?.outcome === 'pass') {
         casesPassed++
+        behavioralMeasured = true
+      } else if (testCheck?.outcome === 'skipped' || !testCheck) {
+        casesSkipped++
+        behavioralIssues.push(
+          `behavioral suite for profile "${profile.name}" skipped: ${testCheck?.detail ?? 'no test verdict'}`,
+        )
       } else {
+        behavioralMeasured = true
         behavioralIssues.push(
           `behavioral suite for profile "${profile.name}" did not pass: ${testCheck?.detail ?? testCheck?.outcome ?? 'no verdict'}`,
         )
       }
+    } else if (!opts.behavioralChecks || opts.behavioralChecks.length === 0) {
+      // Fail closed when a category profile requires targetTests and none exist in the candidate tree
+      casesRun++
+      casesSkipped++
+      behavioralIssues.push(
+        `behavioral suite missing/skipped for profile "${profile.name}" — no matching target tests in candidate tree`,
+      )
     }
   }
 
-  // Baseline structural behavioral assertion when no external probes ran
-  if (casesRun === 0) {
+  // Baseline structural behavioral assertion ONLY when not an investigation,
+  // not skipped, and profile requires no specific test suite.
+  if (!isInvestigation && casesRun === 0 && !opts.skipTests) {
     casesRun = 1
     if (!regression && securityPassed && staticPassed) {
       casesPassed = 1
     } else {
       behavioralIssues.push('baseline behavioral invariant failed due to static/security/regression failure')
     }
+  } else if (isInvestigation && casesRun === 0) {
+    behavioralIssues.push('investigation without patch has no candidate behavior to verify')
   }
 
   const behavioralPassed =
-    casesRun > 0 && casesPassed === casesRun && behavioralIssues.length === 0
+    !isInvestigation &&
+    casesRun > 0 &&
+    casesSkipped === 0 &&
+    casesPassed === casesRun &&
+    behavioralIssues.length === 0
 
   // 5. Verification verdict — must satisfy security, regression, static, AND behavioral gates
-  const verified = securityPassed && !regression && staticPassed && behavioralPassed
+  const verified = !isInvestigation && securityPassed && !regression && staticPassed && behavioralPassed
 
+  const provenance: MetricProvenance = isInvestigation
+    ? 'unavailable'
+    : casesSkipped > 0
+      ? 'unavailable'
+      : behavioralMeasured
+        ? 'measured'
+        : staticMeasured
+          ? 'derived'
+          : 'heuristic'
+
+  // Never fabricate a 0.95 synthetic successRate. Only emit successRate when real
+  // checks/probes ran against a materialized candidate.
   const benchmark = {
     latencyMs: Date.now() - started,
-    successRate: verified ? 0.95 : behavioralPassed ? 0.45 : Math.max(0.1, (casesPassed / Math.max(1, casesRun)) * 0.5),
+    ...(behavioralMeasured && casesRun > 0
+      ? { successRate: casesPassed / casesRun }
+      : {}),
     costDelta: 0,
+    provenance,
   }
 
   const generalization = evaluateGeneralization({
@@ -271,6 +318,8 @@ export async function verify(
     experimentId: experiment.proposalId,
     simulationId: experiment.simulationId,
     sandboxPath: experiment.sandboxPath,
+    kind,
+    provenance,
     riskScore: risk,
     patchChars: experiment.patch.length,
     static: { passed: staticPassed, issues },
@@ -280,6 +329,7 @@ export async function verify(
       profile: profile.name,
       casesRun,
       casesPassed,
+      casesSkipped,
       issues: behavioralIssues,
     },
     generalization: {
@@ -296,6 +346,8 @@ export async function verify(
 
   return {
     verified,
+    kind,
+    provenance,
     benchmark,
     regression,
     security: { passed: securityPassed, issues: securityIssues },
@@ -305,6 +357,7 @@ export async function verify(
       profile: profile.name,
       casesRun,
       casesPassed,
+      casesSkipped,
       issues: behavioralIssues,
     },
     generalization,

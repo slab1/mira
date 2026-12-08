@@ -48,6 +48,7 @@ import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
+import { relative } from 'node:path'
 import { classifyBashArity } from '../permission/index.js'
 import {
   clampChildAutonomy,
@@ -57,8 +58,19 @@ import {
 } from '../workspace/agent-capabilities.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
-import { WorkspaceAuthorizationError } from '../workspace/permissions.js'
+import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import { resolveCanonicalPath } from '../workspace/isolation.js'
+import { WorkspaceAuthorizationError, WorkspaceLifecycleError } from '../workspace/permissions.js'
 import { isMiraCoreRepository } from '../workspace/project-identity.js'
+import {
+  buildAgentProjectContext,
+  discoverProjects,
+  formatAgentProjectContextPrompt,
+  getEffectiveIsolatedCwd,
+  normalizeSubpath,
+  resolveProjectSelection,
+  type AgentProjectContext,
+} from '../workspace/project-context.js'
 import { RunInbox, type SendRunSignalInput, type RunSignal } from './run-inbox.js'
 import {
   FollowUpQueue,
@@ -631,6 +643,8 @@ export class SessionPrompt {
     orgID?: string | null
     cwd?: string
     projectId?: string
+    projectName?: string
+    targetFolder?: string
     workspaceId?: string | null
     allocateWorkspace?: boolean
     rolePolicy?: WorkspaceContext['rolePolicy']
@@ -652,66 +666,136 @@ export class SessionPrompt {
     const ownerID = input.ownerID ?? parent?.ownerID ?? null
     const orgID =
       input.orgID ?? (parent as { orgID?: string | null } | undefined)?.orgID ?? null
+    const actor = ownerID
+      ? { ownerId: ownerID, orgId: orgID, ownershipEnabled: true }
+      : undefined
+
     let cwd = input.cwd ?? parent?.cwd ?? null
     let projectId = input.projectId ?? parent?.projectId ?? null
     let workspaceId = input.workspaceId ?? null
+    let selectedWorkingDirectory: string | null = null
+    let agentProjectContext: AgentProjectContext | undefined
 
     if (input.allocateWorkspace === false && this.deps.workspaceManager) {
       throw new WorkspaceAuthorizationError(
         'allocateWorkspace=false bypass is forbidden; every project session requires an isolated workspace',
       )
     }
+
     let boundWorkspace: WorkspaceContext | undefined
+    const parentWorkspaceId =
+      (parent as { workspaceId?: string | null } | undefined)?.workspaceId ?? null
+
     if (workspaceId && this.deps.workspaceManager) {
-      boundWorkspace = this.deps.workspaceManager.getWorkspace(workspaceId)
-      if (boundWorkspace) {
-        if (boundWorkspace.isMiraCoreDev || boundWorkspace.autonomyLevel === 'L5') {
-          verifyL5LeaseActive(boundWorkspace.l5LeaseId)
-        }
-        if (!input.cwd) cwd = boundWorkspace.workingDirectory
-        if (!input.projectId) projectId = boundWorkspace.projectId
+      const resolved = resolveProjectSelection(this.deps.workspaceManager, {
+        workspaceId,
+        projectId: input.projectId ?? undefined,
+        cwd: input.cwd ?? undefined,
+        targetFolder: input.targetFolder,
+        allowMiraCore: input.isMiraCoreDev,
+        actor,
+      })
+      boundWorkspace = resolved.workspace!
+      if (boundWorkspace.isMiraCoreDev || boundWorkspace.autonomyLevel === 'L5') {
+        verifyL5LeaseActive(boundWorkspace.l5LeaseId)
       }
+      projectId = resolved.project.id
+      workspaceId = boundWorkspace.workspaceId
+      selectedWorkingDirectory = resolved.selectedWorkingDirectory
+      agentProjectContext = buildAgentProjectContext(boundWorkspace, {
+        project: resolved.project,
+        selectedWorkingDirectory: resolved.selectedWorkingDirectory,
+        selectedSubpath: resolved.selectedSubpath,
+      })
+      cwd = getEffectiveIsolatedCwd(agentProjectContext)
     } else if (this.deps.workspaceManager) {
-      const parentWorkspaceId = (parent as { workspaceId?: string | null } | undefined)?.workspaceId ?? null
-      if (input.allocateWorkspace === true) {
+      const hasExplicitProjectSelector = Boolean(
+        input.projectId ||
+          input.projectName ||
+          input.cwd ||
+          input.targetFolder ||
+          input.allocateWorkspace === true,
+      )
+      const hasInheritedProjectSelector = Boolean(
+        !hasExplicitProjectSelector && (parent?.projectId || parent?.cwd),
+      )
+
+      if (hasExplicitProjectSelector || hasInheritedProjectSelector) {
+        // When inheriting from a parent that already has an isolated workspace,
+        // resolve from the parent's canonical projectId / selectedWorkingDirectory
+        // rather than treating its worktree path as a separate project.
+        const parentWs = parentWorkspaceId
+          ? this.deps.workspaceManager.getWorkspace(parentWorkspaceId)
+          : undefined
+        const effectiveCwdInput =
+          input.cwd ??
+          (projectId && parentWs && !input.cwd ? undefined : parent?.cwd ?? undefined)
+        const inheritedTargetFolder =
+          input.targetFolder ??
+          (typeof parentWs?.metadata?.selectedSubpath === 'string' && !input.cwd
+            ? parentWs.metadata.selectedSubpath
+            : undefined)
+
+        if (
+          input.allocateWorkspace === true &&
+          !projectId &&
+          !input.projectName &&
+          !effectiveCwdInput
+        ) {
+          throw new WorkspaceLifecycleError(
+            'Cannot allocate workspace without an explicit projectId, projectName, or cwd',
+            400,
+          )
+        }
+
+        const resolved = resolveProjectSelection(this.deps.workspaceManager, {
+          projectId: projectId ?? undefined,
+          projectName: input.projectName,
+          cwd: effectiveCwdInput,
+          targetFolder: inheritedTargetFolder,
+          allowMiraCore: input.isMiraCoreDev,
+          actor,
+        })
+
+        const initialRole =
+          input.rolePolicy ??
+          (input.allocateWorkspace === true ? undefined : 'readonly')
+        const initialLevel: AutonomyLevel | undefined =
+          input.autonomyLevel ??
+          (input.allocateWorkspace === true
+            ? undefined
+            : initialRole === 'readonly' || initialRole === 'review-snapshot'
+              ? 'L0'
+              : 'L2')
+
         boundWorkspace = this.deps.workspaceManager.allocateForSession({
-          repositoryPath: cwd ?? process.cwd(),
+          repositoryPath: resolved.repositoryRoot,
           sessionId: id,
           parentSessionId: input.parentID,
           parentWorkspaceId,
           agentId: input.agent,
-          projectId: projectId ?? undefined,
-          rolePolicy: input.rolePolicy,
-          autonomyLevel: input.autonomyLevel,
+          projectId: resolved.project.id,
+          projectName: resolved.project.name,
+          rolePolicy: initialRole,
+          autonomyLevel: initialLevel,
           isMiraCoreDev: input.isMiraCoreDev,
           l5LeaseId: input.l5LeaseId,
           ownerId: ownerID ?? null,
           orgId: orgID ?? null,
+          metadata: {
+            selectedWorkingDirectory: resolved.selectedWorkingDirectory,
+            ...(resolved.selectedSubpath ? { selectedSubpath: resolved.selectedSubpath } : {}),
+          },
         })
         workspaceId = boundWorkspace.workspaceId
-        cwd = boundWorkspace.workingDirectory
         projectId = boundWorkspace.projectId
-      } else if (cwd && existsSync(cwd) && !isMiraCoreRepository(cwd)) {
-        // Stage 2 Universal Project Isolation: automatically allocate an isolated workspace
-        // starting in read-only (`L0`) permissions until the task explicitly escalates for modification.
-        const initialRole = input.rolePolicy ?? 'readonly'
-        const initialLevel: AutonomyLevel =
-          input.autonomyLevel ?? (initialRole === 'readonly' || initialRole === 'review-snapshot' ? 'L0' : 'L2')
-        boundWorkspace = this.deps.workspaceManager.allocateForSession({
-          repositoryPath: cwd,
-          sessionId: id,
-          parentSessionId: input.parentID,
-          parentWorkspaceId,
-          agentId: input.agent,
-          projectId: projectId ?? undefined,
-          rolePolicy: initialRole,
-          autonomyLevel: initialLevel,
-          ownerId: ownerID ?? null,
-          orgId: orgID ?? null,
+        selectedWorkingDirectory = resolved.selectedWorkingDirectory
+        agentProjectContext = buildAgentProjectContext(boundWorkspace, {
+          project: resolved.project,
+          selectedWorkingDirectory: resolved.selectedWorkingDirectory,
+          selectedSubpath: resolved.selectedSubpath,
         })
-        workspaceId = boundWorkspace.workspaceId
-        cwd = boundWorkspace.workingDirectory
-        projectId = boundWorkspace.projectId
+        cwd = getEffectiveIsolatedCwd(agentProjectContext)
       }
     }
 
@@ -721,8 +805,8 @@ export class SessionPrompt {
       agent: input.agent ?? null,
       sessionModel: parent?.model ?? undefined,
     })
-    // Emit model.retired event if explicit model was retired and fallback occurred
-    if (input.model && isRetired(input.model) && input.model !== effectiveModel) {
+    // Emit model.retired if explicit model was retired and fallback occurred
+    if (input.model && isRetired(input.model) && effectiveModel !== input.model) {
       this.deps.bus.publish({
         type: 'model.retired',
         sessionID: id,
@@ -756,6 +840,7 @@ export class SessionPrompt {
       cwd: cwd as string | null,
       projectId: projectId as string | null,
       workspaceId: workspaceId as string | null,
+      selectedWorkingDirectory: selectedWorkingDirectory as string | null,
     }
     await this.deps.db.insert(this.deps.db.schema.sessions).values(session as never)
     if (input.workspaceId && this.deps.workspaceManager && boundWorkspace && boundWorkspace.sessionId !== id) {
@@ -768,7 +853,10 @@ export class SessionPrompt {
         timestamp: now,
       })
     }
-    return session
+    return {
+      ...session,
+      ...(agentProjectContext ? { projectContext: agentProjectContext } : {}),
+    }
   }
 
   async getSession(id: string) {
@@ -935,6 +1023,42 @@ export class SessionPrompt {
       selected = selected.slice(0, idx + 1)
     }
 
+    const wsManager = this.deps.workspaceManager
+    const sourceWs = wsManager
+      ? (((source as { workspaceId?: string | null }).workspaceId
+          ? wsManager.getWorkspace((source as { workspaceId?: string | null }).workspaceId!)
+          : undefined) ?? wsManager.getWorkspaceForSession(source.id))
+      : undefined
+    const sourceSelectedDir = (source as { selectedWorkingDirectory?: string | null })
+      .selectedWorkingDirectory
+    const forkTargetFolder =
+      typeof sourceWs?.metadata?.selectedSubpath === 'string'
+        ? sourceWs.metadata.selectedSubpath
+        : sourceWs && sourceSelectedDir
+          ? normalizeSubpath(
+              relative(
+                resolveCanonicalPath(sourceWs.repositoryPath),
+                resolveCanonicalPath(sourceSelectedDir),
+              ),
+            )
+          : undefined
+    let forkRolePolicy: WorkspaceContext['rolePolicy'] | undefined
+    let forkAutonomyLevel: AutonomyLevel | undefined
+    if (sourceWs) {
+      const sourceLevel =
+        sourceWs.autonomyLevel ??
+        defaultAutonomyForPolicy(sourceWs.rolePolicy, Boolean(sourceWs.isMiraCoreDev))
+      forkAutonomyLevel = clampChildAutonomy(sourceLevel, source.agent ?? undefined, {
+        allowL5: false,
+      })
+      forkRolePolicy =
+        forkAutonomyLevel === 'L0'
+          ? sourceWs.rolePolicy === 'review-snapshot'
+            ? 'review-snapshot'
+            : 'readonly'
+          : sourceWs.rolePolicy
+    }
+
     const fork = await this.createSession({
       title: opts.title ?? `${source.title} (fork)`,
       model: source.model,
@@ -942,8 +1066,12 @@ export class SessionPrompt {
       agent: source.agent ?? undefined,
       ownerID: source.ownerID ?? null,
       orgID: (source as { orgID?: string | null }).orgID ?? null,
-      cwd: source.cwd ?? undefined,
-      projectId: source.projectId ?? undefined,
+      cwd: sourceWs ? undefined : (source.cwd ?? undefined),
+      projectId: (source.projectId ?? sourceWs?.projectId) ?? undefined,
+      targetFolder: forkTargetFolder,
+      allocateWorkspace: sourceWs ? true : undefined,
+      rolePolicy: forkRolePolicy,
+      autonomyLevel: forkAutonomyLevel,
       emitEvent: false,
     })
 
@@ -979,6 +1107,65 @@ export class SessionPrompt {
     return { sessionID: fork.id, copiedMessages: selected.length }
   }
 
+  /**
+   * Resolve & verify the authoritative WorkspaceContext and AgentProjectContext
+   * for an existing session (including after server restart / resume).
+   * Fails closed if a workspace-bound session cannot rehydrate its workspace.
+   */
+  resolveSessionProjectContext(
+    session: {
+      id: string
+      cwd?: string | null
+      projectId?: string | null
+      workspaceId?: string | null
+      selectedWorkingDirectory?: string | null
+    } | null | undefined,
+  ): {
+    workspaceContext?: WorkspaceContext
+    projectContext?: AgentProjectContext
+    cwd: string
+  } {
+    if (!session) {
+      return { cwd: process.cwd() }
+    }
+    const wsManager = this.deps.workspaceManager
+    if (wsManager && (session.workspaceId || session.projectId)) {
+      const ws =
+        (session.workspaceId ? wsManager.getWorkspace(session.workspaceId) : undefined) ??
+        wsManager.getWorkspaceForSession(session.id)
+      if (!ws) {
+        throw new WorkspaceLifecycleError(
+          `Bound workspace for session ${session.id} (project=${session.projectId ?? 'unknown'}, workspace=${session.workspaceId ?? 'none'}) is unavailable; refusing fallback to server cwd`,
+          409,
+        )
+      }
+      if (session.projectId && ws.projectId !== session.projectId) {
+        throw new WorkspaceAuthorizationError(
+          `Workspace ${ws.workspaceId} belongs to project ${ws.projectId}, not session project ${session.projectId}`,
+        )
+      }
+      if (!existsSync(ws.workingDirectory)) {
+        throw new WorkspaceLifecycleError(
+          `Isolated working directory "${ws.workingDirectory}" for workspace ${ws.workspaceId} is missing; refusing fallback to server cwd`,
+          409,
+        )
+      }
+      if (ws.isMiraCoreDev || ws.autonomyLevel === 'L5') {
+        verifyL5LeaseActive(ws.l5LeaseId)
+      }
+      const projectContext = buildAgentProjectContext(ws, {
+        project: wsManager.getProject(ws.projectId),
+        selectedWorkingDirectory: session.selectedWorkingDirectory ?? undefined,
+      })
+      return {
+        workspaceContext: ws,
+        projectContext,
+        cwd: getEffectiveIsolatedCwd(projectContext),
+      }
+    }
+    return { cwd: session.cwd ?? process.cwd() }
+  }
+
   // ── Subagent spawning ─────────────────────────────────────────────
 
   /**
@@ -993,6 +1180,9 @@ export class SessionPrompt {
     model?: string
     title?: string
     cwd?: string
+    projectId?: string
+    projectName?: string
+    targetFolder?: string
     workspaceId?: string
     signal?: AbortSignal
     onSessionCreated?: (childSessionID: string) => void | Promise<void>
@@ -1056,15 +1246,10 @@ export class SessionPrompt {
     }
     const parentCwd = directParent?.cwd ?? undefined
     const parentProjectId = directParent?.projectId ?? undefined
-    const resolvedCwd = opts.cwd ?? parentCwd
 
     // Stage 2 Child-Agent Isolation & Autonomy Clamping:
     // Child sessions never silently escalate beyond their parent's autonomy level
     // and never share a writable workspace when a distinct isolated workspace applies.
-    let childWorkspaceId = opts.workspaceId
-    let childCwd = resolvedCwd
-    let childRolePolicy: WorkspaceContext['rolePolicy'] | undefined
-    let childAutonomyLevel: AutonomyLevel | undefined
     const parentWs =
       this.deps.workspaceManager && directParent
         ? ((directParent as { workspaceId?: string | null }).workspaceId
@@ -1073,12 +1258,42 @@ export class SessionPrompt {
               )
             : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(opts.parentID)
         : undefined
+
+    const requestedProjectId = opts.projectId?.trim() || undefined
+    const requestedProjectName = opts.projectName?.trim() || undefined
+    let resolvedTargetProjectId = requestedProjectId
+    if (!resolvedTargetProjectId && requestedProjectName && this.deps.workspaceManager) {
+      const actor = directParent?.ownerID
+        ? {
+            ownerId: directParent.ownerID,
+            orgId: (directParent as { orgID?: string | null }).orgID ?? null,
+            ownershipEnabled: true,
+          }
+        : undefined
+      const matched = resolveProjectSelection(this.deps.workspaceManager, {
+        projectName: requestedProjectName,
+        targetFolder: opts.targetFolder,
+        allowMiraCore: Boolean(parentWs?.isMiraCoreDev),
+        actor,
+      })
+      resolvedTargetProjectId = matched.project.id
+    }
+
+    const targetProjectId = resolvedTargetProjectId || parentProjectId
+    const isCrossProject = Boolean(
+      resolvedTargetProjectId && parentProjectId && resolvedTargetProjectId !== parentProjectId,
+    )
+    const childWorkspaceId = opts.workspaceId
+    const childCwd = opts.cwd ?? (isCrossProject || parentWs ? undefined : parentCwd)
+    let childRolePolicy: WorkspaceContext['rolePolicy'] | undefined
+    let childAutonomyLevel: AutonomyLevel | undefined
+
     if (parentWs) {
       const parentLevel =
         parentWs.autonomyLevel ??
         defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
       childAutonomyLevel = clampChildAutonomy(parentLevel, agent, {
-        allowL5: Boolean(parentWs.isMiraCoreDev),
+        allowL5: !isCrossProject && Boolean(parentWs.isMiraCoreDev),
       })
       childRolePolicy =
         childAutonomyLevel === 'L0'
@@ -1094,10 +1309,18 @@ export class SessionPrompt {
       agent: agent,
       model: effectiveModel,
       cwd: childCwd,
-      projectId: parentProjectId,
+      projectId: targetProjectId,
+      projectName: !targetProjectId ? requestedProjectName : undefined,
+      targetFolder: opts.targetFolder,
       workspaceId: childWorkspaceId ?? undefined,
       allocateWorkspace:
-        !childWorkspaceId && Boolean(childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd))
+        !childWorkspaceId &&
+        Boolean(
+          this.deps.workspaceManager &&
+            (targetProjectId ||
+              requestedProjectName ||
+              (childCwd && existsSync(childCwd) && !isMiraCoreRepository(childCwd))),
+        )
           ? true
           : undefined,
       rolePolicy: childRolePolicy,
@@ -1128,11 +1351,17 @@ export class SessionPrompt {
       // Agent persona for subagent loop
       const persona = agent ? getAgentTemplates()[agent]?.system : undefined
       const subOwner = s.ownerID ?? directParent?.ownerID ?? 'default'
+      const resolvedSubCtx = this.resolveSessionProjectContext(s)
       const basePrompt = await buildSystemPrompt(
-        s.cwd ?? resolvedCwd ?? process.cwd(),
+        resolvedSubCtx.cwd,
         await getUserNameForOwner(this.deps.db, subOwner),
       )
-      const systemPrompt = persona ? `${persona}\n\n${basePrompt}` : basePrompt
+      const projectPromptSection = resolvedSubCtx.projectContext
+        ? `\n\n${formatAgentProjectContextPrompt(resolvedSubCtx.projectContext)}`
+        : ''
+      const systemPrompt = persona
+        ? `${persona}\n\n${basePrompt}${projectPromptSection}`
+        : `${basePrompt}${projectPromptSection}`
 
       // Persist initial user prompt & assistant message placeholder so parts.* FK
       // constraints succeed and inspecting the child session shows the full transcript.
@@ -1249,8 +1478,9 @@ export class SessionPrompt {
     const presentUserName = presentOwner
       ? await getUserNameForOwner(this.deps.db, presentOwner)
       : undefined
+    const resolvedSessionCtx = this.resolveSessionProjectContext(session)
     const rawBasePrompt = await buildSystemPrompt(
-      session.cwd ?? process.cwd(),
+      resolvedSessionCtx.cwd,
       ownerUser.name,
       // Who is present this turn (P3.3): same-org member ≠ absent session owner
       presentUserName,
@@ -1261,12 +1491,52 @@ export class SessionPrompt {
       typeof ownerUser.profile.bio === 'string'
         ? ownerUser.profile.bio.trim()
         : ''
-    const basePrompt = profileBio
+    const baseWithBio = profileBio
       ? `${rawBasePrompt}\n\nUser profile note: ${profileBio}`
       : rawBasePrompt
+    let availableProjectsPrompt = ''
+    if (this.deps.workspaceManager) {
+      try {
+        const actor = session.ownerID
+          ? {
+              ownerId: session.ownerID,
+              orgId: (session as { orgID?: string | null }).orgID ?? null,
+              ownershipEnabled: true,
+            }
+          : undefined
+        const catalog = discoverProjects({
+          manager: this.deps.workspaceManager,
+          actor,
+        }).filter(
+          (p) => !p.isMiraCore || Boolean(resolvedSessionCtx.workspaceContext?.isMiraCoreDev),
+        )
+        if (catalog.length > 0) {
+          availableProjectsPrompt = [
+            '[Available Projects for Delegation]',
+            ...catalog.slice(0, 20).map((p) => {
+              const ref = p.projectId ? `projectId=${p.projectId}` : `path=${p.repositoryRoot}`
+              const branch = p.branch ? ` branch=${p.branch}` : ''
+              return `- ${p.name} (${ref}${branch})`
+            }),
+            'When delegating work to another project via `task` or `orchestrate`, pass `projectId` or `projectName` (and optional `targetFolder`) explicitly.',
+          ].join('\n')
+        }
+      } catch {
+        availableProjectsPrompt = ''
+      }
+    }
+    const baseWithProjects = [
+      baseWithBio,
+      resolvedSessionCtx.projectContext
+        ? formatAgentProjectContextPrompt(resolvedSessionCtx.projectContext)
+        : '',
+      availableProjectsPrompt,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
     // Agent persona (researcher/coder/reviewer) prepended when set on the session or per-turn
     const persona = effectiveAgent ? getAgentTemplates()[effectiveAgent]?.system : undefined
-    const systemPrompt = persona ? `${persona}\n\n${basePrompt}` : basePrompt
+    const systemPrompt = persona ? `${persona}\n\n${baseWithProjects}` : baseWithProjects
 
     // Persist user message + parts immediately (so TUI/clients see it via bus)
     const userMessageID = crypto.randomUUID()
@@ -1731,27 +2001,28 @@ export class SessionPrompt {
     try {
     // Load conversation history
     let messages = await this.loadContext(sessionID, systemPrompt)
-    // Resolve session cwd and isolated workspace context for tool execution
+    // Resolve session cwd, isolated workspace context, and verified AgentProjectContext
     let sessionCwd: string | undefined
     let sessionWorkspaceId: string | undefined
     let sessionWorkspaceContext: WorkspaceContext | undefined
-    try {
-      const s = await this.getSession(sessionID)
-      sessionCwd = s?.cwd ?? undefined
-      sessionWorkspaceId = (s as { workspaceId?: string | null } | undefined)?.workspaceId ?? undefined
-    } catch {}
-    if (this.deps.workspaceManager) {
-      sessionWorkspaceContext =
-        (sessionWorkspaceId
-          ? this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
-          : undefined) ?? this.deps.workspaceManager.getWorkspaceForSession(sessionID)
-      if (sessionWorkspaceContext) {
-        if (sessionWorkspaceContext.isMiraCoreDev || sessionWorkspaceContext.autonomyLevel === 'L5') {
-          verifyL5LeaseActive(sessionWorkspaceContext.l5LeaseId)
+    let sessionProjectContext: AgentProjectContext | undefined
+    const s = await this.getSession(sessionID)
+    const resolvedCtx = this.resolveSessionProjectContext(s)
+    sessionCwd = resolvedCtx.cwd
+    sessionWorkspaceContext = resolvedCtx.workspaceContext
+    sessionProjectContext = resolvedCtx.projectContext
+    sessionWorkspaceId = sessionWorkspaceContext?.workspaceId
+
+    // Probe host isolation capability once per turn so prompts accurately guide tool choices
+    let executionCapabilityNotice: string | null = null
+    if (sessionProjectContext) {
+      try {
+        const cap = ExecutionBoundary.getCapabilityReport()
+        if (!cap.compliantForUntrusted) {
+          executionCapabilityNotice =
+            '[Execution Environment Notice]\nNo container runtime (Docker/Podman) or Bubblewrap (bwrap) is available on this host, so the bash tool will fail closed and cannot execute shell commands. Do not retry bash; use read, write, edit, patch, glob, grep, diagnose, websearch, webfetch, deep_research, and todowrite directly instead.'
         }
-        sessionWorkspaceId = sessionWorkspaceContext.workspaceId
-        sessionCwd = sessionWorkspaceContext.workingDirectory
-      }
+      } catch {}
     }
 
     // Fetch session base cost for perSession cap (session tokens + current run)
@@ -1974,8 +2245,15 @@ export class SessionPrompt {
       const effectiveCwd = sessionCwd ?? process.cwd()
       const approachingHint = this.getDoomDetector(sessionID).getApproachingWarning()
       const guidanceSections: string[] = [
-        `[Workspace Context]\nCurrent working directory (cwd): ${effectiveCwd}. Use relative paths (e.g. ".") or paths inside ${effectiveCwd} when calling read, glob, grep, edit, or write. Do not invent paths outside cwd (such as /workspace).`,
+        sessionProjectContext
+          ? formatAgentProjectContextPrompt(sessionProjectContext)
+          : this.deps.workspaceManager
+            ? `[Session Mode: Unbound Chat Session]\nNo project workspace is bound to this session, so project-isolated file and shell tools (read, write, edit, patch, glob, grep, bash) are unavailable and will fail confinement checks. Use todowrite, websearch, webfetch, and deep_research, and deliver reports or code directly in your chat response (or ask the user to select a project).`
+            : `[Workspace Context]\nCurrent working directory (cwd): ${effectiveCwd}. Use relative paths (e.g. ".") or paths inside ${effectiveCwd} when calling read, glob, grep, edit, or write. Do not invent paths outside cwd (such as /workspace).`,
       ]
+      if (executionCapabilityNotice) {
+        guidanceSections.push(executionCapabilityNotice)
+      }
       if (activeDoomGuidance) {
         guidanceSections.push(`[DOOM-LOOP DETECTED — ADJUST STRATEGY NOW]\n${activeDoomGuidance}`)
       } else if (doomAdjustmentHistory.length > 0) {
@@ -2508,6 +2786,12 @@ export class SessionPrompt {
               if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
                 verifyL5LeaseActive(latestWs.l5LeaseId)
               }
+              sessionProjectContext = buildAgentProjectContext(latestWs, {
+                project: this.deps.workspaceManager.getProject(latestWs.projectId),
+                selectedWorkingDirectory: sessionProjectContext?.selectedWorkingDirectory,
+                selectedSubpath: sessionProjectContext?.selectedSubpath,
+              })
+              sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
             }
           }
           result = await this.deps.tools.execute(tc.name, tc.args, {
@@ -2516,6 +2800,8 @@ export class SessionPrompt {
             signal: loopSignal,
             cwd: sessionCwd ?? process.cwd(),
             agent: opts.agent ?? null,
+            projectId: sessionProjectContext?.projectId ?? s?.projectId ?? undefined,
+            projectContext: sessionProjectContext,
             workspaceId: sessionWorkspaceId,
             workspaceContext: sessionWorkspaceContext,
             workspaceManager: this.deps.workspaceManager,
@@ -2952,7 +3238,7 @@ export class SessionPrompt {
   private async loadContext(sessionID: string, systemPrompt: string): Promise<LoopMessage[]> {
     const messages = await this.getMessages(sessionID)
     const session = await this.getSession(sessionID)
-    const sessionCwd = session?.cwd ?? process.cwd()
+    const sessionCwd = this.resolveSessionProjectContext(session).cwd
     // Hierarchical memory: systemPrompt already contains AGENTS.md via buildSystemPrompt (project instructions)
     // This method wires L1 working (messages) + L2 episodic (todos/findings) + L3 semantic (knowledge) + procedural (skills) + Memory Bank (Kilo K3)
     const context: LoopMessage[] = [{ role: 'system', content: systemPrompt }]

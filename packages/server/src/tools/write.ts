@@ -22,7 +22,7 @@ export const writeTool = {
   schema: writeSchema,
   async execute({ path, content }, ctx) {
     const abs = ctx.workspaceContext
-      ? confineToolPath(ctx.workspaceContext, path, "write").resolvedPath
+      ? confineToolPath(ctx.workspaceContext, path, "write", ctx.cwd).resolvedPath
       : (() => {
           const cwd = ctx.cwd ?? process.cwd()
           return isAbsolute(path) ? path : join(cwd, path)

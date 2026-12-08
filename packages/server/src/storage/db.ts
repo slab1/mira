@@ -328,6 +328,7 @@ export async function migrate(db: MiraDB) {
   addColumn('sessions', 'cwd', 'TEXT')
   addColumn('sessions', 'project_id', 'TEXT')
   addColumn('sessions', 'workspace_id', 'TEXT')
+  addColumn('sessions', 'selected_working_directory', 'TEXT')
   addColumn('sessions', 'branch_kind', 'TEXT')
   addColumn('sessions', 'forked_from_message_id', 'TEXT')
   addColumn('sessions', 'hypothesis_label', 'TEXT')

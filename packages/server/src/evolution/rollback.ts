@@ -24,7 +24,7 @@ import { dirname, normalize } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
-import type { ImprovementLedger } from './ledger.js'
+import { ImprovementLedger } from './ledger.js'
 import { EVOLUTION_SNAPSHOT_SESSION } from '../patching/applier.js'
 import { createHash } from 'node:crypto'
 import { loadConfig } from '../config/store.js'
@@ -64,7 +64,7 @@ export interface RollbackResult {
 }
 
 export class RollbackManager {
-  private db?: MiraDB
+  protected db?: MiraDB
   private bus?: Bus
   private ledger?: ImprovementLedger
   private loopGuard?: LoopGuard
@@ -659,17 +659,27 @@ export class RollbackManager {
 
   private markLedgerRolledBack(ledgerId: string) {
     try {
-      const sqlite = this.db?.sqlite
-      if (!sqlite) return
-      // update ledger verdict to rolledback if exists
-      const existing = sqlite
-        .prepare(`SELECT id FROM evolution_ledger WHERE id = ?`)
-        .get(ledgerId) as { id: string } | undefined
-      if (existing) {
-        sqlite
-          .prepare(`UPDATE evolution_ledger SET verdict = 'rolledback' WHERE id = ?`)
-          .run(ledgerId)
-      }
+      const targetLedger =
+        this.ledger ?? (this.db ? new ImprovementLedger(this.db, this.bus) : undefined)
+      if (!targetLedger) return
+      const existing = targetLedger.get(ledgerId)
+      if (!existing) return
+      const priorEv =
+        existing.evidence &&
+        typeof existing.evidence === 'object' &&
+        !Array.isArray(existing.evidence)
+          ? (existing.evidence as Record<string, unknown>)
+          : { priorEvidence: existing.evidence }
+      targetLedger.remember({
+        id: ledgerId,
+        proposal: existing.proposal,
+        verdict: 'rolledback',
+        actor: 'rollback-manager',
+        evidence: {
+          ...priorEv,
+          rolledbackAt: Date.now(),
+        } as unknown as JsonValue,
+      })
     } catch {}
   }
 }

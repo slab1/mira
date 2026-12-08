@@ -24,7 +24,7 @@ export class LedgerEngine implements MiraEngine {
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
     let count = 0
-    let integrity = true
+    let integrityState: 'verified' | 'unverified' | 'failed' = 'unverified'
     let isDegraded = false
     let errMessage = ''
 
@@ -38,26 +38,37 @@ export class LedgerEngine implements MiraEngine {
     }
     if (this.deps?.integrityOk) {
       try {
-        integrity = await this.deps.integrityOk()
+        const ok = await this.deps.integrityOk()
+        if (ok) {
+          integrityState = 'verified'
+        } else {
+          integrityState = 'failed'
+          isDegraded = true
+          errMessage = errMessage
+            ? `${errMessage}; integrity check returned false`
+            : 'integrity check returned false'
+        }
       } catch (e) {
-        integrity = false
+        integrityState = 'failed'
         isDegraded = true
         errMessage = errMessage ? `${errMessage}; ${String(e)}` : String(e)
       }
     }
 
+    const verified = integrityState === 'verified'
     const latencyMs = Date.now() - t0
     return {
       id: this.id,
       version: this.version,
-      status: isDegraded || !integrity ? 'degraded' : 'healthy',
+      status: isDegraded || !verified ? 'degraded' : 'healthy',
       latencyMs,
       message: isDegraded
         ? `degraded: ${errMessage}`
-        : `ledger entries=${count} integrity=${integrity ? 'verified' : 'unverified'}`,
+        : `ledger entries=${count} integrity=${integrityState}`,
       details: {
         entries: count,
-        tamperEvident: true,
+        integrity: integrityState,
+        tamperEvident: verified && !isDegraded,
         storageEngine: 'sqlite',
         error: errMessage || null,
       } as unknown as JsonValue,

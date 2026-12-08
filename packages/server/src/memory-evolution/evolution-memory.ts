@@ -190,22 +190,31 @@ export class EvolutionMemory {
     return this.remember("regression", proposal, { cause, regressedAt: Date.now() }, { confidence: 0.8, evidence: toJsonValue({ cause }) })
   }
 
-  /** Useful research = successful + failed + research + benchmark entries matching query (LIKE fallback). Failure Memory is key. */
-  getUsefulResearch(query: string, limit = 5): EvolutionMemoryEntry[] {
+  /**
+   * Useful research = successful + failed + research + benchmark + rollback + regression entries
+   * ranked by tokenized lexical relevance + optional embedding similarity + confidence + recency.
+   * Failure Memory is key for cross-attempt learning.
+   */
+  getUsefulResearch(
+    query: string,
+    limit = 5,
+    opts?: { embeddingScorer?: (query: string, entryText: string) => number },
+  ): EvolutionMemoryEntry[] {
     this.ensureTable()
     const sqlite = this.db.sqlite
     if (!sqlite) return []
     const q = String(query ?? "").trim().slice(0, 500)
-    if (!q) {
-      return this.list(limit).filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type))
-    }
-    // LIKE search over proposal/result/evidence for relevance — cap limit
-    const like = `%${q.replace(/%/g, "\\%").slice(0, 100)}%`
+    const types = ["successful", "failed", "research", "benchmark", "rejected", "rollback", "regression"]
+    const n = Math.min(50, Math.max(1, limit))
+
     const rows = sqlite
       .prepare(
-        `SELECT id, type, proposal, result, created_at, confidence, evidence FROM evolution_memory WHERE type IN ('successful','failed','research','benchmark','rejected','rollback','regression') AND (proposal LIKE ? OR result LIKE ? OR evidence LIKE ?) ORDER BY confidence DESC, created_at DESC LIMIT ?`,
+        `SELECT id, type, proposal, result, created_at, confidence, evidence
+         FROM evolution_memory
+         WHERE type IN (${types.map(() => "?").join(",")})
+         ORDER BY created_at DESC LIMIT 250`,
       )
-      .all(like, like, like, Math.min(50, Math.max(1, limit))) as Array<{
+      .all(...types) as Array<{
       id: string
       type: string
       proposal: string
@@ -214,9 +223,80 @@ export class EvolutionMemory {
       confidence: number
       evidence: string | null
     }>
-    if (rows.length) return rows.map(mapRow)
-    // fallback: return most confident research-like entries
-    return this.list(limit).filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type)).slice(0, limit)
+
+    const entries = rows.map(mapRow)
+    if (!q) {
+      return entries
+        .filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type))
+        .slice(0, n)
+    }
+
+    const qTokens = tokenize(q)
+    const now = Date.now()
+    const scored = entries
+      .map((entry) => {
+        const text = `${JSON.stringify(entry.proposal)} ${JSON.stringify(entry.result ?? "")} ${JSON.stringify(entry.evidence ?? "")}`
+        const lexical = lexicalRelevance(qTokens, text)
+        let embedScore = 0
+        if (opts?.embeddingScorer) {
+          try {
+            const s = opts.embeddingScorer(q, text)
+            if (typeof s === "number" && Number.isFinite(s)) embedScore = Math.max(0, Math.min(1, s))
+          } catch {}
+        }
+        const recencyBoost = Math.max(0, 1 - (now - entry.createdAt) / (30 * 24 * 60 * 60 * 1000)) * 0.1
+        const relevance = lexical * 0.65 + embedScore * 0.25 + (entry.confidence ?? 0.5) * 0.1 + recencyBoost
+        return { entry, lexical, embedScore, relevance }
+      })
+      .filter((x) => x.lexical > 0 || x.embedScore > 0.15)
+      .sort((a, b) => b.relevance - a.relevance)
+      .slice(0, n)
+      .map((x) => x.entry)
+
+    if (scored.length > 0) return scored
+    // fallback: return most confident research-like entries when no query terms match
+    return entries
+      .filter((e) => ["successful", "failed", "research", "benchmark"].includes(e.type))
+      .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0) || b.createdAt - a.createdAt)
+      .slice(0, n)
+  }
+
+  /** Find prior failed, rejected, rolled-back, or regression entries relevant to the current failure. */
+  findPriorFailures(query: string, limit = 5): EvolutionMemoryEntry[] {
+    this.ensureTable()
+    const sqlite = this.db.sqlite
+    if (!sqlite) return []
+    const q = String(query ?? "").trim().slice(0, 500)
+    const n = Math.min(50, Math.max(1, limit))
+    const rows = sqlite
+      .prepare(
+        `SELECT id, type, proposal, result, created_at, confidence, evidence
+         FROM evolution_memory
+         WHERE type IN ('failed','rejected','rollback','regression')
+         ORDER BY created_at DESC LIMIT 200`,
+      )
+      .all() as Array<{
+      id: string
+      type: string
+      proposal: string
+      result: string | null
+      created_at: number
+      confidence: number
+      evidence: string | null
+    }>
+    const entries = rows.map(mapRow)
+    if (!q) return entries.slice(0, n)
+    const qTokens = tokenize(q)
+    return entries
+      .map((entry) => {
+        const text = `${JSON.stringify(entry.proposal)} ${JSON.stringify(entry.result ?? "")} ${JSON.stringify(entry.evidence ?? "")}`
+        const lexical = lexicalRelevance(qTokens, text)
+        return { entry, lexical }
+      })
+      .filter((x) => x.lexical > 0)
+      .sort((a, b) => b.lexical - a.lexical || b.entry.createdAt - a.entry.createdAt)
+      .slice(0, n)
+      .map((x) => x.entry)
   }
 
   list(limit = 50): EvolutionMemoryEntry[] {
@@ -313,4 +393,29 @@ function defaultConfidence(type: EvolutionMemoryType): number {
     default:
       return 0.5
   }
+}
+
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "when", "then",
+  "than", "was", "were", "are", "been", "have", "has", "had", "not", "but",
+  "can", "will", "should", "could", "would", "null", "true", "false",
+])
+
+function tokenize(text: string): string[] {
+  const tokens = String(text ?? "")
+    .toLowerCase()
+    .split(/[^a-z0-9_]+/)
+    .filter((t) => t.length >= 2 && !STOPWORDS.has(t))
+  return [...new Set(tokens)].slice(0, 64)
+}
+
+function lexicalRelevance(queryTokens: string[], docText: string): number {
+  if (queryTokens.length === 0) return 0
+  const docLower = docText.toLowerCase()
+  const docSet = new Set(docLower.split(/[^a-z0-9_]+/).filter((t) => t.length >= 2))
+  let hits = 0
+  for (const tok of queryTokens) {
+    if (docSet.has(tok) || docLower.includes(tok)) hits++
+  }
+  return hits / queryTokens.length
 }

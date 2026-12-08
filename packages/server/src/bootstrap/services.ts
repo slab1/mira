@@ -141,6 +141,9 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       model: opts.model,
       title: opts.title,
       cwd: opts.cwd,
+      projectId: opts.projectId,
+      projectName: opts.projectName,
+      targetFolder: opts.targetFolder,
       workspaceId: opts.workspaceId,
       signal: opts.signal,
       onSessionCreated: opts.onSessionCreated,
@@ -243,7 +246,33 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       },
     }),
   )
-  engineRegistry.register(new ShadowEngine())
+  let shadowRef: ShadowMira | null = null
+  engineRegistry.register(
+    new ShadowEngine({
+      activeRuns: () => shadowRef?.count() ?? 0,
+      checkIsolation: () => Boolean(shadowRef?.health().isolated),
+      getMeasurements: () => {
+        if (!shadowRef) return []
+        return shadowRef
+          .list()
+          .filter((rec) => rec.benchmark?.aggregated && rec.measurementProvenance === 'measured')
+          .map((rec) => ({
+            baseline: {
+              ...rec.benchmark!.aggregated.production,
+              securityPassed: true,
+            },
+            candidate: {
+              ...rec.benchmark!.aggregated.candidate,
+              securityPassed: rec.benchmark!.verifier?.security.passed ?? true,
+            },
+            latencyMs: rec.benchmark!.aggregated.candidate.latencyMs,
+            costDelta:
+              rec.benchmark!.aggregated.candidate.costPerTask -
+              rec.benchmark!.aggregated.production.costPerTask,
+          }))
+      },
+    }),
+  )
   engineRegistry.register(
     new LedgerEngine({
       entryCount: async () => {
@@ -253,6 +282,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
           return 0
         }
       },
+      integrityOk: () => ledger.verifyIntegrity().valid,
     }),
   )
   engineRegistry.register(new ResearchEngine())
@@ -266,6 +296,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       bus,
       gatewayRegistry: registry as unknown as { healthSnapshot: () => unknown },
     })
+    shadowRef = shadow
   }
 
   let coordination: CoordinationHub
@@ -283,6 +314,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     registry: engineRegistry,
     bus,
     ledger,
+    db,
     gatewayRegistry: registry as unknown as never,
     shadow: shadow ?? undefined,
   })

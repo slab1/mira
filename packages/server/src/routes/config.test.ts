@@ -254,5 +254,89 @@ describe('provider model discovery fallback and mira.env support', () => {
       else process.env.MYPROVIDER_API_KEY = prevMyProv
     }
   })
-})
 
+  test('PATCH /config strips redaction sentinels even when adding a new provider entry', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'mira-patchsent-'))
+    writeFileSync(join(dir, 'mira.json'), JSON.stringify({ model: 'nvidia/m1', provider: {} }))
+    resetConfigCache()
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountConfigRoutes(app)
+    server = Bun.serve({ port: 0, fetch: app.fetch })
+    BASE = `http://127.0.0.1:${server.port}`
+
+    const res = await fetch(`${BASE}/config?cwd=${encodeURIComponent(dir)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        patch: {
+          provider: {
+            google: {
+              name: 'Google',
+              options: {
+                baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+                apiKey: ['***', '***'],
+                headers: { Authorization: '***', 'X-Title': 'Mira' },
+              },
+              models: {},
+            },
+            openrouter: {
+              name: 'OpenRouter',
+              options: {
+                baseURL: 'https://openrouter.ai/api/v1',
+                apiKey: '***',
+              },
+              models: {},
+            },
+          },
+        },
+      }),
+    })
+    expect(res.status).toBe(200)
+    const saved = JSON.parse(await Bun.file(join(dir, 'mira.json')).text())
+    expect(saved.provider?.google?.options?.apiKey).toBeUndefined()
+    expect(saved.provider?.google?.options?.headers?.Authorization).toBeUndefined()
+    expect(saved.provider?.google?.options?.headers?.['X-Title']).toBe('Mira')
+    expect(saved.provider?.openrouter?.options?.apiKey).toBeUndefined()
+  })
+
+  test('GET /providers does not treat redacted "***" keys on disk as configured', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'mira-sentprov-'))
+    const prevGoogle = process.env.GOOGLE_API_KEY
+    const prevGemini = process.env.GEMINI_API_KEY
+    delete process.env.GOOGLE_API_KEY
+    delete process.env.GEMINI_API_KEY
+    try {
+      writeFileSync(
+        join(dir, 'mira.json'),
+        JSON.stringify({
+          provider: {
+            google: {
+              name: 'Google',
+              options: {
+                baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+                apiKey: ['***', '***'],
+              },
+              models: {},
+            },
+          },
+        }),
+      )
+      resetConfigCache()
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountConfigRoutes(app)
+      server = Bun.serve({ port: 0, fetch: app.fetch })
+      BASE = `http://127.0.0.1:${server.port}`
+
+      const res = await fetch(`${BASE}/providers?cwd=${encodeURIComponent(dir)}`)
+      expect(res.status).toBe(200)
+      const list = (await res.json()) as Array<{ id: string; hasKey: boolean; status: string }>
+      const google = list.find((p) => p.id === 'google')
+      expect(google).toBeDefined()
+      expect(google!.hasKey).toBe(false)
+      expect(google!.status).toBe('missing-key')
+    } finally {
+      if (prevGoogle !== undefined) process.env.GOOGLE_API_KEY = prevGoogle
+      if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini
+    }
+  })
+})

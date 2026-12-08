@@ -12,7 +12,9 @@
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { Database } from 'bun:sqlite'
-import { logger } from '../logger'
+import { getLogger } from '../logger'
+
+const logger = getLogger('health')
 
 // ============================================================================
 // Types
@@ -27,7 +29,7 @@ export interface HealthStatus {
 }
 
 export interface HealthCheckResult {
-  status: 'passed' | 'failed' | 'skipped'
+  status: 'passed' | 'failed' | 'skipped' | 'degraded'
   durationMs: number
   message?: string
   details?: Record<string, unknown>

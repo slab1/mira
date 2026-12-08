@@ -109,7 +109,7 @@ export const bashTool = {
     }
 
     const cwd = ws
-      ? confineToolPath(ws, workdir ?? '.', 'read').resolvedPath
+      ? confineToolPath(ws, workdir ?? '.', 'read', ctx.cwd).resolvedPath
       : (workdir ?? ctx.cwd ?? process.cwd())
 
     // Clamp caller-provided timeout: never allow more than 2 minutes
@@ -186,7 +186,13 @@ export const bashTool = {
         ...(outcome.runtime ? { runtime: outcome.runtime } : {}),
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
+      const rawMsg = e instanceof Error ? e.message : String(e)
+      const isIsolationErr =
+        (e instanceof Error && e.name === 'SandboxIsolationError') ||
+        /container|bwrap|isolation boundary/i.test(rawMsg)
+      const msg = isIsolationErr
+        ? `${rawMsg} Use read, write, edit, glob, grep, or diagnose tools directly instead of bash.`
+        : rawMsg
       return { stdout: '', stderr: msg, exitCode: 1, command }
     }
   },

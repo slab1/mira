@@ -366,3 +366,8 @@ Excerpt: [2507.08804 -->
 
 <!-- Mira Improvement (2026-09-25): Pattern: t receives a prompt, decides what to do next (for example, call a tool, ask a clarifying question, or return a final answer), executes that action, observes the result, and repeats.
 Source: https://www.speakeasy.com/blog/ai-agent-framework-comparison — LangChain vs LangGraph vs CrewAI vs Py -->
+
+
+<!-- Mira Improvement (2026-12-04): Pattern: nfigure Configure Rules Matching Actions Directories Scanner Defaults Agents Approvals Policies Permissions Permissions control whether an agent may perform an action on a resource.
+Source: https://opencode.ai/docs/permissions/ — Permissions - OpenCode
+Excerpt: Permissions | OpenCode Skip t -->

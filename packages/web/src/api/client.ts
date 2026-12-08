@@ -38,6 +38,9 @@ export type Session = {
   tokensOut?: number | null
   cwd?: string | null
   projectId?: string | null
+  workspaceId?: string | null
+  selectedWorkingDirectory?: string | null
+  projectContext?: AgentProjectContext | null
   /**
    * Parent session for subagent spawns (DB column `parent_id`, storage/db.ts).
    * `GET /session` returns the Drizzle property name `parentID`; exported /
@@ -210,6 +213,7 @@ export type BusEvent = {
   type: string
   payload?: JsonValue
   sessionID?: string
+  sequence?: number
   timestamp: number
 }
 
@@ -574,11 +578,45 @@ export type CommunityEntry = {
   author?: string
 }
 
+export type AgentProjectContext = {
+  projectId: string
+  projectName: string
+  repositoryRoot: string
+  selectedWorkingDirectory: string
+  selectedSubpath?: string
+  workspaceId: string
+  isolatedWorkingDirectory: string
+  branch: string
+  baseCommit: string
+  rolePolicy: 'readonly' | 'writable' | 'review-snapshot'
+  autonomyLevel: string
+}
+
+export type DiscoveredProject = {
+  projectId?: string
+  name: string
+  repositoryRoot: string
+  canonicalPath: string
+  gitRemote: string | null
+  branch: string
+  isGitRepo: boolean
+  manifestKind?: string
+  isMiraCore: boolean
+  registered: boolean
+  source: 'user' | 'env' | 'system' | 'discovered'
+}
+
 export type WorkspaceEntry = {
   id: string
   path: string
   name: string
   addedAt: number
+  projectId?: string
+  branch?: string
+  isGitRepo?: boolean
+  isMiraCore?: boolean
+  manifestKind?: string
+  source?: 'user' | 'env' | 'system'
 }
 
 /** One guardrail/audit decision row (GET /admin/audit). args/result are pre-parsed JSON when possible. */
@@ -1345,6 +1383,107 @@ export type ReviewCoverageManifest = {
   blockers: string[]
 }
 
+const TERMINAL_STREAM_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+
+async function consumeWebSseResponse(
+  res: Response,
+  opts: {
+    onChunk: (chunk: string) => void
+    onEvent?: (event: { type: string; payload: JsonValue }) => void
+  },
+  progress: { lastEventId?: string; sawTerminal: boolean },
+): Promise<void> {
+  if (!res.body) return
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+
+  const processFrame = (f: string) => {
+    const allLines = f.split(/\r?\n/)
+    let eventId = ''
+    let eventType = ''
+    const dataLines: string[] = []
+    for (const l of allLines) {
+      if (l.startsWith(':')) continue
+      if (l.startsWith('id:')) eventId = l.slice(3).trim()
+      else if (l.startsWith('event:')) eventType = l.slice(6).trim()
+      else if (l.startsWith('data:')) {
+        const d = l.slice(5)
+        dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
+      }
+    }
+    if (eventId) progress.lastEventId = eventId
+    if (dataLines.length === 0 && !eventType) return
+    const data = dataLines.join('\n')
+    if (data === '[DONE]') {
+      progress.sawTerminal = true
+      return
+    }
+    if (!data) return
+
+    let parsed: JsonValue | undefined
+    let parsedOk = false
+    try {
+      parsed = JSON.parse(data) as JsonValue
+      parsedOk = true
+    } catch {}
+
+    if (eventType === 'finish' || eventType === 'aborted') {
+      progress.sawTerminal = true
+    } else if (
+      eventType === 'stream_status' &&
+      parsedOk &&
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      const status = (parsed as Record<string, JsonValue>).status
+      if (typeof status === 'string' && TERMINAL_STREAM_STATUSES.has(status)) {
+        progress.sawTerminal = true
+      }
+    }
+
+    if (eventType && opts.onEvent) {
+      opts.onEvent({ type: eventType, payload: parsedOk ? parsed! : (data as unknown as JsonValue) })
+    }
+
+    if (!eventType || eventType === 'text_delta' || eventType === 'text-delta') {
+      if (parsedOk) {
+        const j = parsed as unknown as {
+          textDelta?: string
+          text?: string
+          content?: string
+          delta?: string
+          delta_?: string
+        }
+        const text =
+          j?.textDelta ??
+          j?.text ??
+          j?.content ??
+          j?.delta ??
+          j?.delta_ ??
+          (typeof j === 'string' ? j : '')
+        if (text) opts.onChunk(String(text))
+        else if (!eventType) opts.onChunk(data)
+      } else if (!eventType) {
+        opts.onChunk(data)
+      }
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    buf += decoder.decode(value, { stream: !done })
+    const frames = buf.split(/\r?\n\r?\n/)
+    buf = frames.pop() || ''
+    for (const f of frames) {
+      if (f.trim()) processFrame(f)
+    }
+    if (done) break
+  }
+  if (buf.trim()) processFrame(buf)
+}
+
 // ── REST ─────────────────────────────────────────────────────────────
 export const api = {
   health: () =>
@@ -1360,7 +1499,13 @@ export const api = {
     req<Session[] | { sessions: Session[] }>('/session').then((r) =>
       Array.isArray(r) ? r : ((r as any)?.sessions ?? []),
     ),
-  createSession: (body: Partial<Session> = {}) =>
+  createSession: (
+    body: Partial<Session> & {
+      targetFolder?: string
+      projectName?: string
+      allocateWorkspace?: boolean
+    } = {},
+  ) =>
     req<Session>('/session', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => req<Session>(`/session/${id}`),
   listChildren: (id: string) =>
@@ -1801,6 +1946,37 @@ export const api = {
       `/workspaces/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
     ),
+  listProjects: (roots?: string[]) => {
+    const qs =
+      roots && roots.length > 0 ? `?roots=${encodeURIComponent(roots.join(','))}` : ''
+    return req<{ projects: DiscoveredProject[] }>(`/workspaces/projects${qs}`).then(
+      (r) => r.projects,
+    )
+  },
+  discoverProjects: (roots?: string[]) =>
+    req<{ projects: DiscoveredProject[] }>('/workspaces/projects/discover', {
+      method: 'POST',
+      body: JSON.stringify(roots ? { roots } : {}),
+    }).then((r) => r.projects),
+  resolveProject: (body: {
+    projectId?: string
+    projectName?: string
+    workspaceId?: string
+    cwd?: string
+    targetFolder?: string
+    repositoryPath?: string
+  }) =>
+    req<{
+      ok: boolean
+      project: { id: string; name: string; repoPath: string; canonicalPath: string; defaultBranch: string }
+      repositoryRoot: string
+      selectedWorkingDirectory: string
+      selectedSubpath: string | null
+      matchedBy: string
+    }>('/workspaces/projects/resolve', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   listAgents: () =>
     req<AgentEntry[] | { agents: AgentEntry[] }>('/agents').then((r) =>
@@ -2043,9 +2219,8 @@ export const api = {
     }>(`/learning/trace?sessionID=${encodeURIComponent(sessionID)}`),
 
   /**
-   * Stream prompt response via SSE (POST /session/:id/prompt).
-   * Server returns `prompt.streamResponse()` as text/event-stream.
-   * onChunk receives each SSE data payload; onDone when stream ends.
+   * Stream prompt response via SSE (POST /session/:id/prompt) with automatic
+   * transient-drop resumption against GET /session/:id/stream using Last-Event-ID.
    */
   streamPrompt: async (
     id: string,
@@ -2058,7 +2233,6 @@ export const api = {
       signal?: AbortSignal
     },
   ) => {
-    // fresh token + baseUrl on each call (watchdog may have redeployed)
     const headers = {
       ...authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
     }
@@ -2093,78 +2267,90 @@ export const api = {
       opts.onChunk(t)
       return
     }
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buf = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      // SSE frames: id: <id>\nevent: <type>\ndata: <json>\n\n
-      const frames = buf.split(/\r?\n\r?\n/)
-      buf = frames.pop() || ''
-      for (const f of frames) {
-        const allLines = f.split(/\r?\n/)
-        let eventType = ''
-        const dataLines: string[] = []
-        for (const l of allLines) {
-          if (l.startsWith(':')) continue
-          if (l.startsWith('event:')) eventType = l.slice(6).trim()
-          else if (l.startsWith('data:')) {
-            const d = l.slice(5)
-            dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
-          }
-        }
-        if (dataLines.length === 0 && !eventType) continue
-        const data = dataLines.join('\n')
-        if (data === '[DONE]') return
-        if (!data) continue
 
-        // Emit typed event for structured handlers (tool_call, step_start, etc.)
-        if (eventType && opts.onEvent) {
-          try {
-            opts.onEvent({ type: eventType, payload: JSON.parse(data) as JsonValue })
-          } catch {
-            opts.onEvent({ type: eventType, payload: data as unknown as JsonValue })
-          }
-        }
+    const progress: { lastEventId?: string; sawTerminal: boolean } = {
+      lastEventId: undefined,
+      sawTerminal: false,
+    }
+    let initialErr: unknown = null
+    try {
+      await consumeWebSseResponse(res, opts, progress)
+    } catch (err) {
+      if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
+      if (!progress.lastEventId) throw err
+      initialErr = err
+    }
 
-        // Backward-compat: still call onChunk for text deltas
-        if (!eventType || eventType === 'text_delta' || eventType === 'text-delta') {
-          try {
-            const j = JSON.parse(data) as {
-              textDelta?: string
-              text?: string
-              content?: string
-              delta?: string
-              delta_?: string
-            }
-            const text =
-              j.textDelta ??
-              j.text ??
-              j.content ??
-              j.delta ??
-              j.delta_ ??
-              (typeof j === 'string' ? j : '')
-            if (text) opts.onChunk(String(text))
-            else if (!eventType) opts.onChunk(data)
-          } catch {
-            if (!eventType) opts.onChunk(data)
-          }
-        }
+    let attempt = 0
+    while (
+      !progress.sawTerminal &&
+      !opts.signal?.aborted &&
+      progress.lastEventId &&
+      attempt < 3
+    ) {
+      attempt++
+      await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
+      if (opts.signal?.aborted) break
+      try {
+        const resumed = await api.resumeStream(id, progress.lastEventId, {
+          onChunk: opts.onChunk,
+          onEvent: opts.onEvent,
+          signal: opts.signal,
+          progress,
+        })
+        initialErr = null
+        if (resumed.notFound) break
+      } catch (err) {
+        if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
+        initialErr = err
       }
     }
-    if (buf.trim()) {
-      const dataLines: string[] = []
-      for (const l of buf.split(/\r?\n/)) {
-        if (l.startsWith(':')) continue
-        if (l.startsWith('data:')) {
-          const d = l.slice(5)
-          dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
-        }
-      }
-      if (dataLines.length > 0) opts.onChunk(dataLines.join('\n'))
+    if (initialErr && !progress.sawTerminal && !opts.signal?.aborted) {
+      throw initialErr
     }
+  },
+
+  /**
+   * Resume an interrupted or active SSE chat stream (GET /session/:id/stream)
+   * starting after `lastEventId`.
+   */
+  resumeStream: async (
+    id: string,
+    lastEventId: string,
+    opts: {
+      onChunk: (chunk: string) => void
+      onEvent?: (event: { type: string; payload: JsonValue }) => void
+      signal?: AbortSignal
+      progress?: { lastEventId?: string; sawTerminal: boolean }
+    },
+  ): Promise<{ lastEventId?: string; sawTerminal: boolean; notFound?: boolean }> => {
+    const progress = opts.progress ?? { lastEventId, sawTerminal: false }
+    const res = await fetch(
+      `${baseUrl()}/session/${encodeURIComponent(id)}/stream?lastEventId=${encodeURIComponent(lastEventId)}`,
+      {
+        method: 'GET',
+        mode: 'cors',
+        headers: authHeaders({
+          Accept: 'text/event-stream',
+          'Last-Event-ID': lastEventId,
+        }),
+        signal: opts.signal,
+      },
+    )
+    if (res.status === 401) {
+      clearTokenOn401()
+      throw new ApiError(401, 'unauthorized')
+    }
+    if (res.status === 404) {
+      return { ...progress, notFound: true }
+    }
+    if (!res.ok) {
+      const t = await res.text().catch(() => '')
+      throw new ApiError(res.status, `resume failed ${res.status}: ${t}`, t)
+    }
+    if (!res.body) return progress
+    await consumeWebSseResponse(res, opts, progress)
+    return progress
   },
 
   // Stubs for autopilot / eval / queue features
@@ -2513,9 +2699,16 @@ export async function addPermissionRule(
 }
 
 // ── WebSocket (GlobalBus → Worker → RPC → TUI) ───────────────────
+export type WSGapInfo = {
+  expected: number
+  received: number
+  reset: boolean
+}
+
 export type WSEvents = {
   open: () => void
   event: (e: BusEvent) => void
+  gap: (info: WSGapInfo) => void
   close: () => void
   error: (err: Event) => void
 }
@@ -2657,6 +2850,7 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
   get ws(): WebSocket | null
 } {
   let ws: WebSocket | null = null
+  let lastSequence = 0
 
   function wsUrl(): string {
     return getWsUrl()
@@ -2683,6 +2877,22 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
     ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(String(ev.data)) as BusEvent
+        const seq = typeof data.sequence === 'number' && Number.isFinite(data.sequence) ? data.sequence : undefined
+        if (seq !== undefined) {
+          if (seq > 0 && lastSequence > 0) {
+            if (seq < lastSequence) {
+              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
+            } else if (
+              (data.type === 'server.heartbeat' && seq > lastSequence) ||
+              (data.type !== 'server.heartbeat' && data.type !== 'server.sync' && seq > lastSequence + 1)
+            ) {
+              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
+            }
+          }
+          if (seq > lastSequence || seq < lastSequence) {
+            lastSequence = seq
+          }
+        }
         handlers.event?.(data)
       } catch {
         // ignore non-JSON heartbeat

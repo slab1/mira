@@ -33,10 +33,21 @@ export class RetrievalEngine implements MiraEngine {
     let status: HealthReport['status'] = 'healthy'
     let message = 'retrieval ready (TF-IDF cosine + semantic)'
     try {
-      const { MemoryController } = await import('../memory/memory_controller.js')
-      const mc = new MemoryController()
-      const hits = await mc.retrieve_similar_experiences('health probe', 1)
-      details = { probeHits: hits.length, memoryDir: mc.memoryDir } as unknown as JsonValue
+      const { MemoryController, probeMemoryStorage } = await import('../memory/memory_controller.js')
+      const probe = probeMemoryStorage()
+      if (probe.errors.length > 0) {
+        status = 'degraded'
+        message = probe.errors.join('; ').slice(0, 200)
+        details = { probeHits: 0, memoryDir: probe.memoryDir, hasEpisodic: probe.hasEpisodic, errors: probe.errors } as unknown as JsonValue
+      } else if (!probe.hasEpisodic) {
+        status = 'degraded'
+        message = 'memory store empty (fresh)'
+        details = { probeHits: 0, memoryDir: probe.memoryDir, hasEpisodic: false } as unknown as JsonValue
+      } else {
+        const mc = new MemoryController({ readOnly: true })
+        const hits = await mc.retrieve_similar_experiences('health probe', 1)
+        details = { probeHits: hits.length, memoryDir: mc.memoryDir, hasEpisodic: true } as unknown as JsonValue
+      }
     } catch (e) {
       status = 'degraded'
       message = String(e).slice(0, 200)
@@ -57,14 +68,25 @@ export class RetrievalEngine implements MiraEngine {
   async benchmark(): Promise<BenchmarkReport> {
     const t0 = Date.now()
     const h = await this.health()
+    if (h.status !== 'healthy') {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: Date.now() - t0,
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: { status: h.status, measured: false, unavailable: true, reason: h.message } as unknown as JsonValue,
+      }
+    }
     return {
       id: this.id,
       version: this.version,
-      latencyMs: Date.now() - t0,
-      successRate: h.status === 'healthy' ? 1 : 0.6,
+      latencyMs: Math.max(1, Date.now() - t0),
+      successRate: 1,
       costDelta: 0,
       timestamp: Date.now(),
-      details: { status: h.status } as unknown as JsonValue,
+      details: { status: h.status, measured: true } as unknown as JsonValue,
     }
   }
 

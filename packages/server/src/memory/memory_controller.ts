@@ -104,7 +104,7 @@ export interface CognitivePacket {
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function resolveMemoryDir(explicit?: string): string {
+export function resolveMemoryDir(explicit?: string): string {
   if (explicit) return explicit
   if (process.env.MIRA_MEMORY_DIR) return process.env.MIRA_MEMORY_DIR
   // Prefer project-local data dir when it exists or can be created
@@ -114,6 +114,107 @@ function resolveMemoryDir(explicit?: string): string {
     if (fs.existsSync(path.join(process.cwd(), 'package.json'))) return local
   } catch {}
   return path.join(os.homedir(), '.config', 'opencode', 'memory', 'aether')
+}
+
+export interface MemoryStorageProbe {
+  memoryDir: string
+  episodicPath: string
+  semanticPath: string
+  dirExists: boolean
+  dirValid: boolean
+  hasEpisodic: boolean
+  hasSemantic: boolean
+  errors: string[]
+}
+
+function inspectStorePath(
+  targetPath: string,
+  expectedKind: 'dir' | 'file',
+): { exists: boolean; valid: boolean; error?: string } {
+  let lstat: fs.Stats
+  try {
+    lstat = fs.lstatSync(targetPath)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      return { exists: false, valid: false }
+    }
+    return { exists: true, valid: false, error: `${targetPath}: ${code ?? String(e)}` }
+  }
+
+  let stat = lstat
+  if (lstat.isSymbolicLink()) {
+    try {
+      stat = fs.statSync(targetPath)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      return {
+        exists: true,
+        valid: false,
+        error: `${targetPath}: broken symlink (${code ?? String(e)})`,
+      }
+    }
+  }
+
+  if (expectedKind === 'dir' && !stat.isDirectory()) {
+    return { exists: true, valid: false, error: `${targetPath} is not a directory` }
+  }
+  if (expectedKind === 'file' && !stat.isFile()) {
+    return { exists: true, valid: false, error: `${targetPath} is not a regular file` }
+  }
+
+  try {
+    fs.accessSync(targetPath, fs.constants.R_OK)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    return { exists: true, valid: false, error: `${targetPath} is not readable (${code ?? String(e)})` }
+  }
+
+  if ((stat.mode & 0o444) === 0) {
+    return { exists: true, valid: false, error: `${targetPath} is not readable (mode 000)` }
+  }
+
+  return { exists: true, valid: true }
+}
+
+export function probeMemoryStorage(explicit?: string): MemoryStorageProbe {
+  const memoryDir = resolveMemoryDir(explicit)
+  const episodicPath = path.join(memoryDir, 'episodic_memory.jsonl')
+  const semanticPath = path.join(memoryDir, 'semantic_memory.json')
+  const errors: string[] = []
+
+  const dirProbe = inspectStorePath(memoryDir, 'dir')
+  if (dirProbe.error) errors.push(dirProbe.error)
+
+  if (!dirProbe.valid) {
+    return {
+      memoryDir,
+      episodicPath,
+      semanticPath,
+      dirExists: dirProbe.exists,
+      dirValid: false,
+      hasEpisodic: false,
+      hasSemantic: false,
+      errors,
+    }
+  }
+
+  const episodicProbe = inspectStorePath(episodicPath, 'file')
+  if (episodicProbe.error) errors.push(episodicProbe.error)
+
+  const semanticProbe = inspectStorePath(semanticPath, 'file')
+  if (semanticProbe.error) errors.push(semanticProbe.error)
+
+  return {
+    memoryDir,
+    episodicPath,
+    semanticPath,
+    dirExists: dirProbe.exists,
+    dirValid: dirProbe.valid,
+    hasEpisodic: episodicProbe.valid,
+    hasSemantic: semanticProbe.valid,
+    errors,
+  }
 }
 
 function tokenize(text: string): string[] {
@@ -128,15 +229,17 @@ export class MemoryController {
   readonly episodicPath: string
   readonly semanticPath: string
 
-  constructor(opts?: { memoryDir?: string }) {
+  constructor(opts?: { memoryDir?: string; readOnly?: boolean }) {
     this.memoryDir = resolveMemoryDir(opts?.memoryDir)
     this.episodicPath = path.join(this.memoryDir, 'episodic_memory.jsonl')
     this.semanticPath = path.join(this.memoryDir, 'semantic_memory.json')
-    this._initStorage()
-    // P0-2: ensure data/memory_bank/active_work.md exists on boot (idempotent)
-    try {
-      ensureMemoryBank()
-    } catch {}
+    if (!opts?.readOnly) {
+      this._initStorage()
+      // P0-2: ensure data/memory_bank/active_work.md exists on boot (idempotent)
+      try {
+        ensureMemoryBank()
+      } catch {}
+    }
   }
 
   private _initStorage(): void {

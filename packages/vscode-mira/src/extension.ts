@@ -1,6 +1,6 @@
 import * as vscode from 'vscode'
 import { randomBytes } from 'node:crypto'
-import { parseChatSseFrame } from './chatSse'
+import { consumeChatSseStream, type ChatSseEvent } from './chatSse'
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
@@ -100,6 +100,35 @@ async function createSession(context: vscode.ExtensionContext, title?: string): 
   return (await res.json()) as Session
 }
 
+async function handlePermissionPrompt(
+  context: vscode.ExtensionContext,
+  payload: Record<string, unknown> | undefined,
+  post: (msg: Record<string, unknown>) => void,
+) {
+  const toolCallID = typeof payload?.toolCallID === 'string' ? payload.toolCallID : ''
+  const nonce = typeof payload?.nonce === 'string' ? payload.nonce : ''
+  const tool = typeof payload?.tool === 'string' ? payload.tool : 'tool'
+  if (!toolCallID || !nonce) return
+  const reason = typeof payload?.reason === 'string' && payload.reason ? ` (${payload.reason})` : ''
+  const choice = await vscode.window.showWarningMessage(
+    `Mira requests permission to run "${tool}"${reason}`,
+    { modal: false },
+    'Allow',
+    'Deny',
+  )
+  if (!choice) return
+  const decision = choice === 'Allow' ? 'allow' : 'deny'
+  try {
+    await miraFetch(context, '/permission/reply', {
+      method: 'POST',
+      body: JSON.stringify({ toolCallID, nonce, decision }),
+    })
+    post({ type: 'status', text: `Permission ${decision}ed for ${tool}` })
+  } catch (err) {
+    post({ type: 'error', text: `Failed to send permission reply: ${String(err)}` })
+  }
+}
+
 async function createChatWebview(
   context: vscode.ExtensionContext,
   opts: { sessionID?: string; title?: string } = {},
@@ -129,42 +158,99 @@ async function createChatWebview(
     },
   )
   let sessionID = opts.sessionID
+  let activeController: AbortController | null = null
   const post = (message: Record<string, unknown>) => panel.webview.postMessage(message)
+
+  panel.onDidDispose(() => {
+    activeController?.abort()
+    activeController = null
+  })
+
   panel.webview.html = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
   body{font-family:var(--vscode-font-family);background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);margin:0;padding:12px}
-  #log{white-space:pre-wrap;font-family:var(--vscode-editor-font-family);font-size:13px;border:1px solid var(--vscode-panel-border);border-radius:6px;padding:10px;min-height:300px;overflow:auto}
+  #log{white-space:pre-wrap;font-family:var(--vscode-editor-font-family);font-size:13px;border:1px solid var(--vscode-panel-border);border-radius:6px;padding:10px;min-height:300px;max-height:70vh;overflow:auto}
   #input{width:100%;box-sizing:border-box;margin-top:8px;padding:8px;border:1px solid var(--vscode-input-border);background:var(--vscode-input-background);color:var(--vscode-input-foreground)}
-  button{margin-top:8px;padding:6px 12px;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;border-radius:4px;cursor:pointer}
+  .controls{display:flex;gap:8px;margin-top:8px;align-items:center}
+  button{padding:6px 12px;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;border-radius:4px;cursor:pointer}
+  button:disabled{opacity:0.45;cursor:not-allowed}
+  button.secondary{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
   .hint{opacity:0.7;font-size:11px;margin-top:6px}
 </style></head>
 <body>
   <div style="font-weight:700;margin-bottom:6px">Mira</div>
   <div id="log">Connecting to Mira …</div>
-  <textarea id="input" rows="3" placeholder="Ask Mira… (Enter to send, Shift+Enter for newline)"></textarea><br>
-  <button id="send">Send</button>
-  <div class="hint">Uses <code>mira.apiUrl</code> + secret <code>mira.token</code>. Streaming via SSE <code>POST /session/:id/prompt</code>.</div>
+  <textarea id="input" rows="3" placeholder="Ask Mira… (Enter to send, Shift+Enter for newline)"></textarea>
+  <div class="controls">
+    <button id="send">Send</button>
+    <button id="stop" class="secondary" disabled>Stop</button>
+  </div>
+  <div class="hint">Uses <code>mira.apiUrl</code> + secret <code>mira.token</code>. Resumable SSE via <code>POST /session/:id/prompt</code> &amp; <code>GET /session/:id/stream</code>.</div>
 <script nonce="${nonce}">
   const vscodeApi = acquireVsCodeApi();
   const log = document.getElementById('log');
   const input = document.getElementById('input');
   const sendBtn = document.getElementById('send');
+  const stopBtn = document.getElementById('stop');
   let sessionId = ${sessionIdJson};
+  let streaming = false;
+  let inReasoning = false;
+  function setStreaming(active){
+    streaming = Boolean(active);
+    stopBtn.disabled = !streaming;
+    sendBtn.disabled = streaming;
+  }
   function send(){
+    if(streaming) return;
     const text = input.value.trim();
     if(!text) return;
     input.value = '';
+    inReasoning = false;
     log.textContent += '\\n\\n▶ ' + text + '\\n';
     vscodeApi.postMessage({type:'send', text});
   }
+  stopBtn.onclick = ()=>{
+    if(!streaming) return;
+    vscodeApi.postMessage({type:'abort'});
+  };
   window.addEventListener('message', (event)=>{
     const m = event.data || {};
-    if(m.type==='status') log.textContent += '\\n' + String(m.text || '');
+    if(m.type==='stream_state') {
+      setStreaming(Boolean(m.streaming));
+      if(!m.streaming) inReasoning = false;
+    }
+    else if(m.type==='status') { inReasoning = false; log.textContent += '\\n' + String(m.text || ''); }
     else if(m.type==='session') { sessionId = String(m.id || ''); log.textContent += '\\n● session ' + sessionId; }
-    else if(m.type==='delta') log.textContent += String(m.text || '');
-    else if(m.type==='error') log.textContent += '\\n✗ ' + String(m.text || 'Request failed');
+    else if(m.type==='reasoning_delta') {
+      if(!inReasoning){ log.textContent += '\\n💭 '; inReasoning = true; }
+      log.textContent += String(m.text || '');
+    }
+    else if(m.type==='delta') {
+      if(inReasoning){ log.textContent += '\\n'; inReasoning = false; }
+      log.textContent += String(m.text || '');
+    }
+    else if(m.type==='tool_call' || m.type==='tool_execute') {
+      inReasoning = false;
+      log.textContent += '\\n⚙ ' + String(m.text || 'tool') + '\\n';
+    }
+    else if(m.type==='tool_result') {
+      inReasoning = false;
+      log.textContent += '\\n↳ ' + String(m.text || 'result') + '\\n';
+    }
+    else if(m.type==='permission_ask' || m.type==='permission_timeout' || m.type==='doom_loop' || m.type==='doom_loop_adjusted' || m.type==='compaction' || m.type==='workspace_escalated') {
+      inReasoning = false;
+      log.textContent += '\\n⚠ ' + String(m.text || m.type) + '\\n';
+    }
+    else if(m.type==='aborted') {
+      inReasoning = false;
+      log.textContent += '\\n■ ' + String(m.text || 'Aborted') + '\\n';
+    }
+    else if(m.type==='stream_status') {
+      if(m.text && m.text !== 'completed') log.textContent += '\\n● stream ' + String(m.text);
+    }
+    else if(m.type==='error') { inReasoning = false; log.textContent += '\\n✗ ' + String(m.text || 'Request failed'); }
     log.scrollTop = log.scrollHeight;
   });
   sendBtn.onclick = send;
@@ -173,6 +259,14 @@ async function createChatWebview(
   vscodeApi.postMessage({type:'ready'});
 </script>
 </body></html>`
+
+  const emitSseEvent = (ev: ChatSseEvent) => {
+    if (ev.type === 'permission_ask') {
+      void handlePermissionPrompt(context, ev.payload, post)
+    }
+    post({ type: ev.type, text: ev.text })
+  }
+
   panel.webview.onDidReceiveMessage(async (message: unknown) => {
     if (!message || typeof message !== 'object') return
     const data = message as Record<string, unknown>
@@ -190,9 +284,31 @@ async function createChatWebview(
       }
       return
     }
+    if (data.type === 'abort') {
+      activeController?.abort()
+      activeController = null
+      post({ type: 'stream_state', streaming: false })
+      if (sessionID) {
+        try {
+          await miraFetch(context, `/session/${encodeURIComponent(sessionID)}/abort`, {
+            method: 'POST',
+          })
+          post({ type: 'aborted', text: 'Generation stopped' })
+        } catch (err) {
+          post({ type: 'error', text: `Abort failed: ${String(err)}` })
+        }
+      }
+      return
+    }
     if (data.type !== 'send' || typeof data.text !== 'string') return
     const prompt = data.text.trim()
     if (!prompt) return
+
+    activeController?.abort()
+    const controller = new AbortController()
+    activeController = controller
+    post({ type: 'stream_state', streaming: true })
+
     try {
       if (!sessionID) {
         const session = await createSession(context, 'VS Code Chat')
@@ -203,26 +319,68 @@ async function createChatWebview(
         method: 'POST',
         headers: { Accept: 'text/event-stream' },
         body: JSON.stringify({ prompt }),
+        signal: controller.signal,
       })
       if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`)
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      const consume = (frame: string) => {
-        const event = parseChatSseFrame(frame)
-        if (event) post({ type: event.type, text: event.text })
+
+      const progress: { lastEventId?: string; sawTerminal: boolean } = {
+        lastEventId: undefined,
+        sawTerminal: false,
       }
-      while (true) {
-        const { done, value } = await reader.read()
-        buffer += decoder.decode(value, { stream: !done })
-        const frames = buffer.split(/\r?\n\r?\n/)
-        buffer = frames.pop() ?? ''
-        for (const frame of frames) consume(frame)
-        if (done) break
+      let initialStreamErr: unknown = null
+      try {
+        await consumeChatSseStream(res.body, emitSseEvent, progress)
+      } catch (err) {
+        if (controller.signal.aborted || (err as Error)?.name === 'AbortError') throw err
+        if (!progress.lastEventId) throw err
+        initialStreamErr = err
       }
-      if (buffer.trim()) consume(buffer)
+
+      // Automatically attempt to resume if connection dropped before a terminal event
+      let resumeAttempt = 0
+      while (
+        !progress.sawTerminal &&
+        !controller.signal.aborted &&
+        progress.lastEventId &&
+        resumeAttempt < 3
+      ) {
+        resumeAttempt++
+        const delayMs = 400 * 2 ** (resumeAttempt - 1)
+        await new Promise((r) => setTimeout(r, delayMs))
+        if (controller.signal.aborted) break
+        try {
+          const resumeRes = await miraFetch(
+            context,
+            `/session/${encodeURIComponent(sessionID)}/stream?lastEventId=${encodeURIComponent(progress.lastEventId)}`,
+            {
+              method: 'GET',
+              headers: {
+                Accept: 'text/event-stream',
+                'Last-Event-ID': progress.lastEventId,
+              },
+              signal: controller.signal,
+            },
+          )
+          if (resumeRes.status === 404 || !resumeRes.ok || !resumeRes.body) break
+          await consumeChatSseStream(resumeRes.body, emitSseEvent, progress)
+          initialStreamErr = null
+        } catch (err) {
+          if (controller.signal.aborted || (err as Error)?.name === 'AbortError') break
+          initialStreamErr = err
+        }
+      }
+      if (initialStreamErr && !progress.sawTerminal && !controller.signal.aborted) {
+        throw initialStreamErr
+      }
     } catch (error) {
-      post({ type: 'error', text: String(error) })
+      if (!controller.signal.aborted && (error as Error)?.name !== 'AbortError') {
+        post({ type: 'error', text: String(error) })
+      }
+    } finally {
+      if (activeController === controller) {
+        activeController = null
+      }
+      post({ type: 'stream_state', streaming: false })
     }
   })
   return panel

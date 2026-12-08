@@ -17,6 +17,18 @@ import { jobs } from '../storage/schema.js'
 import { buildVerificationPatch } from '../verification.js'
 import { linkTaskGoal, recordTaskOutcome } from '../agents/layers.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
+import { recordIsolationAudit } from '../workspace/isolation-audit.js'
+import {
+  WorkspaceAuthorizationError,
+  WorkspaceConfinementError,
+  WorkspaceLifecycleError,
+} from '../workspace/permissions.js'
+import { isMiraCoreRepository } from '../workspace/project-identity.js'
+import {
+  buildAgentProjectContext,
+  getEffectiveIsolatedCwd,
+  resolveProjectSelection,
+} from '../workspace/project-context.js'
 import { existsSync } from 'node:fs'
 import * as path from 'node:path'
 
@@ -68,6 +80,22 @@ const taskSchema = z.object({
     .describe(
       'Strategic goal this task advances (id from goal_write) — links execution outcomes back to the goal in the learning ledger',
     ),
+  projectId: z
+    .string()
+    .optional()
+    .describe('Explicit target project ID for delegation (defaults to parent session project)'),
+  projectName: z
+    .string()
+    .optional()
+    .describe('Explicit target project name for delegation (e.g. "Reservatoo")'),
+  workspaceId: z
+    .string()
+    .optional()
+    .describe('Explicit authorized workspace ID to bind/delegate into'),
+  targetFolder: z
+    .string()
+    .optional()
+    .describe('Relative folder within the target project repository for this subtask'),
 })
 
 // ── Job board handlers (for REST/tool layers) ──────────────────────
@@ -236,7 +264,17 @@ export const taskTool = {
   category: 'execution',
   schema: taskSchema,
   async execute(
-    { description, prompt, subagent_type = 'general', background, goalId },
+    {
+      description,
+      prompt,
+      subagent_type = 'general',
+      background,
+      goalId,
+      projectId,
+      projectName,
+      workspaceId,
+      targetFolder,
+    },
     ctx,
   ): Promise<TaskResponse> {
     const taskID = `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -268,60 +306,190 @@ export const taskTool = {
           ? subagent_type
           : undefined
 
-    // Allocate isolated workspace for subagent if workspaceManager is wired
+    // Allocate/resolve isolated workspace for subagent (fail-closed when workspaceManager is wired)
     let childWorkspace: WorkspaceContext | undefined
+    let resolvedSubpath: string | undefined
     const parentWs = ctx.workspaceContext
-    const repoPath = parentWs
-      ? resolveRolePolicyForAgent(agent) === 'review-snapshot'
-        ? parentWs.workingDirectory
-        : parentWs.repositoryPath
-      : ctx.cwd
-    if (ctx.workspaceManager && repoPath && existsSync(repoPath)) {
+    const targetAgent = agent ?? subagent_type
+
+    if (ctx.workspaceManager) {
       try {
         const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
           '../workspace/agent-capabilities.js'
         )
-        const parentLevel = parentWs
-          ? parentWs.autonomyLevel ??
-            defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
-          : 'L2'
-        const targetAgent = agent ?? subagent_type
-        const childLevel = clampChildAutonomy(parentLevel, targetAgent, {
-          allowL5: Boolean(parentWs?.isMiraCoreDev),
-        })
-        const rawChildPolicy = resolveRolePolicyForAgent(targetAgent)
-        const clampedPolicy =
-          childLevel === 'L0'
-            ? rawChildPolicy === 'review-snapshot'
-              ? 'review-snapshot'
-              : 'readonly'
-            : rawChildPolicy
-        const proj = ctx.workspaceManager.registerProject({
-          id: parentWs?.projectId,
-          name: parentWs?.projectName ?? (path.basename(repoPath) || 'workspace'),
-          repoPath,
-          ownerId: parentWs?.ownerId ?? null,
-          orgId: parentWs?.orgId ?? null,
-          source: 'system',
-        })
-        childWorkspace = ctx.workspaceManager.createWorkspace({
-          projectId: proj.id,
-          projectName: proj.name,
-          repositoryPath: proj.canonicalPath,
-          parentWorkspaceId: parentWs?.workspaceId ?? null,
-          parentSessionId: ctx.sessionID,
-          agentId: targetAgent,
-          missionId: parentWs?.missionId ?? undefined,
-          rolePolicy: clampedPolicy,
-          autonomyLevel: childLevel,
-          ownerId: parentWs?.ownerId ?? null,
-          orgId: parentWs?.orgId ?? null,
-        })
+        const actor = parentWs?.ownerId
+          ? { ownerId: parentWs.ownerId, orgId: parentWs.orgId ?? null, ownershipEnabled: true }
+          : undefined
+
+        if (workspaceId?.trim()) {
+          const resolved = resolveProjectSelection(ctx.workspaceManager, {
+            workspaceId: workspaceId.trim(),
+            projectId: projectId?.trim() || undefined,
+            targetFolder,
+            allowMiraCore: Boolean(parentWs?.isMiraCoreDev),
+            actor,
+          })
+          childWorkspace = resolved.workspace!
+          resolvedSubpath = resolved.selectedSubpath
+          if (parentWs) {
+            const parentLevel =
+              parentWs.autonomyLevel ??
+              defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+            const maxChildLevel = clampChildAutonomy(parentLevel, targetAgent, {
+              allowL5: Boolean(parentWs.isMiraCoreDev),
+            })
+            const wsLevel =
+              childWorkspace.autonomyLevel ??
+              defaultAutonomyForPolicy(childWorkspace.rolePolicy, Boolean(childWorkspace.isMiraCoreDev))
+            const rank = (lvl: string) => Number(lvl.replace('L', '')) || 0
+            if (rank(wsLevel) > rank(maxChildLevel)) {
+              throw new WorkspaceConfinementError(
+                `Target workspace ${childWorkspace.workspaceId} (${wsLevel}) exceeds parent delegation ceiling (${maxChildLevel})`,
+              )
+            }
+          }
+        } else {
+          let targetProjectId = projectId?.trim() || parentWs?.projectId || ctx.projectId
+          let targetProjectName = parentWs?.projectName
+          let repoPath: string | undefined
+
+          if (projectId?.trim() || projectName?.trim()) {
+            const resolved = resolveProjectSelection(ctx.workspaceManager, {
+              projectId: projectId?.trim() || undefined,
+              projectName: projectName?.trim() || undefined,
+              targetFolder,
+              allowMiraCore: Boolean(parentWs?.isMiraCoreDev),
+              actor,
+            })
+            const isCrossProjectTarget = Boolean(
+              parentWs?.projectId && resolved.project.id !== parentWs.projectId,
+            )
+            if (isCrossProjectTarget && isMiraCoreRepository(resolved.repositoryRoot)) {
+              throw new WorkspaceAuthorizationError(
+                'Cannot delegate cross-project work into Mira Core repository without L5 maintainer authorization',
+              )
+            }
+            targetProjectId = resolved.project.id
+            targetProjectName = resolved.project.name
+            repoPath = resolved.repositoryRoot
+            resolvedSubpath = resolved.selectedSubpath
+          } else if (parentWs) {
+            const resolved = resolveProjectSelection(ctx.workspaceManager, {
+              projectId: parentWs.projectId,
+              targetFolder:
+                targetFolder ??
+                (typeof parentWs.metadata?.selectedSubpath === 'string'
+                  ? parentWs.metadata.selectedSubpath
+                  : undefined),
+              allowMiraCore: Boolean(parentWs.isMiraCoreDev),
+              actor,
+            })
+            targetProjectId = resolved.project.id
+            targetProjectName = resolved.project.name
+            repoPath =
+              resolveRolePolicyForAgent(agent) === 'review-snapshot'
+                ? parentWs.workingDirectory
+                : resolved.repositoryRoot
+            resolvedSubpath = resolved.selectedSubpath
+          } else if (ctx.cwd) {
+            const resolved = resolveProjectSelection(ctx.workspaceManager, {
+              cwd: ctx.cwd,
+              targetFolder,
+              actor,
+            })
+            targetProjectId = resolved.project.id
+            targetProjectName = resolved.project.name
+            repoPath = resolved.repositoryRoot
+            resolvedSubpath = resolved.selectedSubpath
+          } else {
+            throw new WorkspaceLifecycleError(
+              'Cannot delegate subtask: no projectId, workspaceId, or project context available',
+              400,
+            )
+          }
+
+          if (!repoPath || !existsSync(repoPath)) {
+            throw new WorkspaceLifecycleError(
+              `Cannot delegate subtask: target repository path does not exist (${repoPath ?? 'unknown'})`,
+              404,
+            )
+          }
+
+          const isCrossProject = Boolean(parentWs?.projectId && targetProjectId !== parentWs.projectId)
+          const parentLevel = parentWs
+            ? parentWs.autonomyLevel ??
+              defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+            : 'L2'
+          const childLevel = clampChildAutonomy(parentLevel, targetAgent, {
+            allowL5: !isCrossProject && Boolean(parentWs?.isMiraCoreDev),
+          })
+          const rawChildPolicy = resolveRolePolicyForAgent(targetAgent)
+          const clampedPolicy =
+            childLevel === 'L0'
+              ? rawChildPolicy === 'review-snapshot'
+                ? 'review-snapshot'
+                : 'readonly'
+              : rawChildPolicy
+
+          const proj =
+            ctx.workspaceManager.getProject(targetProjectId ?? repoPath) ??
+            ctx.workspaceManager.registerProject({
+              id: targetProjectId,
+              name: targetProjectName ?? (path.basename(repoPath) || 'workspace'),
+              repoPath,
+              ownerId: parentWs?.ownerId ?? null,
+              orgId: parentWs?.orgId ?? null,
+              source: 'system',
+            })
+          const canonicalRepo =
+            resolveRolePolicyForAgent(agent) === 'review-snapshot' && parentWs && !isCrossProject
+              ? repoPath
+              : proj.canonicalPath
+          const selectedWorkingDirectory = resolvedSubpath
+            ? path.join(proj.canonicalPath, resolvedSubpath)
+            : proj.canonicalPath
+
+          childWorkspace = ctx.workspaceManager.createWorkspace({
+            projectId: proj.id,
+            projectName: proj.name,
+            repositoryPath: canonicalRepo,
+            parentWorkspaceId: isCrossProject ? null : (parentWs?.workspaceId ?? null),
+            parentSessionId: ctx.sessionID,
+            agentId: targetAgent,
+            missionId: parentWs?.missionId ?? undefined,
+            rolePolicy: clampedPolicy,
+            autonomyLevel: childLevel,
+            ownerId: parentWs?.ownerId ?? null,
+            orgId: parentWs?.orgId ?? null,
+            metadata: {
+              selectedWorkingDirectory,
+              ...(resolvedSubpath ? { selectedSubpath: resolvedSubpath } : {}),
+            },
+          })
+        }
       } catch (err) {
-        console.warn(`[task] workspace allocation skipped: ${String(err)}`)
+        recordIsolationAudit({
+          category: 'delegation',
+          action: 'child_workspace_allocation_failed',
+          allowed: false,
+          sessionId: ctx.sessionID,
+          projectId: projectId ?? parentWs?.projectId ?? ctx.projectId ?? null,
+          agentId: targetAgent,
+          reason: err instanceof Error ? err.message : String(err),
+        })
+        throw err
       }
     }
-    const targetCwd = childWorkspace?.workingDirectory ?? ctx.cwd
+
+    const childProjectCtx = childWorkspace
+      ? buildAgentProjectContext(childWorkspace, {
+          project: ctx.workspaceManager?.getProject(childWorkspace.projectId),
+          selectedSubpath: resolvedSubpath,
+        })
+      : undefined
+    const targetCwd = childProjectCtx
+      ? getEffectiveIsolatedCwd(childProjectCtx)
+      : (childWorkspace?.workingDirectory ?? ctx.cwd)
 
     // Persist the job BEFORE spawning so it is pollable immediately
     const jobID = crypto.randomUUID()
@@ -404,6 +572,9 @@ export const taskTool = {
           agent,
           title: description,
           cwd: targetCwd,
+          projectId: childWorkspace?.projectId ?? projectId ?? ctx.projectId,
+          projectName: childWorkspace?.projectName ?? projectName,
+          targetFolder: resolvedSubpath ?? targetFolder,
           workspaceId: childWorkspace?.workspaceId,
           signal: ac.signal,
           onSessionCreated,
@@ -511,11 +682,16 @@ export const taskTool = {
             })
           })
       })
+      const resolvedProject = childWorkspace?.projectId ?? projectId ?? ctx.projectId
+      const resolvedFolder = resolvedSubpath ?? targetFolder
       return {
         taskID,
         jobID,
         status: 'background',
         description,
+        ...(resolvedProject ? { projectId: resolvedProject } : {}),
+        ...(childWorkspace?.workspaceId ? { workspaceId: childWorkspace.workspaceId } : {}),
+        ...(resolvedFolder ? { targetFolder: resolvedFolder } : {}),
         message:
           'Subagent running in background — completion arrives via BusEvent; poll getJob(jobID) for status/result.',
       }
@@ -529,6 +705,9 @@ export const taskTool = {
         agent,
         title: description,
         cwd: targetCwd,
+        projectId: childWorkspace?.projectId ?? projectId ?? ctx.projectId,
+        projectName: childWorkspace?.projectName ?? projectName,
+        targetFolder: resolvedSubpath ?? targetFolder,
         workspaceId: childWorkspace?.workspaceId,
         signal: ctx.signal,
         onSessionCreated,
@@ -559,6 +738,8 @@ export const taskTool = {
         },
         timestamp: Date.now(),
       })
+      const resolvedProject = childWorkspace?.projectId ?? projectId ?? ctx.projectId
+      const resolvedFolder = resolvedSubpath ?? targetFolder
       return {
         taskID,
         jobID,
@@ -566,6 +747,9 @@ export const taskTool = {
         description,
         subagent_type,
         childSessionID,
+        ...(resolvedProject ? { projectId: resolvedProject } : {}),
+        ...(childWorkspace?.workspaceId ? { workspaceId: childWorkspace.workspaceId } : {}),
+        ...(resolvedFolder ? { targetFolder: resolvedFolder } : {}),
         result: text,
         verification: verificationView(row),
       }

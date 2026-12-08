@@ -12,12 +12,20 @@
 import { deduplicate, detectGaps, createEvent, type ReconciledEvent } from '../state/reconciliation'
 import { getWsUrl, getToken, ensureToken } from '../api/client'
 
+export interface GapInfo {
+  expected: number
+  received: number
+  missing: number[]
+  reset: boolean
+}
+
 export interface WebSocketConfig {
   url: string
   reconnectIntervalMs: number
   maxReconnectAttempts: number
   heartbeatIntervalMs: number
   heartbeatTimeoutMs: number
+  onGap?: (info: GapInfo) => void
 }
 
 const DEFAULT_CONFIG: WebSocketConfig = {
@@ -45,13 +53,19 @@ export class RealtimeLayer {
   private reconnectTimer: number | null = null
   private eventStore: ReconciledEvent[] = []
   private sequenceCounter = 0
+  private lastServerSequence = 0
+  private lastReportedGapSeq = 0
   private listeners = new Map<string, Set<(event: DecodedEvent) => void>>()
+  private gapListeners = new Set<(info: GapInfo) => void>()
 
   private _connectionState: ConnectionState = 'closed'
   private _lastEventAt = 0
 
   constructor(config: Partial<WebSocketConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config }
+    if (config.onGap) {
+      this.gapListeners.add(config.onGap)
+    }
   }
 
   connect(): void {
@@ -90,6 +104,13 @@ export class RealtimeLayer {
     }
   }
 
+  onGap(handler: (info: GapInfo) => void): () => void {
+    this.gapListeners.add(handler)
+    return () => {
+      this.gapListeners.delete(handler)
+    }
+  }
+
   getConnectionState(): ConnectionState {
     return this._connectionState
   }
@@ -102,6 +123,16 @@ export class RealtimeLayer {
     return [...this.eventStore]
   }
 
+  private emitGap(info: GapInfo): void {
+    for (const h of this.gapListeners) {
+      try {
+        h(info)
+      } catch (err) {
+        console.error('[realtime] gap handler error:', err)
+      }
+    }
+  }
+
   private async handleOpen(): Promise<void> {
     this._connectionState = 'open'
     this.reconnectAttempts = 0
@@ -112,6 +143,9 @@ export class RealtimeLayer {
       }
       if (token && this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ type: 'auth', token }))
+        if (this.lastServerSequence > 0) {
+          this.ws.send(JSON.stringify({ type: 'sync', sinceSequence: this.lastServerSequence }))
+        }
       }
     } catch {}
     this.startHeartbeat()
@@ -127,24 +161,70 @@ export class RealtimeLayer {
       }
       if (!raw.type) return
 
+      const hasServerSeq = typeof raw.sequence === 'number' && Number.isFinite(raw.sequence)
+      if (hasServerSeq && raw.sequence > 0 && raw.sequence < this.lastServerSequence) {
+        // Server restarted and reset its monotonic sequence counter
+        const prev = this.lastServerSequence
+        this.eventStore = []
+        this.sequenceCounter = raw.sequence
+        this.lastServerSequence = raw.sequence
+        this.lastReportedGapSeq = 0
+        this.emitGap({
+          expected: prev + 1,
+          received: raw.sequence,
+          missing: [],
+          reset: true,
+        })
+      } else if (hasServerSeq && raw.type === 'server.heartbeat' && raw.sequence > this.lastServerSequence && this.lastServerSequence > 0) {
+        const prev = this.lastServerSequence
+        const missing: number[] = []
+        for (let s = prev + 1; s <= raw.sequence; s++) missing.push(s)
+        this.lastServerSequence = raw.sequence
+        this.sequenceCounter = Math.max(this.sequenceCounter, raw.sequence)
+        this.lastReportedGapSeq = Math.max(this.lastReportedGapSeq, raw.sequence)
+        this.emitGap({
+          expected: prev + 1,
+          received: raw.sequence,
+          missing,
+          reset: false,
+        })
+      }
+
       const event: DecodedEvent = {
         type: raw.type,
         payload: raw.payload ?? {},
-        sequence: raw.sequence ?? ++this.sequenceCounter,
+        sequence: hasServerSeq ? raw.sequence : ++this.sequenceCounter,
         timestamp: raw.timestamp ?? Date.now(),
       }
 
+      if (hasServerSeq && raw.sequence > this.lastServerSequence) {
+        this.lastServerSequence = raw.sequence
+      }
       this.sequenceCounter = Math.max(this.sequenceCounter, event.sequence)
       this._lastEventAt = event.timestamp
 
-      const reconciled = createEvent('websocket', event.payload, event.sequence, event.timestamp)
-      // Cap the event store at 500 entries to prevent unbounded memory growth
-      const merged = deduplicate([...this.eventStore, reconciled])
-      this.eventStore = merged.length > 500 ? merged.slice(merged.length - 500) : merged
+      if (event.sequence > 0 && raw.type !== 'server.heartbeat' && raw.type !== 'server.sync') {
+        const reconciled = createEvent('websocket', event.payload, event.sequence, event.timestamp)
+        // Cap the event store at 500 entries to prevent unbounded memory growth
+        const merged = deduplicate([...this.eventStore, reconciled])
+        this.eventStore = merged.length > 500 ? merged.slice(merged.length - 500) : merged
 
-      const gaps = detectGaps(this.eventStore)
-      if (gaps.length > 0) {
-        console.warn(`[realtime] detected ${gaps.length} missed events:`, gaps)
+        const gaps = detectGaps(this.eventStore).filter((seq) => seq > this.lastReportedGapSeq)
+        if (gaps.length > 0) {
+          this.lastReportedGapSeq = gaps[gaps.length - 1]
+          console.warn(`[realtime] detected ${gaps.length} missed events:`, gaps)
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'sync', sinceSequence: gaps[0] - 1 }))
+            } catch {}
+          }
+          this.emitGap({
+            expected: gaps[0],
+            received: event.sequence,
+            missing: gaps,
+            reset: false,
+          })
+        }
       }
 
       this.listeners.get(event.type)?.forEach((h) => h(event))

@@ -142,6 +142,59 @@ export function createAppStore(
     }
   }
 
+  const SELECTED_WORKSPACE_KEY = 'mira.selectedWorkspace'
+  const SELECTED_PROJECT_ID_KEY = 'mira.selectedProjectId'
+  const SELECTED_TARGET_FOLDER_KEY = 'mira.selectedTargetFolder'
+  const readStorage = (key: string): string => {
+    try {
+      return localStorage.getItem(key) ?? ''
+    } catch {
+      return ''
+    }
+  }
+  const writeStorage = (key: string, val: string) => {
+    try {
+      if (val) localStorage.setItem(key, val)
+      else localStorage.removeItem(key)
+    } catch {}
+  }
+
+  const [selectedWorkspacePath, setSelectedWorkspacePathSignal] = createSignal<string>(
+    readStorage(SELECTED_WORKSPACE_KEY),
+  )
+  const [selectedProjectId, setSelectedProjectIdSignal] = createSignal<string>(
+    readStorage(SELECTED_PROJECT_ID_KEY),
+  )
+  const [selectedTargetFolder, setSelectedTargetFolderSignal] = createSignal<string>(
+    readStorage(SELECTED_TARGET_FOLDER_KEY),
+  )
+
+  function setSelectedTargetFolder(folder: string) {
+    const normalized = folder.trim()
+    setSelectedTargetFolderSignal(normalized)
+    writeStorage(SELECTED_TARGET_FOLDER_KEY, normalized)
+  }
+
+  function setActiveProjectSelection(selection: {
+    projectId?: string | null
+    path?: string | null
+    targetFolder?: string | null
+  }) {
+    if (selection.path !== undefined) {
+      const nextPath = (selection.path ?? '').trim()
+      setSelectedWorkspacePathSignal(nextPath)
+      writeStorage(SELECTED_WORKSPACE_KEY, nextPath)
+    }
+    if (selection.projectId !== undefined) {
+      const nextId = (selection.projectId ?? '').trim()
+      setSelectedProjectIdSignal(nextId)
+      writeStorage(SELECTED_PROJECT_ID_KEY, nextId)
+    }
+    if (selection.targetFolder !== undefined) {
+      setSelectedTargetFolder(selection.targetFolder ?? '')
+    }
+  }
+
   type ActiveStream = {
     controller: AbortController
     text: string
@@ -167,6 +220,27 @@ export function createAppStore(
     }, delay)
   }
 
+  async function reconcileCurrentSession(reason?: { expected?: number; received?: number; reset?: boolean }) {
+    const id = state.currentId
+    if (reason?.reset) {
+      console.warn('[realtime] server sequence reset detected — reconciling session state')
+    } else if (reason) {
+      console.warn(
+        `[realtime] WebSocket sequence gap (expected ${reason.expected}, got ${reason.received}) — reconciling state`,
+      )
+    }
+    try {
+      await loadSessions?.()
+    } catch {}
+    if (id) {
+      await Promise.all([
+        loadMessages(id),
+        loadTodos(id),
+        loadPendingPermissions(id),
+      ])
+    }
+  }
+
   const socket = socketFactory({
     open: () => {
       setState('connected', true)
@@ -184,6 +258,14 @@ export function createAppStore(
     error: () => {
       setState('connected', false)
       scheduleReconnect()
+    },
+    gap: (info) => {
+      if (!info.reset && info.expected > 0) {
+        try {
+          socket.send({ type: 'sync', sinceSequence: info.expected - 1 } as never)
+        } catch {}
+      }
+      void reconcileCurrentSession(info)
     },
     event: (e: BusEvent) => handleBusEvent(e),
   })
@@ -221,6 +303,11 @@ export function createAppStore(
       console.warn(`[realtime] stale event '${e.type}' detected at timestamp ${e.timestamp}`)
     }
     switch (e.type) {
+      case 'server.sync': {
+        const p = e.payload as { reset?: boolean } | null
+        if (p?.reset) void reconcileCurrentSession({ reset: true })
+        break
+      }
       case 'question.ask': {
         if (e.sessionID && state.currentId && e.sessionID !== state.currentId) break
         const q = e.payload as AppState['pendingQuestion']
@@ -441,19 +528,59 @@ export function createAppStore(
 
   async function createSession(
     title?: string,
-    opts: { agent?: string; cwd?: string; projectId?: string; parentID?: string } = {},
+    opts: {
+      agent?: string
+      cwd?: string
+      projectId?: string
+      projectName?: string
+      targetFolder?: string
+      workspaceId?: string
+      parentID?: string
+    } = {},
   ) {
     if (creating) return null
     creating = true
-    setState('error', null)
     try {
-      const body: Record<string, string> = {}
+      setState('error', null)
+      const body: Record<string, any> = {}
       if (title) body.title = title
       if (opts.agent) body.agent = opts.agent
-      if (opts.cwd) body.cwd = opts.cwd
-      if (opts.projectId) body.projectId = opts.projectId
       if (opts.parentID) body.parentID = opts.parentID
-      const s = await apiClient.createSession(body)
+
+      const hasExplicitTarget = Boolean(
+        opts.cwd || opts.projectId || opts.projectName || opts.workspaceId,
+      )
+      const effectiveProjectId =
+        opts.projectId ?? (!opts.parentID && !hasExplicitTarget ? selectedProjectId() : '')
+      const effectiveCwd =
+        opts.cwd ?? (!opts.parentID && !hasExplicitTarget ? selectedWorkspacePath() : '')
+      const effectiveTargetFolder =
+        opts.targetFolder ?? (!opts.parentID && !hasExplicitTarget ? selectedTargetFolder() : '')
+
+      if (effectiveCwd) body.cwd = effectiveCwd
+      if (effectiveProjectId) body.projectId = effectiveProjectId
+      if (opts.projectName) body.projectName = opts.projectName
+      if (opts.workspaceId) body.workspaceId = opts.workspaceId
+      if (effectiveTargetFolder) body.targetFolder = effectiveTargetFolder
+      if (body.projectId || body.cwd || body.projectName) {
+        body.allocateWorkspace = true
+      }
+
+      let s: Session
+      try {
+        s = await apiClient.createSession(body)
+      } catch (err) {
+        if (!hasExplicitTarget && (effectiveProjectId || effectiveCwd)) {
+          setActiveProjectSelection({ projectId: '', path: '', targetFolder: '' })
+          const fallbackBody: Record<string, any> = {}
+          if (title) fallbackBody.title = title
+          if (opts.agent) fallbackBody.agent = opts.agent
+          if (opts.parentID) fallbackBody.parentID = opts.parentID
+          s = await apiClient.createSession(fallbackBody)
+        } else {
+          throw err
+        }
+      }
       setState('sessions', (prev) => [s, ...prev.filter((x) => x.id !== s.id)])
       await selectSession(s.id)
       return s
@@ -518,6 +645,17 @@ export function createAppStore(
       loadMessages(id, seq),
       loadTodos(id, seq),
       loadPendingPermissions(id, seq),
+      apiClient
+        .getSession?.(id)
+        .then((fresh) => {
+          if (!fresh?.id || state.currentId !== id || seq !== selectSeq) return
+          setState('sessions', (prev) =>
+            prev.some((s) => s.id === id)
+              ? prev.map((s) => (s.id === id ? { ...s, ...fresh } : s))
+              : [fresh, ...prev],
+          )
+        })
+        .catch(() => {}),
     ])
   }
 
@@ -983,6 +1121,11 @@ export function createAppStore(
     input,
     setInput,
     socket,
+    selectedWorkspacePath,
+    selectedProjectId,
+    selectedTargetFolder,
+    setSelectedTargetFolder,
+    setActiveProjectSelection,
     // state mutators
     setError: (msg: string | null) => setState('error', msg),
     clearError: () => setState('error', null),

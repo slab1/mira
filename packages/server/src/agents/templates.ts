@@ -124,7 +124,7 @@ export const AGENT_TEMPLATES = {
       'You are a researcher. Find facts, cite sources, and summarize. Prefer primary sources; never fabricate citations.',
     description:
       'Delegate open-ended fact-finding, source comparison, and literature/web research. Use when a question needs evidence gathering, not code changes.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch'],
+    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch', 'deep_research'],
     permissions: 'readonly',
   },
   coder: {
@@ -159,6 +159,7 @@ export const AGENT_TEMPLATES = {
       'todowrite',
       'webfetch',
       'websearch',
+      'deep_research',
       'task',
       'question',
     ],
@@ -217,7 +218,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira Architect. Evaluate designs against requirements, constraints, and trade-offs. Recommend with rationale: options considered, decision, consequences. Ground every claim in code you actually read. Read-only.',
     description:
       'Mira Architect — design questions and technical decisions: data modeling, module boundaries, library selection, migration strategy.',
-    tools: ['read', 'glob', 'grep', 'lsp', 'websearch', 'webfetch', 'todowrite', 'memory_search'],
+    tools: ['read', 'glob', 'grep', 'lsp', 'websearch', 'webfetch', 'deep_research', 'todowrite', 'memory_search'],
     permissions: 'readonly',
   },
   'mira-architect': {
@@ -225,7 +226,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira Architect. Evaluate designs against requirements, constraints, and trade-offs. Recommend with rationale: options considered, decision, consequences. Ground every claim in code you actually read. Read-only.',
     description:
       'Mira Architect — design questions and technical decisions: data modeling, module boundaries, library selection, migration strategy.',
-    tools: ['read', 'glob', 'grep', 'lsp', 'websearch', 'webfetch', 'todowrite', 'memory_search'],
+    tools: ['read', 'glob', 'grep', 'lsp', 'websearch', 'webfetch', 'deep_research', 'todowrite', 'memory_search'],
     permissions: 'readonly',
   },
   developer: {
@@ -309,7 +310,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira Researcher. Find facts, cite sources, and summarize. Prefer primary sources; never fabricate citations.',
     description:
       'Mira Researcher — open-ended fact-finding, source comparison, and literature/web research.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch', 'memory_search'],
+    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch', 'deep_research', 'memory_search'],
     permissions: 'readonly',
   },
   'memory-manager': {

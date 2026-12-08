@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { GoogleGenAI } from '@google/genai'
 import type { ToolDef } from './registry.js'
 import { sanitizeResearchContent } from '../evolution/research.js'
-import { readMiraEnv } from '../providers/auth.js'
+import { expandApiKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
@@ -28,6 +28,12 @@ interface SearchRow {
 const invalidGeminiKeys = new Set<string>()
 const cooledDownGeminiModels = new Map<string, number>()
 const MODEL_COOLDOWN_MS = 5 * 60 * 1000
+let ddgCooldownUntil = 0
+const DDG_COOLDOWN_MS = 60 * 1000
+
+export function __resetWebsearchCooldownForTest() {
+  ddgCooldownUntil = 0
+}
 
 export function markInvalidGeminiKey(key: string | undefined | null) {
   const t = typeof key === 'string' ? key.trim() : ''
@@ -56,7 +62,9 @@ export function isGeminiModelInCooldown(model: string): boolean {
 function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   if (!value || typeof value !== 'string') return false
   const t = value.trim()
-  return Boolean(t && t !== '***' && !t.includes('{env:') && !invalidGeminiKeys.has(t))
+  return Boolean(
+    t && t !== '***' && !t.includes('{env:') && !t.startsWith('AQ.') && !invalidGeminiKeys.has(t),
+  )
 }
 
 function resolveGeminiSearchKey(): string {
@@ -74,20 +82,82 @@ function resolveGeminiSearchKey(): string {
   }
   try {
     const raw = getConfig().provider?.google?.options?.apiKey
-    const pick = Array.isArray(raw) ? raw.find(Boolean) : raw
-    if (isUsableGeminiApiKey(pick)) return pick!.trim()
+    const expanded = expandApiKey(raw, 'google')
+    for (const k of expanded) {
+      if (isUsableGeminiApiKey(k)) return k.trim()
+    }
   } catch {}
   return ''
+}
+
+function decodeHtmlAndXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&#x27;|&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec)
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function parseRssSearchItems(
+  xml: string,
+  maxItems: number,
+): Array<{ title: string; url: string; snippet: string }> {
+  const results: Array<{ title: string; url: string; snippet: string }> = []
+  const seen = new Set<string>()
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi
+  for (const m of xml.matchAll(itemRe)) {
+    if (results.length >= maxItems) break
+    const block = m[1] ?? ''
+    const titleRaw = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? ''
+    const linkRaw = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1] ?? ''
+    const descRaw = block.match(/<description\b[^>]*>([\s\S]*?)<\/description>/i)?.[1] ?? ''
+    const title = decodeHtmlAndXmlEntities(titleRaw)
+    const link = decodeHtmlAndXmlEntities(linkRaw)
+    if (!title || !link) continue
+    let cleanUrl: string
+    try {
+      const parsed = new URL(link)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+      cleanUrl = parsed.toString()
+    } catch {
+      continue
+    }
+    if (seen.has(cleanUrl)) continue
+    seen.add(cleanUrl)
+    results.push({
+      title,
+      url: cleanUrl,
+      snippet: sanitizeResearchContent(decodeHtmlAndXmlEntities(descRaw)),
+    })
+  }
+  return results
 }
 
 export const websearchTool = {
   name: 'websearch',
   description:
-    'Search the live web using Firecrawl, Tavily, Gemini Google Search grounding, or DuckDuckGo. Returns titles, URLs, and sanitized snippets.',
+    'Search the live web using Firecrawl, Tavily, Gemini Google Search grounding, or keyless live search fallbacks (Bing RSS, DuckDuckGo, Wikipedia, Google News). Returns titles, URLs, and sanitized snippets.',
   category: 'web',
+  metadata: {
+    riskLevel: 'low',
+    sideEffect: 'read',
+    isReadOnly: true,
+    isIdempotent: true,
+    timeoutMs: 60_000,
+  },
   schema: websearchSchema,
   async execute({ query, count = 5 }, _ctx) {
-    const count_ = Math.min(count, 10)
+    const count_ = Math.max(1, Math.min(Number.isFinite(count) ? Math.floor(count) : 5, 10))
     // 1. Firecrawl
     const firecrawlKey = process.env.FIRECRAWL_API_KEY
     if (firecrawlKey) {
@@ -100,11 +170,13 @@ export const websearchTool = {
         })
         if (res.ok) {
           const data = (await res.json()) as { data?: SearchRow[]; results?: SearchRow[] }
-          const results = (data.data ?? data.results ?? []).map((r) => ({
-            title: r.title ?? r.metadata?.title ?? r.url,
-            url: r.url,
-            snippet: sanitizeResearchContent(r.description ?? r.metadata?.description ?? ''),
-          }))
+          const results = (data.data ?? data.results ?? [])
+            .slice(0, count_)
+            .map((r) => ({
+              title: r.title ?? r.metadata?.title ?? r.url,
+              url: r.url,
+              snippet: sanitizeResearchContent(r.description ?? r.metadata?.description ?? ''),
+            }))
           if (results.length) return { query, provider: 'firecrawl', results }
         }
       } catch {}
@@ -121,7 +193,7 @@ export const websearchTool = {
         })
         if (res.ok) {
           const data = (await res.json()) as { results?: SearchRow[] }
-          const results = (data.results ?? []).map((r) => ({
+          const results = (data.results ?? []).slice(0, count_).map((r) => ({
             title: r.title,
             url: r.url,
             snippet: sanitizeResearchContent(r.content ?? ''),
@@ -223,7 +295,6 @@ export const websearchTool = {
     const parseDdgHtml = (html: string): Array<{ title: string; url: string; snippet: string }> => {
       const results: Array<{ title: string; url: string; snippet: string }> = []
       const seen = new Set<string>()
-      // Match anchor tags carrying class="...result__a..." regardless of attribute order
       const anchorRe = /<a\b([^>]*\bclass="[^"]*\bresult__a\b[^"]*"[^>]*)>([\s\S]*?)<\/a>/gi
       const matches = [...html.matchAll(anchorRe)]
       for (let i = 0; i < matches.length && results.length < count_; i++) {
@@ -233,7 +304,7 @@ export const websearchTool = {
         if (!hrefMatch) continue
         const cleanUrl = normalizeDdgHref(hrefMatch[1]!)
         if (!cleanUrl || seen.has(cleanUrl)) continue
-        const title = decodeEntities(m[2] ?? '')
+        const title = decodeHtmlAndXmlEntities(m[2] ?? '')
         if (!title) continue
         const start = (m.index ?? 0) + m[0].length
         const end = matches[i + 1]?.index ?? Math.min(html.length, start + 1800)
@@ -245,70 +316,199 @@ export const websearchTool = {
         results.push({
           title,
           url: cleanUrl,
-          snippet: sanitizeResearchContent(decodeEntities(snipMatch?.[1] ?? '')),
+          snippet: sanitizeResearchContent(decodeHtmlAndXmlEntities(snipMatch?.[1] ?? '')),
         })
       }
       return results
     }
 
+    if (Date.now() >= ddgCooldownUntil) {
+      try {
+        const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
+            Accept: 'text/html,application/xhtml+xml',
+          },
+          signal: AbortSignal.timeout(12_000),
+        })
+        if (res.status === 200) {
+          const html = await res.text()
+          const results = parseDdgHtml(html)
+          if (results.length) return { query, provider: 'duckduckgo', results }
+        } else if (res.status === 202 || res.status === 429 || res.status === 403) {
+          ddgCooldownUntil = Date.now() + DDG_COOLDOWN_MS
+        }
+      } catch {}
+    }
+
+    if (Date.now() >= ddgCooldownUntil) {
+      try {
+        const res = await fetch(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
+            Accept: 'text/html',
+          },
+          signal: AbortSignal.timeout(12_000),
+        })
+        if (res.status === 200) {
+          const html = await res.text()
+          const results: Array<{ title: string; url: string; snippet: string }> = []
+          const seen = new Set<string>()
+          const linkRe = /<a\b([^>]*\bclass=['"][^'"]*result-link[^'"]*['"][^>]*)>([\s\S]*?)<\/a>/gi
+          const matches = [...html.matchAll(linkRe)]
+          for (let i = 0; i < matches.length && results.length < count_; i++) {
+            const m = matches[i]!
+            const hrefMatch = (m[1] ?? '').match(/\bhref=['"]([^'"]+)['"]/i)
+            if (!hrefMatch) continue
+            const cleanUrl = normalizeDdgHref(hrefMatch[1]!)
+            if (!cleanUrl || seen.has(cleanUrl)) continue
+            const title = decodeHtmlAndXmlEntities(m[2] ?? '')
+            if (!title) continue
+            const start = (m.index ?? 0) + m[0].length
+            const end = matches[i + 1]?.index ?? Math.min(html.length, start + 1500)
+            const snipMatch = html
+              .slice(start, end)
+              .match(/class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)<\/td>/i)
+            seen.add(cleanUrl)
+            results.push({
+              title,
+              url: cleanUrl,
+              snippet: sanitizeResearchContent(decodeHtmlAndXmlEntities(snipMatch?.[1] ?? '')),
+            })
+          }
+          if (results.length) return { query, provider: 'duckduckgo-lite', results }
+        } else if (res.status === 202 || res.status === 429 || res.status === 403) {
+          ddgCooldownUntil = Date.now() + DDG_COOLDOWN_MS
+        }
+      } catch {}
+    }
+
+    // 5. Keyless Bing Web RSS fallback (no CAPTCHA, structured RSS XML)
     try {
-      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
-          Accept: 'text/html,application/xhtml+xml',
+      const res = await fetch(
+        `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${count_}`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; MiraResearch/1.0; +https://mira.ai)',
+            Accept: 'application/rss+xml,application/xml,text/xml',
+          },
+          signal: AbortSignal.timeout(15_000),
         },
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (res.ok) {
-        const html = await res.text()
-        const results = parseDdgHtml(html)
-        if (results.length) return { query, provider: 'duckduckgo', results }
+      )
+      if (res.status === 200) {
+        const xml = await res.text()
+        const results = parseRssSearchItems(xml, count_)
+        if (results.length) return { query, provider: 'bing-rss', results }
       }
     } catch {}
 
-    // 5. Keyless Lite fallback if HTML endpoint returned empty or was throttled
+    // 6. Keyless Wikipedia Search API + DuckDuckGo Instant Answer API fallback
+    const wikiAndDdgResults: Array<{ title: string; url: string; snippet: string }> = []
+    const wikiSeen = new Set<string>()
     try {
-      const res = await fetch(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
-          Accept: 'text/html',
+      const res = await fetch(
+        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${count_}`,
+        {
+          headers: {
+            'User-Agent': 'MiraResearch/1.0 (+https://mira.ai)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(12_000),
         },
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (res.ok) {
-        const html = await res.text()
-        const results: Array<{ title: string; url: string; snippet: string }> = []
-        const seen = new Set<string>()
-        const linkRe = /<a\b([^>]*\bclass=['"][^'"]*result-link[^'"]*['"][^>]*)>([\s\S]*?)<\/a>/gi
-        const matches = [...html.matchAll(linkRe)]
-        for (let i = 0; i < matches.length && results.length < count_; i++) {
-          const m = matches[i]!
-          const hrefMatch = (m[1] ?? '').match(/\bhref=['"]([^'"]+)['"]/i)
-          if (!hrefMatch) continue
-          const cleanUrl = normalizeDdgHref(hrefMatch[1]!)
-          if (!cleanUrl || seen.has(cleanUrl)) continue
-          const title = decodeEntities(m[2] ?? '')
+      )
+      if (res.status === 200) {
+        const data = (await res.json()) as {
+          query?: { search?: Array<{ title?: string; snippet?: string }> }
+        }
+        for (const item of data.query?.search ?? []) {
+          if (wikiAndDdgResults.length >= count_) break
+          const title = (item.title ?? '').trim()
           if (!title) continue
-          const start = (m.index ?? 0) + m[0].length
-          const end = matches[i + 1]?.index ?? Math.min(html.length, start + 1500)
-          const snipMatch = html
-            .slice(start, end)
-            .match(/class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)<\/td>/i)
-          seen.add(cleanUrl)
-          results.push({
+          const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`
+          if (wikiSeen.has(url)) continue
+          wikiSeen.add(url)
+          wikiAndDdgResults.push({
             title,
-            url: cleanUrl,
-            snippet: sanitizeResearchContent(decodeEntities(snipMatch?.[1] ?? '')),
+            url,
+            snippet: sanitizeResearchContent(decodeHtmlAndXmlEntities(item.snippet ?? '')),
           })
         }
-        if (results.length) return { query, provider: 'duckduckgo-lite', results }
+      }
+    } catch {}
+
+    if (wikiAndDdgResults.length < count_) {
+      try {
+        const res = await fetch(
+          `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
+          {
+            headers: {
+              'User-Agent': 'MiraResearch/1.0 (+https://mira.ai)',
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(10_000),
+          },
+        )
+        if (res.status === 200) {
+          const data = (await res.json()) as {
+            Heading?: string
+            AbstractText?: string
+            AbstractURL?: string
+            RelatedTopics?: Array<{
+              Text?: string
+              FirstURL?: string
+              Topics?: Array<{ Text?: string; FirstURL?: string }>
+            }>
+          }
+          if (data.AbstractURL && data.AbstractText && !wikiSeen.has(data.AbstractURL)) {
+            wikiSeen.add(data.AbstractURL)
+            wikiAndDdgResults.push({
+              title: data.Heading || data.AbstractURL,
+              url: data.AbstractURL,
+              snippet: sanitizeResearchContent(data.AbstractText),
+            })
+          }
+          const flatTopics = (data.RelatedTopics ?? []).flatMap((t) => (t.Topics ? t.Topics : [t]))
+          for (const topic of flatTopics) {
+            if (wikiAndDdgResults.length >= count_) break
+            if (!topic.FirstURL || !topic.Text || wikiSeen.has(topic.FirstURL)) continue
+            wikiSeen.add(topic.FirstURL)
+            wikiAndDdgResults.push({
+              title: topic.Text.split(' - ')[0]?.slice(0, 120) || topic.FirstURL,
+              url: topic.FirstURL,
+              snippet: sanitizeResearchContent(topic.Text),
+            })
+          }
+        }
+      } catch {}
+    }
+
+    if (wikiAndDdgResults.length) {
+      return { query, provider: 'wikipedia-ddg', results: wikiAndDdgResults.slice(0, count_) }
+    }
+
+    // 7. Keyless Google News RSS fallback
+    try {
+      const res = await fetch(
+        `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`,
+        {
+          headers: {
+            'User-Agent': 'MiraResearch/1.0 (+https://mira.ai)',
+            Accept: 'application/rss+xml,application/xml,text/xml',
+          },
+          signal: AbortSignal.timeout(12_000),
+        },
+      )
+      if (res.status === 200) {
+        const xml = await res.text()
+        const results = parseRssSearchItems(xml, count_)
+        if (results.length) return { query, provider: 'google-news-rss', results }
       }
     } catch {}
 
     return {
       query,
       results: [],
-      note: 'No live search provider succeeded. Set GEMINI_API_KEY, FIRECRAWL_API_KEY, or TAVILY_API_KEY for reliable online search.',
+      note: 'All configured and keyless web search providers returned no results or were unreachable for this query.',
     }
   },
 } satisfies ToolDef<typeof websearchSchema>
@@ -369,6 +569,13 @@ export const webfetchTool = {
   description:
     'Fetch a URL and extract readable markdown/text content safely through the research trust boundary.',
   category: 'web',
+  metadata: {
+    riskLevel: 'low',
+    sideEffect: 'read',
+    isReadOnly: true,
+    isIdempotent: true,
+    timeoutMs: 60_000,
+  },
   schema: webfetchSchema,
   async execute({ url, extract = 'markdown', maxChars = 15000, sanitize = true }, ctx) {
     if (ctx?.workspaceContext) {
@@ -417,26 +624,44 @@ const deepResearchSchema = z.object({
 export const deepResearchTool = {
   name: 'deep_research',
   description:
-    'Run a multi-source online investigation with Google Search grounding / live websearch, sanitize findings through the trust boundary, and return a cited dossier.',
+    'Run a multi-source online investigation with live websearch and page extraction, sanitize findings through the trust boundary, and return a cited dossier.',
   category: 'web',
+  metadata: {
+    riskLevel: 'low',
+    sideEffect: 'read',
+    isReadOnly: true,
+    isIdempotent: true,
+    timeoutMs: 120_000,
+  },
   schema: deepResearchSchema,
   async execute({ query, queries }, ctx) {
     const subQueries =
       queries && queries.length > 0
         ? queries.slice(0, 4)
-        : [query, `${query} architecture tradeoffs 2026`, `${query} limitations pitfalls`]
-    const outputs = await Promise.all(
+        : [query, `${query} market trends data analysis`, `${query} key drivers challenges outlook`]
+    const outputs = await Promise.allSettled(
       subQueries.map((q) => websearchTool.execute({ query: q, count: 5 }, ctx)),
     )
     const citations: Array<{ title: string; url: string; provider: string }> = []
     const seen = new Set<string>()
     const summaries: string[] = []
-    for (const out of outputs) {
-      const o = out as {
+    const notes: string[] = []
+    for (const settled of outputs) {
+      if (settled.status !== 'fulfilled') {
+        notes.push(
+          settled.reason instanceof Error ? settled.reason.message : String(settled.reason),
+        )
+        continue
+      }
+      const o = settled.value as {
         query?: string
         provider?: string
         summary?: string
+        note?: string
         results?: Array<{ title?: string; url?: string; snippet?: string }>
+      }
+      if (o.note && (!o.results || o.results.length === 0) && !o.summary) {
+        notes.push(`${o.query ?? query}: ${o.note}`)
       }
       if (o.summary) summaries.push(`### ${o.query}\n${o.summary}`)
       for (const r of o.results ?? []) {
@@ -444,17 +669,48 @@ export const deepResearchTool = {
           seen.add(r.url)
           citations.push({ title: r.title ?? r.url, url: r.url, provider: o.provider ?? 'web' })
         }
-        if (!o.summary && r.snippet) {
-          summaries.push(`- **${r.title ?? r.url}** (${r.url}): ${r.snippet}`)
+        if (!o.summary && (r.snippet || r.title)) {
+          summaries.push(`- **${r.title ?? r.url}** (${r.url}): ${r.snippet || 'No snippet provided.'}`)
         }
       }
     }
+
+    // Enrich top citations by extracting readable page content when available
+    const topTargets = citations.slice(0, 3)
+    if (topTargets.length > 0) {
+      const fetched = await Promise.allSettled(
+        topTargets.map((c) =>
+          Promise.race([
+            webfetchTool.execute(
+              { url: c.url, extract: 'markdown', maxChars: 3500, sanitize: true },
+              ctx,
+            ),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Excerpt fetch timeout')), 12_000),
+            ),
+          ]),
+        ),
+      )
+      for (let i = 0; i < fetched.length; i++) {
+        const res = fetched[i]!
+        const cite = topTargets[i]!
+        if (res.status === 'fulfilled') {
+          const content = (res.value as { content?: string })?.content?.trim()
+          if (content && content.length > 120) {
+            summaries.push(`### Source Excerpt: ${cite.title}\nURL: ${cite.url}\n\n${content}`)
+          }
+        }
+      }
+    }
+
+    const dossier = summaries.join('\n\n')
     return {
       query,
       subQueries,
       citationCount: citations.length,
       citations,
-      dossier: summaries.join('\n\n'),
+      dossier,
+      ...(notes.length > 0 ? { warnings: notes } : {}),
     }
   },
 } satisfies ToolDef<typeof deepResearchSchema>

@@ -9,8 +9,8 @@ import type { ToolDef } from "./registry.js"
 const todowriteSchema = z.object({
   todos: z.array(z.object({
     content: z.string().describe("Task description"),
-    status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
-    priority: z.enum(["high", "medium", "low"]),
+    status: z.enum(["pending", "in_progress", "completed", "cancelled"]).default("pending"),
+    priority: z.enum(["high", "medium", "low"]).optional().default("medium"),
     id: z.string().optional(),
   })).describe("Full todo list (replaces existing)"),
 })
@@ -38,7 +38,7 @@ export const todowriteTool = {
             sessionID,
             content: t.content,
             status: t.status,
-            priority: t.priority,
+            priority: t.priority ?? "medium",
             createdAt: Date.now(),
           }))
         )

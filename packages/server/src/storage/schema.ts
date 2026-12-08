@@ -36,6 +36,7 @@ export const sessions = sqliteTable(
     cwd: text('cwd'),
     projectId: text('project_id'),
     workspaceId: text('workspace_id'),
+    selectedWorkingDirectory: text('selected_working_directory'),
     // Mira Branches metadata — distinguishes conversation forks, research spin-offs, and parallel fan-outs
     branchKind: text('branch_kind', { enum: ['conversation', 'research', 'fanout'] }),
     forkedFromMessageId: text('forked_from_message_id'),

@@ -213,6 +213,82 @@ describe('client errors stay terminal (no pointless retry)', () => {
     expect(out).toContain('ok')
     expect(hosts).toEqual(['a.test', 'b.test'])
   })
+
+  test('Gateway 400 "Please pass a valid API key" falls through to fallback', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const host = url.includes('b.test') ? 'b.test' : 'a.test'
+      hosts.push(host)
+      if (host === 'a.test') {
+        return new Response(
+          JSON.stringify([
+            {
+              error: {
+                code: 400,
+                message: 'Please pass a valid API key',
+                status: 'INVALID_ARGUMENT',
+              },
+            },
+          ]),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }) as typeof fetch
+    const out = await drain(sub())
+    expect(out).toContain('ok')
+    expect(hosts).toEqual(['a.test', 'b.test'])
+  })
+
+  test('redacted "***" apiKey sentinel is skipped during fallback resolution instead of sent as Bearer ***', async () => {
+    const sentinelConfig = {
+      model: 'aaa/m1',
+      smallModel: 'bbb/m1',
+      permission: {},
+      mcp: {},
+      provider: {
+        aaa: {
+          name: 'A',
+          options: { baseURL: 'https://a.test/v1', apiKey: ['***', '***'], timeout: 5000, kind: 'aaa' },
+          models: {},
+        },
+        bbb: {
+          name: 'B',
+          options: { baseURL: 'https://b.test/v1', apiKey: 'k-bbb', timeout: 5000, kind: 'bbb' },
+          models: {},
+        },
+      },
+      routing: { aliases: {}, fallbacks: ['bbb/m1'], defaultProvider: 'aaa' },
+      subgateways: {},
+    } as unknown as MiraConfig
+
+    const reg = new ProviderRegistry(sentinelConfig.provider as never, {
+      fallbacks: ['bbb/m1'],
+      defaultProvider: 'aaa',
+    })
+    expect(reg.hasKey('aaa')).toBe(false)
+    expect(reg.hasKey('bbb')).toBe(true)
+
+    respond = (host) => (host === 'b.test' ? 'sse' : 400)
+    const gw = new Subgateway({
+      lane: 'default',
+      config: {
+        model: 'aaa/m1',
+        fallback: ['bbb/m1'],
+        rateLimit: { rps: 1000, burst: 1000 },
+        retry: { maxAttempts: 1, baseMs: 1, maxMs: 2 },
+        timeout: 5000,
+        circuitBreaker: { failureThreshold: 99, resetTimeoutMs: 60_000 },
+      },
+      globalConfig: sentinelConfig,
+    })
+    const out = await drain(gw)
+    expect(out).toContain('ok')
+    expect(hosts).toEqual(['b.test'])
+  })
 })
 
 // P0-3: lane outcomes were recorded only on the lane-local breaker, while

@@ -63,12 +63,28 @@ function sessionStatus(session: { id: string }, store: AppStore): StatusInfo {
   }
 }
 
-function projectLabel(sess: { projectId?: string | null; cwd?: string | null }): string {
-  if (sess.projectId) return sess.projectId
-  if (sess.cwd) {
-    const parts = sess.cwd.replace(/\/$/, '').split('/')
-    return parts[parts.length - 1] || sess.cwd
+function projectLabel(
+  sess: {
+    projectId?: string | null
+    cwd?: string | null
+    selectedWorkingDirectory?: string | null
+    projectContext?: { projectName?: string } | null
+  },
+  workspaces: WorkspaceEntry[] = [],
+): string {
+  if (sess.projectContext?.projectName) return sess.projectContext.projectName
+  if (sess.projectId) {
+    const matched = workspaces.find(
+      (w) => w.projectId === sess.projectId || w.id === sess.projectId,
+    )
+    if (matched?.name) return matched.name
   }
+  const dir = sess.selectedWorkingDirectory || sess.cwd
+  if (dir) {
+    const parts = dir.replace(/\/$/, '').split('/')
+    return parts[parts.length - 1] || dir
+  }
+  if (sess.projectId) return sess.projectId
   return 'default'
 }
 
@@ -213,17 +229,16 @@ export function SessionList(props: {
     })
   }
 
-  // ── Workspace switcher (P2-2) ──────────────────────────────────
+  // ── Project & Workspace switcher (P2-2) ────────────────────────
   const [workspaces, setWorkspaces] = createSignal<WorkspaceEntry[]>([])
-  const [selectedWorkspace, setSelectedWorkspace] = createSignal<string>(
-    (() => {
-      try {
-        return localStorage.getItem('mira.selectedWorkspace') ?? ''
-      } catch {
-        return ''
-      }
-    })(),
-  )
+  const selectedWorkspace = () => props.store.selectedWorkspacePath()
+  const selectedProjectEntry = createMemo(() => {
+    const path = selectedWorkspace()
+    const pid = props.store.selectedProjectId()
+    return workspaces().find(
+      (w) => (path && w.path === path) || (pid && w.projectId === pid),
+    )
+  })
   const [workspaceLoading, setWorkspaceLoading] = createSignal(false)
   const [showAddWorkspace, setShowAddWorkspace] = createSignal(false)
   const [newWorkspacePath, setNewWorkspacePath] = createSignal('')
@@ -231,11 +246,52 @@ export function SessionList(props: {
   const loadWorkspaces = async () => {
     setWorkspaceLoading(true)
     try {
-      const list = await api.listWorkspaces()
-      setWorkspaces(list)
-      // Auto-select first if none selected and list non-empty
-      if (!selectedWorkspace() && list.length > 0) {
-        // keep empty = default, don't auto-select
+      const [list, discovered] = await Promise.all([
+        api.listWorkspaces(),
+        api.listProjects().catch(() => []),
+      ])
+      const merged = [...list]
+      for (const proj of discovered) {
+        if (proj.isMiraCore) continue
+        if (
+          !merged.some(
+            (w) =>
+              w.path === proj.canonicalPath ||
+              w.path === proj.repositoryRoot ||
+              (proj.projectId && w.projectId === proj.projectId),
+          )
+        ) {
+          merged.push({
+            id: proj.projectId ?? proj.canonicalPath,
+            projectId: proj.projectId,
+            path: proj.canonicalPath,
+            name: proj.name,
+            addedAt: 0,
+            branch: proj.branch,
+            isGitRepo: proj.isGitRepo,
+            isMiraCore: proj.isMiraCore,
+            manifestKind: proj.manifestKind,
+            source: proj.source === 'discovered' ? 'env' : proj.source,
+          })
+        }
+      }
+      setWorkspaces(merged)
+      const currentPath = selectedWorkspace()
+      const currentPid = props.store.selectedProjectId()
+      const matched = merged.find(
+        (w) => (currentPath && w.path === currentPath) || (currentPid && w.projectId === currentPid),
+      )
+      if (matched) {
+        props.store.setActiveProjectSelection({
+          projectId: matched.projectId ?? matched.id,
+          path: matched.path,
+        })
+      } else if (currentPid || currentPath) {
+        props.store.setActiveProjectSelection({
+          projectId: '',
+          path: '',
+          targetFolder: '',
+        })
       }
     } catch {
       // ignore — workspaces optional
@@ -246,11 +302,15 @@ export function SessionList(props: {
   onMount(() => void loadWorkspaces())
 
   const handleWorkspaceChange = (path: string) => {
-    setSelectedWorkspace(path)
-    try {
-      if (path) localStorage.setItem('mira.selectedWorkspace', path)
-      else localStorage.removeItem('mira.selectedWorkspace')
-    } catch {}
+    if (!path) {
+      props.store.setActiveProjectSelection({ projectId: '', path: '', targetFolder: '' })
+      return
+    }
+    const matched = workspaces().find((w) => w.path === path)
+    props.store.setActiveProjectSelection({
+      projectId: matched?.projectId ?? matched?.id ?? '',
+      path,
+    })
   }
 
   const handleAddWorkspace = async () => {
@@ -259,12 +319,15 @@ export function SessionList(props: {
     try {
       const res = await api.addWorkspace(p)
       setWorkspaces(res.workspaces)
-      handleWorkspaceChange(res.workspace.path)
+      props.store.setActiveProjectSelection({
+        projectId: res.workspace.projectId ?? res.workspace.id,
+        path: res.workspace.path,
+      })
       setNewWorkspacePath('')
       setShowAddWorkspace(false)
-      toast.success(`Workspace added: ${res.workspace.path}`)
+      toast.success(`Project registered: ${res.workspace.name}`)
     } catch (e) {
-      toast.error(`Add workspace failed: ${(e as Error).message}`)
+      toast.error(`Register project failed: ${(e as Error).message}`)
     }
   }
 
@@ -274,13 +337,22 @@ export function SessionList(props: {
   }
 
   const handleCreateSession = () => {
-    const cwd = selectedWorkspace() || undefined
+    const entry = selectedProjectEntry()
+    const cwd = entry?.path || selectedWorkspace() || undefined
+    const projectId = entry?.projectId || props.store.selectedProjectId() || undefined
+    const targetFolder = props.store.selectedTargetFolder().trim() || undefined
+    const opts: { projectId?: string; cwd?: string; targetFolder?: string } = {}
+    if (projectId) opts.projectId = projectId
+    if (cwd) opts.cwd = cwd
+    if (targetFolder) opts.targetFolder = targetFolder
     void props.store
-      .createSession(undefined, cwd ? { cwd } : {})
+      .createSession(undefined, opts)
       .then((res) => {
         if (res?.id) props.onAfterSelect?.(res.id)
       })
-      .catch(() => {})
+      .catch((err) => {
+        toast.error((err as Error).message || 'Failed to create session')
+      })
   }
 
   // ── Session import (P2-2) ────────────────────────────────────
@@ -311,9 +383,9 @@ export function SessionList(props: {
   }
 
   const availableProjects = createMemo(() => {
+    const wsList = workspaces()
     const set = new Set<string>()
-    for (const sess of s().sessions)
-      set.add(projectLabel(sess as { projectId?: string | null; cwd?: string | null }))
+    for (const sess of s().sessions) set.add(projectLabel(sess, wsList))
     return [...set].sort()
   })
 
@@ -321,6 +393,7 @@ export function SessionList(props: {
     const q = search().toLowerCase().trim()
     const sf = statusFilter()
     const pf = projectFilter()
+    const wsList = workspaces()
     let list = s().sessions
     if (q) {
       list = list.filter(
@@ -328,7 +401,11 @@ export function SessionList(props: {
           (sess.title ?? '').toLowerCase().includes(q) ||
           sess.id.toLowerCase().includes(q) ||
           (sess.model ?? '').toLowerCase().includes(q) ||
-          (sess.agent ?? '').toLowerCase().includes(q),
+          (sess.agent ?? '').toLowerCase().includes(q) ||
+          (sess.projectId ?? '').toLowerCase().includes(q) ||
+          (sess.selectedWorkingDirectory ?? '').toLowerCase().includes(q) ||
+          (sess.cwd ?? '').toLowerCase().includes(q) ||
+          projectLabel(sess, wsList).toLowerCase().includes(q),
       )
     }
     if (sf !== 'all') {
@@ -340,9 +417,7 @@ export function SessionList(props: {
       })
     }
     if (pf !== 'all') {
-      list = list.filter(
-        (sess) => projectLabel(sess as { projectId?: string | null; cwd?: string | null }) === pf,
-      )
+      list = list.filter((sess) => projectLabel(sess, wsList) === pf)
     }
     // Pinned first, then by updatedAt desc
     const pinSet = pinned()
@@ -359,12 +434,13 @@ export function SessionList(props: {
 
   const grouped = createMemo(() => {
     if (!groupByProject()) return null
+    const wsList = workspaces()
     const map = new Map<
       string,
       typeof filtered extends () => infer T ? (T extends Array<infer U> ? U[] : never) : never
     >()
     for (const sess of filtered()) {
-      const key = projectLabel(sess as { projectId?: string | null; cwd?: string | null })
+      const key = projectLabel(sess, wsList)
       const arr = map.get(key) ?? []
       arr.push(sess as never)
       map.set(key, arr)
@@ -492,7 +568,7 @@ export function SessionList(props: {
           gap: '8px',
         }}
       >
-        {/* Workspace switcher (P2-2) */}
+        {/* Active Project & Folder switcher */}
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
           <label
             style={{
@@ -503,13 +579,13 @@ export function SessionList(props: {
               'letter-spacing': '0.04em',
             }}
           >
-            Workspace
+            Active Project
           </label>
           <div style={{ display: 'flex', gap: '4px', 'align-items': 'center' }}>
             <select
               value={selectedWorkspace()}
               onChange={(e) => handleWorkspaceChange(e.currentTarget.value)}
-              aria-label="Select workspace"
+              aria-label="Select active project"
               style={{
                 flex: '1',
                 padding: '6px 8px',
@@ -521,11 +597,12 @@ export function SessionList(props: {
                 'min-width': '0',
               }}
             >
-              <option value="">Default (cwd)</option>
+              <option value="">No project selected (unbound)…</option>
               <For each={workspaces()}>
                 {(w) => (
                   <option value={w.path}>
-                    {w.name} — {w.path}
+                    {w.name}
+                    {w.branch ? ` (${w.branch})` : ''} — {w.path}
                   </option>
                 )}
               </For>
@@ -535,13 +612,31 @@ export function SessionList(props: {
               class="btn btn-ghost"
               onClick={() => void loadWorkspaces()}
               disabled={workspaceLoading()}
-              title="Refresh workspaces"
-              aria-label="Refresh workspaces"
+              title="Discover and refresh projects"
+              aria-label="Refresh projects"
               style={{ padding: '4px 6px', 'font-size': 'var(--fs-xs)', 'min-height': '28px' }}
             >
               ↻
             </button>
           </div>
+          <Show when={selectedWorkspace()}>
+            <input
+              type="text"
+              placeholder="Target folder (e.g. src/components)"
+              value={props.store.selectedTargetFolder()}
+              onInput={(e) => props.store.setSelectedTargetFolder(e.currentTarget.value)}
+              aria-label="Target folder within project"
+              style={{
+                padding: '4px 8px',
+                'font-size': 'var(--fs-xs)',
+                'font-family': 'var(--font-mono)',
+                border: '1px solid var(--border)',
+                'border-radius': 'var(--r-md)',
+                background: 'var(--bg-surface)',
+                color: 'var(--fg)',
+              }}
+            />
+          </Show>
           <Show when={showAddWorkspace()}>
             <div style={{ display: 'flex', gap: '4px' }}>
               <input
@@ -553,7 +648,7 @@ export function SessionList(props: {
                   if (e.key === 'Enter') void handleAddWorkspace()
                   if (e.key === 'Escape') setShowAddWorkspace(false)
                 }}
-                aria-label="New workspace path"
+                aria-label="New project path"
                 style={{
                   flex: '1',
                   padding: '4px 8px',
@@ -595,7 +690,7 @@ export function SessionList(props: {
                 color: 'var(--fg-subtle)',
               }}
             >
-              ＋ Add workspace
+              ＋ Register project
             </button>
           </Show>
           <Show when={selectedWorkspace()}>
@@ -608,9 +703,11 @@ export function SessionList(props: {
                 'text-overflow': 'ellipsis',
                 'white-space': 'nowrap',
               }}
-              title={selectedWorkspace()}
+              title={`${selectedProjectEntry()?.projectId ?? ''} · ${selectedWorkspace()}`}
             >
-              cwd: {selectedWorkspace()}
+              {selectedProjectEntry()?.name ?? 'Project'}
+              {selectedProjectEntry()?.branch ? ` · ${selectedProjectEntry()?.branch}` : ''}
+              {props.store.selectedTargetFolder() ? ` / ${props.store.selectedTargetFolder()}` : ''}
             </span>
           </Show>
         </div>
@@ -894,8 +991,7 @@ export function SessionList(props: {
                       const isPinned = () => pinned().has(sess.id)
                       const st = () => sessionStatus(sess, props.store)
                       const cost = () => costLabel(sess)
-                      const proj = () =>
-                        projectLabel(sess as { projectId?: string | null; cwd?: string | null })
+                      const proj = () => projectLabel(sess, workspaces())
                       const kids = () =>
                         depth < 6
                           ? (treeData().children.get(sess.id) ?? []).filter(
@@ -1188,10 +1284,7 @@ export function SessionList(props: {
                             const isPinned = () => pinned().has(sess.id)
                             const st = () => sessionStatus(sess, props.store)
                             const cost = () => costLabel(sess)
-                            const proj = () =>
-                              projectLabel(
-                                sess as { projectId?: string | null; cwd?: string | null },
-                              )
+                            const proj = () => projectLabel(sess, workspaces())
                             return (
                               <div
                                 class={`session-row ${active() ? 'active' : ''}`}

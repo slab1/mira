@@ -7,7 +7,7 @@
 import type { GatewayMessage } from './types.js'
 import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
-import { chatCompletionsUrl } from '../providers/auth.js'
+import { chatCompletionsUrl, isValidApiKey } from '../providers/auth.js'
 
 export interface SummarizeDeps {
   baseURL: string
@@ -74,6 +74,7 @@ export async function summarizeWithFallback(
   }
 
   for (const key of keysToTry) {
+    if (!isValidApiKey(key)) continue
     try {
       const controller = new AbortController()
       let response: Response | undefined
