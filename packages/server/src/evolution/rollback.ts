@@ -240,20 +240,11 @@ export class RollbackManager {
     try {
       const sqlite = this.db?.sqlite
       if (sqlite) {
-        const placeholders = (patchIds ?? []).map(() => '?').join(',')
-        const rows = (
-          patchIds?.length
-            ? sqlite
-                .prepare(
-                  `SELECT id FROM file_snapshots WHERE session_id = ? AND message_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 20`,
-                )
-                .all(EVOLUTION_SNAPSHOT_SESSION, ...patchIds)
-            : sqlite
-                .prepare(
-                  `SELECT id FROM file_snapshots WHERE session_id = ? ORDER BY created_at DESC LIMIT 20`,
-                )
-                .all(EVOLUTION_SNAPSHOT_SESSION)
-        ) as Array<{ id: string }>
+        // Always scoped: with no explicit patch ids, the proposal/ledger id doubles as the
+        // patch id (the coordinator submits patches with id = proposal.id, and the applier
+        // records pre-images with message_id = patch.id). Never "the N newest snapshots of
+        // everything", which would roll back unrelated patches.
+        const rows = this.snapshotRows(patchIds?.length ? patchIds : [ledgerId])
         for (const r of rows) snapshotIds.push(r.id)
       }
       // Capture config hash for potential config rollback
@@ -314,11 +305,7 @@ export class RollbackManager {
     const verify = process.env.NODE_ENV === 'production' ? true : (opts.verify ?? false)
     this.ensureTable()
 
-    const claim = this.acquireRollbackClaim(
-      ledgerId,
-      opts.owner ?? 'system',
-      opts.idempotencyKey,
-    )
+    const claim = this.acquireRollbackClaim(ledgerId, opts.owner ?? 'system', opts.idempotencyKey)
     if (!claim.ok) {
       if (claim.replay) {
         return { ...claim.replay, idempotentReplay: true }
@@ -372,8 +359,19 @@ export class RollbackManager {
 
     // file revert: restore each snapshot's content (system rollback per §6 includes files)
     const sqlite = this.db?.sqlite
-    if (sqlite && point.snapshotIds.length > 0) {
-      for (const snapId of point.snapshotIds) {
+    // The point is often created BEFORE the patch is applied, so its stored snapshot list
+    // can be empty; re-resolve at rollback time (this ledger's patch id plus stored ids).
+    // Stored ids that no longer resolve are kept so the loop below reports them as missing
+    // (fail loudly) instead of silently skipping a deleted artifact.
+    const snapshotIdsToRestore = sqlite
+      ? (() => {
+          const resolved = this.snapshotRows([ledgerId], point.snapshotIds).map((r) => r.id)
+          const seen = new Set(resolved)
+          return [...resolved, ...point.snapshotIds.filter((id) => !seen.has(id))]
+        })()
+      : point.snapshotIds
+    if (sqlite && snapshotIdsToRestore.length > 0) {
+      for (const snapId of snapshotIdsToRestore) {
         try {
           const row = sqlite
             .prepare(`SELECT path, content FROM file_snapshots WHERE id = ?`)
@@ -530,6 +528,29 @@ export class RollbackManager {
     } catch {}
 
     return result
+  }
+
+  /**
+   * Snapshot ids for the given patch ids (evolution marker session only), newest first,
+   * so that when one file has several snapshots the OLDEST pre-image is applied last.
+   * Not capped at a handful of rows: a silently truncated rollback is a partial revert.
+   */
+  private snapshotRows(scopeIds: string[], extraIds: string[] = []): Array<{ id: string }> {
+    const sqlite = this.db?.sqlite
+    if (!sqlite || (scopeIds.length === 0 && extraIds.length === 0)) return []
+    const msg = scopeIds.map(() => '?').join(',')
+    const ids = extraIds.map(() => '?').join(',')
+    const where = [
+      scopeIds.length ? `message_id IN (${msg})` : '',
+      extraIds.length ? `id IN (${ids})` : '',
+    ]
+      .filter(Boolean)
+      .join(' OR ')
+    return sqlite
+      .prepare(
+        `SELECT id FROM file_snapshots WHERE session_id = ? AND (${where}) ORDER BY created_at DESC`,
+      )
+      .all(EVOLUTION_SNAPSHOT_SESSION, ...scopeIds, ...extraIds) as Array<{ id: string }>
   }
 
   private validateSnapshotPath(rawPath: string): string | null {
