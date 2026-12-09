@@ -625,6 +625,21 @@ describe('MemoryEngine and RetrievalEngine non-mutating probes', () => {
       expect(validRetBench.successRate).toBe(1)
       expect((validMemBench.details as Record<string, unknown>).measured).toBe(true)
       expect((validRetBench.details as Record<string, unknown>).measured).toBe(true)
+      // 8. ensureMemoryStorage initializes a fresh store cleanly without mutating probes directly
+      const startupStore = join(sandbox, 'startup-store')
+      process.env.MIRA_MEMORY_DIR = startupStore
+      expect((await memory.health()).status).toBe('degraded')
+      expect((await retrieval.health()).status).toBe('degraded')
+
+      const { ensureMemoryStorage } = await import('../memory/memory_controller.js')
+      const probe = ensureMemoryStorage()
+      expect(probe.errors).toEqual([])
+      expect(probe.hasEpisodic).toBe(true)
+      expect(probe.hasSemantic).toBe(true)
+      expect((await memory.health()).status).toBe('healthy')
+      expect((await retrieval.health()).status).toBe('healthy')
+      expect((await memory.benchmark()).successRate).toBe(1)
+      expect((await retrieval.benchmark()).successRate).toBe(1)
     } finally {
       if (prevDir === undefined) delete process.env.MIRA_MEMORY_DIR
       else process.env.MIRA_MEMORY_DIR = prevDir

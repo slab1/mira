@@ -508,7 +508,11 @@ export class Subgateway implements Gateway {
     const timeout = laneTimeout ?? candidates[0]?.timeout ?? 120_000
 
     // Trace fallback chain for observability — even before any failure so TraceViewer can render it
-    if (candidates.length > 1) {
+    const isModelSubstituted =
+      candidates[0] &&
+      `${candidates[0].providerKey}/${candidates[0].modelID}` !== model &&
+      `${candidates[0].providerKey}:${candidates[0].modelID}` !== model
+    if (candidates.length > 1 || isModelSubstituted) {
       GlobalBus.publish({
         type: 'gateway.fallback',
         sessionID: opts.sessionID,
@@ -518,8 +522,9 @@ export class Subgateway implements Gateway {
           resolvedModel: model,
           chain: candidates.map((c) => `${c.providerKey}/${c.modelID}`),
           primary: `${candidates[0].providerKey}/${candidates[0].modelID}`,
-          fallbackCount: candidates.length - 1,
+          fallbackCount: Math.max(0, candidates.length - 1),
           stage: 'configured',
+          substituted: isModelSubstituted,
         },
         timestamp: Date.now(),
       })

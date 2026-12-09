@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseInlineMarkdown, parseMarkdownBlocks, textForSpeech } from './MarkdownContent'
+import { parseInlineMarkdown, parseMarkdownBlocks, textForSpeech } from './markdownHelpers'
 
 describe('chat response markdown', () => {
   test('parses headings, paragraphs, lists, and quoted text into separate blocks', () => {

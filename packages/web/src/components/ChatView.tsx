@@ -18,7 +18,11 @@ import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList } from './SessionTurn'
 import { PromptInput, type FilePill } from './PromptInput'
-import { extractMessageDisplayText } from './promptHelpers'
+import {
+  extractMessageDisplayText,
+  findMissingKeyProvider,
+  pickFirstConfiguredModel,
+} from './promptHelpers'
 import { BranchExplorerDrawer } from './BranchExplorerDrawer'
 import { CheckpointDrawer } from './CheckpointDrawer'
 import { ResearchTimeline } from './ResearchTimeline'
@@ -209,6 +213,18 @@ export function ChatView(props: {
   createEffect(() => {
     const sess = activeSession()
     setSelectedModel(sess?.model ?? '')
+  })
+  const activeEffectiveModel = () =>
+    selectedModel() || activeSession()?.model || props.settings?.state.config?.model || ''
+  const missingKeyProvider = createMemo(() => {
+    const providers = props.settings?.state.providers ?? []
+    const model = activeEffectiveModel()
+    const sess = activeSession()
+    return findMissingKeyProvider(
+      model,
+      providers,
+      !selectedModel() || selectedModel() === sess?.model ? sess?.provider : undefined,
+    )
   })
 
   // Mira Branches & Checkpoints & Live Online Research state
@@ -1961,6 +1977,80 @@ export function ChatView(props: {
                 </button>
               </div>
             )}
+          </Show>
+          <Show when={!s().error && missingKeyProvider()}>
+            {(mkp) => {
+              const prov = mkp()
+              const providers = () => props.settings?.state.providers ?? []
+              const fallbackModel = () =>
+                pickFirstConfiguredModel(providers(), props.settings?.state.config?.model)
+              return (
+                <div
+                  role="alert"
+                  data-slot="missing-key-model-banner"
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'flex-wrap': 'wrap',
+                    gap: '8px',
+                    padding: '8px 10px',
+                    'margin-bottom': '8px',
+                    background: 'var(--warn-soft)',
+                    border: '1px solid var(--warn-border)',
+                    'border-radius': 'var(--r-md)',
+                    'font-size': 'var(--fs-xs)',
+                    color: 'var(--fg)',
+                  }}
+                >
+                  <span style={{ flex: '1', 'min-width': '200px' }}>
+                    ⚠ Model <code style={{ 'font-family': 'var(--font-mono)' }}>{activeEffectiveModel()}</code>{' '}
+                    has no API key configured for provider{' '}
+                    <strong>{prov.name || prov.id}</strong> on this device.
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-solid"
+                    onClick={() => {
+                      window.dispatchEvent(
+                        new CustomEvent('mira:open-connect', {
+                          detail: { provider: prov.id },
+                        }),
+                      )
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      'font-size': 'var(--fs-xs)',
+                      'border-radius': 'var(--r-md)',
+                      'min-height': '28px',
+                      flex: 'none',
+                    }}
+                  >
+                    Connect {prov.id} Key
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() => {
+                      const next = fallbackModel()
+                      setSelectedModel(next)
+                      const sid = s().currentId
+                      if (sid) void props.store.updateSession(sid, { model: next })
+                      toast.info(`Switched model to ${next}`)
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      'font-size': 'var(--fs-xs)',
+                      border: '1px solid var(--border)',
+                      'border-radius': 'var(--r-md)',
+                      'min-height': '28px',
+                      flex: 'none',
+                    }}
+                  >
+                    Switch to {fallbackModel()}
+                  </button>
+                </div>
+              )
+            }}
           </Show>
           <Show when={s().error}>
             <div style={{ 'margin-bottom': '8px' }}>

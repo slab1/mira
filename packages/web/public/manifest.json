@@ -5,8 +5,8 @@
   "display": "standalone",
   "background_color": "#09090b",
   "theme_color": "#8b5cf6",
-  "start_url": "/mira/",
-  "scope": "/mira/",
+  "start_url": "./",
+  "scope": "./",
   "icons": [
     {
       "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%238b5cf6'/><text x='50' y='68' text-anchor='middle' font-size='56' fill='white'>✦</text></svg>",

@@ -82,6 +82,23 @@ describe('resolveWithFallbacks', () => {
     const out = reg.resolveWithFallbacks('a/m1').map((r) => r.providerKey)
     expect(out).toEqual(['a', 'b'])
   })
+
+  test('does not silently fall back to an unconfigured provider when requested model has no API key and fallbacks are empty', () => {
+    const reg = new ProviderRegistry(
+      {
+        anthropic: prov('https://anthropic.test', ''),
+        nvidia: prov('https://nvidia.test', 'nv-key'),
+      },
+      { fallbacks: [], defaultProvider: 'nvidia' },
+    )
+    expect(() => reg.resolveWithFallbacks('anthropic/claude-3-5-sonnet')).toThrow(ProviderError)
+    try {
+      reg.resolveWithFallbacks('anthropic/claude-3-5-sonnet')
+    } catch (e) {
+      expect((e as ProviderError).code).toBe('NO_API_KEY')
+      expect((e as ProviderError).provider).toBe('anthropic')
+    }
+  })
 })
 
 describe('resolve', () => {

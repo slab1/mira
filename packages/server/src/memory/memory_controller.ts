@@ -231,6 +231,17 @@ export function probeMemoryStorage(explicit?: string): MemoryStorageProbe {
   }
 }
 
+/**
+ * Idempotently ensure the HCM store directory and baseline files exist on disk
+ * (episodic_memory.jsonl + semantic_memory.json) without modifying existing data
+ * or pinning the _shared singleton for subsequent env overrides.
+ */
+export function ensureMemoryStorage(explicit?: string): MemoryStorageProbe {
+  const memoryDir = resolveMemoryDir(explicit)
+  new MemoryController({ memoryDir })
+  return probeMemoryStorage(memoryDir)
+}
+
 function tokenize(text: string): string[] {
   const m = text.toLowerCase().match(/[a-z0-9]+/g)
   return m ?? []

@@ -6,8 +6,8 @@
 import { getConfig } from '../config/index.js'
 import type { MiraDB } from '../storage/db.js'
 import { log, warn } from '../util/logger.js'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
 
 /**
@@ -63,12 +63,13 @@ export async function migrateRetiredModels(db: MiraDB): Promise<number> {
  * Initialize memory bank directory
  */
 export async function initializeMemoryBank(): Promise<void> {
-  const memoryDir = process.env.MIRA_MEMORY_DIR ?? join(homedir(), '.mira', 'memory')
-
   try {
-    if (!existsSync(memoryDir)) {
-      mkdirSync(memoryDir, { recursive: true })
-      log(`memory bank initialized at ${memoryDir}`)
+    const { ensureMemoryStorage } = await import('../memory/memory_controller.js')
+    const probe = ensureMemoryStorage()
+    if (probe.errors.length > 0) {
+      warn(`memory bank degraded (${probe.memoryDir}): ${probe.errors.join('; ')}`)
+    } else {
+      log(`memory bank initialized at ${probe.memoryDir}`)
     }
   } catch (e) {
     warn(`failed to initialize memory bank: ${e}`)
