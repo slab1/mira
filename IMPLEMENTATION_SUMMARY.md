@@ -180,7 +180,7 @@ bun test src/config/validation.test.ts
       "name": "OpenAI",
       "options": {
         "baseURL": "https://api.openai.com/v1",
-        "apiKey": "sk-abc123def456"  // Literal secret - BLOCKED
+        "apiKey": "<literal-secret-example>"  // Literal secret - BLOCKED
       }
     }
   }

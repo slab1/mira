@@ -833,16 +833,30 @@ export function createAppStore(
       } catch {}
     }
   }
-  loadCost()
   // Pause the interval when the page is hidden to avoid wasted polls + HMR leaks.
-  // Use a sentinel that survives HMR via window-level tracking.
+  // Use sentinels that survive HMR via window-level tracking, and skip polling
+  // while auth was explicitly invalidated (avoids 401 loops on AuthGate).
   if (typeof window !== 'undefined') {
-    type MiraWindow = Window & { __miraCostIv?: ReturnType<typeof setInterval> }
+    type MiraWindow = Window & {
+      __miraCostIv?: ReturnType<typeof setInterval>
+      __miraCostTick?: () => void
+    }
     const w = window as MiraWindow
     if (w.__miraCostIv) clearInterval(w.__miraCostIv)
+    if (w.__miraCostTick) document.removeEventListener('visibilitychange', w.__miraCostTick)
     const tick = () => {
-      if (document.visibilityState === 'visible') void loadCost()
+      if (document.visibilityState !== 'visible') return
+      try {
+        if (
+          sessionStorage.getItem('mira_token_cleared') === '1' ||
+          localStorage.getItem('mira_token_cleared') === '1'
+        ) {
+          return
+        }
+      } catch {}
+      void loadCost()
     }
+    w.__miraCostTick = tick
     w.__miraCostIv = setInterval(tick, 15_000)
     document.addEventListener('visibilitychange', tick)
   }
@@ -1304,6 +1318,7 @@ export function createAppStore(
     deleteSession,
     loadMessages,
     loadTodos,
+    loadCost,
     sendPrompt,
     stopStream,
     answerQuestion,

@@ -29,6 +29,7 @@ export type Session = {
   id: string
   title?: string
   model?: string
+  provider?: string
   agent?: string
   createdAt: string
   updatedAt: string
@@ -459,9 +460,10 @@ export type ProviderModel = { id: string; name?: string }
 export type ProviderEntry = {
   id: string
   name: string
+  hasKey?: boolean
   maskedKey?: string
   baseURL?: string
-  status?: 'ok' | 'error' | 'unknown'
+  status?: 'ok' | 'error' | 'unknown' | 'configured' | 'missing-key'
   models?: Array<string | ProviderModel>
 }
 
@@ -2262,7 +2264,7 @@ export const api = {
       let code: string | undefined
       try {
         const j = JSON.parse(t) as { error?: string; code?: string }
-        if (j.error) msg = `prompt failed ${res.status}: ${j.error}`
+        if (j.error) msg = j.error
         if (typeof j.code === 'string' && j.code) code = j.code
       } catch {}
       throw new ApiError(res.status, msg, t, code)

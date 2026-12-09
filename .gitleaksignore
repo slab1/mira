@@ -1,3 +1,6 @@
 # False-positive synthetic test fixtures in commit 49ebc018af8b7baff1d7982547e8a3d05581d28a
 49ebc018af8b7baff1d7982547e8a3d05581d28a:packages/server/src/workspace/core-protection-adversarial.test.ts:generic-api-key:378
 49ebc018af8b7baff1d7982547e8a3d05581d28a:packages/server/src/workspace/core-protection-adversarial.test.ts:generic-api-key:380
+
+# False-positive documentation example in commit 4e4cc2396c6e1bddc7c56098b7495a67cb933766
+4e4cc2396c6e1bddc7c56098b7495a67cb933766:IMPLEMENTATION_SUMMARY.md:generic-api-key:183

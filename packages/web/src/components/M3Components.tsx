@@ -1,4 +1,4 @@
-import './m3-expressive.css'
+import '../m3-expressive.css'
 import { For, Show, type JSX } from 'solid-js'
 
 export type NavItem = {

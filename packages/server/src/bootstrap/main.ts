@@ -149,6 +149,7 @@ import { EvolutionMemory } from '../memory-evolution/evolution-memory.js'
 import { mountMiddleware } from '../middleware/index.js'
 import { boundSend, WS_CLOSE_TOO_SLOW } from '../ws-backpressure.js'
 import { autoImportSessions, exportAllSessions } from '../session/cross-device.js'
+import { ensureMemoryStorage } from '../memory/memory_controller.js'
 import { log, warn, error } from '../util/logger.js'
 
 export type PartialMiraConfig = Partial<MiraConfig>
@@ -717,6 +718,19 @@ async function main() {
     }
   } catch (e) {
     warn('memory_bank init failed:', String(e))
+  }
+
+  // HCM Memory Controller init (episodic_memory.jsonl + semantic_memory.json)
+  // Ensures MemoryEngine and RetrievalEngine probes report healthy on fresh boots.
+  try {
+    const probe = ensureMemoryStorage()
+    if (probe.errors.length > 0) {
+      warn(`memory store init degraded (${probe.memoryDir}): ${probe.errors.join('; ')}`)
+    } else {
+      log(`memory store ready at ${probe.memoryDir}`)
+    }
+  } catch (e) {
+    warn('memory store init failed:', String(e))
   }
 
   // Cross-device resume: import any sessions from ~/.mira/exports/ not already in DB

@@ -1,14 +1,15 @@
 // WorkspaceRouter.tsx - Clean workspace routing with lazy-loaded pages
-import { Switch, Match, Suspense, lazy, type JSX } from 'solid-js';
+import { Switch, Match, type JSX } from 'solid-js';
 import { type WorkspaceId } from './TopNav';
 import type { AppStore } from '../stores/app';
+import { LazyBoundary, lazyWithRetry } from './LazyBoundary';
 
-const EvolutionPage = lazy(() => import('../pages/Evolution'));
-const MissionsPage = lazy(() => import('../pages/Missions'));
-const IntelligencePage = lazy(() => import('../pages/Intelligence'));
-const ChangesPage = lazy(() => import('../pages/Changes'));
-const SystemPage = lazy(() => import('../pages/System'));
-const DashboardPage = lazy(() => import('../pages/Dashboard'));
+const EvolutionPage = lazyWithRetry(() => import('../pages/Evolution'));
+const MissionsPage = lazyWithRetry(() => import('../pages/Missions'));
+const IntelligencePage = lazyWithRetry(() => import('../pages/Intelligence'));
+const ChangesPage = lazyWithRetry(() => import('../pages/Changes'));
+const SystemPage = lazyWithRetry(() => import('../pages/System'));
+const DashboardPage = lazyWithRetry(() => import('../pages/Dashboard'));
 
 function PageLoadingFallback() {
   return (
@@ -42,7 +43,7 @@ export function WorkspaceRouter(props: {
   renderWork?: JSX.Element;
 }) {
   return (
-    <Suspense fallback={<PageLoadingFallback />}>
+    <LazyBoundary label="workspace view" fallback={<PageLoadingFallback />}>
       <Switch fallback={<UnknownWorkspace />}>
         <Match when={props.workspace === 'evolution'}>
           <EvolutionPage />
@@ -78,7 +79,7 @@ export function WorkspaceRouter(props: {
           {props.renderWork}
         </Match>
       </Switch>
-    </Suspense>
+    </LazyBoundary>
   );
 }
 

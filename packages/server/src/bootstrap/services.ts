@@ -33,6 +33,7 @@ import { EngineRegistry } from '../engines/registry.js'
 import { AgentEngine } from '../engines/agent.js'
 import { MemoryEngine } from '../engines/memory.js'
 import { RetrievalEngine } from '../engines/retrieval.js'
+import { ensureMemoryStorage } from '../memory/memory_controller.js'
 import { PlanningEngine } from '../engines/planning.js'
 import { EvaluationEngine } from '../engines/evaluation.js'
 import { LearningEngine } from '../engines/learning.js'
@@ -183,6 +184,10 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       return false
     }
   }
+
+  try {
+    ensureMemoryStorage()
+  } catch {}
 
   const engineRegistry = new EngineRegistry()
   engineRegistry.register(new AgentEngine())

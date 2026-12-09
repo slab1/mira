@@ -45,6 +45,7 @@ import { maybeAutoTitle } from './title.js'
 import { loadSkills, recommendSkills } from '../skills/loader.js'
 import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
 import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/provider.js'
+import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
@@ -1497,17 +1498,51 @@ export class SessionPrompt {
         timestamp: Date.now(),
       })
     }
+    // Enforce local provider credential check for explicit model selection or synced session model
+    const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
+    if (hasLiveGateway) {
+      const targetModel = modelOverride || session.model
+      if (targetModel && targetModel !== 'auto') {
+        const reg = buildRegistry(getConfig())
+        if (!modelOverride && session.provider && session.provider !== 'openrouter' && !reg.hasKey(session.provider)) {
+          throw new ProviderError({
+            message: `No API key configured for provider "${session.provider}" (model "${targetModel}"). Configure a key for "${session.provider}" on this device or switch to a configured model.`,
+            code: 'NO_API_KEY',
+            provider: session.provider,
+          })
+        }
+        try {
+          const resolved = reg.resolve(targetModel)
+          if (!reg.hasKey(resolved.providerKey)) {
+            throw new ProviderError({
+              message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
+              code: 'NO_API_KEY',
+              provider: resolved.providerKey,
+            })
+          }
+        } catch (err) {
+          if (err instanceof ProviderError && err.code === 'NO_API_KEY') {
+            throw err
+          }
+        }
+      }
+    }
     const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
     const presentOwner = options?.callerOwner ?? undefined
     const activeOwner = presentOwner ?? effectiveOwner
     let introducedName = extractIntroducedUserName(userText)
     if (!introducedName && couldBeNameAnswer(userText)) {
-      const priorMessages = await this.getMessages(sessionID)
-      const previousAssistant = [...priorMessages].reverse().find((message) => message.role === 'assistant')
-      const previousAssistantText = previousAssistant?.parts
-        ?.filter((part) => part.type === 'text')
-        .map((part) => part.text ?? '')
-        .join('\n') ?? ''
+      const previousAssistant = await this.deps.db.query.messages.findFirst({
+        where: (m, { and, eq }) =>
+          and(eq(m.sessionID, sessionID), eq(m.role, 'assistant')),
+        with: { parts: true },
+        orderBy: (m, { desc }) => [desc(m.createdAt)],
+      })
+      const previousAssistantText =
+        previousAssistant?.parts
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text ?? '')
+          .join('\n') ?? ''
       introducedName = extractIntroducedUserName(userText, previousAssistantText)
     }
     if (introducedName) {

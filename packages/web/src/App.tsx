@@ -3,8 +3,6 @@ import {
   onMount,
   Show,
   onCleanup,
-  Suspense,
-  lazy,
 } from 'solid-js'
 import './index.css'
 import './m3-expressive.css'
@@ -16,7 +14,8 @@ import { CommandPalette } from './components/CommandPalette'
 import { TraceViewer } from './components/TraceViewer'
 import { ConnectModal } from './components/ConnectModal'
 import { MeModal } from './components/Me'
-const MiraGoldLayout = lazy(() =>
+import { LazyBoundary, lazyWithRetry } from './components/LazyBoundary'
+const MiraGoldLayout = lazyWithRetry(() =>
   import('./components/MiraGoldLayout').then((mod) => ({ default: mod.MiraGoldLayout })),
 )
 import { HelpOverlay } from './components/HelpOverlay'
@@ -316,30 +315,37 @@ export default function App() {
   }
 
   onMount(() => {
-    store.socket.connect()
     onCleanup(() => store.socket.disconnect())
+
+    let authRejected = false
+    const onAuthInvalid = () => {
+      authRejected = true
+      setAuthorized(false)
+    }
+    window.addEventListener('mira:auth-invalid', onAuthInvalid)
 
     const probe = async (): Promise<void> => {
       let token = await ensureToken().catch(() => '')
       if (!token || token === 'dev-local-token-not-secret') {
         token = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
       }
-      if (token) {
+      if (token && token !== 'dev-local-token-not-secret') {
         setToken(token)
       }
+      store.socket.connect()
       try {
         await store.loadSessions().catch(() => {})
-        void store.loadWorkspaces().catch(() => {})
-        void settings.loadAll().catch(() => {})
-        setAuthorized(true)
+        if (!authRejected) {
+          void store.loadCost().catch(() => {})
+          void store.loadWorkspaces().catch(() => {})
+          void settings.loadAll().catch(() => {})
+          setAuthorized(true)
+        }
       } catch {
-        setAuthorized(true)
+        if (!authRejected) setAuthorized(true)
       }
     }
     void probe()
-
-    const onAuthInvalid = () => setAuthorized(false)
-    window.addEventListener('mira:auth-invalid', onAuthInvalid)
 
     const onPaletteEvent = () => setPaletteOpen(true)
     window.addEventListener('mira:open-palette', onPaletteEvent)
@@ -463,13 +469,16 @@ export default function App() {
             setAuthorized(true)
             store.socket.reconnect()
             void store.loadSessions()
+            void store.loadCost()
             void store.loadWorkspaces()
             void settings.loadAll()
           }}
         />
       }
     >
-      <Suspense
+      <LazyBoundary
+        label="Mira workspace"
+        fullHeight
         fallback={
           <div
             style={{
@@ -485,7 +494,7 @@ export default function App() {
         }
       >
         <MiraGoldLayout store={store} settings={settings} />
-      </Suspense>
+      </LazyBoundary>
       <SettingsPanel
         store={settings}
         open={settingsOpen()}

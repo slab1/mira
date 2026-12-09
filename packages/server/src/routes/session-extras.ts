@@ -12,6 +12,7 @@ import {
   WorkspaceConfinementError,
   WorkspaceLifecycleError,
 } from '../workspace/errors.js'
+import { ProviderError } from '../providers/types.js'
 import { z } from 'zod'
 
 const importSessionSchema = z
@@ -217,6 +218,16 @@ export function mountSessionExtrasRoutes(
       }
       if (err instanceof Error && err.message === 'session not found') {
         return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
+      }
+      if (err instanceof ProviderError || (err as { code?: string }).code === 'NO_API_KEY') {
+        return c.json(
+          {
+            error: (err as Error).message,
+            code: 'NO_API_KEY',
+            provider: (err as { provider?: string }).provider,
+          },
+          400,
+        )
       }
       throw err
     }

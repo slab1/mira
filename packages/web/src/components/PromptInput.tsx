@@ -20,6 +20,8 @@ import {
   readFileAsDataUrl,
   readFileAsText,
   computeSpeechTranscriptUpdate,
+  isProviderConfigured,
+  findMissingKeyProvider,
 } from './promptHelpers'
 
 // ── File pill ────────────────────────────────────────────────────────
@@ -249,25 +251,40 @@ function ModelSelector(props: {
   const providers = () => props.settings?.state.providers ?? []
   const configModel = () => props.settings?.state.config?.model ?? ''
 
-  // Flatten models grouped by provider
+  // Flatten models grouped by provider, sorting configured/keyed providers first
   const grouped = createMemo(() => {
     const q = search().toLowerCase().trim()
-    const groups: Array<{ provider: string; models: string[] }> = []
+    const keyed: Array<{ provider: string; providerId: string; hasKey: boolean; models: string[] }> = []
+    const unkeyed: Array<{ provider: string; providerId: string; hasKey: boolean; models: string[] }> = []
     for (const p of providers()) {
       const models = (p.models ?? [])
         .map(providerModelId)
         .filter((m) => !q || m.toLowerCase().includes(q))
-      if (models.length > 0) groups.push({ provider: p.name || p.id, models })
+      if (models.length > 0) {
+        const hasKey = isProviderConfigured(p)
+        const entry = { provider: p.name || p.id, providerId: p.id, hasKey, models }
+        if (hasKey) keyed.push(entry)
+        else unkeyed.push(entry)
+      }
     }
+    const groups = [...keyed, ...unkeyed]
     // Also include config model if not in any provider
     if (configModel() && !groups.some((g) => g.models.includes(configModel()))) {
       const match = !q || configModel().toLowerCase().includes(q)
-      if (match) groups.unshift({ provider: 'configured', models: [configModel()] })
+      if (match) {
+        groups.unshift({
+          provider: 'configured',
+          providerId: 'configured',
+          hasKey: !findMissingKeyProvider(configModel(), providers()),
+          models: [configModel()],
+        })
+      }
     }
     return groups
   })
 
   const currentLabel = () => props.value || configModel() || 'auto'
+  const currentMissingKey = () => findMissingKeyProvider(currentLabel(), providers())
 
   createEffect(() => {
     if (!open()) return
@@ -293,26 +310,57 @@ function ModelSelector(props: {
         onClick={() => setOpen(!open())}
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="listbox"
-        title="Select model"
+        title={
+          currentMissingKey()
+            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
+            : 'Select model'
+        }
         style={{
           display: 'inline-flex',
           'align-items': 'center',
           gap: '6px',
           padding: '4px 8px',
           'font-size': 'var(--fs-xs)',
-          border: '1px solid var(--border)',
+          border: currentMissingKey()
+            ? '1px solid var(--warn-border)'
+            : '1px solid var(--border)',
           'border-radius': 'var(--r-md)',
-          background: open() ? 'var(--bg-active)' : 'var(--bg-surface)',
-          color: 'var(--fg-muted)',
+          background: open()
+            ? 'var(--bg-active)'
+            : currentMissingKey()
+              ? 'var(--warn-soft)'
+              : 'var(--bg-surface)',
+          color: currentMissingKey() ? 'var(--warn)' : 'var(--fg-muted)',
           cursor: 'pointer',
           'font-family': 'var(--font-mono)',
-          'max-width': '200px',
+          'max-width': '220px',
         }}
       >
-        <span style={{ 'font-size': '10px', color: 'var(--accent)' }}>◈</span>
+        <span
+          style={{
+            'font-size': '10px',
+            color: currentMissingKey() ? 'var(--warn)' : 'var(--accent)',
+          }}
+        >
+          {currentMissingKey() ? '⚠' : '◈'}
+        </span>
         <span style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
           {currentLabel()}
         </span>
+        <Show when={currentMissingKey()}>
+          <span
+            style={{
+              'font-size': '9px',
+              padding: '0 4px',
+              'border-radius': 'var(--r-full)',
+              border: '1px solid var(--warn-border)',
+              color: 'var(--warn)',
+              flex: 'none',
+            }}
+          >
+            no key
+          </span>
+        </Show>
         <span
           style={{
             'font-size': '9px',
@@ -394,6 +442,10 @@ function ModelSelector(props: {
                   <div>
                     <div
                       style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                        gap: '6px',
                         padding: '4px 8px',
                         'font-size': 'var(--fs-2xs)',
                         'font-weight': '700',
@@ -402,7 +454,23 @@ function ModelSelector(props: {
                         'text-transform': 'uppercase',
                       }}
                     >
-                      {group.provider}
+                      <span>{group.provider}</span>
+                      <Show when={!group.hasKey}>
+                        <span
+                          style={{
+                            'font-size': '9px',
+                            'font-weight': '600',
+                            'text-transform': 'none',
+                            padding: '0 5px',
+                            'border-radius': 'var(--r-full)',
+                            background: 'var(--warn-soft)',
+                            border: '1px solid var(--warn-border)',
+                            color: 'var(--warn)',
+                          }}
+                        >
+                          no key
+                        </span>
+                      </Show>
                     </div>
                     <For each={group.models}>
                       {(model) => (
@@ -426,11 +494,17 @@ function ModelSelector(props: {
                               currentLabel() === model ? 'var(--accent-soft)' : 'transparent',
                             'border-color':
                               currentLabel() === model ? 'var(--accent-border)' : 'transparent',
-                            color: currentLabel() === model ? 'var(--accent)' : 'var(--fg)',
+                            color:
+                              currentLabel() === model
+                                ? 'var(--accent)'
+                                : group.hasKey
+                                  ? 'var(--fg)'
+                                  : 'var(--fg-faint)',
                             'font-size': 'var(--fs-sm)',
                             'font-family': 'var(--font-mono)',
                             cursor: 'pointer',
                             'text-align': 'left',
+                            opacity: group.hasKey ? '1' : '0.78',
                           }}
                         >
                           <span
@@ -445,6 +519,21 @@ function ModelSelector(props: {
                           </span>
                           <Show when={currentLabel() === model}>
                             <span style={{ 'font-size': '10px', color: 'var(--accent)' }}>✓</span>
+                          </Show>
+                          <Show when={!group.hasKey}>
+                            <span
+                              style={{
+                                'font-size': 'var(--fs-2xs)',
+                                padding: '1px 5px',
+                                'border-radius': 'var(--r-full)',
+                                background: 'var(--warn-soft)',
+                                border: '1px solid var(--warn-border)',
+                                color: 'var(--warn)',
+                                flex: 'none',
+                              }}
+                            >
+                              no key
+                            </span>
                           </Show>
                           <span
                             style={{

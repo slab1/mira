@@ -5,6 +5,7 @@ import type { AgentEntry } from '../api/client'
 import { providerModelId, api } from '../api/client'
 import { toast } from './Toast'
 import { EvalBadge } from './EvalBadge'
+import { isProviderConfigured, findMissingKeyProvider } from './promptHelpers'
 
 // ── Shared helpers ──────────────────────────────────────────────────
 // Live-only model catalog: no hardcoded fallback. Providers are the source
@@ -19,6 +20,7 @@ type LiveModel = {
   context: string
   pricing: string
   capabilities: string[]
+  hasKey: boolean
 }
 
 const AUTO_ID = 'auto'
@@ -264,6 +266,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
     const seen = new Set<string>()
     const out: LiveModel[] = []
     for (const p of providers()) {
+      const hasKey = isProviderConfigured(p)
       const models = p.models ?? []
       for (const m of models) {
         const mid = providerModelId(m)
@@ -277,6 +280,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
           context: inferContext(mid),
           pricing: '—',
           capabilities: inferCapabilities(mid),
+          hasKey,
         })
       }
     }
@@ -293,6 +297,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
           context: '—',
           pricing: '—',
           capabilities: [],
+          hasKey: isProviderConfigured(p),
         })
       }
     }
@@ -306,6 +311,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
         context: inferContext(cur),
         pricing: 'custom',
         capabilities: inferCapabilities(cur),
+        hasKey: !findMissingKeyProvider(cur, providers()),
       })
     }
     return out
@@ -330,9 +336,12 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
       map.get(g)!.push(m)
     }
     const order = ['NVIDIA', 'OpenRouter', 'Anthropic', 'OpenAI', 'Google', 'DeepSeek', 'Custom']
-    // When routing.defaultProvider=nvidia, ensure NVIDIA first even if alphabetical
+    // Sort keyed provider groups first, then fallback to canonical display order
     const entries = [...map.entries()]
     entries.sort((a, b) => {
+      const aHasKey = a[1].some((m) => m.hasKey)
+      const bHasKey = b[1].some((m) => m.hasKey)
+      if (aHasKey !== bHasKey) return aHasKey ? -1 : 1
       const ai = order.indexOf(a[0])
       const bi = order.indexOf(b[0])
       if (ai !== -1 && bi !== -1) return ai - bi
@@ -343,6 +352,10 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
     return entries
   })
 
+  const currentMissingKey = createMemo(() =>
+    isAuto() ? null : findMissingKeyProvider(currentModel(), providers()),
+  )
+
   const flatList = createMemo(() => {
     // flat includes auto as first entry
     const autoEntry: LiveModel = {
@@ -352,6 +365,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
       context: 'auto',
       pricing: 'auto',
       capabilities: ['speed', 'cost_optimized'],
+      hasKey: true,
     }
     return [autoEntry, ...filtered()]
   })
@@ -495,18 +509,37 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
           }
         }}
         class="btn btn-ghost"
+        title={
+          currentMissingKey()
+            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
+            : undefined
+        }
         style={{
           padding: '4px 8px',
           'font-size': 'var(--fs-xs)',
-          border: '1px solid var(--border)',
+          border: currentMissingKey()
+            ? '1px solid var(--warn-border)'
+            : '1px solid var(--border)',
           'border-radius': 'var(--r-md)',
-          background: open() ? 'var(--bg-active)' : 'var(--bg-surface)',
-          color: 'var(--fg)',
+          background: open()
+            ? 'var(--bg-active)'
+            : currentMissingKey()
+              ? 'var(--warn-soft)'
+              : 'var(--bg-surface)',
+          color: currentMissingKey() ? 'var(--warn)' : 'var(--fg)',
           'max-width': '220px',
           gap: '6px',
         }}
       >
-        <span style={{ 'font-size': '10px', color: 'var(--accent)', flex: 'none' }}>◈</span>
+        <span
+          style={{
+            'font-size': '10px',
+            color: currentMissingKey() ? 'var(--warn)' : 'var(--accent)',
+            flex: 'none',
+          }}
+        >
+          {currentMissingKey() ? '⚠' : '◈'}
+        </span>
         <span
           class="mira-model-label-text"
           style={{
@@ -519,6 +552,20 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
         >
           {displayLabel()}
         </span>
+        <Show when={currentMissingKey()}>
+          <span
+            style={{
+              'font-size': '9px',
+              padding: '0 4px',
+              'border-radius': 'var(--r-full)',
+              border: '1px solid var(--warn-border)',
+              color: 'var(--warn)',
+              flex: 'none',
+            }}
+          >
+            no key
+          </span>
+        </Show>
         <span
           style={{
             'font-size': '9px',
@@ -742,10 +789,16 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
             }
           >
             <For each={grouped()}>
-              {([provider, models]) => (
+              {([provider, models]) => {
+                const groupHasKey = () => models.some((m) => m.hasKey)
+                return (
                 <div>
                   <div
                     style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      gap: '6px',
                       'font-size': 'var(--fs-2xs)',
                       'font-weight': '700',
                       'letter-spacing': '0.06em',
@@ -754,7 +807,23 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
                       padding: '4px 8px 2px',
                     }}
                   >
-                    {provider}
+                    <span>{provider}</span>
+                    <Show when={!groupHasKey()}>
+                      <span
+                        style={{
+                          'font-size': '9px',
+                          'font-weight': '600',
+                          'text-transform': 'none',
+                          padding: '0 5px',
+                          'border-radius': 'var(--r-full)',
+                          background: 'var(--warn-soft)',
+                          border: '1px solid var(--warn-border)',
+                          color: 'var(--warn)',
+                        }}
+                      >
+                        no key
+                      </span>
+                    </Show>
                   </div>
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
                     <For each={models}>
@@ -788,6 +857,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
                               cursor: 'pointer',
                               'text-align': 'left',
                               width: '100%',
+                              opacity: m.hasKey ? '1' : '0.78',
                             }}
                           >
                             <div
@@ -803,7 +873,7 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
                                   'font-family': 'var(--font-mono)',
                                   'font-size': 'var(--fs-xs)',
                                   'font-weight': '600',
-                                  color: 'var(--fg)',
+                                  color: m.hasKey ? 'var(--fg)' : 'var(--fg-muted)',
                                   'word-break': 'break-all',
                                 }}
                               >
@@ -811,6 +881,20 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
                               </span>
                               <Show when={isSelected()}>
                                 <span style={{ color: 'var(--ok)', 'font-size': '11px' }}>✓</span>
+                              </Show>
+                              <Show when={!m.hasKey}>
+                                <span
+                                  style={{
+                                    'font-size': '9px',
+                                    padding: '1px 5px',
+                                    'border-radius': 'var(--r-full)',
+                                    background: 'var(--warn-soft)',
+                                    border: '1px solid var(--warn-border)',
+                                    color: 'var(--warn)',
+                                  }}
+                                >
+                                  no key
+                                </span>
                               </Show>
                             </div>
                             <div
@@ -884,7 +968,8 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
                     </For>
                   </div>
                 </div>
-              )}
+                )
+              }}
             </For>
           </Show>
 

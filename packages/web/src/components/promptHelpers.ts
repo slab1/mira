@@ -1,4 +1,5 @@
-import type { AttachmentPayload, Message, Part } from '../api/client'
+import type { AttachmentPayload, Message, Part, ProviderEntry } from '../api/client'
+import { providerModelId } from '../api/client'
 
 export type NormalizedFilePart = {
   name: string
@@ -300,4 +301,83 @@ export function computeSpeechTranscriptUpdate(
     finalCount: nextFinalCount,
     nextValue,
   }
+}
+
+export function isProviderConfigured(p: ProviderEntry): boolean {
+  if (p.hasKey !== undefined) return p.hasKey
+  return p.status !== 'missing-key'
+}
+
+export function resolveModelProvider(
+  modelId: string,
+  providers: ProviderEntry[],
+  sessionProvider?: string,
+): ProviderEntry | null {
+  const clean = modelId.trim()
+  if (!clean || clean === 'auto' || providers.length === 0) return null
+  const lower = clean.toLowerCase()
+
+  // Longest provider prefix match (`openrouter/anthropic/claude` matches `openrouter` over `anthropic`)
+  const sorted = [...providers].sort((a, b) => b.id.length - a.id.length)
+  for (const p of sorted) {
+    const pid = p.id.toLowerCase()
+    if (lower === pid || lower.startsWith(`${pid}/`)) {
+      return p
+    }
+  }
+
+  // Exact model catalog match for unprefixed IDs
+  for (const p of providers) {
+    const models = p.models ?? []
+    if (models.some((m) => providerModelId(m).toLowerCase() === lower)) {
+      return p
+    }
+  }
+
+  // Fallback to explicit sessionProvider if known
+  if (sessionProvider) {
+    const sp = providers.find((p) => p.id.toLowerCase() === sessionProvider.toLowerCase())
+    if (sp) return sp
+  }
+
+  return null
+}
+
+export function findMissingKeyProvider(
+  modelId: string,
+  providers: ProviderEntry[],
+  sessionProvider?: string,
+): ProviderEntry | null {
+  const clean = modelId.trim()
+  if (!clean || clean === 'auto' || providers.length === 0) return null
+
+  const matched = resolveModelProvider(clean, providers, sessionProvider)
+  if (matched) {
+    return isProviderConfigured(matched) ? null : matched
+  }
+
+  // Synced session from another device using a custom provider not registered on this device
+  if (sessionProvider) {
+    const exists = providers.some((p) => p.id.toLowerCase() === sessionProvider.toLowerCase())
+    if (!exists) {
+      return { id: sessionProvider, name: sessionProvider, hasKey: false, status: 'missing-key' }
+    }
+  }
+  return null
+}
+
+export function pickFirstConfiguredModel(
+  providers: ProviderEntry[],
+  configModel?: string,
+): string {
+  const cfg = (configModel ?? '').trim()
+  if (cfg && cfg !== 'auto' && !findMissingKeyProvider(cfg, providers)) {
+    return cfg
+  }
+  for (const p of providers) {
+    if (!isProviderConfigured(p)) continue
+    const first = (p.models ?? []).map(providerModelId).find(Boolean)
+    if (first) return first
+  }
+  return 'auto'
 }

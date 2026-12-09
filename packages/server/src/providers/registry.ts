@@ -618,20 +618,6 @@ export class ProviderRegistry {
     }
 
     if (results.length === 0) {
-      // Find any configured provider in the registry with a valid key
-      for (const [pKey, pConfig] of this.providers.entries()) {
-        if (this.hasKey(pKey) && this.isHealthy(pKey)) {
-          try {
-            const models = Object.keys(pConfig.models ?? {})
-            const firstModel = models[0] ? `${pKey}/${models[0]}` : pKey
-            tryAdd(firstModel)
-            if (results.length > 0) break
-          } catch {}
-        }
-      }
-    }
-
-    if (results.length === 0) {
       // Every candidate was skipped. Surface the primary's real reason rather
       // than a bare resolve() error that hides the cause.
       return [this.resolve(modelStr)]
