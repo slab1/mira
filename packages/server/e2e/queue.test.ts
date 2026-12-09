@@ -99,7 +99,10 @@ describe('message queue', () => {
       body: JSON.stringify({ prompt: 'kickoff' }),
     })
     const promptBody = await promptRes.text()
-    const promptHadError = promptBody.includes('event: error')
+    // No key: preflight rejects with 400 NO_API_KEY JSON (or the stream carries an error event).
+    const promptHadError =
+      (promptRes.status === 400 && promptBody.includes('NO_API_KEY')) ||
+      promptBody.includes('event: error')
 
     // Allow chained turn to start (if gateway succeeded)
     await Bun.sleep(1500)

@@ -106,6 +106,17 @@ describe('Mira server E2E', () => {
       headers: { 'Content-Type': 'application/json', ...AUTH },
       body: JSON.stringify({ prompt: 'hello mira' }),
     })
+    // Without a provider key the credential preflight rejects the turn up front
+    // (400 NO_API_KEY JSON). With a key the turn streams over SSE.
+    if (res.status === 400) {
+      const err = (await res.json()) as { code?: string }
+      expect(err.code).toBe('NO_API_KEY')
+      const md0 = await (
+        await fetch(`${BASE}/session/${session.id}/export`, { headers: AUTH })
+      ).text()
+      expect(md0).toContain('# e2e-test-session')
+      return
+    }
     expect(res.headers.get('Content-Type')).toContain('text/event-stream')
     const body = await res.text()
     // Real gateway throws ProviderError(NO_API_KEY) when no key — expect error event; with key expect finish
