@@ -39,6 +39,8 @@ export const streamEventTypeSchema = z.enum([
   'doom_loop_adjusted',
   'compaction',
   'workspace_escalated',
+  'verification_state',
+  'completion_report',
   'stream_status',
   'finish',
   'aborted',

@@ -11,6 +11,7 @@
 import { describe, test, expect } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import {
+  buildCompletionReport,
   buildVerificationPatch,
   classifyBashCommand,
   computeVerification,
@@ -147,6 +148,55 @@ function runnerSeed(
 function payloadOf(e: CapturedEvent | undefined): Record<string, unknown> {
   return (e?.payload ?? {}) as Record<string, unknown>
 }
+
+describe('completion report', () => {
+  test('read-only turn reports not applicable verification', () => {
+    expect(buildCompletionReport({
+      turnHadError: false,
+      aborted: false,
+      mutatingToolCallCount: 0,
+      toolCalls: 2,
+      toolErrors: 0,
+      latencyMs: 125,
+    })).toEqual({
+      status: 'completed',
+      verificationState: 'NOT_APPLICABLE',
+      toolCalls: 2,
+      toolErrors: 0,
+      latencyMs: 125,
+      unresolvedRisks: [],
+    })
+  })
+
+  test('failed mutating turn reports verification risk and tool errors', () => {
+    const report = buildCompletionReport({
+      turnHadError: true,
+      aborted: false,
+      mutatingToolCallCount: 1,
+      verificationState: 'FAILED_VERIFICATION',
+      toolCalls: 3,
+      toolErrors: 2,
+      latencyMs: 700,
+    })
+    expect(report.status).toBe('failed')
+    expect(report.verificationState).toBe('FAILED_VERIFICATION')
+    expect(report.unresolvedRisks).toContain('A verification check failed')
+    expect(report.unresolvedRisks).toContain('2 tool call(s) returned errors')
+  })
+
+  test('cancelled turn reports cancellation risk', () => {
+    const report = buildCompletionReport({
+      turnHadError: false,
+      aborted: true,
+      mutatingToolCallCount: 0,
+      toolCalls: 0,
+      toolErrors: 0,
+      latencyMs: 10,
+    })
+    expect(report.status).toBe('cancelled')
+    expect(report.unresolvedRisks).toContain('Turn was cancelled before completion')
+  })
+})
 
 describe('live mutating-turn verification gate', () => {
   test('read-only turns do not require verification', () => {

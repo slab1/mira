@@ -37,7 +37,11 @@ import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
 import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import { getWorkflowTrace, upsertActiveTask, updateTaskStatus } from '../learning/ledger.js'
-import { buildVerificationPatch, evaluateMutatingCompletion } from '../verification.js'
+import {
+  buildCompletionReport,
+  buildVerificationPatch,
+  evaluateMutatingCompletion,
+} from '../verification.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
@@ -3209,6 +3213,24 @@ export class SessionPrompt {
         send('text_delta', { delta: gateNote, step })
       }
     }
+
+    const completionReport = buildCompletionReport({
+      turnHadError,
+      aborted: loopSignal.aborted,
+      mutatingToolCallCount,
+      verificationState,
+      toolCalls: toolCallCount,
+      toolErrors: toolErrorCount,
+      latencyMs: Date.now() - t0,
+    })
+    send('completion_report', {
+      status: completionReport.status,
+      verificationState: completionReport.verificationState,
+      toolCalls: completionReport.toolCalls,
+      toolErrors: completionReport.toolErrors,
+      latencyMs: completionReport.latencyMs,
+      unresolvedRisks: completionReport.unresolvedRisks,
+    })
 
     // Finalize
     send('finish', {
