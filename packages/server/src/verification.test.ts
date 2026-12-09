@@ -11,9 +11,11 @@
 import { describe, test, expect } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import {
+  buildCompletionReport,
   buildVerificationPatch,
   classifyBashCommand,
   computeVerification,
+  evaluateMutatingCompletion,
   type VerificationPartInput,
   type VerificationState,
 } from './verification.js'
@@ -146,6 +148,93 @@ function runnerSeed(
 function payloadOf(e: CapturedEvent | undefined): Record<string, unknown> {
   return (e?.payload ?? {}) as Record<string, unknown>
 }
+
+describe('completion report', () => {
+  test('read-only turn reports not applicable verification', () => {
+    expect(buildCompletionReport({
+      turnHadError: false,
+      aborted: false,
+      mutatingToolCallCount: 0,
+      toolCalls: 2,
+      toolErrors: 0,
+      latencyMs: 125,
+    })).toEqual({
+      status: 'completed',
+      verificationState: 'NOT_APPLICABLE',
+      toolCalls: 2,
+      toolErrors: 0,
+      latencyMs: 125,
+      unresolvedRisks: [],
+    })
+  })
+
+  test('failed mutating turn reports verification risk and tool errors', () => {
+    const report = buildCompletionReport({
+      turnHadError: true,
+      aborted: false,
+      mutatingToolCallCount: 1,
+      verificationState: 'FAILED_VERIFICATION',
+      toolCalls: 3,
+      toolErrors: 2,
+      latencyMs: 700,
+    })
+    expect(report.status).toBe('failed')
+    expect(report.verificationState).toBe('FAILED_VERIFICATION')
+    expect(report.unresolvedRisks).toContain('A verification check failed')
+    expect(report.unresolvedRisks).toContain('2 tool call(s) returned errors')
+  })
+
+  test('cancelled turn reports cancellation risk', () => {
+    const report = buildCompletionReport({
+      turnHadError: false,
+      aborted: true,
+      mutatingToolCallCount: 0,
+      toolCalls: 0,
+      toolErrors: 0,
+      latencyMs: 10,
+    })
+    expect(report.status).toBe('cancelled')
+    expect(report.unresolvedRisks).toContain('Turn was cancelled before completion')
+  })
+})
+
+describe('live mutating-turn verification gate', () => {
+  test('read-only turns do not require verification', () => {
+    expect(evaluateMutatingCompletion(0)).toEqual({
+      state: undefined,
+      shouldFail: false,
+      notice: undefined,
+    })
+  })
+
+  test('failed verification fails the mutating turn', () => {
+    const gate = evaluateMutatingCompletion(1, {
+      verificationState: 'FAILED_VERIFICATION',
+      verificationEvidence: [],
+      verificationUpdatedAt: NOW,
+    })
+    expect(gate.shouldFail).toBe(true)
+    expect(gate.state).toBe('FAILED_VERIFICATION')
+    expect(gate.notice).toContain('Verification failed')
+  })
+
+  test('missing evidence reports unverified without pretending success', () => {
+    const gate = evaluateMutatingCompletion(1)
+    expect(gate.shouldFail).toBe(false)
+    expect(gate.state).toBe('UNVERIFIED')
+    expect(gate.notice).toContain('no classifiable')
+  })
+
+  test('verified mutating turns complete without warning', () => {
+    const gate = evaluateMutatingCompletion(1, {
+      verificationState: 'VERIFIED',
+      verificationEvidence: [],
+      verificationUpdatedAt: NOW,
+    })
+    expect(gate.shouldFail).toBe(false)
+    expect(gate.notice).toBeUndefined()
+  })
+})
 
 // ── (a) §3 scenario table — computeVerification is pure & fail-closed ──
 

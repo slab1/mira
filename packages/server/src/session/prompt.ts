@@ -37,6 +37,11 @@ import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
 import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import { getWorkflowTrace, upsertActiveTask, updateTaskStatus } from '../learning/ledger.js'
+import {
+  buildCompletionReport,
+  buildVerificationPatch,
+  evaluateMutatingCompletion,
+} from '../verification.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
@@ -2087,6 +2092,7 @@ export class SessionPrompt {
       toolErrorCount = 0,
       doomLoopCount = 0,
       compactionCount = 0
+    let mutatingToolCallCount = 0
     let totalTokensIn = 0,
       totalTokensOut = 0
 
@@ -2513,6 +2519,9 @@ export class SessionPrompt {
         isError: boolean
       }> = []
       for (const tc of toolCalls) {
+        if (['write', 'edit', 'patch', 'bash'].includes(tc.name)) {
+          mutatingToolCallCount++
+        }
         if (stepAdjusted) {
           const skipped = 'Skipped due to doom-loop strategy adjustment — review the adjustment guidance and change approach.'
           send('tool_result', { toolCallID: tc.id, name: tc.name, result: { error: skipped }, isError: true })
@@ -3164,8 +3173,71 @@ export class SessionPrompt {
       send('text_delta', { delta: accumulatedText, step })
     }
 
+    // Live verification gate: mutating turns must leave classifiable exit-code
+    // evidence or be reported honestly as partial/unverified.
+    let verificationState:
+      | 'UNVERIFIED'
+      | 'PARTIALLY_VERIFIED'
+      | 'VERIFIED'
+      | 'FAILED_VERIFICATION'
+      | undefined
+    if (mutatingToolCallCount > 0) {
+      try {
+        const verification = await buildVerificationPatch(this.deps.db, sessionID)
+        const gate = evaluateMutatingCompletion(mutatingToolCallCount, verification)
+        verificationState = gate.state
+        if (verificationState) {
+          send('verification_state', {
+            state: verificationState,
+            evidence: verification?.verificationEvidence ?? [],
+          })
+        }
+        if (gate.notice) {
+          const notice = `\n\n[${gate.notice}]`
+          accumulatedText += notice
+          if (gate.shouldFail) {
+            send('error', { error: 'Verification failed', source: 'verification-gate' })
+          }
+          send('text_delta', { delta: notice, step })
+        }
+        if (gate.shouldFail) {
+          turnHadError = true
+        }
+      } catch (error) {
+        verificationState = 'UNVERIFIED'
+        console.warn('[session] verification gate failed:', error)
+        const gateNote =
+          '\n\n[Verification incomplete: verification evidence could not be evaluated.]'
+        accumulatedText += gateNote
+        send('verification_state', { state: verificationState, evidence: [] })
+        send('text_delta', { delta: gateNote, step })
+      }
+    }
+
+    const completionReport = buildCompletionReport({
+      turnHadError,
+      aborted: loopSignal.aborted,
+      mutatingToolCallCount,
+      verificationState,
+      toolCalls: toolCallCount,
+      toolErrors: toolErrorCount,
+      latencyMs: Date.now() - t0,
+    })
+    send('completion_report', {
+      status: completionReport.status,
+      verificationState: completionReport.verificationState,
+      toolCalls: completionReport.toolCalls,
+      toolErrors: completionReport.toolErrors,
+      latencyMs: completionReport.latencyMs,
+      unresolvedRisks: completionReport.unresolvedRisks,
+    })
+
     // Finalize
-    send('finish', { steps: step, text: accumulatedText })
+    send('finish', {
+      steps: step,
+      text: accumulatedText,
+      ...(verificationState ? { verificationState } : {}),
+    })
     await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
     this.deps.bus.publish({
       type: 'message.updated',

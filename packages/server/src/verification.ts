@@ -52,6 +52,88 @@ export interface VerificationOutcome {
   evidence: EvidenceRef[]
 }
 
+export interface VerificationGateOutcome {
+  state: VerificationState | undefined
+  shouldFail: boolean
+  notice: string | undefined
+}
+
+export interface CompletionReport {
+  status: 'completed' | 'failed' | 'cancelled'
+  verificationState: VerificationState | 'NOT_APPLICABLE'
+  toolCalls: number
+  toolErrors: number
+  latencyMs: number
+  unresolvedRisks: string[]
+}
+
+export function buildCompletionReport(input: {
+  turnHadError: boolean
+  aborted: boolean
+  mutatingToolCallCount: number
+  verificationState?: VerificationState
+  toolCalls: number
+  toolErrors: number
+  latencyMs: number
+}): CompletionReport {
+  const status = input.turnHadError
+    ? 'failed'
+    : input.aborted
+      ? 'cancelled'
+      : 'completed'
+  const verificationState =
+    input.mutatingToolCallCount > 0
+      ? (input.verificationState ?? 'UNVERIFIED')
+      : 'NOT_APPLICABLE'
+  const unresolvedRisks: string[] = []
+  if (input.turnHadError) unresolvedRisks.push('Turn reported a runtime or verification failure')
+  if (input.aborted) unresolvedRisks.push('Turn was cancelled before completion')
+  if (verificationState === 'UNVERIFIED') unresolvedRisks.push('Verification evidence is missing')
+  if (verificationState === 'PARTIALLY_VERIFIED') unresolvedRisks.push('Verification is partial')
+  if (verificationState === 'FAILED_VERIFICATION') unresolvedRisks.push('A verification check failed')
+  if (input.toolErrors > 0) unresolvedRisks.push(`${input.toolErrors} tool call(s) returned errors`)
+  return {
+    status,
+    verificationState,
+    toolCalls: input.toolCalls,
+    toolErrors: input.toolErrors,
+    latencyMs: Math.max(0, input.latencyMs),
+    unresolvedRisks,
+  }
+}
+
+export function evaluateMutatingCompletion(
+  mutatingToolCallCount: number,
+  verification?: VerificationPatch,
+): VerificationGateOutcome {
+  if (mutatingToolCallCount <= 0) {
+    return { state: undefined, shouldFail: false, notice: undefined }
+  }
+  const state = verification?.verificationState ?? 'UNVERIFIED'
+  if (state === 'FAILED_VERIFICATION') {
+    return {
+      state,
+      shouldFail: true,
+      notice: 'Verification failed: one or more verification checks returned a failure.',
+    }
+  }
+  if (state === 'UNVERIFIED') {
+    return {
+      state,
+      shouldFail: false,
+      notice: 'Verification incomplete: no classifiable test, typecheck, or build evidence was recorded.',
+    }
+  }
+  if (state === 'PARTIALLY_VERIFIED') {
+    return {
+      state,
+      shouldFail: false,
+      notice: 'Verification partial: at least one check passed, but complete test verification is not recorded.',
+    }
+  }
+  return { state, shouldFail: false, notice: undefined }
+}
+
 function asRecord(v: JsonValue | null | undefined): Record<string, JsonValue> | undefined {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, JsonValue>) : undefined
 }
