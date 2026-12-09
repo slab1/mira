@@ -118,13 +118,34 @@ const INTRO_NON_NAME_WORDS = new Set([
   'available', 'sure', 'now', 'today', 'tomorrow', 'home', 'away', 'out', 'in', 'up',
   'down', 'off', 'on', 'testing', 'trying', 'asking', 'sorry', 'variable', 'function',
   'file', 'code', 'error', 'null', 'undefined', 'true', 'false',
+  'yes', 'okay', 'ok', 'thanks', 'thank', 'please', 'hello', 'hi', 'great', 'fine',
+  'i', 'am', 'dont', "don't", 'know', 'prefer', 'rather', 'say', 'pass', 'skip',
+  'working', 'doing', 'feeling', 'looking', 'currently', 'glad', 'happy', 'excited',
 ])
+
+const NAME_ANSWER_PATTERN =
+  /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,2}$/
+const NAME_QUESTION_PATTERN =
+  /\b(?:what(?:'s| is) your (?:preferred )?name|what should i call you|what can i call you|what name should i use|what would you like me to call you|what name would you like me to use|what name do you prefer|how should i address you|how would you like me to address you|what do you prefer to be called)\b/i
+
+function normalizeNameCandidate(raw: string): string | undefined {
+  const candidate = raw.replace(/^[\s"'“”]+|[\s"'“”.,!?;:]+$/g, '').trim()
+  if (!candidate || candidate.length > 50 || !NAME_ANSWER_PATTERN.test(candidate)) return undefined
+  const words = candidate.split(/\s+/)
+  if (words.some((word) => INTRO_NON_NAME_WORDS.has(word.toLowerCase()))) return undefined
+  return candidate
+}
 
 /**
  * Conservatively extract a user's self-introduced display name from chat text
  * (e.g. "My name is Ada", "Remember my name is Alex", "Please call me Sam").
+ * A bare name is accepted only when the previous assistant message asked what
+ * the user prefers to be called.
  */
-export function extractIntroducedUserName(userText: string): string | undefined {
+export function extractIntroducedUserName(
+  userText: string,
+  previousAssistantText?: string,
+): string | undefined {
   const trimmed = userText.trim()
   if (!trimmed || trimmed.length > 500 || trimmed.includes('```')) return undefined
   const clauses = trimmed
@@ -138,19 +159,22 @@ export function extractIntroducedUserName(userText: string): string | undefined 
       .replace(/\s*(?:,\s*)?(?:please|thanks|thank you|for future reference|from now on)$/i, '')
       .trim()
     const m = cleaned.match(
-      /^(?:please\s+)?(?:(?:remember\s+(?:that\s+)?my\s+name\s+is)|(?:my\s+name\s+is)|(?:(?:you\s+can\s+)?call\s+me))\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,2})$/i,
+      /^(?:please\s+)?(?:(?:remember\s+(?:that\s+)?my\s+name\s+is)|(?:my\s+(?:preferred\s+)?name\s+is)|(?:my\s+name['’]s)|(?:i\s+am)|(?:i['’]m)|(?:i\s+go\s+by)|(?:(?:you\s+can\s+)?call\s+me))\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,2})$/i,
     )
     if (!m?.[1]) continue
-    const candidate = m[1].replace(/[.,!?;:]+$/, '').trim()
-    if (!candidate || candidate.length > 50) continue
-    const words = candidate.split(/\s+/)
-    if (words.length > 3) continue
-    if (words.some((w) => INTRO_NON_NAME_WORDS.has(w.toLowerCase()))) continue
-    const isCallMe = /\bcall\s+me\b/i.test(cleaned)
-    if (isCallMe && words.length > 2) continue
-    return candidate
+    const candidate = normalizeNameCandidate(m[1])
+    if (candidate) return candidate
+  }
+
+  const answer = normalizeNameCandidate(trimmed)
+  if (answer && previousAssistantText && NAME_QUESTION_PATTERN.test(previousAssistantText)) {
+    return answer
   }
   return undefined
+}
+
+function couldBeNameAnswer(text: string): boolean {
+  return normalizeNameCandidate(text) !== undefined
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -1461,7 +1485,22 @@ export class SessionPrompt {
     const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
     const presentOwner = options?.callerOwner ?? undefined
     const activeOwner = presentOwner ?? effectiveOwner
-    const introducedName = extractIntroducedUserName(userText)
+    let introducedName = extractIntroducedUserName(userText)
+    if (!introducedName && couldBeNameAnswer(userText)) {
+      const previousAssistant = await this.deps.db.query.messages.findFirst({
+        where: (m, { and, eq }) =>
+          and(eq(m.sessionID, sessionID), eq(m.role, 'assistant')),
+        with: { parts: true },
+        orderBy: (m, { desc }) => [desc(m.createdAt)],
+        limit: 1,
+      })
+      const previousAssistantText =
+        previousAssistant?.parts
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text ?? '')
+          .join('\n') ?? ''
+      introducedName = extractIntroducedUserName(userText, previousAssistantText)
+    }
     if (introducedName) {
       try {
         const updatedUser = await setUserNameForOwner(this.deps.db, activeOwner, introducedName)
@@ -1471,7 +1510,9 @@ export class SessionPrompt {
           payload: { owner: activeOwner, name: updatedUser.name },
           timestamp: updatedUser.updatedAt,
         })
-      } catch {}
+      } catch (error) {
+        console.error('[session] failed to persist introduced user name', error)
+      }
     }
 
     const ownerUser = await getUserByOwner(this.deps.db, effectiveOwner)

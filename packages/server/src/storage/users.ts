@@ -3,7 +3,8 @@
  *
  * One row per authenticated owner (MIRA_TOKEN → "default", MIRA_API_KEYS → the
  * key's owner). Rows are auto-created on first GET /me with the default name
- * "user"; the web onboarding and `mira profile set` personalize the name.
+ * "user"; chat introductions, web onboarding, and `mira profile set`
+ * personalize the name.
  * Lane C reads the name via getUserNameForOwner to inject it into the system
  * prompt (agents address the user by name).
  */
