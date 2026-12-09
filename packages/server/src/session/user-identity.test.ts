@@ -29,7 +29,12 @@ describe('User identity memory across sessions & chat', () => {
     expect(extractIntroducedUserName('Hi Mira, my name is Ada Lovelace.')).toBe('Ada Lovelace')
     expect(extractIntroducedUserName('Remember my name is Alex!')).toBe('Alex')
     expect(extractIntroducedUserName('Please call me Jordan')).toBe('Jordan')
+    expect(extractIntroducedUserName("I'm Saheed")).toBe('Saheed')
+    expect(extractIntroducedUserName('I go by Alex')).toBe('Alex')
     expect(extractIntroducedUserName('My name is Sam, what can you do?')).toBe('Sam')
+    expect(extractIntroducedUserName('Saheed', 'What should I call you?')).toBe('Saheed')
+    expect(extractIntroducedUserName('Saheed')).toBeUndefined()
+    expect(extractIntroducedUserName('Yes', 'What should I call you?')).toBeUndefined()
 
     // Negatives / code / ordinary commands
     expect(extractIntroducedUserName('Call me back later')).toBeUndefined()
@@ -137,7 +142,7 @@ describe('User identity memory across sessions & chat', () => {
     expect(capturedSystems[0]).toContain('User profile note: Builds Mira')
   })
 
-  test('remembers self-introduced name in chat across a brand new session and subagents', async () => {
+  test('remembers a name supplied after asking and injects it across sessions and subagents', async () => {
     const db = createDatabase(join(dir, 'chat-intro.db'))
     await migrate(db)
     const bus = new Bus()
@@ -149,7 +154,7 @@ describe('User identity memory across sessions & chat', () => {
       stream: async (opts) => {
         capturedSystems.push(typeof opts?.system === 'string' ? opts.system : '')
         return (async function* () {
-          yield { type: 'text-delta', text: 'Nice to meet you!' } as GatewayChunk
+          yield { type: 'text-delta', text: 'What should I call you?' } as GatewayChunk
           yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
         })()
       },
@@ -171,25 +176,29 @@ describe('User identity memory across sessions & chat', () => {
     const prompt = new SessionPrompt({ db, bus, gateway, tools, permissions })
 
     const s1 = await prompt.createSession({ title: 'Session 1' })
-    const r1 = await prompt.streamResponse(s1.id, 'Hi Mira, my name is Jordan.', undefined, {
+    const r1 = await prompt.streamResponse(s1.id, 'Hi Mira.', undefined, {
       callerOwner: 'default',
     })
     await r1.text()
+    expect((await getUserByOwner(db, 'default')).name).toBe('user')
 
+    // A bare name is only saved when answering the assistant's name question.
+    const r2 = await prompt.streamResponse(s1.id, 'Jordan')
+    await r2.text()
     const userRow = await getUserByOwner(db, 'default')
     expect(userRow.name).toBe('Jordan')
     expect(events.some((e) => e.type === 'me.updated')).toBe(true)
-    expect(capturedSystems[0]).toContain('You are assisting Jordan.')
+    expect(capturedSystems[1]).toContain('You are assisting Jordan.')
 
     // Brand new session later asks "What is my name?"
     const s2 = await prompt.createSession({ title: 'Session 2' })
-    const r2 = await prompt.streamResponse(s2.id, 'What is my name?')
-    await r2.text()
-    expect(capturedSystems[1]).toContain('You are assisting Jordan.')
+    const r3 = await prompt.streamResponse(s2.id, 'What is my name?')
+    await r3.text()
+    expect(capturedSystems[2]).toContain('You are assisting Jordan.')
 
     // Subagent also knows user's name
     await prompt.runSubagent({ prompt: 'Say hi to the user', parentID: s2.id })
-    expect(capturedSystems[2]).toContain('You are assisting Jordan.')
+    expect(capturedSystems[3]).toContain('You are assisting Jordan.')
 
     // Explicitly resetting name via helper works too
     await setUserNameForOwner(db, 'default', 'Ada')
