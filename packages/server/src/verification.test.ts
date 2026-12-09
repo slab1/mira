@@ -14,6 +14,7 @@ import {
   buildVerificationPatch,
   classifyBashCommand,
   computeVerification,
+  evaluateMutatingCompletion,
   type VerificationPartInput,
   type VerificationState,
 } from './verification.js'
@@ -146,6 +147,44 @@ function runnerSeed(
 function payloadOf(e: CapturedEvent | undefined): Record<string, unknown> {
   return (e?.payload ?? {}) as Record<string, unknown>
 }
+
+describe('live mutating-turn verification gate', () => {
+  test('read-only turns do not require verification', () => {
+    expect(evaluateMutatingCompletion(0)).toEqual({
+      state: undefined,
+      shouldFail: false,
+      notice: undefined,
+    })
+  })
+
+  test('failed verification fails the mutating turn', () => {
+    const gate = evaluateMutatingCompletion(1, {
+      verificationState: 'FAILED_VERIFICATION',
+      verificationEvidence: [],
+      verificationUpdatedAt: NOW,
+    })
+    expect(gate.shouldFail).toBe(true)
+    expect(gate.state).toBe('FAILED_VERIFICATION')
+    expect(gate.notice).toContain('Verification failed')
+  })
+
+  test('missing evidence reports unverified without pretending success', () => {
+    const gate = evaluateMutatingCompletion(1)
+    expect(gate.shouldFail).toBe(false)
+    expect(gate.state).toBe('UNVERIFIED')
+    expect(gate.notice).toContain('no classifiable')
+  })
+
+  test('verified mutating turns complete without warning', () => {
+    const gate = evaluateMutatingCompletion(1, {
+      verificationState: 'VERIFIED',
+      verificationEvidence: [],
+      verificationUpdatedAt: NOW,
+    })
+    expect(gate.shouldFail).toBe(false)
+    expect(gate.notice).toBeUndefined()
+  })
+})
 
 // ── (a) §3 scenario table — computeVerification is pure & fail-closed ──
 

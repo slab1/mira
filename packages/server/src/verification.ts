@@ -52,6 +52,44 @@ export interface VerificationOutcome {
   evidence: EvidenceRef[]
 }
 
+export interface VerificationGateOutcome {
+  state: VerificationState | undefined
+  shouldFail: boolean
+  notice: string | undefined
+}
+
+export function evaluateMutatingCompletion(
+  mutatingToolCallCount: number,
+  verification?: VerificationPatch,
+): VerificationGateOutcome {
+  if (mutatingToolCallCount <= 0) {
+    return { state: undefined, shouldFail: false, notice: undefined }
+  }
+  const state = verification?.verificationState ?? 'UNVERIFIED'
+  if (state === 'FAILED_VERIFICATION') {
+    return {
+      state,
+      shouldFail: true,
+      notice: 'Verification failed: one or more verification checks returned a failure.',
+    }
+  }
+  if (state === 'UNVERIFIED') {
+    return {
+      state,
+      shouldFail: false,
+      notice: 'Verification incomplete: no classifiable test, typecheck, or build evidence was recorded.',
+    }
+  }
+  if (state === 'PARTIALLY_VERIFIED') {
+    return {
+      state,
+      shouldFail: false,
+      notice: 'Verification partial: at least one check passed, but complete test verification is not recorded.',
+    }
+  }
+  return { state, shouldFail: false, notice: undefined }
+}
+
 function asRecord(v: JsonValue | null | undefined): Record<string, JsonValue> | undefined {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, JsonValue>) : undefined
 }
