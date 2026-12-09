@@ -82,12 +82,12 @@ describe('rollback linkage (exact, no LIKE)', () => {
     expect(existsUserSnapshot()).toBe(true)
   })
 
-  test('without patchIds: falls back to the marker session only (still exact)', () => {
+  test('without patchIds: scoped to the ledger id as patch id, not every evolution snapshot', () => {
     const target = join(dir, 'pkg.ts')
     writeFileSync(target, 'PATCHED', 'utf-8')
     const userFile = join(dir, 'user-file.ts')
     writeFileSync(userFile, 'user content', 'utf-8')
-    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, target, 'PRE-IMAGE')
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, target, 'PRE-IMAGE', 'prop_2')
     seedSnapshot('user-session-1', userFile, 'user content')
 
     const mgr = new RollbackManager({ db, bus: new Bus() })
@@ -239,5 +239,47 @@ describe('rollback verification, point preservation & concurrency locking (R-03/
     expect(blocked.success).toBe(false)
     expect(blocked.escalated).toBe(true)
     expect(blocked.verification.errors[0]).toContain('concurrent rollback already in progress')
+  })
+})
+
+describe('rollback scope (no cross-proposal reverts)', () => {
+  test("rolling back one proposal does not revert another proposal's patched file", () => {
+    const fileA = join(dir, 'a.ts')
+    const fileB = join(dir, 'b.ts')
+    writeFileSync(fileA, 'A-PATCHED', 'utf-8')
+    writeFileSync(fileB, 'B-PATCHED', 'utf-8')
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, fileA, 'A-PRE', 'prop_a')
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, fileB, 'B-PRE', 'prop_b')
+
+    const mgr = new RollbackManager({ db, bus: new Bus() })
+    mgr.createRollbackPoint('prop_b', ['prop_b'])
+    mgr.rollback('prop_b')
+    expect(readFileSync(fileB, 'utf-8')).toBe('B-PRE')
+    expect(readFileSync(fileA, 'utf-8')).toBe('A-PATCHED')
+  })
+
+  test('snapshots written AFTER the point is created are still restored', () => {
+    const f = join(dir, 'late.ts')
+    writeFileSync(f, 'ORIGINAL', 'utf-8')
+    const mgr = new RollbackManager({ db, bus: new Bus() })
+    const point = mgr.createRollbackPoint('prop_late', ['prop_late'])
+    expect(point.snapshotIds).toEqual([])
+    // applier runs later: pre-image recorded, then file changed
+    seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, f, 'ORIGINAL', 'prop_late')
+    writeFileSync(f, 'PATCHED', 'utf-8')
+    mgr.rollback('prop_late')
+    expect(readFileSync(f, 'utf-8')).toBe('ORIGINAL')
+  })
+
+  test('more than 20 snapshots are all restored (no silent truncation)', () => {
+    const files = Array.from({ length: 25 }, (_, i) => join(dir, `many-${i}.ts`))
+    for (const f of files) {
+      writeFileSync(f, 'PATCHED', 'utf-8')
+      seedSnapshot(EVOLUTION_SNAPSHOT_SESSION, f, 'PRE', 'prop_many')
+    }
+    const mgr = new RollbackManager({ db, bus: new Bus() })
+    mgr.createRollbackPoint('prop_many', ['prop_many'])
+    mgr.rollback('prop_many')
+    for (const f of files) expect(readFileSync(f, 'utf-8')).toBe('PRE')
   })
 })

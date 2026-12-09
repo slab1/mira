@@ -44,7 +44,11 @@ import { RollbackManager } from './rollback.js'
 import type { SystemRollbackManager } from './system-rollback.js'
 import { ResearchGate } from './research.js'
 import { LoopGuard } from './loop-guard.js'
-import { checkSelfModificationGate, gateByConfidence, DEFAULT_CONFIDENCE_THRESHOLD } from './modification-gate.js'
+import {
+  checkSelfModificationGate,
+  gateByConfidence,
+  DEFAULT_CONFIDENCE_THRESHOLD,
+} from './modification-gate.js'
 
 export type EvolutionCycleState =
   | 'OBSERVED'
@@ -469,7 +473,9 @@ export class EvolutionCoordinator {
       try {
         const rows = state
           ? (sqlite
-              .prepare(`SELECT * FROM evolution_cycles WHERE state = ? ORDER BY updated_at DESC LIMIT ?`)
+              .prepare(
+                `SELECT * FROM evolution_cycles WHERE state = ? ORDER BY updated_at DESC LIMIT ?`,
+              )
               .all(state, limit) as RawCycleRow[])
           : (sqlite
               .prepare(`SELECT * FROM evolution_cycles ORDER BY updated_at DESC LIMIT ?`)
@@ -500,7 +506,8 @@ export class EvolutionCoordinator {
     const now = Date.now()
     const existing = this.getCycle(params.proposal.id)
     const rec: EvolutionCycleRecord = {
-      cycleId: existing?.cycleId ?? `cyc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      cycleId:
+        existing?.cycleId ?? `cyc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
       proposalId: params.proposal.id,
       governanceProposalId: params.governanceProposalId ?? existing?.governanceProposalId ?? null,
       generationId: existing?.generationId ?? null,
@@ -549,7 +556,10 @@ export class EvolutionCoordinator {
     return updated
   }
 
-  linkGovernanceProposal(identifier: string, governanceProposalId: string): EvolutionCycleRecord | null {
+  linkGovernanceProposal(
+    identifier: string,
+    governanceProposalId: string,
+  ): EvolutionCycleRecord | null {
     const rec = this.getCycle(identifier)
     if (!rec) return null
     return this.saveCycle({
@@ -941,7 +951,11 @@ export class EvolutionCoordinator {
         rollbackPointId: null,
         candidateId: proposal.affectedEngine || 'agent',
         targetFile: candidate.targetFile,
-        patch: candidate.patch ? (typeof candidate.patch === 'string' ? candidate.patch : candidate.patch.change) : null,
+        patch: candidate.patch
+          ? typeof candidate.patch === 'string'
+            ? candidate.patch
+            : candidate.patch.change
+          : null,
         artifactHash: candHash,
         state: 'CANDIDATE_CREATED',
         verdict: 'pending',
@@ -1010,7 +1024,9 @@ export class EvolutionCoordinator {
         changedFiles ?? (experiment.virtualDiff ? [experiment.virtualDiff.file] : undefined),
       )
 
-      const rollbackPoint = this.deps.rollbackManager.createRollbackPoint(proposal.id)
+      const rollbackPoint = this.deps.rollbackManager.createRollbackPoint(proposal.id, [
+        proposal.id,
+      ])
       let systemBefore: ReturnType<SystemRollbackManager['capture']> | null = null
       try {
         systemBefore = this.deps.systemRollback.capture()
@@ -1051,7 +1067,10 @@ export class EvolutionCoordinator {
                 : 'security_blocked'
         cycleState = blockedBy === 'approval' ? 'APPROVAL_PENDING' : 'BLOCKED'
       } else if (!candidate || !variantDir) {
-        verification = await verify(experiment, { runStatic: false, category: proposal.affectedEngine })
+        verification = await verify(experiment, {
+          runStatic: false,
+          category: proposal.affectedEngine,
+        })
         evaluation = evaluate(verification)
         verdict = 'investigation'
         cycleState = 'DIAGNOSED'
@@ -1071,7 +1090,11 @@ export class EvolutionCoordinator {
           ? {
               successRate:
                 measuredVariant.profilePassed === false
-                  ? Math.min(measuredVariant.successRate, measuredVariant.behavioralScore ?? 0.5, 0.5)
+                  ? Math.min(
+                      measuredVariant.successRate,
+                      measuredVariant.behavioralScore ?? 0.5,
+                      0.5,
+                    )
                   : measuredVariant.successRate,
               latencyMs: measuredVariant.latencyMs,
               costPerTask: baseline.costPerTask,
@@ -1177,7 +1200,11 @@ export class EvolutionCoordinator {
         rollbackPointId: rollbackPoint ? proposal.id : null,
         candidateId: proposal.affectedEngine || 'agent',
         targetFile: candidate?.targetFile ?? null,
-        patch: candidate?.patch ? (typeof candidate.patch === 'string' ? candidate.patch : candidate.patch.change) : null,
+        patch: candidate?.patch
+          ? typeof candidate.patch === 'string'
+            ? candidate.patch
+            : candidate.patch.change
+          : null,
         artifactHash: candHash,
         state: cycleState,
         verdict,
