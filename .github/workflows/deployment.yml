@@ -93,7 +93,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha,prefix={{branch}}-,format=long
+            type=sha,prefix=sha-,format=long
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -148,15 +148,15 @@ jobs:
             docker run -d \
               --name mira-staging \
               --restart unless-stopped \
-              -p 3000:3000 \
+              -p 3000:4096 \
               --env-file "$HOME/.mira/staging.env" \
               -e MIRA_ENV=staging \
-              -e MIRA_DB=/data/mira-staging.db \
-              -v /data:/data \
+              -e MIRA_DB=/app/data/mira.db \
+              -v mira-staging-data:/app/data \
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             for i in 1 2 3 4 5; do
-              if curl -f http://localhost:3000/api/health; then
+              if curl -f http://localhost:3000/healthz; then
                 echo "Staging deployed successfully"
                 exit 0
               fi
@@ -205,17 +205,17 @@ jobs:
             docker run -d \
               --name mira-canary \
               --restart unless-stopped \
-              -p 3001:3000 \
+              -p 3001:4096 \
               --env-file "$HOME/.mira/canary.env" \
               -e MIRA_ENV=canary \
-              -e MIRA_DB=/data/mira-canary.db \
+              -e MIRA_DB=/app/data/mira.db \
               -e MIRA_CANARY_MODE=true \
               -e MIRA_CANARY_TRAFFIC_PERCENT=5 \
-              -v /data:/data \
+              -v mira-canary-data:/app/data \
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             for i in 1 2 3 4 5; do
-              if curl -f http://localhost:3000/api/health; then
+              if curl -f http://localhost:3001/healthz; then
                 echo "Canary deployed successfully"
                 exit 0
               fi
@@ -227,7 +227,7 @@ jobs:
       - name: Verify canary deployment
         run: |
           sleep 30
-          curl -f http://${{ secrets.CANARY_HOST }}:3001/api/health
+          curl -f http://${{ secrets.CANARY_HOST }}:3001/healthz
           curl http://${{ secrets.CANARY_HOST }}:3001/api/governance/state
 
   # Run canary tests
@@ -299,15 +299,15 @@ jobs:
             docker run -d \
               --name mira-production \
               --restart unless-stopped \
-              -p 3000:3000 \
+              -p 3000:4096 \
               --env-file "$HOME/.mira/production.env" \
               -e MIRA_ENV=production \
-              -e MIRA_DB=/data/mira-production.db \
-              -v /data:/data \
+              -e MIRA_DB=/app/data/mira.db \
+              -v mira-production-data:/app/data \
               ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             for i in 1 2 3 4 5; do
-              if curl -f http://localhost:3000/api/health; then
+              if curl -f http://localhost:3000/healthz; then
                 echo "Production deployed successfully"
                 exit 0
               fi
@@ -319,7 +319,7 @@ jobs:
       - name: Verify production deployment
         run: |
           sleep 60
-          curl -f https://mira.slab1.com/api/health
+          curl -f https://mira.slab1.com/healthz
           curl https://mira.slab1.com/api/governance/state
           bun test packages/server/src/routes/metrics-access.test.ts
 

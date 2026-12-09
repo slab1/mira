@@ -1,0 +1,68 @@
+# Self-hosting Mira
+
+Run Mira on your own machine or a small VPS with Docker. No cloud account is needed beyond an LLM key.
+
+## 1. Requirements
+
+- Docker (Compose v2 optional)
+- An LLM key. Mira reads `GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` (Google AI Studio), `OPENROUTER_API_KEY` or `NVIDIA_API_KEY`. See `.env.example`.
+
+## 2. Configure
+
+```bash
+mkdir -p ~/.mira && umask 077
+cat > ~/.mira/mira.env <<EOF2
+MIRA_TOKEN=$(openssl rand -hex 32)
+MIRA_APPROVAL_SIGNING_KEY=$(openssl rand -hex 32)
+GEMINI_API_KEY=<your Google AI Studio key>
+EOF2
+```
+
+- `MIRA_TOKEN` is the bearer token for the API. The container **refuses to start without it** when `NODE_ENV=production` (the image default).
+- `MIRA_APPROVAL_SIGNING_KEY` signs approval receipts. Without it they are unsigned and the server warns.
+- Never commit this file. Keep it `0600`.
+
+## 3. Run
+
+The image listens on **4096** and stores its SQLite database in `/app/data`.
+
+```bash
+docker run -d --name mira --restart unless-stopped \
+  -p 4096:4096 \
+  --env-file ~/.mira/mira.env \
+  -v mira-data:/app/data \
+  ghcr.io/slab1/mira:main
+```
+
+Tags published to GHCR: the branch name (`main`), `sha-<full commit sha>`, and release versions.
+If the package is private, run `docker login ghcr.io` first (a token with `read:packages`).
+
+Or with the repo's compose file: copy `.env.example` to `.env`, fill it in, then `docker compose up -d`.
+
+## 4. Verify
+
+```bash
+curl -f http://localhost:4096/healthz                      # public, returns 200
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:4096/evolution/health   # 401 without a token
+curl -H "Authorization: Bearer $MIRA_TOKEN" http://localhost:4096/evolution/health
+```
+
+## 5. Local development
+
+For hacking on Mira itself use `bun run dev` in `packages/server`. It sets `MIRA_DEV_MODE=1`, which relaxes auth.
+Any other environment (including `NODE_ENV` unset) is treated as production and is secure by default.
+
+## 6. Updating
+
+```bash
+docker pull ghcr.io/slab1/mira:main && docker rm -f mira && # re-run the command in step 3
+```
+
+The `mira-data` volume keeps your database across upgrades.
+
+## 7. Automated deploys (optional)
+
+`.github/workflows/deployment.yml` can deploy over SSH to staging, canary and production servers.
+It is off until the repository variable `DEPLOY_ENABLED` is `true`. Per GitHub Environment you need
+`MIRA_TOKEN`, `MIRA_APPROVAL_SIGNING_KEY`, and `<ENV>_HOST`, `<ENV>_USER`, `<ENV>_SSH_KEY` (optional `<ENV>_PORT`).
+The target host needs Docker, and its SSH user must be in the `docker` group.
