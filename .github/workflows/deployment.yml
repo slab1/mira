@@ -125,12 +125,21 @@ jobs:
 
       - name: Deploy to staging
         uses: appleboy/ssh-action@v1
+        env:
+          MIRA_TOKEN: ${{ secrets.MIRA_TOKEN }}
+          MIRA_APPROVAL_SIGNING_KEY: ${{ secrets.MIRA_APPROVAL_SIGNING_KEY }}
         with:
+          envs: MIRA_TOKEN,MIRA_APPROVAL_SIGNING_KEY
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_USER }}
           key: ${{ secrets.STAGING_SSH_KEY }}
           port: ${{ secrets.STAGING_PORT || 22 }}
           script: |
+            # Secrets are written to a 0600 env file on the host, never passed on the docker command line.
+            [ -n "$MIRA_TOKEN" ] || { echo "MIRA_TOKEN secret is not set for staging"; exit 1; }
+            umask 077
+            mkdir -p "$HOME/.mira"
+            printf 'MIRA_TOKEN=%s\nMIRA_APPROVAL_SIGNING_KEY=%s\n' "$MIRA_TOKEN" "$MIRA_APPROVAL_SIGNING_KEY" > "$HOME/.mira/staging.env"
             docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             docker stop mira-staging || true
@@ -140,6 +149,7 @@ jobs:
               --name mira-staging \
               --restart unless-stopped \
               -p 3000:3000 \
+              --env-file "$HOME/.mira/staging.env" \
               -e MIRA_ENV=staging \
               -e MIRA_DB=/data/mira-staging.db \
               -v /data:/data \
@@ -172,12 +182,21 @@ jobs:
 
       - name: Deploy canary
         uses: appleboy/ssh-action@v1
+        env:
+          MIRA_TOKEN: ${{ secrets.MIRA_TOKEN }}
+          MIRA_APPROVAL_SIGNING_KEY: ${{ secrets.MIRA_APPROVAL_SIGNING_KEY }}
         with:
+          envs: MIRA_TOKEN,MIRA_APPROVAL_SIGNING_KEY
           host: ${{ secrets.CANARY_HOST }}
           username: ${{ secrets.CANARY_USER }}
           key: ${{ secrets.CANARY_SSH_KEY }}
           port: ${{ secrets.CANARY_PORT || 22 }}
           script: |
+            # Secrets are written to a 0600 env file on the host, never passed on the docker command line.
+            [ -n "$MIRA_TOKEN" ] || { echo "MIRA_TOKEN secret is not set for canary"; exit 1; }
+            umask 077
+            mkdir -p "$HOME/.mira"
+            printf 'MIRA_TOKEN=%s\nMIRA_APPROVAL_SIGNING_KEY=%s\n' "$MIRA_TOKEN" "$MIRA_APPROVAL_SIGNING_KEY" > "$HOME/.mira/canary.env"
             docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             docker stop mira-canary || true
@@ -187,6 +206,7 @@ jobs:
               --name mira-canary \
               --restart unless-stopped \
               -p 3001:3000 \
+              --env-file "$HOME/.mira/canary.env" \
               -e MIRA_ENV=canary \
               -e MIRA_DB=/data/mira-canary.db \
               -e MIRA_CANARY_MODE=true \
@@ -254,12 +274,21 @@ jobs:
 
       - name: Deploy to production
         uses: appleboy/ssh-action@v1
+        env:
+          MIRA_TOKEN: ${{ secrets.MIRA_TOKEN }}
+          MIRA_APPROVAL_SIGNING_KEY: ${{ secrets.MIRA_APPROVAL_SIGNING_KEY }}
         with:
+          envs: MIRA_TOKEN,MIRA_APPROVAL_SIGNING_KEY
           host: ${{ secrets.PRODUCTION_HOST }}
           username: ${{ secrets.PRODUCTION_USER }}
           key: ${{ secrets.PRODUCTION_SSH_KEY }}
           port: ${{ secrets.PRODUCTION_PORT || 22 }}
           script: |
+            # Secrets are written to a 0600 env file on the host, never passed on the docker command line.
+            [ -n "$MIRA_TOKEN" ] || { echo "MIRA_TOKEN secret is not set for production"; exit 1; }
+            umask 077
+            mkdir -p "$HOME/.mira"
+            printf 'MIRA_TOKEN=%s\nMIRA_APPROVAL_SIGNING_KEY=%s\n' "$MIRA_TOKEN" "$MIRA_APPROVAL_SIGNING_KEY" > "$HOME/.mira/production.env"
             docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
 
             docker exec mira-production bun run packages/server/src/evolution/complete-rollback.ts create
@@ -271,6 +300,7 @@ jobs:
               --name mira-production \
               --restart unless-stopped \
               -p 3000:3000 \
+              --env-file "$HOME/.mira/production.env" \
               -e MIRA_ENV=production \
               -e MIRA_DB=/data/mira-production.db \
               -v /data:/data \
