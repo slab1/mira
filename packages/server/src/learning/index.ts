@@ -359,7 +359,11 @@ export function mountLearningRoutes(
   mountEvolutionProposalRoutes(app, {
     governance: system.governance,
     // promote-time rollback points: exact snapshot linkage by patchId
-    rollbackManager: new RollbackManager({ db: system.db, bus: system.bus }),
+    rollbackManager: new RollbackManager({
+      db: system.db,
+      bus: system.bus,
+      workspaceRoot: resolveMiraRepoRoot(),
+    }),
     resourceLimits,
     ledger,
     resolveOwner: auth?.resolveOwner,

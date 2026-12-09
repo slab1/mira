@@ -20,6 +20,7 @@
  * | 10 | Known limitations | Implemented | canary lane traffic is logical (5% sampling) not network split; real shadow variant wires Phase 4 shadow; longitudinal Phase 6 Target |
  */
 
+import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import type { Bus } from '../bus/index.js'
 import type { EngineRegistry } from '../engines/registry.js'
 import type { ImprovementLedger } from '../evolution/ledger.js'
@@ -388,6 +389,7 @@ export class CanaryManager {
     const rollbackManager =
       opts.rollbackManager ??
       new RollbackManager({
+        workspaceRoot: resolveMiraRepoRoot(),
         db: opts.db,
         bus: this.bus,
         ledger: this.ledger,
@@ -600,7 +602,12 @@ export class CanaryManager {
     candidateId: string,
     trafficPercent = 5,
     durationMs: number = 24 * 60 * 60 * 1000,
-    opts?: { auto?: boolean; minSamples?: number; minWindowMs?: number; executesCandidate?: boolean },
+    opts?: {
+      auto?: boolean
+      minSamples?: number
+      minWindowMs?: number
+      executesCandidate?: boolean
+    },
   ): {
     canaryId: string
     candidateVersion: string

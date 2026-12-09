@@ -247,6 +247,7 @@ export class EvolutionCoordinator {
       rollbackManager:
         deps.rollbackManager ??
         new RollbackManager({
+          workspaceRoot: resolveMiraRepoRoot(deps.repoRoot),
           db: deps.db,
           bus: deps.bus,
           ledger: deps.ledger,

@@ -605,6 +605,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
       evidence: null,
     })
     const rbMgr = new RollbackManager({
+      workspaceRoot: tmpdir(),
       db,
       bus,
       ledger,
@@ -658,6 +659,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     })
 
     const rbMgr = new RollbackManager({
+      workspaceRoot: tmpdir(),
       db,
       bus,
       ledger,

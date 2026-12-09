@@ -454,7 +454,15 @@ export function mountEvolutionRoutes(
     })()
   const rollbackManager =
     deps.rollbackManager ??
-    new RollbackManager({ db, bus, ledger, loopGuard, systemRollback, systemAdapters })
+    new RollbackManager({
+      workspaceRoot: resolveMiraRepoRoot(),
+      db,
+      bus,
+      ledger,
+      loopGuard,
+      systemRollback,
+      systemAdapters,
+    })
 
   const strictAuth = Boolean(deps.requireAuth || isProduction())
   const enforceEvolutionAuth = (
