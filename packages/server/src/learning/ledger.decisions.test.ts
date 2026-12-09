@@ -2,7 +2,13 @@ import { describe, test, expect, beforeAll } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { appendDecision, loadContext, getWorkflowTrace } from './ledger.js'
+import {
+  appendDecision,
+  loadContext,
+  getWorkflowTrace,
+  upsertActiveTask,
+  updateTaskStatus,
+} from './ledger.js'
 import { ApprovalGate } from '../evolution/approval.js'
 import type { ImprovementProposal } from '../evolution/proposal.js'
 import type { RiskAssessment } from '../evolution/risk.js'
@@ -52,6 +58,25 @@ describe('appendDecision with evidence/alternatives', () => {
     const entry = trace.decisions.find((d) => d.decision === 'test:tracecheck')
     expect(entry).toBeDefined()
     expect(entry?.evidence).toContain('e1')
+  })
+
+  test('persists and restores active task continuity', () => {
+    upsertActiveTask({
+      id: 'session-continuity-test',
+      task: 'Finish session recovery',
+      status: 'in_progress',
+      priority: 'high',
+    })
+    let trace = getWorkflowTrace()
+    expect(
+      trace.active_tasks.find((task) => task.id === 'session-continuity-test')?.status,
+    ).toBe('in_progress')
+
+    updateTaskStatus('session-continuity-test', 'completed')
+    trace = getWorkflowTrace()
+    expect(
+      trace.active_tasks.find((task) => task.id === 'session-continuity-test')?.status,
+    ).toBe('completed')
   })
 })
 
