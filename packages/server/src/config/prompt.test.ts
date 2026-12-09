@@ -47,6 +47,8 @@ describe('buildSystemPrompt personalization (Lane C)', () => {
     // The base lines are still present
     expect(out).toContain('You are Mira — a senior AI agent')
     expect(out).toContain('clear, polished Markdown')
+    expect(out).toContain('Never address someone as "user"')
+    expect(out).toContain('What should I call you?')
     expect(out).toContain('Follow plan-first workflow')
   })
 
