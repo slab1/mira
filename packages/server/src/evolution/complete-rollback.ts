@@ -54,7 +54,7 @@ export interface CompleteRollbackResult extends RollbackResult {
  * Complete rollback manager that handles system-wide rollback operations.
  */
 export class CompleteRollbackManager extends RollbackManager {
-  constructor(opts?: { db?: MiraDB; bus?: Bus }) {
+  constructor(opts: { db?: MiraDB; bus?: Bus; workspaceRoot: string }) {
     super(opts)
   }
 

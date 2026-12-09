@@ -21,7 +21,7 @@
 
 import { isProduction } from '../auth/dev-mode.js'
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
-import { dirname, normalize } from 'node:path'
+import { dirname } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
@@ -69,7 +69,7 @@ export class RollbackManager {
   private bus?: Bus
   private ledger?: ImprovementLedger
   private loopGuard?: LoopGuard
-  private workspaceRoot?: string
+  private workspaceRoot: string
   private systemRollback?: SystemRollbackManager
   private systemAdapters?: SystemRollbackAdapters
   private verifyFn?: () => Promise<RollbackResult['verification']>
@@ -77,24 +77,26 @@ export class RollbackManager {
   private activeInMemoryClaims = new Set<string>()
   private completedIdempotencyKeys = new Map<string, RollbackResult>()
 
-  constructor(opts?: {
+  constructor(opts: {
     db?: MiraDB
     bus?: Bus
     ledger?: ImprovementLedger
     loopGuard?: LoopGuard
-    workspaceRoot?: string
+    /** Required: every snapshot path is confined to this root before it is written or deleted. */
+    workspaceRoot: string
     systemRollback?: SystemRollbackManager
     systemAdapters?: SystemRollbackAdapters
     verifyFn?: () => Promise<RollbackResult['verification']>
   }) {
-    this.db = opts?.db
-    this.bus = opts?.bus
-    this.ledger = opts?.ledger
-    this.loopGuard = opts?.loopGuard
-    this.workspaceRoot = opts?.workspaceRoot
-    this.systemRollback = opts?.systemRollback
-    this.systemAdapters = opts?.systemAdapters
-    this.verifyFn = opts?.verifyFn
+    if (!opts?.workspaceRoot) throw new Error('RollbackManager requires a workspaceRoot')
+    this.db = opts.db
+    this.bus = opts.bus
+    this.ledger = opts.ledger
+    this.loopGuard = opts.loopGuard
+    this.workspaceRoot = opts.workspaceRoot
+    this.systemRollback = opts.systemRollback
+    this.systemAdapters = opts.systemAdapters
+    this.verifyFn = opts.verifyFn
     this.ensureTable()
   }
 
@@ -558,10 +560,7 @@ export class RollbackManager {
     if (!rawPath || rawPath.includes('\0')) return null
     const segments = rawPath.split(/[/\\]/)
     if (segments.includes('..')) return null
-    if (this.workspaceRoot) {
-      return safeWorkspacePath(rawPath, this.workspaceRoot)
-    }
-    return normalize(rawPath)
+    return safeWorkspacePath(rawPath, this.workspaceRoot)
   }
 
   private emitEscalation(
