@@ -1041,7 +1041,9 @@ export class EvolutionCoordinator {
       } else if (!budget.allowed) {
         blocked = true
         blockedBy = 'budget'
-      } else if (!approval.approved && approval.pending) {
+      } else if (!approval.approved) {
+        // Any non-approved result blocks (not only `pending`): a denial or a future
+        // result shape must never fall through to the verify/apply path.
         blocked = true
         blockedBy = 'approval'
       } else if (candidate && materializationError) {
@@ -1055,6 +1057,7 @@ export class EvolutionCoordinator {
       let shadowId: string | null = null
       let governanceProposalId: string | null = null
       let cycleState: EvolutionCycleState = 'OBSERVED'
+      let governanceSubmitError: string | null = null
 
       if (blocked) {
         verdict =
@@ -1178,7 +1181,12 @@ export class EvolutionCoordinator {
               patch: candidate.patch.change,
               verification,
             })
-          } catch {}
+          } catch (err) {
+            // Visible, not silent: a verified candidate that never reached governance
+            // would otherwise look like a clean VERIFIED cycle with no proposal.
+            governanceSubmitError = `governance submission failed: ${String(err).slice(0, 300)}`
+            console.warn(`[evolution:coordinator] ${governanceSubmitError} (cycle ${cycleId})`)
+          }
         }
       }
 
@@ -1210,7 +1218,7 @@ export class EvolutionCoordinator {
         verdict,
         failure,
         approvedBy: approval.approved ? (approval.approver ?? null) : null,
-        failureReason: evaluation?.reason ?? materializationError ?? null,
+        failureReason: governanceSubmitError ?? evaluation?.reason ?? materializationError ?? null,
         createdAt: now,
         updatedAt: Date.now(),
       })
