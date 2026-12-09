@@ -36,6 +36,7 @@ import { needsCompaction, compactMessages } from './compaction.js'
 import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
 import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
+import { getWorkflowTrace, upsertActiveTask, updateTaskStatus } from '../learning/ledger.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
@@ -1455,6 +1456,20 @@ export class SessionPrompt {
   ): Promise<Response> {
     const session = await this.getSession(sessionID)
     if (!session) throw new Error('session not found')
+    const resolvedSessionCtx = this.resolveSessionProjectContext(session)
+    try {
+      upsertActiveTask(
+        {
+          id: sessionID,
+          task: userText.trim().slice(0, 500) || 'Untitled active task',
+          status: 'in_progress',
+          priority: 'high',
+        },
+        resolvedSessionCtx.cwd,
+      )
+    } catch (error) {
+      console.warn('[session] failed to persist active task:', error)
+    }
 
     // Model resolution: explicit > agent.model > autoModel tier > session default (Kilo K1+K8)
     let effectiveAgent = options?.agent ?? session.agent ?? null
@@ -1487,18 +1502,12 @@ export class SessionPrompt {
     const activeOwner = presentOwner ?? effectiveOwner
     let introducedName = extractIntroducedUserName(userText)
     if (!introducedName && couldBeNameAnswer(userText)) {
-      const previousAssistant = await this.deps.db.query.messages.findFirst({
-        where: (m, { and, eq }) =>
-          and(eq(m.sessionID, sessionID), eq(m.role, 'assistant')),
-        with: { parts: true },
-        orderBy: (m, { desc }) => [desc(m.createdAt)],
-        limit: 1,
-      })
-      const previousAssistantText =
-        previousAssistant?.parts
-          .filter((part) => part.type === 'text')
-          .map((part) => part.text ?? '')
-          .join('\n') ?? ''
+      const priorMessages = await this.getMessages(sessionID)
+      const previousAssistant = [...priorMessages].reverse().find((message) => message.role === 'assistant')
+      const previousAssistantText = previousAssistant?.parts
+        ?.filter((part) => part.type === 'text')
+        .map((part) => part.text ?? '')
+        .join('\n') ?? ''
       introducedName = extractIntroducedUserName(userText, previousAssistantText)
     }
     if (introducedName) {
@@ -1519,7 +1528,6 @@ export class SessionPrompt {
     const presentUserName = presentOwner
       ? await getUserNameForOwner(this.deps.db, presentOwner)
       : undefined
-    const resolvedSessionCtx = this.resolveSessionProjectContext(session)
     const rawBasePrompt = await buildSystemPrompt(
       resolvedSessionCtx.cwd,
       ownerUser.name,
@@ -1715,6 +1723,15 @@ export class SessionPrompt {
       if (activeStream.status !== 'running') return
       activeStream.status = terminalStatus
       activeStream.closedAt = Date.now()
+      try {
+        updateTaskStatus(
+          sessionID,
+          terminalStatus === 'completed' ? 'completed' : 'cancelled',
+          resolvedSessionCtx.cwd,
+        )
+      } catch (error) {
+        console.warn('[session] failed to update active task:', error)
+      }
       if (activeStream.disconnectTimer) {
         clearTimeout(activeStream.disconnectTimer)
         activeStream.disconnectTimer = undefined
@@ -3340,6 +3357,22 @@ export class SessionPrompt {
         }
       } catch {}
     }
+    // Strategic/session continuity: inject unfinished workflow tasks restored
+    // from the project ledger, so a resumed session knows what is still active.
+    try {
+      const activeTasks = getWorkflowTrace(sessionCwd).active_tasks.filter(
+        (task) => task.status === 'in_progress' || task.status === 'pending',
+      )
+      if (activeTasks.length) {
+        context.push({
+          role: 'system',
+          content: `Restored active tasks:\n${activeTasks
+            .slice(-20)
+            .map((task) => `- [${task.status}] ${task.task}`)
+            .join('\n')}\n\nContinue these tasks when relevant; do not restart completed work.`,
+        })
+      }
+    } catch {}
     // Structured findings: surface open team memory so loops avoid repeating solved problems
     try {
       const fctx = await openFindingsForContext(this.deps.db)
