@@ -1,6 +1,13 @@
-import { For, Show, createSignal, createMemo } from 'solid-js'
+import { For, Show, createSignal, createMemo, onCleanup } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView } from './MessagePart'
+import {
+  MarkdownContent,
+  speakText,
+  speechSynthesisAvailable,
+  stopSpeaking,
+  textForSpeech,
+} from './MarkdownContent'
 import { ProvenancePanel } from './ProvenancePanel'
 import {
   extractFilePartMeta,
@@ -307,7 +314,7 @@ function CodeFence(props: { lang: string; code: string }) {
   )
 }
 
-function FencedContent(props: { text: string; isUser?: boolean; streaming?: boolean }) {
+function FencedContent(props: { text: string; streaming?: boolean }) {
   const segments = createMemo(() => {
     const text = props.text ?? ''
     if (props.streaming) {
@@ -357,19 +364,56 @@ function FencedContent(props: { text: string; isUser?: boolean; streaming?: bool
           ) : (
             <div
               style={{
-                'white-space': 'pre-wrap',
-                'word-break': 'break-word',
                 'font-size': 'var(--fs-md)',
-                'line-height': props.isUser ? '1.6' : '1.65',
                 color: 'var(--fg)',
               }}
             >
-              {seg.content}
+              <MarkdownContent text={seg.content} />
             </div>
           )
         }
       </For>
     </div>
+  )
+}
+
+function SpeakButton(props: { text: string; disabled?: boolean }) {
+  const [speaking, setSpeaking] = createSignal(false)
+  let utterance: SpeechSynthesisUtterance | null = null
+
+  const toggle = () => {
+    if (speaking()) {
+      stopSpeaking(setSpeaking, utterance)
+      utterance = null
+      return
+    }
+    const text = textForSpeech(props.text)
+    if (!text || !speechSynthesisAvailable()) return
+    utterance = speakText(text, setSpeaking)
+  }
+
+  onCleanup(() => {
+    if (utterance) stopSpeaking(setSpeaking, utterance)
+  })
+
+  return (
+    <button
+      type="button"
+      class="msg-action-btn"
+      onClick={toggle}
+      disabled={props.disabled || !speechSynthesisAvailable() || !textForSpeech(props.text)}
+      aria-label={speaking() ? 'Stop audio playback' : 'Listen to response'}
+      aria-pressed={speaking()}
+      title={
+        !speechSynthesisAvailable()
+          ? 'Audio playback is not supported in this browser'
+          : props.disabled
+            ? 'Audio is available after the response finishes'
+            : undefined
+      }
+    >
+      {speaking() ? '■ Stop audio' : '🔊 Listen'}
+    </button>
   )
 }
 
@@ -530,7 +574,7 @@ export function SessionTurn(props: {
                   </div>
                 </Show>
                 <Show when={userText()}>
-                  <FencedContent text={userText()} isUser={true} />
+                  <FencedContent text={userText()} />
                 </Show>
               </div>
               <div class="msg-actions" data-slot="turn-user-actions">
@@ -576,6 +620,8 @@ export function SessionTurn(props: {
         {(m) => {
           const isPinned = () => props.pinnedIds?.has(m.id) ?? false
           const hasText = () => !!(m.content || m.parts?.some((p) => p.text))
+          const isLatestStreamingMessage = () =>
+            turn().isStreaming && assistantMsgs()[assistantMsgs().length - 1]?.id === m.id
           const msgToolParts = () =>
             m.parts?.filter(
               (p) => p.type === 'tool_call' || p.type === 'tool_result' || p.type === 'reasoning',
@@ -605,7 +651,7 @@ export function SessionTurn(props: {
               >
                 ✦
               </div>
-              <div style={{ flex: '1', 'min-width': '0' }}>
+              <div style={{ flex: '1', 'min-width': '0', 'max-width': '82ch' }}>
                 <div
                   data-slot="turn-assistant-meta"
                   style={{
@@ -724,6 +770,9 @@ export function SessionTurn(props: {
                   >
                     ⧉ Copy
                   </button>
+                  <Show when={textForSpeech(msgText())}>
+                    <SpeakButton text={msgText()} disabled={isLatestStreamingMessage()} />
+                  </Show>
                   <Show when={props.onRewind}>
                     <button
                       type="button"

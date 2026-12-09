@@ -12,7 +12,7 @@ let dir: string
 
 beforeAll(() => {
   // Empty temp dir — no AGENTS.md/CLAUDE.md/.mira/instructions.md, so the
-  // base prompt is deterministic (the two fixed lines only).
+  // base prompt is deterministic.
   dir = mkdtempSync(join(tmpdir(), 'mira-prompt-'))
 })
 
@@ -46,6 +46,7 @@ describe('buildSystemPrompt personalization (Lane C)', () => {
     expect(out).toContain('Address them by name naturally')
     // The base lines are still present
     expect(out).toContain('You are Mira — a senior AI agent')
+    expect(out).toContain('clear, polished Markdown')
     expect(out).toContain('Follow plan-first workflow')
   })
 
