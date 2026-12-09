@@ -5,7 +5,7 @@
 
 import { Hono, type Context } from 'hono'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { isDevLike } from '../auth/dev-mode'
+import { isDevLike, isProduction } from '../auth/dev-mode'
 import type { Services } from './services.js'
 import type { MiraConfig } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
@@ -101,14 +101,14 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
 
   let requiredToken = serverConfig.requiredToken ?? process.env.MIRA_TOKEN ?? ''
   if (requiredToken === 'change-me-to-a-long-random-secret') {
-    if (process.env.NODE_ENV === 'production') {
+    if (isProduction()) {
       throw new Error('MIRA_TOKEN is placeholder — refusing to start with guessable token')
     }
     requiredToken = ''
   }
 
   if (
-    process.env.NODE_ENV === 'production' &&
+    isProduction() &&
     !requiredToken &&
     apiKeys.size === 0 &&
     process.env.MIRA_STRICT_AUTH !== '0'
@@ -220,8 +220,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   }
 
   const requireAuth =
-    serverConfig.requireAuth ??
-    (process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0')
+    serverConfig.requireAuth ?? (isProduction() && process.env.MIRA_STRICT_AUTH !== '0')
 
   const corsOriginList =
     serverConfig.corsOriginList ??

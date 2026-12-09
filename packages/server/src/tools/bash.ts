@@ -5,6 +5,7 @@
  * Sandbox: MIRA_SANDBOX=1 routes execution through ContainerSandbox (docker/podman,
  * read-only rootfs, no network). Fails closed when no runtime is available.
  */
+import { isProduction } from '../auth/dev-mode.js'
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { sanitizeCommand } from '../guardrails/index.js'
@@ -149,13 +150,17 @@ export const bashTool = {
 
     // Preserve explicit __setSandbox() test hooks or ContainerSandbox-required profiles
     const effectiveSandbox =
-      process.env.NODE_ENV === 'production' && !requiresContainer()
+      isProduction() && !requiresContainer()
         ? createSandbox({ profile: 'production' })
-        : ws && (ws.executionProfile === 'isolated-experiment' || ws.executionProfile === 'production')
+        : ws &&
+            (ws.executionProfile === 'isolated-experiment' || ws.executionProfile === 'production')
           ? createSandbox({ profile: ws.executionProfile })
           : sandbox
 
-    if (sandboxOverridden && (effectiveSandbox.status().enabled || effectiveSandbox.status().requiresContainer)) {
+    if (
+      sandboxOverridden &&
+      (effectiveSandbox.status().enabled || effectiveSandbox.status().requiresContainer)
+    ) {
       try {
         const result = await effectiveSandbox.run(['bash', '-c', command], { cwd })
         return {
@@ -205,9 +210,11 @@ export const bashTool = {
       const MAX = 30_000
       const out =
         outcome.stdout.length > MAX
-          ? outcome.stdout.slice(0, MAX) + `\n…truncated (${outcome.stdout.length - MAX} more chars)`
+          ? outcome.stdout.slice(0, MAX) +
+            `\n…truncated (${outcome.stdout.length - MAX} more chars)`
           : outcome.stdout
-      const err = outcome.stderr.length > MAX ? outcome.stderr.slice(0, MAX) + `\n…truncated` : outcome.stderr
+      const err =
+        outcome.stderr.length > MAX ? outcome.stderr.slice(0, MAX) + `\n…truncated` : outcome.stderr
       return {
         stdout: out,
         stderr: err,

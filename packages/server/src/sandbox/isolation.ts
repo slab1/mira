@@ -6,6 +6,7 @@
  * and strict fail-closed refusal in production when isolation is unavailable.
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { realpathSync } from 'node:fs'
 
 export type ExecutionProfile = 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
@@ -153,10 +154,14 @@ type ResolvedConfig = {
 }
 
 function isProductionMode(): boolean {
-  return process.env.NODE_ENV === 'production' || process.env.MIRA_SANDBOX_STRICT === '1'
+  return isProduction() || process.env.MIRA_SANDBOX_STRICT === '1'
 }
 
-export function validateContainerImage(image: string, requireDigestPin: boolean, profile: ExecutionProfile): void {
+export function validateContainerImage(
+  image: string,
+  requireDigestPin: boolean,
+  profile: ExecutionProfile,
+): void {
   const trimmed = image.trim()
   if (!trimmed || /[\s\0\n\r]/.test(trimmed)) {
     throw new SandboxError('Container image must be a valid non-empty reference')
@@ -457,7 +462,9 @@ function resolveProfile(config: SandboxConfig): ExecutionProfile {
   }
   if (prod) {
     if (process.env.MIRA_SANDBOX === '0' || config.enabled === false) {
-      throw new SandboxError('Disabling sandbox isolation (MIRA_SANDBOX=0) is forbidden in production')
+      throw new SandboxError(
+        'Disabling sandbox isolation (MIRA_SANDBOX=0) is forbidden in production',
+      )
     }
     return 'production'
   }

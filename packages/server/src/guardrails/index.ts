@@ -12,6 +12,7 @@
  * config.guardrails.enforce=false still wins over the prod default.
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import type { MiraConfig, JsonValue } from '../types/index.js'
@@ -48,11 +49,7 @@ export function parseEnforceEnv(): boolean | undefined {
 
 /** Whether this process looks like production (NODE_ENV, HOST, or STRICT marker) */
 export function isProductionEnvironment(): boolean {
-  return (
-    process.env.NODE_ENV === 'production' ||
-    process.env.HOST === '0.0.0.0' ||
-    process.env.MIRA_STRICT_AUTH === '1'
-  )
+  return isProduction() || process.env.HOST === '0.0.0.0' || process.env.MIRA_STRICT_AUTH === '1'
 }
 
 /**
@@ -115,8 +112,7 @@ export function getEffectiveEnforce(cwd?: string): boolean {
 
 const DEFAULT_GUARDRAILS: Required<GuardrailConfig> = {
   enforce: isEnforceEnabled(),
-  allowedRoots:
-    parseWorkspaceRoots() ?? (isEnforceEnabled() ? [process.cwd()] : []),
+  allowedRoots: parseWorkspaceRoots() ?? (isEnforceEnabled() ? [process.cwd()] : []),
   blockedPaths: [
     '/etc',
     '/root',
@@ -566,7 +562,10 @@ export class GuardrailsManager {
             return decision
           }
           // Protect Mira Core from ordinary workspace sessions (even if enforce=false)
-          if (!ctx.workspaceContext?.isMiraCoreDev && (ctx.workspaceAllowedRoots?.length || ctx.cwd)) {
+          if (
+            !ctx.workspaceContext?.isMiraCoreDev &&
+            (ctx.workspaceAllowedRoots?.length || ctx.cwd)
+          ) {
             const coreRoot = resolve(resolveMiraRepoRoot())
             const anchor = ctx.cwd ? resolve(ctx.cwd) : process.cwd()
             const resolvedTarget = isAbsolute(path) ? resolve(path) : resolve(anchor, path)
@@ -574,12 +573,22 @@ export class GuardrailsManager {
             const realCore = resolveRealOrAncestor(coreRoot)
             const coreWithSep = realCore.endsWith(sep) ? realCore : realCore + sep
             const anchorWithSep = realCore.endsWith(sep) ? realCore : realCore + sep
-            const cwdIsOutsideCore = ctx.cwd ? !(resolveRealOrAncestor(resolve(ctx.cwd)) === realCore || resolveRealOrAncestor(resolve(ctx.cwd)).startsWith(anchorWithSep)) : false
-            if ((ctx.workspaceAllowedRoots?.length || cwdIsOutsideCore) && (realTarget === realCore || realTarget.startsWith(coreWithSep))) {
+            const cwdIsOutsideCore = ctx.cwd
+              ? !(
+                  resolveRealOrAncestor(resolve(ctx.cwd)) === realCore ||
+                  resolveRealOrAncestor(resolve(ctx.cwd)).startsWith(anchorWithSep)
+                )
+              : false
+            if (
+              (ctx.workspaceAllowedRoots?.length || cwdIsOutsideCore) &&
+              (realTarget === realCore || realTarget.startsWith(coreWithSep))
+            ) {
               decision.decision = 'deny'
               decision.reason = 'access to Mira core repository is blocked for user-project agents'
               await this.logger.log(decision)
-              throw new Error(`Guardrail blocked ${tool}: access to Mira core repository is forbidden`)
+              throw new Error(
+                `Guardrail blocked ${tool}: access to Mira core repository is forbidden`,
+              )
             }
           }
         }
@@ -829,7 +838,8 @@ export class GuardrailsManager {
           }
           if (
             ctx.workspaceContext &&
-            (ctx.workspaceContext.executionProfile && ctx.workspaceContext.executionProfile !== 'trusted-local' ||
+            ((ctx.workspaceContext.executionProfile &&
+              ctx.workspaceContext.executionProfile !== 'trusted-local') ||
               ['production', 'external', 'untrusted', 'restricted', 'self-improvement'].includes(
                 ctx.workspaceContext.trustClass ?? '',
               ))

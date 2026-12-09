@@ -6,6 +6,7 @@
  * promotion decisions. Agents cannot disable or truncate this stream.
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { randomUUID } from 'node:crypto'
 import type { Bus } from '../bus/index.js'
 import type { MiraDB } from '../storage/db.js'
@@ -131,7 +132,7 @@ export class IsolationAuditSink {
   }
 
   clearForTests(): void {
-    if (process.env.NODE_ENV === 'production') {
+    if (isProduction()) {
       throw new Error('Cannot clear isolation audit buffer in production')
     }
     this.buffer.length = 0

@@ -17,7 +17,9 @@ import { homedir } from 'node:os'
 function loadMiraEnv() {
   const cands = [
     process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
-    process.env.XDG_CONFIG_HOME?.trim() ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env') : null,
+    process.env.XDG_CONFIG_HOME?.trim()
+      ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+      : null,
     join(homedir(), '.mira', 'mira.env'),
   ].filter(Boolean) as string[]
   for (const p of cands) {
@@ -64,6 +66,8 @@ function start() {
   const startedAt = Date.now()
   const spawned = Bun.spawn([process.execPath, 'src/index.ts', ...ARGS], {
     cwd: SERVER_DIR,
+    // Local dev server: explicit opt-in to dev-like behaviour (built-in dev token, relaxed gates).
+    env: { ...process.env, MIRA_DEV_MODE: process.env.MIRA_DEV_MODE ?? '1' },
     stdio: ['inherit', 'inherit', 'inherit'],
   })
   child = spawned

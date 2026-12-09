@@ -103,6 +103,8 @@ docker run -d \
 ```
 
 For production, set `HOST=0.0.0.0`, `MIRA_TOKEN`, and a provider key.
+
+Mira is **secure by default**: anything other than `NODE_ENV=development`, `NODE_ENV=test` or `MIRA_DEV_MODE=1` is treated as production (auth required, signed approvals, sandboxed terminal, no built-in dev token). `bun run dev` sets `MIRA_DEV_MODE=1` for you; set it yourself when running `src/index.ts` directly for local development.
 Health probes: `GET /healthz` (unauthenticated), `GET /health` (behind auth).
 
 ### CLI

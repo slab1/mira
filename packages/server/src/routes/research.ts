@@ -1,3 +1,4 @@
+import { isProduction } from '../auth/dev-mode.js'
 import type { Hono, Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
@@ -64,12 +65,13 @@ export function mountResearchRoutes(
     return deps.resolveRole(tok)
   }
 
-  const authRequired = () =>
-    Boolean(deps.requireAuth || deps.resolveOwner || process.env.NODE_ENV === 'production')
+  const authRequired = () => Boolean(deps.requireAuth || deps.resolveOwner || isProduction())
 
   const requireAuthenticated = (
     c: Context,
-  ): { ok: true; ownerID: string | undefined; orgID: string | undefined; role: Role | undefined } | { ok: false; res: Response } => {
+  ):
+    | { ok: true; ownerID: string | undefined; orgID: string | undefined; role: Role | undefined }
+    | { ok: false; res: Response } => {
     const ownerID = callerOwner(c)
     if (authRequired() && !ownerID) {
       return { ok: false, res: c.json({ error: 'Authentication required' }, 401) }
@@ -236,7 +238,10 @@ export function mountResearchRoutes(
       return c.json({ error: 'Invalid plan payload', issues: parsed.error.issues }, 400)
     }
     try {
-      const run = await deps.service.approveAndRun(id, parsed.data.plan as ResearchPlanTrack[] | undefined)
+      const run = await deps.service.approveAndRun(
+        id,
+        parsed.data.plan as ResearchPlanTrack[] | undefined,
+      )
       return c.json({ ok: true, run })
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)

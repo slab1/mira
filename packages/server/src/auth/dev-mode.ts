@@ -8,3 +8,12 @@ export function isDevLike(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.MIRA_DEV_MODE === '1') return true
   return env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
 }
+
+/**
+ * Production-like mode: everything that is not explicitly dev-like. Security gates should
+ * use this instead of `NODE_ENV === 'production'`, so an unset or unexpected NODE_ENV
+ * (a forgotten variable on a deployed host) gets the strict behaviour, not the lax one.
+ */
+export function isProduction(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !isDevLike(env)
+}
