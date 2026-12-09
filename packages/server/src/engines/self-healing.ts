@@ -104,17 +104,12 @@ export class SelfHealingEngine implements MiraEngine {
   }
 
   async upgrade(): Promise<UpgradeResult> {
-    const from = this.version
-    this.prior = from
-    const parts = from.split('.').map(Number)
-    parts[2] = (parts[2] ?? 0) + 1
-    this.version = parts.join('.')
     return {
       id: this.id,
-      fromVersion: from,
+      fromVersion: this.version,
       toVersion: this.version,
-      upgraded: true,
-      reason: 'semver patch bump',
+      upgraded: false,
+      reason: 'refused upgrade: verified engine artifact required',
       timestamp: Date.now(),
     }
   }

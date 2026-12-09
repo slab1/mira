@@ -24,6 +24,7 @@ import {
 } from '../api/client'
 import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
+import { normalizeMessages } from '../components/promptHelpers'
 
 type AppState = {
   sessions: Session[]
@@ -779,9 +780,9 @@ export function createAppStore(
       const msgs = await apiClient.getMessages(id)
       if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
       if (Array.isArray(msgs) && msgs.length > 0) {
-        setState('messages', msgs)
+        setState('messages', normalizeMessages(msgs))
       } else if (state.messages.length === 0 && Array.isArray(msgs)) {
-        setState('messages', msgs)
+        setState('messages', normalizeMessages(msgs))
       }
       // Reconcile queue with server truth (queued items drain as chained turns)
       try {

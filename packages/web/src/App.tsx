@@ -3,6 +3,8 @@ import {
   onMount,
   Show,
   onCleanup,
+  Suspense,
+  lazy,
 } from 'solid-js'
 import './index.css'
 import './m3-expressive.css'
@@ -14,7 +16,9 @@ import { CommandPalette } from './components/CommandPalette'
 import { TraceViewer } from './components/TraceViewer'
 import { ConnectModal } from './components/ConnectModal'
 import { MeModal } from './components/Me'
-import { MiraGoldLayout } from './components/MiraGoldLayout'
+const MiraGoldLayout = lazy(() =>
+  import('./components/MiraGoldLayout').then((mod) => ({ default: mod.MiraGoldLayout })),
+)
 import { HelpOverlay } from './components/HelpOverlay'
 
 import {
@@ -97,7 +101,7 @@ function AuthGate(props: { onReady: () => void }) {
     setApiUrl(urlTrimmed)
     setToken(trimmed)
     try {
-      const ok = await validateToken().catch(() => true)
+      const ok = await validateToken()
       if (!ok) {
         const fresh = await ensureToken().catch(() => '')
         if (fresh && fresh !== trimmed) {
@@ -116,28 +120,17 @@ function AuthGate(props: { onReady: () => void }) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg === 'unauthorized' || msg.includes('401')) {
-        // If token was empty, allow bypass for open servers
-        if (!trimmed) {
-          props.onReady()
-          return
-        }
-        setError('Invalid token')
+        setError(trimmed ? 'Invalid token' : 'This server requires an access token')
       } else if (
         msg.includes('Failed to fetch') ||
         msg.includes('NetworkError') ||
         msg.includes('timeout')
       ) {
-        // Allow bypass if server URL is empty (same-origin / dev proxy)
-        if (!urlTrimmed) {
-          props.onReady()
-          return
-        }
         setError(
           `Cannot reach server at ${urlTrimmed || getApiUrl() || defaultApiUrl()} — check API URL / tunnel`,
         )
       } else {
-        // Allow success on other minor responses
-        props.onReady()
+        setError(msg)
       }
     } finally {
       setChecking(false)
@@ -476,7 +469,23 @@ export default function App() {
         />
       }
     >
-      <MiraGoldLayout store={store} settings={settings} />
+      <Suspense
+        fallback={
+          <div
+            style={{
+              height: '100dvh',
+              display: 'grid',
+              'place-items': 'center',
+              background: 'var(--bg-app)',
+              color: 'var(--fg-muted)',
+            }}
+          >
+            Loading Mira…
+          </div>
+        }
+      >
+        <MiraGoldLayout store={store} settings={settings} />
+      </Suspense>
       <SettingsPanel
         store={settings}
         open={settingsOpen()}

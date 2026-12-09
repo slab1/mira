@@ -10,6 +10,7 @@ import {
   extractFilePartMeta,
   extractMessageDisplayText,
   extractMessageTextOnly,
+  normalizeMessages,
 } from './promptHelpers'
 
 mock.module('../components/Toast', () => ({
@@ -26,6 +27,29 @@ import { api, type AttachmentPayload } from '../api/client'
 const { createAppStore } = await import('../stores/app')
 
 describe('promptHelpers (attachments & audio)', () => {
+  test('normalizes persisted tool-call/tool-result wire aliases and pairs outputs', () => {
+    const messages = normalizeMessages([
+      {
+        id: 'assistant-1',
+        sessionId: 'session-1',
+        role: 'assistant',
+        content: '',
+        createdAt: '2026-12-09T00:00:00Z',
+        parts: [
+          { type: 'tool-call' as never, tool: 'read', toolCallID: 'call-1', args: { path: 'a.ts' } },
+          { type: 'tool-result' as never, tool: 'read', toolCallID: 'call-1', result: { ok: true }, isError: false },
+        ] as never,
+      },
+    ])
+    expect(messages[0].parts).toHaveLength(1)
+    expect(messages[0].parts?.[0]).toMatchObject({
+      type: 'tool_call',
+      tool: 'read',
+      input: { path: 'a.ts' },
+      output: { ok: true },
+      isError: false,
+    })
+  })
   test('inferAudioMime normalizes aliases and falls back to filename extension', () => {
     expect(inferAudioMime('voice.m4a', 'application/octet-stream')).toBe('audio/mp4')
     expect(inferAudioMime('note.mp3', '')).toBe('audio/mpeg')

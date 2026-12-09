@@ -43,13 +43,221 @@ function buildRegistry(): EngineRegistry {
     }),
   )
   r.register(new EvolutionEngine())
-  r.register(new ShadowEngine())
+  r.register(new ShadowEngine({ checkIsolation: () => true }))
   r.register(new LedgerEngine())
   r.register(new ResearchEngine())
   r.register(new PatchEngine())
   r.register(new SelfHealingEngine())
   return r
 }
+
+describe('AgentEngine capability probes', () => {
+  function validTemplate(overrides: Record<string, unknown> = {}) {
+    return {
+      system: 'You are a valid agent for capability validation.',
+      description: 'Valid test agent',
+      tools: ['read', 'glob', 'grep'],
+      permissions: 'readonly',
+      ...overrides,
+    }
+  }
+
+  function routingTemplates(): Record<string, unknown> {
+    return {
+      general: validTemplate({
+        tools: ['read', 'glob', 'grep', 'task'],
+        permissions: 'standard',
+      }),
+      coder: validTemplate({
+        tools: ['read', 'write', 'edit', 'bash'],
+        permissions: 'standard',
+      }),
+      reviewer: validTemplate(),
+      researcher: validTemplate({ tools: ['read', 'websearch', 'webfetch'] }),
+      explorer: validTemplate(),
+      fixer: validTemplate({
+        tools: ['read', 'edit', 'bash'],
+        permissions: 'standard',
+      }),
+    }
+  }
+
+  it('reports malformed templates as degraded instead of counting keys', async () => {
+    const templates = routingTemplates()
+    templates.broken = null
+    const engine = new AgentEngine({ templates: () => templates })
+
+    const health = await engine.health()
+    expect(health.status).toBe('degraded')
+    expect(health.message).toContain('invalid=1')
+    expect((health.details as Record<string, unknown>).invalidTemplates).toContain('broken')
+  })
+
+  it('validates routing, lane contracts, subagents, and readonly safety', async () => {
+    const engine = new AgentEngine({ templates: routingTemplates })
+    const health = await engine.health()
+    expect(health.status).toBe('healthy')
+    const details = health.details as Record<string, unknown>
+    expect(details.templateCount).toBe(6)
+    expect(details.validTemplateCount).toBe(6)
+    expect(details.routingReady).toBe(true)
+    expect(details.laneContractReady).toBe(true)
+    expect(details.subagentsReady).toBe(true)
+    expect(details.readonlySafetyReady).toBe(true)
+  })
+
+  it('flags readonly agents that expose mutating tools', async () => {
+    const templates = routingTemplates()
+    templates.researcher = validTemplate({ tools: ['read', 'edit'] })
+    const engine = new AgentEngine({ templates: () => templates })
+
+    const health = await engine.health()
+    expect(health.status).toBe('degraded')
+    expect((health.details as Record<string, unknown>).readonlySafetyReady).toBe(false)
+
+    const bench = await engine.benchmark()
+    const benchDetails = bench.details as Record<string, unknown>
+    const checks = benchDetails.checks as Array<{ name: string; passed: boolean }>
+    expect(checks.find((check) => check.name === 'readonly_safety')?.passed).toBe(false)
+  })
+
+  it('benchmarks all agent capability probes and reports measured results', async () => {
+    const engine = new AgentEngine({ templates: routingTemplates })
+    const bench = await engine.benchmark()
+    expect(bench.successRate).toBe(1)
+    expect((bench.details as Record<string, unknown>).measured).toBe(true)
+  })
+})
+
+describe('Remaining engine lifecycle probes', () => {
+  it('degrades ShadowEngine when isolation is unverified', async () => {
+    const shadow = new ShadowEngine({ checkIsolation: () => false })
+    expect((await shadow.health()).status).toBe('degraded')
+  })
+
+  it('degrades ModelEngine without a primary credential', async () => {
+    const model = new ModelEngine({
+      providerKeys: () => ['colibri'],
+      hasKey: (key) => key === 'colibri',
+      primary: 'nvidia',
+      fallback: 'colibri',
+    })
+    expect((await model.health()).status).toBe('degraded')
+  })
+
+  it('LedgerEngine benchmark includes integrity checks', async () => {
+    const ledger = new LedgerEngine({
+      entryCount: () => 3,
+      integrityOk: () => false,
+    })
+    const bench = await ledger.benchmark()
+    expect(bench.successRate).toBe(0)
+    expect((bench.details as Record<string, unknown>).integrityChecks).toBe(0)
+  })
+
+  it('refused upgrade and rollback responses do not claim success', async () => {
+    const registry = new EngineRegistry()
+    registry.register(new AgentEngine())
+    const app = new Hono()
+    mountEngineRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, { registry })
+
+    const upgradeRes = await app.fetch(
+      new Request('http://x/engines/agent/upgrade', { method: 'POST' }),
+    )
+    expect(upgradeRes.status).toBe(409)
+    const upgradeJson = await upgradeRes.json() as { ok: boolean }
+    expect(upgradeJson.ok).toBe(false)
+
+    const rollbackRes = await app.fetch(
+      new Request('http://x/engines/agent/rollback', { method: 'POST' }),
+    )
+    expect(rollbackRes.status).toBe(409)
+    const rollbackJson = await rollbackRes.json() as { ok: boolean; rolledBack: boolean }
+    expect(rollbackJson.ok).toBe(false)
+    expect(rollbackJson.rolledBack).toBe(false)
+  })
+
+  it('EvolutionEngine upgrade route stages and accepts a verified candidate', async () => {
+    const registry = new EngineRegistry()
+    registry.register(new EvolutionEngine())
+    const app = new Hono()
+    mountEngineRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, { registry })
+
+    const res = await app.fetch(
+      new Request('http://x/engines/evolution/upgrade', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          candidate: {
+            proposalId: 'proposal-1',
+            patchHash: '0123456789abcdef',
+            verification: {
+              verified: true,
+              provenance: 'ci-verified',
+            },
+          },
+        }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json() as { ok: boolean; upgrade: { upgraded: boolean } }
+    expect(json.ok).toBe(true)
+    expect(json.upgrade.upgraded).toBe(true)
+  })
+})
+
+describe('LearningEngine capability probes', () => {
+  it('reports module availability and scheduler state as measured health', async () => {
+    const engine = new LearningEngine({
+      schedulerStatus: () => ({ started: true, running: [] }),
+      skillSynthesizerAvailable: () => true,
+    })
+    const health = await engine.health()
+    expect(['healthy', 'degraded']).toContain(health.status)
+    const details = health.details as Record<string, unknown>
+    expect(details.scheduler).toBe(true)
+    expect(details.knowledge).toBe(true)
+    expect(details.online).toBe(true)
+    expect(details.usage).toBe(true)
+    expect(details.improvement).toBe(true)
+    expect(details.skillSynthesizer).toBe(true)
+  })
+
+  it('degrades when the scheduler status probe throws', async () => {
+    const engine = new LearningEngine({
+      schedulerStatus: () => {
+        throw new Error('scheduler unavailable')
+      },
+      skillSynthesizerAvailable: () => true,
+    })
+    const health = await engine.health()
+    expect(health.status).toBe('degraded')
+    expect(health.message).toContain('scheduler unavailable')
+  })
+
+  it('degrades when the scheduler is stopped', async () => {
+    const engine = new LearningEngine({
+      schedulerStatus: () => ({ started: false, running: [] }),
+      skillSynthesizerAvailable: () => true,
+    })
+    const health = await engine.health()
+    expect(health.status).toBe('degraded')
+    expect(health.message).toContain('scheduler=stopped')
+  })
+
+  it('benchmarks real learning capability probes', async () => {
+    const engine = new LearningEngine({
+      schedulerStatus: () => ({ started: true, running: [] }),
+      skillSynthesizerAvailable: () => true,
+    })
+    const bench = await engine.benchmark()
+    expect(bench.successRate).toBeGreaterThan(0)
+    expect(bench.successRate).toBeLessThanOrEqual(1)
+    const details = bench.details as Record<string, unknown>
+    expect(details.measured).toBe(true)
+    expect(Array.isArray(details.checks)).toBe(true)
+  })
+})
 
 describe('engines registry', () => {
   it('lists 15 engines including flagship initiatives', () => {
@@ -105,9 +313,10 @@ describe('engines registry', () => {
     expect(Object.keys(bench).length).toBe(15)
     const before = r.get('agent')!.version
     const up = await r.upgrade('agent')
-    expect(up.upgraded).toBe(true)
+    expect(up.upgraded).toBe(false)
     expect(up.fromVersion).toBe(before)
-    expect(r.get('agent')!.version).toBe(up.toVersion)
+    expect(up.toVersion).toBe(before)
+    expect(r.get('agent')!.version).toBe(before)
     await r.rollback('agent')
     expect(r.get('agent')!.version).toBe(before)
   })
@@ -137,17 +346,24 @@ describe('engines registry', () => {
     // POST /engines/:id/benchmark
     res = await app.fetch(new Request('http://x/engines/model/benchmark', { method: 'POST' }))
     expect(res.status).toBe(200)
+    // POST /engines/:id/upgrade refuses an unverified engine artifact
+    res = await app.fetch(new Request('http://x/engines/agent/upgrade', { method: 'POST' }))
+    expect(res.status).toBe(409)
+    const upgradeJson = (await res.json()) as {
+      upgrade: { upgraded: boolean; reason?: string }
+    }
+    expect(upgradeJson.upgrade.upgraded).toBe(false)
+    expect(upgradeJson.upgrade.reason).toContain('verified engine artifact')
     // POST /engines/:id/rollback
     const verBefore = r.get('tool')!.version
-    await r.upgrade('tool')
     res = await app.fetch(new Request('http://x/engines/tool/rollback', { method: 'POST' }))
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(409)
     expect(r.get('tool')!.version).toBe(verBefore)
   })
 })
 
 describe('PatchEngine rollback safety', () => {
-  it('preserves version and prior state and propagates failure through registry and route when rollbackLatestSnapshot returns false', async () => {
+  it('refuses cosmetic upgrades and does not restore snapshots without a prior upgrade', async () => {
     let shouldRestore = false
     const patch = new PatchEngine({
       rollbackLatestSnapshot: async () => shouldRestore,
@@ -160,46 +376,23 @@ describe('PatchEngine rollback safety', () => {
 
     const initialVersion = patch.version
     const upgraded = await registry.upgrade('patch')
-    expect(upgraded.upgraded).toBe(true)
-    expect(patch.version).toBe(upgraded.toVersion)
+    expect(upgraded.upgraded).toBe(false)
+    expect(upgraded.reason).toContain('verified patch engine artifact')
+    expect(patch.version).toBe(initialVersion)
 
-    // Registry rollback should reject and keep upgraded version intact
-    await expect(registry.rollback('patch')).rejects.toThrow(/snapshot restoration failed/i)
-    expect(patch.version).toBe(upgraded.toVersion)
+    await registry.rollback('patch')
+    expect(patch.version).toBe(initialVersion)
+    expect(shouldRestore).toBe(false)
 
-    // Route rollback should propagate failure (500) and keep version intact
-    const failedRes = await app.fetch(
+    const upgradeRes = await app.fetch(
+      new Request('http://x/engines/patch/upgrade', { method: 'POST' }),
+    )
+    expect(upgradeRes.status).toBe(409)
+
+    const rollbackRes = await app.fetch(
       new Request('http://x/engines/patch/rollback', { method: 'POST' }),
     )
-    expect(failedRes.status).toBe(500)
-    const failedJson = (await failedRes.json()) as {
-      error?: string
-      id?: string
-      rolledBack?: boolean
-    }
-    expect(failedJson.id).toBe('patch')
-    expect(failedJson.error).toContain('snapshot restoration failed')
-    expect(failedJson.rolledBack).toBeUndefined()
-    expect(patch.version).toBe(upgraded.toVersion)
-
-    // Prior version must still be preserved so a subsequent successful restore rewinds cleanly
-    shouldRestore = true
-    const okRes = await app.fetch(
-      new Request('http://x/engines/patch/rollback', { method: 'POST' }),
-    )
-    expect(okRes.status).toBe(200)
-    const okJson = (await okRes.json()) as {
-      ok: boolean
-      id: string
-      rolledBack: boolean
-      version: string
-    }
-    expect(okJson).toEqual({
-      ok: true,
-      id: 'patch',
-      rolledBack: true,
-      version: initialVersion,
-    })
+    expect(rollbackRes.status).toBe(409)
     expect(patch.version).toBe(initialVersion)
   })
 

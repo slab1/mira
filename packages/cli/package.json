@@ -42,6 +42,7 @@
     "prepublishOnly": "npm run build && npm run typecheck"
   },
   "dependencies": {
+    "@mira/server": "0.1.0",
     "@mira/shared": "workspace:*"
   },
   "devDependencies": {

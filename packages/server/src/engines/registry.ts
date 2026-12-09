@@ -11,7 +11,7 @@
  * | # | Item | Status | Evidence (path / interface) |
  * |---|------|--------|------------------------------|
  * | 1 | Implementation path | Implemented | packages/server/src/engines/registry.ts + 15 engine files + routes/engines.ts |
- * | 2 | Public interfaces | Implemented | EngineRegistry.register/get/list/healthAll/benchmarkAll/upgrade/rollback; MiraEngine{id,version,capabilities,health,benchmark,upgrade,rollback}; GET /engines, GET /engines/:id/health, POST /engines/:id/benchmark, POST /engines/:id/rollback |
+ * | 2 | Public interfaces | Implemented | EngineRegistry.register/get/list/healthAll/benchmarkAll/upgrade/rollback; MiraEngine{id,version,capabilities,health,benchmark,upgrade,rollback}; GET /engines, GET /engines/:id/health, POST /engines/:id/benchmark, POST /engines/:id/upgrade, POST /engines/:id/rollback |
  * | 3 | Events | Implemented | engines.ready (log), engine.health/benchmark via Bus (opportunistic) |
  * | 4 | Configuration | Implemented | registry is config-free; per-engine reads MiraConfig but never overrides nvidia primary |
  * | 5 | Tests | Implemented | packages/server/src/engines/registry.test.ts (lists 15 engines, healthAll, benchmark, upgrade/rollback) + Hono fetch GET /engines 200 |
@@ -145,7 +145,7 @@ export class EngineRegistry {
     const eng = this.engines.get(id)
     if (!eng) throw new Error(`Engine ${id} not found`)
     await eng.rollback()
-    // keep priorVersion for audit; next upgrade will overwrite
+    this.priorVersion.delete(id)
   }
 
   /** For routes/tests: snapshot of prior version per engine, if any */

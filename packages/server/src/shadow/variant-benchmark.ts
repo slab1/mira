@@ -180,7 +180,11 @@ function resolveTsc(variantDir?: string): string[] | null {
       if (seen.has(dir)) break
       seen.add(dir)
       const local = join(dir, 'node_modules', '.bin', 'tsc')
-      if (existsSync(local)) return [local, '--noEmit']
+      if (existsSync(local)) {
+        const tscJs = join(dir, 'node_modules', 'typescript', 'bin', 'tsc')
+        if (existsSync(tscJs)) return [process.execPath, tscJs, '--noEmit']
+        return [local, '--noEmit']
+      }
       const parent = join(dir, '..')
       dir = parent === dir ? '' : parent
     }

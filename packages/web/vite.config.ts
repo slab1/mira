@@ -297,5 +297,13 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     target: 'esnext',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/solid-js')) return 'solid'
+          if (id.includes('node_modules')) return 'vendor'
+        },
+      },
+    },
   },
 })

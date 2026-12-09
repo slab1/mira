@@ -8,7 +8,7 @@
  * | # | Item | Status | Evidence |
  * |---|------|--------|----------|
  * | 1 | Implementation path | Implemented | packages/server/src/routes/engines.ts (mountEngineRoutes) |
- * | 2 | Public interfaces | Implemented | GET /engines (list), GET /engines/:id/health, POST /engines/:id/benchmark, POST /engines/:id/rollback |
+ * | 2 | Public interfaces | Implemented | GET /engines (list), GET /engines/:id/health, POST /engines/:id/benchmark, POST /engines/:id/upgrade, POST /engines/:id/rollback |
  * | 3 | Events | Implemented | no Bus emit yet; healthAll opportunistic |
  * | 4 | Configuration | Implemented | no config mutation; read-only |
  * | 5 | Tests | Implemented | Hono fetch GET /engines 200, 9 engines listed |
@@ -69,11 +69,59 @@ export function mountEngineRoutes(
     return c.json({ ok: true, id, benchmark: report })
   })
 
+  // POST /engines/:id/upgrade
+  app.post('/engines/:id/upgrade', async (c) => {
+    const id = c.req.param('id')
+    const eng = registry.get(id)
+    if (!eng) return c.json({ error: 'not found', id }, 404)
+    try {
+      if (id === 'evolution') {
+        const body = await c.req.json().catch(() => null) as
+          | { candidate?: Record<string, unknown> }
+          | null
+        if (body?.candidate) {
+          const candidate = body.candidate as {
+            proposalId: string
+            version?: string
+            patchHash: string
+            verification: {
+              verified: boolean
+              provenance?: string
+              timestamp?: number
+            }
+            targetFiles?: string[]
+            appliedBy?: string
+          }
+          const evolution = eng as unknown as {
+            stageCandidate: (artifact: typeof candidate) => { staged: boolean; reason?: string }
+          }
+          const staged = evolution.stageCandidate(candidate)
+          if (!staged.staged) {
+            return c.json(
+              { ok: false, id, upgrade: { upgraded: false, reason: staged.reason } },
+              409,
+            )
+          }
+        }
+      }
+      const result = await registry.upgrade(id)
+      return c.json(
+        { ok: result.upgraded, id, upgrade: result },
+        result.upgraded ? 200 : 409,
+      )
+    } catch (e) {
+      return c.json({ error: String(e).slice(0, 500), id }, 500)
+    }
+  })
+
   // POST /engines/:id/rollback
   app.post('/engines/:id/rollback', async (c) => {
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
+    if (!registry.priorOf(id)) {
+      return c.json({ ok: false, error: 'no successful upgrade to roll back', id, rolledBack: false }, 409)
+    }
     try {
       await registry.rollback(id)
     } catch (e) {
