@@ -20,6 +20,7 @@ import {
   type Job,
   type BusEvent,
   type PendingPermission,
+  type WorkspaceEntry,
 } from '../api/client'
 import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
@@ -168,6 +169,10 @@ export function createAppStore(
   const [selectedTargetFolder, setSelectedTargetFolderSignal] = createSignal<string>(
     readStorage(SELECTED_TARGET_FOLDER_KEY),
   )
+  const [workspaces, setWorkspaces] = createSignal<WorkspaceEntry[]>([])
+  const [workspacesLoading, setWorkspacesLoading] = createSignal(false)
+  const [workspacesLoaded, setWorkspacesLoaded] = createSignal(false)
+  let loadWorkspacesSeq = 0
 
   function setSelectedTargetFolder(folder: string) {
     const normalized = folder.trim()
@@ -193,6 +198,91 @@ export function createAppStore(
     if (selection.targetFolder !== undefined) {
       setSelectedTargetFolder(selection.targetFolder ?? '')
     }
+  }
+
+  async function loadWorkspaces(): Promise<WorkspaceEntry[]> {
+    if (typeof apiClient.listWorkspaces !== 'function') {
+      return workspaces()
+    }
+    const seq = ++loadWorkspacesSeq
+    setWorkspacesLoading(true)
+    try {
+      const [listOk, discovered] = await Promise.all([
+        apiClient.listWorkspaces().then(
+          (v) => ({ ok: true as const, data: v }),
+          () => ({ ok: false as const, data: [] as WorkspaceEntry[] }),
+        ),
+        typeof apiClient.listProjects === 'function'
+          ? apiClient.listProjects().catch(() => [])
+          : Promise.resolve([]),
+      ])
+      if (seq !== loadWorkspacesSeq) return workspaces()
+      if (!listOk.ok && discovered.length === 0) {
+        return workspaces()
+      }
+      const merged: WorkspaceEntry[] = [...listOk.data]
+      for (const proj of discovered) {
+        if (proj.isMiraCore) continue
+        if (
+          !merged.some(
+            (w) =>
+              w.path === proj.canonicalPath ||
+              w.path === proj.repositoryRoot ||
+              (proj.projectId && w.projectId === proj.projectId),
+          )
+        ) {
+          merged.push({
+            id: proj.projectId ?? proj.canonicalPath,
+            projectId: proj.projectId,
+            path: proj.canonicalPath,
+            name: proj.name,
+            addedAt: 0,
+            branch: proj.branch,
+            isGitRepo: proj.isGitRepo,
+            isMiraCore: proj.isMiraCore,
+            manifestKind: proj.manifestKind,
+            source: proj.source === 'discovered' ? 'env' : proj.source,
+          })
+        }
+      }
+      setWorkspaces(merged)
+      setWorkspacesLoaded(true)
+
+      const currentPath = selectedWorkspacePath()
+      const currentPid = selectedProjectId()
+      const matched =
+        (currentPath ? merged.find((w) => w.path === currentPath) : undefined) ??
+        (currentPid
+          ? merged.find((w) => w.projectId === currentPid || w.id === currentPid)
+          : undefined)
+      if (matched) {
+        setActiveProjectSelection({
+          projectId: matched.projectId ?? matched.id,
+          path: matched.path,
+        })
+      }
+      return merged
+    } catch {
+      return workspaces()
+    } finally {
+      if (seq === loadWorkspacesSeq) {
+        setWorkspacesLoading(false)
+      }
+    }
+  }
+
+  async function registerWorkspace(path: string) {
+    const res = await apiClient.addWorkspace(path)
+    const currentDiscovered = workspaces().filter(
+      (existing) => !res.workspaces.some((w) => w.path === existing.path),
+    )
+    setWorkspaces([...res.workspaces, ...currentDiscovered])
+    setWorkspacesLoaded(true)
+    setActiveProjectSelection({
+      projectId: res.workspace.projectId ?? res.workspace.id,
+      path: res.workspace.path,
+    })
+    return res
   }
 
   type ActiveStream = {
@@ -722,13 +812,15 @@ export function createAppStore(
     // Refresh current session's costUsd/tokens without full list reload
     if (state.currentId) {
       try {
-        const sess = await apiClient.getSession(state.currentId)
+        const sess = await apiClient.getSession?.(state.currentId)
         if (sess) {
           setState('sessions', (prev) =>
             prev.map((s) =>
               s.id === sess.id
                 ? {
                     ...s,
+                    ...(sess.title ? { title: sess.title } : {}),
+                    ...(sess.updatedAt !== undefined ? { updatedAt: sess.updatedAt } : {}),
                     costUsd: sess.costUsd,
                     tokensIn: sess.tokensIn,
                     tokensOut: sess.tokensOut,
@@ -881,6 +973,32 @@ export function createAppStore(
       },
     ])
 
+    let titleSyncChecked = false
+    const syncTitleIfDefault = () => {
+      if (titleSyncChecked) return
+      titleSyncChecked = true
+      const cur = state.sessions.find((s) => s.id === sessionId)
+      const curTitle = (cur?.title ?? '').trim()
+      if (
+        curTitle &&
+        !/^(new session|new chat|new mission|imported session|untitled( session)?)$/i.test(
+          curTitle,
+        ) &&
+        !/^[A-Za-z0-9_-]{1,40} session$/i.test(curTitle)
+      ) {
+        return
+      }
+      void apiClient
+        .getSession?.(sessionId)
+        ?.then((sess) => {
+          if (!sess?.id) return
+          setState('sessions', (prev) =>
+            prev.map((s) => (s.id === sess.id ? { ...s, ...sess } : s)),
+          )
+        })
+        .catch(() => {})
+    }
+
     try {
       await apiClient.streamPrompt(sessionId, prompt, {
         model,
@@ -888,6 +1006,7 @@ export function createAppStore(
         signal: controller.signal,
         onChunk: (chunk) => {
           if (streams.get(sessionId) !== stream) return
+          syncTitleIfDefault()
           stream.text += chunk
           if (state.currentId !== sessionId) return
           setState('streamText', (t) => t + chunk)
@@ -901,6 +1020,7 @@ export function createAppStore(
         },
         onEvent: (event) => {
           if (streams.get(sessionId) !== stream) return
+          syncTitleIfDefault()
           // Push live streaming events for the activity panel
           const streamEvent = {
             type: event.type,
@@ -1032,6 +1152,17 @@ export function createAppStore(
         console.warn('Failed to sync messages on stream end:', err)
       }
       void loadCost()
+      if (sessionId !== state.currentId) {
+        void apiClient
+          .getSession?.(sessionId)
+          ?.then((sess) => {
+            if (!sess?.id) return
+            setState('sessions', (prev) =>
+              prev.map((s) => (s.id === sess.id ? { ...s, ...sess } : s)),
+            )
+          })
+          .catch(() => {})
+      }
       if (streams.get(sessionId) === stream) {
         streams.delete(sessionId)
         if (state.currentId === sessionId)
@@ -1149,6 +1280,11 @@ export function createAppStore(
     selectedWorkspacePath,
     selectedProjectId,
     selectedTargetFolder,
+    workspaces,
+    workspacesLoading,
+    workspacesLoaded,
+    loadWorkspaces,
+    registerWorkspace,
     setSelectedTargetFolder,
     setActiveProjectSelection,
     // state mutators

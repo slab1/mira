@@ -2738,22 +2738,26 @@ export function getWsUrl(): string {
   }
 }
 
-export function getTerminalWsUrl(): string {
+export function getTerminalWsUrl(opts: { cwd?: string; projectId?: string } = {}): string {
   const base = baseUrl()
   const rawToken = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
   const token = rawToken === 'dev-local-token-not-secret' ? '' : rawToken
-  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
+  const params = new URLSearchParams()
+  if (token) params.set('token', token)
+  if (opts.cwd) params.set('cwd', opts.cwd)
+  if (opts.projectId) params.set('projectId', opts.projectId)
+  const qs = params.toString() ? `?${params.toString()}` : ''
   if (!base) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/terminal${tokenQuery}`
+    return `${proto}//${window.location.host}/terminal${qs}`
   }
   try {
     const u = new URL(base)
     const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${u.host}/terminal${tokenQuery}`
+    return `${proto}//${u.host}/terminal${qs}`
   } catch {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/terminal${tokenQuery}`
+    return `${proto}//${window.location.host}/terminal${qs}`
   }
 }
 
@@ -2772,7 +2776,10 @@ export type TerminalWSEvents = {
   error: (err: Event) => void
 }
 
-export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): {
+export function createTerminalSocket(
+  opts: { cwd?: string; projectId?: string } = {},
+  handlers: Partial<TerminalWSEvents> = {},
+): {
   connect: () => WebSocket
   disconnect: () => void
   sendInput: (data: string) => void
@@ -2785,7 +2792,7 @@ export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): 
   function doConnect(): WebSocket {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
       return ws
-    ws = new WebSocket(getTerminalWsUrl())
+    ws = new WebSocket(getTerminalWsUrl(opts))
     ws.onopen = async () => {
       let t = getToken()
       if (!t || t === 'dev-local-token-not-secret') {
@@ -2797,7 +2804,14 @@ export function createTerminalSocket(handlers: Partial<TerminalWSEvents> = {}): 
       }
       if (t && t !== 'dev-local-token-not-secret') {
         try {
-          ws?.send(JSON.stringify({ type: 'auth', token: t }))
+          ws?.send(
+            JSON.stringify({
+              type: 'auth',
+              token: t,
+              ...(opts.cwd ? { cwd: opts.cwd } : {}),
+              ...(opts.projectId ? { projectId: opts.projectId } : {}),
+            }),
+          )
         } catch {}
       }
       handlers.open?.()

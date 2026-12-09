@@ -186,4 +186,86 @@ describe('app store session race regressions', () => {
     expect(store.state.error).toContain('409')
     expect(store.state.streaming).toBe(false)
   })
+
+  test('workspaces catalog and active project selection persist across reloads and empty responses', async () => {
+    let returnEmpty = false
+    const store = createAppStore(
+      {
+        ...api,
+        listWorkspaces: async () =>
+          returnEmpty
+            ? []
+            : [
+                {
+                  id: 'ws_1',
+                  projectId: 'proj_1',
+                  path: '/tmp/repo-alpha',
+                  name: 'repo-alpha',
+                  addedAt: 1,
+                },
+              ],
+        listProjects: async () => [],
+      } as any,
+      socketFactory as any,
+    )
+
+    store.setActiveProjectSelection({
+      projectId: '',
+      path: '/tmp/repo-alpha',
+      targetFolder: 'src',
+    })
+
+    await store.loadWorkspaces()
+    expect(store.workspacesLoaded()).toBe(true)
+    expect(store.workspaces().length).toBe(1)
+    expect(store.selectedWorkspacePath()).toBe('/tmp/repo-alpha')
+    expect(store.selectedProjectId()).toBe('proj_1')
+    expect(store.selectedTargetFolder()).toBe('src')
+
+    // Even if a subsequent workspace fetch returns empty, active project selection is preserved
+    returnEmpty = true
+    await store.loadWorkspaces()
+    expect(store.selectedWorkspacePath()).toBe('/tmp/repo-alpha')
+    expect(store.selectedProjectId()).toBe('proj_1')
+    expect(store.selectedTargetFolder()).toBe('src')
+  })
+
+  test('sending a prompt in a newly created chat updates its placeholder title via getSession fallback', async () => {
+    let createdCount = 0
+    let syncedTitle = 'New Chat'
+    const store = createAppStore(
+      {
+        ...api,
+        createSession: async (body: { title?: string }) => {
+          createdCount += 1
+          return {
+            id: `sess-${createdCount}`,
+            title: body.title ?? 'New Session',
+            model: 'm',
+            provider: 'p',
+            createdAt: 1,
+            updatedAt: 1,
+          }
+        },
+        getSession: async (id: string) => ({
+          id,
+          title: syncedTitle,
+          model: 'm',
+          provider: 'p',
+          createdAt: 1,
+          updatedAt: 2,
+        }),
+        streamPrompt: async (id: string, _prompt: string, options: any) => {
+          syncedTitle = 'fix the checkout bug'
+          options?.onChunk?.('Working on it')
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    await store.sendPrompt('fix the checkout bug')
+    await Promise.resolve()
+    const cur = store.state.sessions.find((s) => s.id === store.state.currentId)
+    expect(cur?.title).toBe('fix the checkout bug')
+  })
 })

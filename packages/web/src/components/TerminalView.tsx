@@ -1,7 +1,7 @@
-import { createSignal, onMount, onCleanup, For, Show } from 'solid-js'
+import { createSignal, createEffect, onMount, onCleanup, For, Show } from 'solid-js'
 import { createTerminalSocket } from '../api/client'
 
-export function TerminalView(_props: { open?: boolean }) {
+export function TerminalView(props: { open?: boolean; cwd?: string; projectId?: string }) {
   const [output, setOutput] = createSignal<string[]>([
     'Mira Terminal — Connecting to local shell environment…',
     '─────────────────────────────────────────────────────────────',
@@ -113,21 +113,23 @@ export function TerminalView(_props: { open?: boolean }) {
     setPartialLine('')
     setReady(false)
     setSandboxed(false)
-    socket = createTerminalSocket({
-      open: () => {
-        setConnected(true)
-      },
-      connected: (info) => {
-        setConnected(true)
-        setReady(true)
-        if (info?.cwd) setCwd(info.cwd)
-        if (typeof info?.pty === 'boolean') setPtyMode(info.pty)
-        setSandboxed(info?.sandbox === true)
-        const modeLabel = info?.sandbox ? 'sandbox' : info?.pty === false ? 'pipe' : 'PTY'
-        flushLineBuffer(`[sys] Session ready (${modeLabel} · ${info?.cwd ?? '~'})`)
-        sendResize()
-        flushQueue()
-      },
+    socket = createTerminalSocket(
+      { cwd: props.cwd, projectId: props.projectId },
+      {
+        open: () => {
+          setConnected(true)
+        },
+        connected: (info) => {
+          setConnected(true)
+          setReady(true)
+          if (info?.cwd) setCwd(info.cwd)
+          if (typeof info?.pty === 'boolean') setPtyMode(info.pty)
+          setSandboxed(info?.sandbox === true)
+          const modeLabel = info?.sandbox ? 'sandbox' : info?.pty === false ? 'pipe' : 'PTY'
+          flushLineBuffer(`[sys] Session ready (${modeLabel} · ${info?.cwd ?? '~'})`)
+          sendResize()
+          flushQueue()
+        },
       data: (data) => {
         appendChunk(data)
       },
@@ -149,6 +151,9 @@ export function TerminalView(_props: { open?: boolean }) {
     socket.connect()
   }
 
+  let lastConnCwd = props.cwd
+  let lastConnProjectId = props.projectId
+
   onMount(() => {
     connectTerminal()
     if (typeof ResizeObserver !== 'undefined' && termContainerRef) {
@@ -156,6 +161,17 @@ export function TerminalView(_props: { open?: boolean }) {
       resizeObs.observe(termContainerRef)
     }
     queueMicrotask(() => inputRef?.focus())
+  })
+
+  createEffect(() => {
+    const nextCwd = props.cwd
+    const nextProjectId = props.projectId
+    if (nextCwd === lastConnCwd && nextProjectId === lastConnProjectId) return
+    lastConnCwd = nextCwd
+    lastConnProjectId = nextProjectId
+    if (socket) {
+      connectTerminal()
+    }
   })
 
   onCleanup(() => {

@@ -52,6 +52,10 @@ describe('titleFromPrompt', () => {
 describe('isDefaultTitle', () => {
   test('recognizes placeholders', () => {
     expect(isDefaultTitle('New Session')).toBe(true)
+    expect(isDefaultTitle('New Chat')).toBe(true)
+    expect(isDefaultTitle('New chat')).toBe(true)
+    expect(isDefaultTitle('New mission')).toBe(true)
+    expect(isDefaultTitle('Untitled')).toBe(true)
     expect(isDefaultTitle('Imported Session')).toBe(true)
     expect(isDefaultTitle('')).toBe(true)
     expect(isDefaultTitle(null)).toBe(true)
@@ -73,6 +77,18 @@ describe('maybeAutoTitle', () => {
     expect(rowTitle('s1')).toBe('fix the login bug')
     expect(events.length).toBe(1)
     expect((events[0].payload as { title: string }).title).toBe('fix the login bug')
+    expect(typeof (events[0].payload as { updatedAt?: number }).updatedAt).toBe('number')
+  })
+
+  test('titles New Chat and New chat sessions from the first prompt', async () => {
+    seedSession('s_upper', 'New Chat')
+    seedSession('s_lower', 'New chat')
+    const bus = busWithCapture()
+    await maybeAutoTitle(db, bus, 's_upper', 'New Chat', 'audit payment gateway retries')
+    await maybeAutoTitle(db, bus, 's_lower', 'New chat', 'build dark theme switcher')
+    expect(rowTitle('s_upper')).toBe('audit payment gateway retries')
+    expect(rowTitle('s_lower')).toBe('build dark theme switcher')
+    expect(events.length).toBe(2)
   })
 
   test('never clobbers a user-chosen title', async () => {

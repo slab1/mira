@@ -39,6 +39,7 @@ import {
   terminalExecutionAllowed,
   terminalRoleAllowed,
 } from '../terminal-security.js'
+import { resolveWorkspaceCwd } from '../workspace/permissions.js'
 import { ENV_OVERRIDES_FILE_WARNING, resolveTokenPrecedence } from '../token-provisioning.js'
 import { Bus } from '../bus/index.js'
 import { createDatabase, migrate } from '../storage/db.js'
@@ -1556,6 +1557,8 @@ async function main() {
     isTerminal?: boolean
     /** Bearer credential this socket authenticated with — kept for revocation revalidation. */
     token?: string
+    cwd?: string
+    projectId?: string
   }
   interface MiraWS {
     data?: MiraWSData
@@ -1654,14 +1657,24 @@ async function main() {
     )
   }
 
-  function activateTerminalSocket(ws: MiraWS, owner?: string, token?: string) {
+  function activateTerminalSocket(
+    ws: MiraWS,
+    owner?: string,
+    token?: string,
+    targetCwd?: string,
+    projectId?: string,
+  ) {
     if (ws.__active) return
     ws.__active = true
     ws.__owner = owner ?? null
     ws.__token = token
     clearTimeout(ws.__authTimer)
 
-    const workspaceRoot = process.cwd()
+    let workspaceRoot = process.cwd()
+    const resolvedCwd = resolveWorkspaceCwd(targetCwd, projectId, { workspaceManager })
+    if (resolvedCwd.ok) {
+      workspaceRoot = resolvedCwd.cwdReal
+    }
     let sandboxCwd = workspaceRoot
     const decoder = new TextDecoder()
     const sendChunk = (streamName: string, text: string) => {
@@ -2092,6 +2105,8 @@ async function main() {
               })
             }
             const queryToken = url.searchParams.get('token') ?? undefined
+            const cwdQuery = url.searchParams.get('cwd') ?? undefined
+            const projectIdQuery = url.searchParams.get('projectId') ?? undefined
             const authHeader =
               req.headers.get('authorization') ?? (queryToken ? `Bearer ${queryToken}` : undefined)
             const { authenticated, owner } = authenticateUpgrade(wsAuthCtx(), authHeader)
@@ -2107,7 +2122,16 @@ async function main() {
             }
             let upgraded = false
             try {
-              upgraded = srv.upgrade(req, { data: { authenticated, owner, isTerminal, token } })
+              upgraded = srv.upgrade(req, {
+                data: {
+                  authenticated,
+                  owner,
+                  isTerminal,
+                  token,
+                  cwd: cwdQuery,
+                  projectId: projectIdQuery,
+                },
+              })
             } catch (e) {
               const msg = String((e as Error)?.message ?? e)
               if (msg.includes('writeAfterFIN') || msg.includes('FIN')) {
@@ -2131,7 +2155,8 @@ async function main() {
             const data = w.data as MiraWSData | undefined
             const isTerminal = data?.isTerminal === true
             if (shouldActivateOnOpen(wsAuthCtx(), data?.authenticated === true)) {
-              if (isTerminal) activateTerminalSocket(w, data?.owner, data?.token)
+              if (isTerminal)
+                activateTerminalSocket(w, data?.owner, data?.token, data?.cwd, data?.projectId)
               else activateSocket(w, data?.owner, data?.token)
             } else {
               w.__authTimer = setTimeout(() => {
@@ -2162,6 +2187,8 @@ async function main() {
               data?: string
               cols?: number
               rows?: number
+              cwd?: string
+              projectId?: string
             } | null = null
             try {
               event = JSON.parse(raw)
@@ -2171,13 +2198,19 @@ async function main() {
               if (owner !== undefined) {
                 const isTerminal = (w.data as MiraWSData | undefined)?.isTerminal === true
                 const token = (event as { token?: string } | null)?.token
+                const cwd =
+                  (event as { cwd?: string } | null)?.cwd ??
+                  (w.data as MiraWSData | undefined)?.cwd
+                const projectId =
+                  (event as { projectId?: string } | null)?.projectId ??
+                  (w.data as MiraWSData | undefined)?.projectId
                 if (isTerminal && token && !terminalRoleAllowed(resolveRole(token))) {
                   try {
                     w.close(WS_CLOSE_UNAUTHORIZED, 'terminal requires operator or admin role')
                   } catch {}
                   return
                 }
-                if (isTerminal) activateTerminalSocket(w, owner, token)
+                if (isTerminal) activateTerminalSocket(w, owner, token, cwd, projectId)
                 else activateSocket(w, owner, token)
               }
               return

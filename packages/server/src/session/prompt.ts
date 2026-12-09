@@ -1586,10 +1586,9 @@ export class SessionPrompt {
       })
     }
     // Auto-title (once): a still-default session takes its name from the first
-    // user prompt. Fire-and-forget — titling must never delay or fail the turn.
-    void maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed).catch(
-      () => {},
-    )
+    // user prompt. Best-effort (never throws) so the updated title is persisted
+    // before the stream returns or status polls run.
+    await maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed)
     this.deps.bus.publish({
       type: 'message.created',
       sessionID,

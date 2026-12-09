@@ -336,6 +336,7 @@ export default function App() {
       }
       try {
         await store.loadSessions().catch(() => {})
+        void store.loadWorkspaces().catch(() => {})
         void settings.loadAll().catch(() => {})
         setAuthorized(true)
       } catch {
@@ -469,6 +470,7 @@ export default function App() {
             setAuthorized(true)
             store.socket.reconnect()
             void store.loadSessions()
+            void store.loadWorkspaces()
             void settings.loadAll()
           }}
         />

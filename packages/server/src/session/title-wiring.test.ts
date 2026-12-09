@@ -58,6 +58,17 @@ describe('streamResponse → auto-title wiring', () => {
     expect(row.title).toBe('release prep')
   })
 
+  test('first prompt titles New Chat and New chat sessions via streamResponse', async () => {
+    const s1 = await prompt.createSession({ title: 'New Chat' })
+    const s2 = await prompt.createSession({ title: 'New chat' })
+    await prompt.streamResponse(s1.id, 'refactor oauth callback handler')
+    await prompt.streamResponse(s2.id, 'investigate websocket reconnect delay')
+    const row1 = (await prompt.getSession(s1.id)) as { title: string }
+    const row2 = (await prompt.getSession(s2.id)) as { title: string }
+    expect(row1.title).toBe('refactor oauth callback handler')
+    expect(row2.title).toBe('investigate websocket reconnect delay')
+  })
+
   test('second prompt does not retitle', async () => {
     const s = await prompt.createSession({ title: 'New Session' })
     await prompt.streamResponse(s.id, 'first task')

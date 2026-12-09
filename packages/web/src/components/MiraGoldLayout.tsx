@@ -370,13 +370,9 @@ export function MiraGoldLayout(props: {
   )
 
   const activeWorkspaceCwd = createMemo(() => {
-    const sessionCwd = activeSession()?.cwd
-    if (sessionCwd && sessionCwd.trim()) return sessionCwd.trim()
-    try {
-      return localStorage.getItem('mira.selectedWorkspace')?.trim() || undefined
-    } catch {
-      return undefined
-    }
+    const sessionCwd = activeSession()?.cwd?.trim()
+    if (sessionCwd) return sessionCwd
+    return props.store.selectedWorkspacePath().trim() || undefined
   })
 
   const selectWorkspace = (id: WorkspaceId, subTab?: WorkSubTabId) => {
@@ -691,7 +687,11 @@ export function MiraGoldLayout(props: {
         {/* 3. TERMINAL */}
         <Show when={activeSubTab() === 'terminal'}>
           <div style={{ flex: '1', display: 'flex', 'flex-direction': 'column', padding: isMobileScreen() ? '8px' : '14px', 'min-height': '0' }}>
-            <TerminalView open={activeSubTab() === 'terminal'} />
+            <TerminalView
+              open={activeSubTab() === 'terminal'}
+              cwd={activeWorkspaceCwd() || activeSession()?.cwd || undefined}
+              projectId={activeSession()?.projectId || props.store.selectedProjectId() || undefined}
+            />
           </div>
         </Show>
         {/* 4. AGENTS */}

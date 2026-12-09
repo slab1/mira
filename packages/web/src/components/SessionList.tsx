@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { For, Show, createSignal, createMemo, onMount, type JSX } from 'solid-js'
+import { For, Show, createEffect, createSignal, createMemo, onMount, type JSX } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import {
   api,
@@ -230,76 +230,43 @@ export function SessionList(props: {
   }
 
   // ── Project & Workspace switcher (P2-2) ────────────────────────
-  const [workspaces, setWorkspaces] = createSignal<WorkspaceEntry[]>([])
-  const selectedWorkspace = () => props.store.selectedWorkspacePath()
+  const workspaces = () => props.store.workspaces()
   const selectedProjectEntry = createMemo(() => {
-    const path = selectedWorkspace()
+    const path = props.store.selectedWorkspacePath()
     const pid = props.store.selectedProjectId()
     return workspaces().find(
-      (w) => (path && w.path === path) || (pid && w.projectId === pid),
+      (w) => (path && w.path === path) || (pid && (w.projectId === pid || w.id === pid)),
     )
   })
-  const [workspaceLoading, setWorkspaceLoading] = createSignal(false)
+  const selectedWorkspace = () => {
+    const p = props.store.selectedWorkspacePath()
+    if (p) return p
+    const pid = props.store.selectedProjectId()
+    if (pid) {
+      const m = selectedProjectEntry()
+      if (m?.path) return m.path
+    }
+    return ''
+  }
+  const workspaceLoading = () => props.store.workspacesLoading()
   const [showAddWorkspace, setShowAddWorkspace] = createSignal(false)
   const [newWorkspacePath, setNewWorkspacePath] = createSignal('')
+  let projectSelectRef: HTMLSelectElement | undefined
 
-  const loadWorkspaces = async () => {
-    setWorkspaceLoading(true)
-    try {
-      const [list, discovered] = await Promise.all([
-        api.listWorkspaces(),
-        api.listProjects().catch(() => []),
-      ])
-      const merged = [...list]
-      for (const proj of discovered) {
-        if (proj.isMiraCore) continue
-        if (
-          !merged.some(
-            (w) =>
-              w.path === proj.canonicalPath ||
-              w.path === proj.repositoryRoot ||
-              (proj.projectId && w.projectId === proj.projectId),
-          )
-        ) {
-          merged.push({
-            id: proj.projectId ?? proj.canonicalPath,
-            projectId: proj.projectId,
-            path: proj.canonicalPath,
-            name: proj.name,
-            addedAt: 0,
-            branch: proj.branch,
-            isGitRepo: proj.isGitRepo,
-            isMiraCore: proj.isMiraCore,
-            manifestKind: proj.manifestKind,
-            source: proj.source === 'discovered' ? 'env' : proj.source,
-          })
-        }
-      }
-      setWorkspaces(merged)
-      const currentPath = selectedWorkspace()
-      const currentPid = props.store.selectedProjectId()
-      const matched = merged.find(
-        (w) => (currentPath && w.path === currentPath) || (currentPid && w.projectId === currentPid),
-      )
-      if (matched) {
-        props.store.setActiveProjectSelection({
-          projectId: matched.projectId ?? matched.id,
-          path: matched.path,
-        })
-      } else if (currentPid || currentPath) {
-        props.store.setActiveProjectSelection({
-          projectId: '',
-          path: '',
-          targetFolder: '',
-        })
-      }
-    } catch {
-      // ignore — workspaces optional
-    } finally {
-      setWorkspaceLoading(false)
+  const loadWorkspaces = () => props.store.loadWorkspaces()
+  onMount(() => {
+    if (!props.store.workspacesLoaded()) {
+      void loadWorkspaces()
     }
-  }
-  onMount(() => void loadWorkspaces())
+  })
+
+  createEffect(() => {
+    const val = selectedWorkspace()
+    workspaces()
+    if (projectSelectRef && projectSelectRef.value !== val) {
+      projectSelectRef.value = val
+    }
+  })
 
   const handleWorkspaceChange = (path: string) => {
     if (!path) {
@@ -317,12 +284,7 @@ export function SessionList(props: {
     const p = newWorkspacePath().trim()
     if (!p) return
     try {
-      const res = await api.addWorkspace(p)
-      setWorkspaces(res.workspaces)
-      props.store.setActiveProjectSelection({
-        projectId: res.workspace.projectId ?? res.workspace.id,
-        path: res.workspace.path,
-      })
+      const res = await props.store.registerWorkspace(p)
       setNewWorkspacePath('')
       setShowAddWorkspace(false)
       toast.success(`Project registered: ${res.workspace.name}`)
@@ -583,6 +545,7 @@ export function SessionList(props: {
           </label>
           <div style={{ display: 'flex', gap: '4px', 'align-items': 'center' }}>
             <select
+              ref={projectSelectRef}
               value={selectedWorkspace()}
               onChange={(e) => handleWorkspaceChange(e.currentTarget.value)}
               aria-label="Select active project"
@@ -598,6 +561,11 @@ export function SessionList(props: {
               }}
             >
               <option value="">No project selected (unbound)…</option>
+              <Show when={selectedWorkspace() && !workspaces().some((w) => w.path === selectedWorkspace())}>
+                <option value={selectedWorkspace()}>
+                  {selectedProjectEntry()?.name || selectedWorkspace()} — {selectedWorkspace()}
+                </option>
+              </Show>
               <For each={workspaces()}>
                 {(w) => (
                   <option value={w.path}>

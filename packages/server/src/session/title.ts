@@ -17,13 +17,21 @@ import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import { eq } from 'drizzle-orm'
 
-const DEFAULT_TITLES = new Set(['', 'New Session', 'Imported Session'])
-const AGENT_DEFAULT_RE = /^[A-Za-z0-9_-]{1,40} session$/
+const DEFAULT_TITLES = new Set([
+  '',
+  'new session',
+  'new chat',
+  'new mission',
+  'imported session',
+  'untitled',
+  'untitled session',
+])
+const AGENT_DEFAULT_RE = /^[A-Za-z0-9_-]{1,40} session$/i
 
 /** True when a title is a placeholder the auto-titler may replace. */
 export function isDefaultTitle(title: string | null | undefined): boolean {
   const t = (title ?? '').trim()
-  if (DEFAULT_TITLES.has(t)) return true
+  if (DEFAULT_TITLES.has(t.toLowerCase())) return true
   return AGENT_DEFAULT_RE.test(t)
 }
 
@@ -63,7 +71,7 @@ export async function maybeAutoTitle(
     bus?.publish({
       type: 'session.updated',
       sessionID,
-      payload: { id: sessionID, title, autoTitled: true },
+      payload: { id: sessionID, title, updatedAt: now, autoTitled: true },
       timestamp: now,
     })
   } catch (e) {

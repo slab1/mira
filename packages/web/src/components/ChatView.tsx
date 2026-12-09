@@ -391,12 +391,8 @@ export function ChatView(props: {
   const currentCwd = createMemo(() => {
     const sess = s().sessions.find((sess) => sess.id === s().currentId) as
       { cwd?: string | null } | undefined
-    if (sess?.cwd) return sess.cwd
-    try {
-      const v = localStorage.getItem('mira.selectedWorkspace')
-      if (v) return v
-    } catch {}
-    return null
+    if (sess?.cwd?.trim()) return sess.cwd.trim()
+    return props.store.selectedWorkspacePath().trim() || null
   })
 
   // Slash autocomplete
