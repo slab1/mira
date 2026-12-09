@@ -2147,6 +2147,9 @@ export function mountEvolutionRoutes(
       resolveRole: deps.resolveRole,
       requireAuth: deps.requireAuth,
     })
+  // Expose the live coordinator so bootstrap can late-bind it into the
+  // governance gate (promotion/rollback lifecycle mirroring).
+  return { coordinator }
 }
 
 // ── Governance proposal routes (patching/governance) ────────────────────────

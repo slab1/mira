@@ -1167,7 +1167,7 @@ async function main() {
     try {
       evolutionObserver.watchBus()
     } catch {}
-    mountEvolutionRoutes(app, {
+    const evolutionMount = mountEvolutionRoutes(app, {
       db: db as unknown as import('../storage/db.js').MiraDB,
       bus,
       ledger: evolutionLedger,
@@ -1264,6 +1264,9 @@ async function main() {
         },
       },
     })
+    // The scheduler's governance gate was built before the coordinator existed;
+    // bind it now so promote/rollback transitions reach the coordinator ledger.
+    learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
 
     log(
       `evolution ready — observer watching Bus, ledger=evolution_ledger, routes /evolution/* (Phase 1 read-only)`,
