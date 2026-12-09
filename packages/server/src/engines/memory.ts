@@ -101,10 +101,7 @@ export class MemoryEngine implements MiraEngine {
   }
 
   async upgrade(): Promise<UpgradeResult> {
-    const from = this.version
-    this.prior = from
-    const p = from.split('.').map(Number); p[2]=(p[2]??0)+1; this.version = p.join('.')
-    return { id: this.id, fromVersion: from, toVersion: this.version, upgraded: true, reason: 'mock patch bump', timestamp: Date.now() }
+    return { id: this.id, fromVersion: this.version, toVersion: this.version, upgraded: false, reason: 'refused upgrade: verified engine artifact required', timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {

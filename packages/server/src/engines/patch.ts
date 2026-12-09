@@ -121,22 +121,18 @@ export class PatchEngine implements MiraEngine {
   }
 
   async upgrade(): Promise<UpgradeResult> {
-    const from = this.version
-    this.prior = from
-    const parts = from.split('.').map(Number)
-    parts[2] = (parts[2] ?? 0) + 1
-    this.version = parts.join('.')
     return {
       id: this.id,
-      fromVersion: from,
+      fromVersion: this.version,
       toVersion: this.version,
-      upgraded: true,
-      reason: 'semver patch bump',
+      upgraded: false,
+      reason: 'refused upgrade: verified patch engine artifact required',
       timestamp: Date.now(),
     }
   }
 
   async rollback(): Promise<void> {
+    if (!this.prior) return
     if (this.deps?.rollbackLatestSnapshot) {
       const restored = await this.deps.rollbackLatestSnapshot()
       if (restored === false) {

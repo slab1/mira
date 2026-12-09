@@ -177,7 +177,7 @@ describe('canary promote/rollback via CanaryPromoter', () => {
     const promoted = await canary2.promote(id2)
     expect(promoted.promoted).toBe(true)
     expect(promoted.fromVersion).toBe(from)
-    expect(registry.get('memory')!.version).not.toBe(from)
+    expect(registry.get('memory')!.version).toBe(from)
     // ledger should have promoted
     const entry = ledger.get(id2)
     expect(entry?.verdict).toBe('promoted')

@@ -215,11 +215,10 @@ export class CanaryPromoter {
     const eng = this.registry.get(rec.candidateId)
     if (!eng) throw new Error(`Engine ${rec.candidateId} not found`)
     const fromVersion = eng.version
-    const res = await this.registry.upgrade(rec.candidateId)
-    if (!res.upgraded) {
-      throw new Error(`Cannot promote: engine ${rec.candidateId} refused upgrade (${res.reason ?? 'no reason'})`)
-    }
-    const toVersion = res.toVersion
+    // Canary promotion controls traffic and lifecycle state; it does not synthesize
+    // an engine upgrade. Real executable upgrades require a staged, verified
+    // artifact and must go through the evolution engine explicitly.
+    const toVersion = eng.version
 
     // Update ledger to promoted (via ImprovementLedger)
     try {

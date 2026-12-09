@@ -67,6 +67,72 @@ export function extractMessageDisplayText(m: Message): string {
   return files.length > 0 ? `[Attachment: ${files.join(', ')}]` : ''
 }
 
+type WirePart = Part & {
+  args?: Part['input']
+  result?: Part['output']
+  isError?: boolean
+  toolCallID?: string
+}
+
+function isWireToolCallType(type: unknown): boolean {
+  return type === 'tool' || type === 'tool_call' || type === 'tool-call'
+}
+
+function isWireToolResultType(type: unknown): boolean {
+  return type === 'tool_result' || type === 'tool-result'
+}
+
+/** Normalize persisted/SSE tool aliases into canonical client Part types. */
+export function normalizeMessageParts(message: Message): Message {
+  if (!message.parts || message.parts.length === 0) return message
+  const raw = message.parts as WirePart[]
+  const results = new Map<string, WirePart>()
+  const callIds = new Set<string>()
+
+  for (const part of raw) {
+    if (part.toolCallID && isWireToolResultType(part.type)) {
+      results.set(part.toolCallID, part)
+    }
+  }
+  for (const part of raw) {
+    if (part.toolCallID && isWireToolCallType(part.type)) {
+      callIds.add(part.toolCallID)
+    }
+  }
+
+  const parts: Part[] = []
+  for (const part of raw) {
+    if (isWireToolCallType(part.type)) {
+      const result = part.toolCallID ? results.get(part.toolCallID) : undefined
+      parts.push({
+        ...part,
+        type: 'tool_call',
+        input: part.input ?? part.args,
+        output: part.output ?? result?.result ?? result?.output,
+        isError: part.isError ?? result?.isError,
+      })
+    } else if (isWireToolResultType(part.type)) {
+      if (!part.toolCallID || !callIds.has(part.toolCallID)) {
+        parts.push({
+          ...part,
+          type: 'tool_result',
+          input: part.input ?? part.args,
+          output: part.output ?? part.result,
+          isError: part.isError,
+        })
+      }
+    } else if (part.type === 'text' || part.type === 'reasoning' || part.type === 'file') {
+      parts.push(part)
+    }
+  }
+
+  return { ...message, parts }
+}
+
+export function normalizeMessages(messages: Message[]): Message[] {
+  return messages.map(normalizeMessageParts)
+}
+
 export const MAX_ATTACHMENTS = 10
 export const MAX_IMAGE_FILE_BYTES = 2_500_000
 export const MAX_TEXT_FILE_BYTES = 256_000

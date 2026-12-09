@@ -46,7 +46,26 @@ export class ToolEngine implements MiraEngine {
     return { id:this.id, version:this.version, status, latencyMs: Date.now()-t0, message, details, timestamp: Date.now(), capabilities:this.capabilities }
   }
 
-  async benchmark(): Promise<BenchmarkReport> { const t0=Date.now(); const h=await this.health(); return { id:this.id, version:this.version, latencyMs:Date.now()-t0, successRate: h.status==='healthy'?1:0.6, costDelta:0, timestamp: Date.now(), details:{status:h.status} as unknown as JsonValue } }
-  async upgrade(): Promise<UpgradeResult> { const from=this.version; this.prior=from; const p=from.split('.').map(Number); p[2]=(p[2]??0)+1; this.version=p.join('.'); return { id:this.id, fromVersion:from, toVersion:this.version, upgraded:true, reason:'mock patch bump', timestamp: Date.now()} }
+  async benchmark(): Promise<BenchmarkReport> {
+    const t0=Date.now()
+    const h=await this.health()
+    const details=h.details as Record<string, unknown>
+    const count=typeof details?.count==='number' ? details.count : 0
+    const checks=[
+      { name:'minimum_tools', passed:count>=10 },
+      { name:'registry_probe', passed:typeof details?.count==='number' },
+    ]
+    const passed=checks.filter((check)=>check.passed).length
+    return {
+      id:this.id,
+      version:this.version,
+      latencyMs:Date.now()-t0,
+      successRate:Math.round((passed/checks.length)*1000)/1000,
+      costDelta:0,
+      timestamp:Date.now(),
+      details:{ status:h.status, measured:true, unavailable:false, count, checks } as unknown as JsonValue,
+    }
+  }
+  async upgrade(): Promise<UpgradeResult> { return { id:this.id, fromVersion:this.version, toVersion:this.version, upgraded:false, reason:'refused upgrade: verified engine artifact required', timestamp: Date.now()} }
   async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
 }

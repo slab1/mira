@@ -72,11 +72,40 @@ export class ModelEngine implements MiraEngine {
       } catch {}
       details = { primary, fallback, providerKeys: keys, hasKey: { nvidia: hasKey_nvidia, colibri: hasKey_colibri }, lanes: snap?.lanes ? Object.keys(snap.lanes) : null, providers: snap?.providers ? Object.keys(snap.providers) : null, colibri, nvidiaPrimary: primary === 'nvidia', note: 'colibri opportunistic 800ms, never fails health' } as unknown as JsonValue
       if (primary !== 'nvidia') { status='degraded'; }
+      else if (hasKey_nvidia === false) { status='degraded'; }
     } catch(e){ status='degraded'; details={ error: String(e).slice(0,200), primary, fallback } as unknown as JsonValue }
     return { id:this.id, version:this.version, status, latencyMs: Date.now()-t0, message, details, timestamp: Date.now(), capabilities:this.capabilities }
   }
 
-  async benchmark(): Promise<BenchmarkReport> { const t0=Date.now(); const h=await this.health(); return { id:this.id, version:this.version, latencyMs:Date.now()-t0, successRate: h.status==='healthy'?1:0.7, costDelta:0, timestamp: Date.now(), details:{primary:'nvidia', status:h.status} as unknown as JsonValue } }
-  async upgrade(): Promise<UpgradeResult> { const from=this.version; this.prior=from; const p=from.split('.').map(Number); p[2]=(p[2]??0)+1; this.version=p.join('.'); return { id:this.id, fromVersion:from, toVersion:this.version, upgraded:true, reason:'mock patch bump', timestamp: Date.now()} }
+  async benchmark(): Promise<BenchmarkReport> {
+    const t0 = Date.now()
+    const h = await this.health()
+    const details = h.details as Record<string, unknown>
+    const hasKey = (details.hasKey as Record<string, unknown> | undefined)
+    const providerReady = hasKey?.nvidia === true
+    const primaryReady = details.nvidiaPrimary === true
+    const checks = [
+      { name: 'nvidia_primary', passed: primaryReady },
+      { name: 'nvidia_credential', passed: providerReady },
+      { name: 'provider_snapshot', passed: Array.isArray(details.providers) || details.providers !== undefined },
+    ]
+    const passed = checks.filter((check) => check.passed).length
+    return {
+      id: this.id,
+      version: this.version,
+      latencyMs: Date.now() - t0,
+      successRate: Math.round((passed / checks.length) * 1000) / 1000,
+      costDelta: 0,
+      timestamp: Date.now(),
+      details: {
+        primary: 'nvidia',
+        status: h.status,
+        measured: true,
+        unavailable: false,
+        checks,
+      } as unknown as JsonValue,
+    }
+  }
+  async upgrade(): Promise<UpgradeResult> { return { id:this.id, fromVersion:this.version, toVersion:this.version, upgraded:false, reason:'refused upgrade: verified engine artifact required', timestamp: Date.now()} }
   async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
 }

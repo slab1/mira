@@ -1,6 +1,16 @@
 // @ts-nocheck
-import { afterEach, describe, expect, test } from 'bun:test'
-import { createAppStore } from '../stores/app'
+import { afterEach, describe, expect, test, mock } from 'bun:test'
+
+mock.module('../components/Toast', () => ({
+  toast: {
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    success: () => {},
+  },
+}))
+
+const { createAppStore } = await import('../stores/app')
 
 const api = {
   getMessages: async (id: string) => messageLoads.get(id)?.() ?? [],

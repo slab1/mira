@@ -413,7 +413,7 @@ export function ActivityPanel(props: {
         entries.push(entry)
       } else if (ev.type === 'tool_call') {
         const p = ev.payload as Record<string, unknown>
-        const tcId = String(p.id ?? p.name ?? `tool-${ev.timestamp}`)
+        const tcId = String(p.id ?? p.toolCallID ?? p.name ?? `tool-${ev.timestamp}`)
         const id = `live-tc-${tcId}`
         let entry = entryCache.get(id)
         if (!entry) {
@@ -433,15 +433,37 @@ export function ActivityPanel(props: {
           entry.raw = ev.payload as unknown as Part
         }
         runningTools.set(tcId, entry)
+        if (typeof p.name === 'string') runningTools.set(`name:${p.name}`, entry)
         entries.push(entry)
       } else if (ev.type === 'tool_result') {
         const p = ev.payload as Record<string, unknown>
-        const tcId = String(p.toolCallID ?? '')
-        const running = runningTools.get(tcId)
+        const tcId = String(p.toolCallID ?? p.id ?? '')
+        const name = String(p.name ?? '')
+        const running = runningTools.get(tcId) ?? (name ? runningTools.get(`name:${name}`) : undefined)
         if (running) {
-          running.status = p.isError || p.error ? 'error' : 'done'
+          running.status = p.isError === true || p.error !== undefined ? 'error' : 'done'
           running.output = p.result ?? p.error
         }
+      } else if (ev.type === 'reasoning_delta') {
+        const p = ev.payload as Record<string, unknown>
+        const id = `live-reasoning-${String(p.step ?? '0')}-${ev.timestamp}`
+        let entry = entryCache.get(id)
+        if (!entry) {
+          entry = {
+            id,
+            tool: 'reasoning',
+            status: 'done',
+            output: p.delta ?? p.text,
+            timestamp: ev.timestamp,
+            type: 'reasoning',
+            raw: ev.payload as unknown as Part,
+          }
+          entryCache.set(id, entry)
+        } else {
+          entry.output = p.delta ?? p.text
+          entry.raw = ev.payload as unknown as Part
+        }
+        entries.push(entry)
       } else if (ev.type === 'step_finish') {
         // Mark the most recent step entry as done
         for (let i = entries.length - 1; i >= 0; i--) {
@@ -459,45 +481,79 @@ export function ActivityPanel(props: {
   const derivedEntries = createMemo<ActivityEntry[]>(() => {
     const msgs = props.store.state.messages
     const entries: ActivityEntry[] = []
+    type WirePart = Part & {
+      args?: Part['input']
+      result?: Part['output']
+      isError?: boolean
+      toolCallID?: string
+    }
+    const results = new Map<string, WirePart>()
+    const callIds = new Set<string>()
+
+    // First pass: pair results across messages and tool-call/result wire aliases.
+    for (const m of msgs) {
+      for (const raw of (m.parts ?? []) as WirePart[]) {
+        const type = String(raw.type)
+        if (raw.toolCallID && (type === 'tool_result' || type === 'tool-result')) {
+          results.set(raw.toolCallID, raw)
+        }
+        if (raw.toolCallID && (type === 'tool_call' || type === 'tool-call' || type === 'tool')) {
+          callIds.add(raw.toolCallID)
+        }
+      }
+    }
 
     for (const m of msgs) {
       if (!m.parts) continue
       for (let pIdx = 0; pIdx < m.parts.length; pIdx++) {
-        const p = m.parts[pIdx]
-        if (p.type === 'tool_call' || p.type === 'tool_result' || p.type === 'reasoning') {
-          const isCall = p.type === 'tool_call'
-          const isReasoning = p.type === 'reasoning'
-          const toolName = p.tool ?? (isReasoning ? 'reasoning' : '')
-          const id = `${m.id}-p${pIdx}`
-          const status: ActivityEntry['status'] = isCall ? 'done' : p.type === 'tool_result' ? 'done' : 'done'
-          const input = p.input
-          const output = p.output ?? (p.text ? p.text : undefined)
-          const timestamp = new Date(m.createdAt).getTime()
-          const type = p.type as ActivityEntry['type']
+        const raw = m.parts[pIdx] as WirePart
+        const type = String(raw.type)
+        const isCall = type === 'tool_call' || type === 'tool-call' || type === 'tool'
+        const isResult = type === 'tool_result' || type === 'tool-result'
+        const isReasoning = type === 'reasoning'
+        if (!isCall && !isResult && !isReasoning) continue
 
-          let entry = entryCache.get(id)
-          if (entry) {
-            if (entry.tool !== toolName) entry.tool = toolName
-            if (entry.status !== status) entry.status = status
-            if (entry.input !== input) entry.input = input
-            if (entry.output !== output) entry.output = output
-            if (entry.type !== type) entry.type = type
-            entry.raw = p
-          } else {
-            entry = {
-              id,
-              tool: toolName,
-              status,
-              input,
-              output,
-              timestamp,
-              type,
-              raw: p,
-            }
-            entryCache.set(id, entry)
+        if (isResult && raw.toolCallID && callIds.has(raw.toolCallID)) continue
+
+        const toolName = raw.tool ?? (isReasoning ? 'reasoning' : '')
+        const id = `${m.id}-p${pIdx}-${raw.toolCallID ?? ''}`
+        const pairedResult = isCall && raw.toolCallID ? results.get(raw.toolCallID) : undefined
+        const status: ActivityEntry['status'] =
+          (pairedResult?.isError === true || raw.isError === true)
+            ? 'error'
+            : 'done'
+        const input = raw.input ?? raw.args
+        const output =
+          isReasoning
+            ? raw.text
+            : isCall
+              ? raw.output ?? pairedResult?.result ?? pairedResult?.output
+              : raw.output ?? raw.result ?? raw.text
+        const timestamp = new Date(m.createdAt).getTime()
+        const typeNormalized: ActivityEntry['type'] = isReasoning ? 'reasoning' : isCall ? 'tool_call' : 'tool_result'
+
+        let entry = entryCache.get(id)
+        if (entry) {
+          entry.tool = toolName
+          entry.status = status
+          entry.input = input
+          entry.output = output
+          entry.type = typeNormalized
+          entry.raw = raw
+        } else {
+          entry = {
+            id,
+            tool: toolName,
+            status,
+            input,
+            output,
+            timestamp,
+            type: typeNormalized,
+            raw,
           }
-          entries.push(entry)
+          entryCache.set(id, entry)
         }
+        entries.push(entry)
       }
     }
     // Merge live streaming entries (tool calls appearing via SSE before message sync)

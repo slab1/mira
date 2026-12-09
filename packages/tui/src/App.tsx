@@ -50,7 +50,7 @@ import TerminalView from './components/TerminalView'
 import { Header, Shell, Banner } from './components/Layout'
 import { createFocusManager } from './lib/focus'
 import { getColorMode } from './lib/a11y'
-import { getToken, validateToken } from './rpc/client'
+import { getToken, validateToken, rpc } from './rpc/client'
 
 export default function App() {
   const store = createSessionStore()
@@ -158,8 +158,7 @@ export default function App() {
     const projectId = forceCwd !== undefined ? undefined : target.projectId
     const cacheKey = `${projectId ?? ''}::${cwd ?? '__default__'}`
     if (workspaceFetchedForCwd === cacheKey || workspaceFetching) return workspaceFetching ?? Promise.resolve()
-    workspaceFetching = import('./rpc/client')
-      .then(({ rpc }) => rpc.getWorkspaceTree(cwd ?? undefined, projectId))
+    workspaceFetching = rpc.getWorkspaceTree(cwd ?? undefined, projectId)
       .then((files) => {
         if (files.length > 0) setWorkspaceFiles(files)
         workspaceFetchedForCwd = cacheKey
@@ -343,9 +342,7 @@ export default function App() {
     window.addEventListener('mira:auth-invalid', onAuthInvalid)
     onCleanup(() => window.removeEventListener('mira:auth-invalid', onAuthInvalid))
 
-    import('./rpc/client').then(({ rpc }) => {
-      rpc.health().then(setHealth).catch(() => {})
-    })
+    rpc.health().then(setHealth).catch(() => {})
     const onOpenPalette = () => setCommandMode(true)
     window.addEventListener('mira:open-palette', onOpenPalette as EventListener)
     onCleanup(() => window.removeEventListener('mira:open-palette', onOpenPalette as EventListener))
@@ -362,24 +359,20 @@ export default function App() {
       setMiraScore(null)
       return
     }
-    import('./rpc/client').then(({ rpc }) => {
-      rpc
-        .getScore(id)
-        .then((s) => setMiraScore({ score: s.score, costUSD: s.costUSD ?? s.cost ?? 0 }))
-        .catch(() => setMiraScore(null))
-    })
+    rpc
+      .getScore(id)
+      .then((s) => setMiraScore({ score: s.score, costUSD: s.costUSD ?? s.cost ?? 0 }))
+      .catch(() => setMiraScore(null))
   })
   createEffect(() => {
     const streaming = store.state.streaming
     const id = store.state.currentId
     if (!streaming && id) {
       setTimeout(() => {
-        import('./rpc/client').then(({ rpc }) => {
-          rpc
-            .getScore(id)
-            .then((s) => setMiraScore({ score: s.score, costUSD: s.costUSD ?? s.cost ?? 0 }))
-            .catch(() => {})
-        })
+        rpc
+          .getScore(id)
+          .then((s) => setMiraScore({ score: s.score, costUSD: s.costUSD ?? s.cost ?? 0 }))
+          .catch(() => {})
       }, 800)
     }
   })
@@ -726,7 +719,6 @@ export default function App() {
     switch (cmd) {
       case 'cost':
         try {
-          const { rpc } = await import('./rpc/client')
           const d = await rpc.devHealth()
           setCost(d.gateway)
         } catch {}
@@ -743,7 +735,6 @@ export default function App() {
       case 'fork':
         if (store.state.currentId) {
           try {
-            const { rpc } = await import('./rpc/client')
             const ns = await rpc.createSession({ parentID: store.state.currentId })
             await store.selectSession(ns.id)
           } catch {

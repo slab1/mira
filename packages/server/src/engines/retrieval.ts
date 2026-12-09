@@ -92,17 +92,12 @@ export class RetrievalEngine implements MiraEngine {
   }
 
   async upgrade(): Promise<UpgradeResult> {
-    const from = this.version
-    this.prior = from
-    const p = from.split('.').map(Number)
-    p[2] = (p[2] ?? 0) + 1
-    this.version = p.join('.')
     return {
       id: this.id,
-      fromVersion: from,
+      fromVersion: this.version,
       toVersion: this.version,
-      upgraded: true,
-      reason: 'mock patch bump',
+      upgraded: false,
+      reason: 'refused upgrade: verified engine artifact required',
       timestamp: Date.now(),
     }
   }

@@ -14,6 +14,7 @@ import {
   type ThemeChoice,
 } from '../api/client'
 import { type WorkspaceId } from './TopNav'
+import { getInitialDeepLink, isValidWorkspace, updateUrl } from '../routing/deepLinks'
 import { WorkspaceRouter } from './WorkspaceRouter'
 import { HeaderModelSelector } from './HeaderSelectors'
 import { TerminalView } from './TerminalView'
@@ -133,9 +134,15 @@ function NavIcon(props: { name: string; size?: number }) {
 export function MiraGoldLayout(props: {
   store: AppStore
   settings: SettingsStore
+  initialWorkspace?: WorkspaceId
+  initialResourceId?: string | null
   children?: any
 }) {
-  const [currentWorkspace, setCurrentWorkspace] = createSignal<WorkspaceId>('work')
+  const initialLink = getInitialDeepLink()
+  const initialWorkspace =
+    props.initialWorkspace ??
+    (isValidWorkspace(initialLink.workspace) ? initialLink.workspace as WorkspaceId : 'work')
+  const [currentWorkspace, setCurrentWorkspace] = createSignal<WorkspaceId>(initialWorkspace)
   const [activeSubTab, setActiveSubTab] = createSignal<WorkSubTabId>('chat')
   const [searchQuery, setSearchQuery] = createSignal<string>('')
   const [loadingState, setLoadingState] = createSignal<boolean>(false)
@@ -273,6 +280,14 @@ export function MiraGoldLayout(props: {
     }
     window.addEventListener('keydown', handleKeyDown)
 
+    const handlePopState = () => {
+      const link = getInitialDeepLink()
+      if (isValidWorkspace(link.workspace)) {
+        setCurrentWorkspace(link.workspace as WorkspaceId)
+      }
+    }
+    window.addEventListener('popstate', handlePopState)
+
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
       if (showProfileMenu() && !target?.closest('[data-slot="profile-menu-root"]')) {
@@ -306,6 +321,7 @@ export function MiraGoldLayout(props: {
       window.removeEventListener('mira:me-updated', onMeUpdated)
       window.removeEventListener('resize', handleResize)
       window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('popstate', handlePopState)
       document.removeEventListener('mousedown', handleOutsideClick)
     })
   })
@@ -384,6 +400,7 @@ export function MiraGoldLayout(props: {
     if (subTab && id === 'work') {
       setActiveSubTab(subTab)
     }
+    updateUrl(id)
     if (isMobileScreen()) {
       setIsMobileMenuOpen(false)
     }

@@ -7,7 +7,7 @@
  * Exposed via /autopilot command and Settings → Autopilot tab.
  */
 
-import { createSignal, onMount, Show, For } from 'solid-js'
+import { createSignal, createEffect, onMount, Show, For } from 'solid-js'
 import { rpc, type SchedulerStatus, type EvalDelta, type Patch } from '../rpc/client'
 
 export default function AutopilotView(props: { open: boolean; onClose: () => void }) {
@@ -51,11 +51,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
     prevOpen = o
   }
   // use effect via polling open state — simpler: createEffect
-  import('solid-js').then(({ createEffect }) => {
-    createEffect(() => {
-      void props.open
-      checkOpen()
-    })
+  createEffect(() => {
+    void props.open
+    checkOpen()
   })
 
   const approve = async (id: string) => {

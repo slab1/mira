@@ -19,7 +19,6 @@ function getApiUrl(): string {
   // redirect the user's stored token. Honor only user/global configuration.
   const configured =
     cfg.inspect<string>('apiUrl')?.globalValue ??
-    cfg.inspect<string>('mira.apiUrl')?.globalValue ??
     cfg.inspect<string>('apiUrl')?.defaultValue ??
     'http://127.0.0.1:4096'
   let url: URL
@@ -91,7 +90,7 @@ async function listSessions(context: vscode.ExtensionContext): Promise<Session[]
 
 async function createSession(context: vscode.ExtensionContext, title?: string): Promise<Session> {
   const cfg = vscode.workspace.getConfiguration('mira')
-  const model = cfg.get<string>('mira.model') ?? 'openrouter/anthropic/claude-sonnet-4'
+  const model = cfg.get<string>('model') ?? 'openrouter/anthropic/claude-sonnet-4'
   const res = await miraFetch(context, '/session', {
     method: 'POST',
     body: JSON.stringify({ title: title ?? 'VS Code Session', model }),

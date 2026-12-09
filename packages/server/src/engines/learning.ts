@@ -15,39 +15,129 @@
  * | 7 | Operational procedures | Implemented | registered in index.ts |
  * | 8 | Migration strategy | Implemented | additive |
  * | 9 | Rollback strategy | Implemented | rollback() |
- * | 10 | Known limitations | Implemented | mock upgrade; skill_synthesizer is fs probe |
+ * | 10 | Known limitations | Implemented | upgrades require a verified external engine artifact |
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import type { JsonValue } from '../types/index.js'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 
 export class LearningEngine implements MiraEngine {
   id = 'learning'
   version = '0.1.0'
   capabilities = ['scheduler', 'knowledge', 'skill-synthesizer', 'online']
   private prior: string | null = null
-  constructor(private deps?: { schedulerStatus?: () => unknown }) {}
+  constructor(private deps?: {
+    schedulerStatus?: () => unknown
+    skillSynthesizerAvailable?: () => boolean
+  }) {}
 
   async health(): Promise<HealthReport> {
-    const t0=Date.now()
-    let details: JsonValue=null
-    let status: HealthReport['status']='healthy'
-    let message='learning ready (scheduler + skill_synthesizer)'
-    try {
-      const hasScheduler = await import('../learning/scheduler.js').then(()=> true, ()=> false)
-      const hasKnowledge = await import('../learning/knowledge.js').then(()=> true, ()=> false)
-      const skillPath = join(process.cwd(), 'platforms', 'skill_synthesizer.py')
-      const hasSkill = existsSync(skillPath)
-      const sched = this.deps?.schedulerStatus ? this.deps.schedulerStatus() : null
-      details = { scheduler: hasScheduler, knowledge: hasKnowledge, skill_synthesizer: hasSkill, schedulerStatus: sched } as unknown as JsonValue
-      if (!hasScheduler) { status='degraded'; message='scheduler not found' }
-    } catch(e){ status='degraded'; message=String(e).slice(0,200); details={error:message} as unknown as JsonValue }
-    return { id:this.id, version:this.version, status, latencyMs: Date.now()-t0, message, details, timestamp: Date.now(), capabilities:this.capabilities }
+    const t0 = Date.now()
+    let schedulerStatus: unknown = null
+    let schedulerStatusError: string | null = null
+    const checks = {
+      scheduler: await this.importAvailable('../learning/scheduler.js'),
+      knowledge: await this.importAvailable('../learning/knowledge.js'),
+      online: await this.importAvailable('../learning/online.js'),
+      usage: await this.importAvailable('../learning/usage.js'),
+      improvement: await this.importAvailable('../learning/improvement.js'),
+      skillSynthesizer:
+        this.deps?.skillSynthesizerAvailable
+          ? this.deps.skillSynthesizerAvailable()
+          : await this.importAvailable('../../../../platforms/skill_synthesizer.ts'),
+    }
+
+    if (this.deps?.schedulerStatus) {
+      try {
+        schedulerStatus = this.deps.schedulerStatus()
+      } catch (e) {
+        schedulerStatusError = String(e).slice(0, 300)
+      }
+    }
+
+    const statusRecord =
+      schedulerStatus && typeof schedulerStatus === 'object'
+        ? schedulerStatus as Record<string, unknown>
+        : null
+    const schedulerStarted =
+      statusRecord && typeof statusRecord.started === 'boolean'
+        ? statusRecord.started
+        : null
+    const allModulesAvailable =
+      checks.scheduler &&
+      checks.knowledge &&
+      checks.online &&
+      checks.usage &&
+      checks.improvement &&
+      checks.skillSynthesizer
+    const status: HealthReport['status'] =
+      allModulesAvailable && !schedulerStatusError && schedulerStarted !== false
+        ? 'healthy'
+        : 'degraded'
+
+    const missing = Object.entries(checks)
+      .filter(([, available]) => !available)
+      .map(([name]) => name)
+    const message = status === 'healthy'
+      ? `learning ready; scheduler=${schedulerStarted === null ? 'unknown' : schedulerStarted ? 'started' : 'stopped'}`
+      : `learning degraded${missing.length ? `; missing=${missing.join(',')}` : ''}${schedulerStarted === false ? '; scheduler=stopped' : ''}${schedulerStatusError ? `; schedulerStatus=${schedulerStatusError}` : ''}`
+    const details = {
+      ...checks,
+      schedulerStatus,
+      schedulerStatusError,
+      missing,
+    } as unknown as JsonValue
+
+    return {
+      id: this.id,
+      version: this.version,
+      status,
+      latencyMs: Date.now() - t0,
+      message,
+      details,
+      timestamp: Date.now(),
+      capabilities: this.capabilities,
+    }
   }
 
-  async benchmark(): Promise<BenchmarkReport> { const t0=Date.now(); const h=await this.health(); return { id:this.id, version:this.version, latencyMs:Date.now()-t0, successRate: h.status==='healthy'?1:0.6, costDelta:0, timestamp: Date.now(), details:{status:h.status} as unknown as JsonValue } }
-  async upgrade(): Promise<UpgradeResult> { const from=this.version; this.prior=from; const p=from.split('.').map(Number); p[2]=(p[2]??0)+1; this.version=p.join('.'); return { id:this.id, fromVersion:from, toVersion:this.version, upgraded:true, reason:'mock patch bump', timestamp: Date.now()} }
+  async benchmark(): Promise<BenchmarkReport> {
+    const t0 = Date.now()
+    const h = await this.health()
+    const details = h.details as Record<string, unknown>
+    const checks = [
+      { name: 'scheduler_module', passed: details.scheduler === true },
+      { name: 'knowledge_module', passed: details.knowledge === true },
+      { name: 'online_usage_improvement', passed: details.online === true && details.usage === true && details.improvement === true },
+      { name: 'skill_synthesizer', passed: details.skillSynthesizer === true },
+      {
+        name: 'scheduler_status',
+        passed:
+          details.schedulerStatusError === null &&
+          (details.schedulerStatus === null ||
+            (typeof details.schedulerStatus === 'object' &&
+              typeof (details.schedulerStatus as Record<string, unknown>).started === 'boolean')),
+      },
+    ]
+    const passed = checks.filter((check) => check.passed).length
+    return {
+      id: this.id,
+      version: this.version,
+      latencyMs: Date.now() - t0,
+      successRate: Math.round((passed / checks.length) * 1000) / 1000,
+      costDelta: 0,
+      timestamp: Date.now(),
+      details: { health: h.status, measured: true, unavailable: false, checks } as unknown as JsonValue,
+    }
+  }
+
+  private async importAvailable(specifier: string): Promise<boolean> {
+    try {
+      await import(specifier)
+      return true
+    } catch {
+      return false
+    }
+  }
+  async upgrade(): Promise<UpgradeResult> { return { id:this.id, fromVersion:this.version, toVersion:this.version, upgraded:false, reason:'refused upgrade: verified engine artifact required', timestamp: Date.now()} }
   async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
 }

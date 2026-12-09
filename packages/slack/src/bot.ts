@@ -31,6 +31,7 @@ const MIRA_API_KEY = process.env.MIRA_API_KEY ?? process.env.MIRA_TOKEN ?? ""
 const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN ?? ""
 const SLACK_APP_TOKEN = process.env.SLACK_APP_TOKEN ?? ""
 const DEFAULT_AGENT = process.env.MIRA_SLACK_AGENT ?? "code"
+const slackSessions = new Map<string, Promise<{ id: string }>>()
 
 function miraOpts() {
   return { apiUrl: MIRA_API_URL, apiKey: MIRA_API_KEY }
@@ -42,8 +43,22 @@ function isMissingCreds(): string | null {
   return null
 }
 
-async function runTurn(prompt: string, threadHint?: string): Promise<string> {
-  const session = await createSession(miraOpts(), threadHint ? `Slack: ${threadHint.slice(0, 60)}` : "Slack session", DEFAULT_AGENT)
+async function runTurn(prompt: string, threadHint?: string, threadKey?: string): Promise<string> {
+  let sessionPromise = threadKey ? slackSessions.get(threadKey) : undefined
+  if (!sessionPromise) {
+    sessionPromise = createSession(
+      miraOpts(),
+      threadHint ? `Slack: ${threadHint.slice(0, 60)}` : "Slack session",
+      DEFAULT_AGENT,
+    )
+    if (threadKey) {
+      slackSessions.set(threadKey, sessionPromise)
+      sessionPromise.catch(() => {
+        if (slackSessions.get(threadKey) === sessionPromise) slackSessions.delete(threadKey)
+      })
+    }
+  }
+  const session = await sessionPromise
   const text = await streamPrompt(miraOpts(), session.id, prompt, {}, undefined)
   // Pass agent via session (created with agent); stream uses session's agent by default
   return text || "_Mira returned no text — check server logs._"
@@ -132,7 +147,7 @@ async function start() {
     }
 
     try {
-      const text = await runTurn(prompt, prompt)
+      const text = await runTurn(prompt, prompt, threadTs ? `slash:${command.channel_id}:${threadTs}` : undefined)
       const reply = truncateForSlack(text)
       if (threadTs) {
         await client.chat.update({
@@ -184,7 +199,7 @@ async function start() {
     } catch {}
 
     try {
-      const text = await runTurn(prompt, prompt)
+      const text = await runTurn(prompt, prompt, threadTs ? `mention:${channel}:${threadTs}` : undefined)
       const reply = truncateForSlack(text)
       if (placeholderTs) {
         await client.chat.update({ channel, ts: placeholderTs, text: reply })
