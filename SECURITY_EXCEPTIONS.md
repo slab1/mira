@@ -21,7 +21,29 @@ Exceptions are verified in CI via `.github/workflows/security.yml`.
 
 ---
 
+## Scope: what blocks and what is reported
+
+- **Blocking (runtime tree):** `bun audit --prod` high/critical findings fail CI unless listed
+  below as a runtime exception. Runtime exceptions: `zod` (`GHSA-mrhx-c7xc-m3w5`) and nested
+  `undici` (`GHSA-vrm6-8vpv-qv8q`, `GHSA-v9p9-hfj2-hcw8`, `GHSA-2m5v-pch6-74hx`,
+  `GHSA-qrxm-fqhp-jwvm`, `GHSA-vxpw-j846-p89q`).
+- **Report only (dev / release toolchain):** `tar`, `pacote`, `sigstore` rows in the table above
+  live only under `semantic-release` / `npm` and are no longer allowlisted in CI. The full-tree
+  audit is published to the job summary on every run and does not block.
+
+## Review schedule
+
+| Exception group                             | Last reviewed | Next review (hard deadline) |
+| ------------------------------------------- | ------------- | --------------------------- |
+| zod                                         | 2026-12-09    | 2027-03-09                  |
+| undici (nested)                             | 2026-12-09    | 2027-03-09                  |
+| tar/pacote/sigstore (dev only, report-only) | 2026-12-09    | 2027-03-09                  |
+
+On each review: re-run `bun audit --prod`, try removing the exception, and either delete the
+entry or renew the date with a one-line justification. Dependabot (weekly, `.github/dependabot.yml`)
+proposes the upgrades that normally clear them.
+
 ## Policy & Verification
 
-- Any new high or critical finding that does not match the explicit IDs above will fail `.github/workflows/security.yml` immediately.
+- Any new high or critical finding in the production tree that does not match the runtime IDs above will fail `.github/workflows/security.yml` immediately.
 - Regular audits are scheduled weekly (`cron: 0 6 * * 1`).

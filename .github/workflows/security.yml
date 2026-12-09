@@ -34,42 +34,37 @@ jobs:
         # allowlist below are accepted risks with documented reasons; everything
         # else fails the build. Revisit the allowlist when upstreams move.
         run: |
-          # Tolerate bun audit's nonzero exit (fires on ANY finding, even
-          # dev-only lows) — the jq gate below enforces high/critical only.
-          bun audit --json > /tmp/bun-audit.json || true
-          # Explicit, traceable allowlist (documented in SECURITY_EXCEPTIONS.md):
-          # - GHSA-mrhx-c7xc-m3w5 (zod constrained collection memory)
+          # Production dependency tree only; dev/release-toolchain findings
+          # are reported (non-blocking) by the next step.
+          bun audit --prod --json > /tmp/bun-audit.json || true
+          # Runtime allowlist (see SECURITY_EXCEPTIONS.md, each has a review date):
+          # - GHSA-mrhx-c7xc-m3w5 (zod via @ai-sdk / jimp)
           # - GHSA-vrm6-8vpv-qv8q, GHSA-v9p9-hfj2-hcw8, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm, GHSA-vxpw-j846-p89q (nested undici via @ai-sdk)
-          # - GHSA-w4pp-8pjf-rmxw (pacote via semantic-release)
-          # - GHSA-52v5-jr5w-gjxr (sigstore via npm/release toolchain)
-          # - node-tar 7.5.22 via semantic-release/npm release toolchain (never bundled or executed at runtime)
           BLOCKING=$(jq '[. as $root
             | keys[] as $pkg
             | $root[$pkg][] as $f
             | select($f.severity == "high" or $f.severity == "critical")
             | select(
               ($f.url // "") as $url
-              | [
-                  "GHSA-mrhx-c7xc-m3w5",
-                  "GHSA-vrm6-8vpv-qv8q", "GHSA-v9p9-hfj2-hcw8", "GHSA-2m5v-pch6-74hx", "GHSA-qrxm-fqhp-jwvm", "GHSA-vxpw-j846-p89q",
-                  "GHSA-w4pp-8pjf-rmxw",
-                  "GHSA-52v5-jr5w-gjxr",
-                  "GHSA-25mm-r35j-6hgm", "GHSA-wpwg-r92p-fjjh", "GHSA-rgjp-p5j7-w36x", "GHSA-qv2w-fc3h-pm27",
-                  "GHSA-mpg7-vg3p-wc3m", "GHSA-mhqm-9wj8-w7r4", "GHSA-jmj2-9c5q-vw73", "GHSA-hqgx-p3r3-2cfg",
-                  "GHSA-gvrf-jx37-rjv5", "GHSA-6wwr-g865-f46r", "GHSA-4pf9-5fpx-xmr6", "GHSA-3wwj-8j6r-q339",
-                  "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-7c32-79xj-j3jp", "GHSA-72fp-85cc-g945",
-                  "GHSA-ph3c-p786-j4rp", "GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x",
-                  "GHSA-9239-v992-p74f",
-                  "GHSA-343g-5v7x-x325", "GHSA-5qxq-cgm8-6j7r"
-                ]
+              | ["GHSA-mrhx-c7xc-m3w5",
+                 "GHSA-vrm6-8vpv-qv8q", "GHSA-v9p9-hfj2-hcw8", "GHSA-2m5v-pch6-74hx", "GHSA-qrxm-fqhp-jwvm", "GHSA-vxpw-j846-p89q"]
               | any(. == ($url | split("/")[-1]))
               | not
             )] | length' /tmp/bun-audit.json)
-          echo "blocking high/critical findings: $BLOCKING"
+          echo "blocking high/critical runtime findings: $BLOCKING"
           if [ "$BLOCKING" != "0" ]; then
             jq -r '. as $root | keys[] as $pkg | $root[$pkg][] | select(.severity == "high" or .severity == "critical") | "\(.severity): \($pkg): \(.title) (\(.url))"' /tmp/bun-audit.json
             exit 1
           fi
+      - name: Bun audit full tree (report only)
+        continue-on-error: true
+        run: |
+          {
+            echo "### Full dependency tree audit (non-blocking)"
+            echo '```'
+            bun audit || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       # NOTE: google/osv-scanner-action removed 2026-09-20 — the upstream
       # repo no longer ships a root action.yml at any tag (v1.9.2 and v2.6.0
       # both fail job setup with "Top level 'runs:' section is required"),
