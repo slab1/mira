@@ -6,6 +6,7 @@
  * whenever a boundary is required.
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import {
   inspectRepositoryProvenance,
   isMiraCoreRepository,
@@ -14,12 +15,7 @@ import {
 import type { NetworkMode } from './network-policy.js'
 
 export type WorkloadTrustClass =
-  | 'trusted-local'
-  | 'restricted'
-  | 'untrusted'
-  | 'external'
-  | 'self-improvement'
-  | 'production'
+  'trusted-local' | 'restricted' | 'untrusted' | 'external' | 'self-improvement' | 'production'
 
 export type IsolationProviderKind = 'container' | 'bwrap' | 'scoped-host'
 
@@ -34,7 +30,7 @@ export interface IsolationPolicyDecision {
 
 export function isStrictProductionEnv(): boolean {
   return (
-    process.env.NODE_ENV === 'production' ||
+    isProduction() ||
     process.env.MIRA_SANDBOX_STRICT === '1' ||
     process.env.MIRA_REQUIRE_OS_ISOLATION === '1'
   )
@@ -166,7 +162,8 @@ export function evaluateIsolationPolicy(input: {
         allowHostFallback: false,
         preferredProviders: ['container', 'bwrap'],
         networkMode: 'none',
-        reason: 'L5 Mira self-improvement shell execution requires verified container or OS namespace isolation',
+        reason:
+          'L5 Mira self-improvement shell execution requires verified container or OS namespace isolation',
       }
     case 'trusted-local':
     default:
@@ -186,7 +183,8 @@ export function evaluateIsolationPolicy(input: {
         allowHostFallback: false,
         preferredProviders: ['container', 'bwrap'],
         networkMode: 'local-proxy',
-        reason: 'Arbitrary shell execution requires verified container or OS namespace isolation even for trusted-local projects',
+        reason:
+          'Arbitrary shell execution requires verified container or OS namespace isolation even for trusted-local projects',
       }
   }
 }

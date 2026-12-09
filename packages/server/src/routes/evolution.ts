@@ -23,6 +23,7 @@
  * | 10 | Known limitations | Implemented | mock human approval; shadow engine mapping via SHADOW_ENGINE_BY_AFFECTED (diagnosis names → registry ids, every known diagnosis maps); shadow error → heuristic fallback recorded but 'verified' refused (fail-closed §5); longitudinal baseline windowed with drift alarms (MIRA_BASELINE_DRIFT_PCT, adaptive recent-window baselines), blocked-entry-guarded; §10 research gate token-overlap heuristic (multi-source corroboration Target); §11 loop guard in-memory (cross-restart persistence Target); §6 system rollback metadata in-memory, migration-state capture Target |
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import type { Hono } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
@@ -33,7 +34,12 @@ import { investigate } from '../evolution/diagnosis.js'
 import { propose } from '../evolution/proposal.js'
 import { createExperiment } from '../evolution/experiment.js'
 import { verify } from '../evolution/verifier.js'
-import { evaluate, defaultBaseline, type BaselineMetrics, type CandidateMetrics } from '../evolution/evaluator.js'
+import {
+  evaluate,
+  defaultBaseline,
+  type BaselineMetrics,
+  type CandidateMetrics,
+} from '../evolution/evaluator.js'
 import { measureVariant } from '../shadow/variant-benchmark.js'
 import { ImprovementLedger } from '../evolution/ledger.js'
 import { EvolutionMemory } from '../memory-evolution/evolution-memory.js'
@@ -388,7 +394,7 @@ export function mountEvolutionRoutes(
           ...(cfgApprovals?.agingMs !== undefined ? { agingMs: cfgApprovals.agingMs } : {}),
         })
       } catch (err) {
-        if (process.env.NODE_ENV === 'production') throw err
+        if (isProduction()) throw err
         return new ApprovalGate({ bus })
       }
     })()
@@ -407,7 +413,7 @@ export function mountEvolutionRoutes(
     try {
       return new LoopGuard({ store: createSqliteLoopGuardStore(db) })
     } catch (err) {
-      if (process.env.NODE_ENV === 'production') throw err
+      if (isProduction()) throw err
       return new LoopGuard()
     }
   })()
@@ -440,7 +446,7 @@ export function mountEvolutionRoutes(
           adapters: systemAdapters,
         })
       } catch (err) {
-        if (process.env.NODE_ENV === 'production') throw err
+        if (isProduction()) throw err
         return new SystemRollbackManager(deps.systemRollbackCollectors ?? {}, {
           adapters: systemAdapters,
         })
@@ -450,7 +456,7 @@ export function mountEvolutionRoutes(
     deps.rollbackManager ??
     new RollbackManager({ db, bus, ledger, loopGuard, systemRollback, systemAdapters })
 
-  const strictAuth = Boolean(deps.requireAuth || process.env.NODE_ENV === 'production')
+  const strictAuth = Boolean(deps.requireAuth || isProduction())
   const enforceEvolutionAuth = (
     c: {
       req: { header: (name: string) => string | undefined }
@@ -563,7 +569,8 @@ export function mountEvolutionRoutes(
       ledger: ledger.health(),
       risk: 'RiskEngine wired',
       autonomy: 'AutonomyLevels 0-5 wired',
-      approval: 'ApprovalGate wired (authenticated hash-bound operator gate, emits evolution.approval)',
+      approval:
+        'ApprovalGate wired (authenticated hash-bound operator gate, emits evolution.approval)',
       resources: 'ResourceLimits wired (per-task/per-agent/per-mission/daily)',
       security: 'SecurityValidator wired',
       rollback: 'RollbackManager wired',
@@ -634,7 +641,8 @@ export function mountEvolutionRoutes(
     const result = await coordinator.runCycle({
       failure: failureRaw.slice(0, 500),
       evidence,
-      sessionID: typeof sessionRaw === 'string' && sessionRaw ? sessionRaw.slice(0, 100) : undefined,
+      sessionID:
+        typeof sessionRaw === 'string' && sessionRaw ? sessionRaw.slice(0, 100) : undefined,
       changedFiles: Array.isArray(changedRaw) ? changedRaw.map(String).slice(0, 20) : undefined,
       patch: typeof patchRaw === 'string' ? patchRaw : undefined,
       permissionScope: typeof permRaw === 'string' ? permRaw.slice(0, 200) : undefined,
@@ -650,7 +658,7 @@ export function mountEvolutionRoutes(
   app.post('/evolution/observe', async (c) => {
     const authHeaderPre = c.req.header('authorization') ?? ''
     const bearerTokPre = authHeaderPre.startsWith('Bearer ') ? authHeaderPre.slice(7).trim() : ''
-    const strictAuth = Boolean(deps.requireAuth || process.env.NODE_ENV === 'production')
+    const strictAuth = Boolean(deps.requireAuth || isProduction())
     if (strictAuth) {
       if (!deps.resolveOwner || !bearerTokPre) {
         return c.json({ error: 'evolution observe requires an authenticated caller' }, 401)
@@ -1122,8 +1130,7 @@ export function mountEvolutionRoutes(
           const shadowRun = await shadowMira.startShadow(engineId, {
             versionSuffix: experiment.simulationId,
             latencyMs: measuredVariant.latencyMs,
-            successRate:
-              measuredCandidateMetrics?.successRate ?? measuredVariant.successRate,
+            successRate: measuredCandidateMetrics?.successRate ?? measuredVariant.successRate,
             costDelta: measuredVariant.costDelta,
             provenance: 'measured',
             profile: proposal.affectedEngine,
@@ -1911,7 +1918,9 @@ export function mountEvolutionRoutes(
       typeof rbBody?.idempotencyKey === 'string'
         ? rbBody.idempotencyKey
         : c.req.header('idempotency-key')
-    const idempotencyKey = idempotencyKeyRaw?.trim() ? idempotencyKeyRaw.trim().slice(0, 128) : undefined
+    const idempotencyKey = idempotencyKeyRaw?.trim()
+      ? idempotencyKeyRaw.trim().slice(0, 128)
+      : undefined
     // Production MUST always verify rollback regardless of env flags; tests may skip for speed
     const isTest =
       process.env.NODE_ENV !== 'production' &&
@@ -1919,15 +1928,15 @@ export function mountEvolutionRoutes(
         typeof (globalThis as unknown as { describe?: unknown }).describe === 'function' ||
         Boolean(
           process.env.BUN_TEST ||
-            process.env.VITEST ||
-            process.env.JEST_WORKER_ID ||
-            process.env.MIRA_SKIP_ROLLBACK_VERIFY,
+          process.env.VITEST ||
+          process.env.JEST_WORKER_ID ||
+          process.env.MIRA_SKIP_ROLLBACK_VERIFY,
         ) ||
         (typeof Bun !== 'undefined' &&
           typeof Bun.main === 'string' &&
           /\.(test|spec)\.[cm]?[jt]sx?$/.test(Bun.main)) ||
         process.argv.some((a) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(a)))
-    const verify = process.env.NODE_ENV === 'production' ? true : !isTest
+    const verify = isProduction() ? true : !isTest
     const result = await rollbackManager.rollback(id, {
       verify,
       owner: auth.owner,
@@ -2085,10 +2094,7 @@ export function mountEvolutionRoutes(
       }
       const role = deps.resolveRole?.(bearer)
       if (role === 'viewer') {
-        return c.json(
-          { ok: false, error: 'viewer role cannot reject a generation', id },
-          403,
-        )
+        return c.json({ ok: false, error: 'viewer role cannot reject a generation', id }, 403)
       }
       actor = owner
     }
@@ -2168,10 +2174,13 @@ export function mountEvolutionProposalRoutes(
   const governance = deps.governance
 
   const enforceProposalAuth = (
-    c: { req: { header: (name: string) => string | undefined }; json: (body: unknown, status?: number) => Response },
+    c: {
+      req: { header: (name: string) => string | undefined }
+      json: (body: unknown, status?: number) => Response
+    },
     mutating: boolean,
   ): Response | null => {
-    const enforce = Boolean(deps.requireAuth || deps.resolveOwner || process.env.NODE_ENV === 'production')
+    const enforce = Boolean(deps.requireAuth || deps.resolveOwner || isProduction())
     if (!enforce) return null
     const authHeader = c.req.header('authorization') ?? ''
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
@@ -2330,16 +2339,16 @@ export function mountEvolutionProposalRoutes(
             typeof (globalThis as unknown as { describe?: unknown }).describe === 'function' ||
             Boolean(
               process.env.BUN_TEST ||
-                process.env.VITEST ||
-                process.env.JEST_WORKER_ID ||
-                process.env.MIRA_SKIP_ROLLBACK_VERIFY,
+              process.env.VITEST ||
+              process.env.JEST_WORKER_ID ||
+              process.env.MIRA_SKIP_ROLLBACK_VERIFY,
             ) ||
             (typeof Bun !== 'undefined' &&
               typeof Bun.main === 'string' &&
               /\.(test|spec)\.[cm]?[jt]sx?$/.test(Bun.main)) ||
             process.argv.some((a) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(a)))
         const rb = await deps.rollbackManager.rollback(id, {
-          verify: process.env.NODE_ENV === 'production' ? true : !isProposalTest,
+          verify: isProduction() ? true : !isProposalTest,
         })
         const onlyMissingPointBeforePromote =
           priorState === 'PROPOSED' &&

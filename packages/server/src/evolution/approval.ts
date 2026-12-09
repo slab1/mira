@@ -23,7 +23,7 @@
  * | 10 | Known limitations | Implemented | no human UI yet (operator approves via API); two-person rule for high risk is Target; real human UI Target Phase 6 |
  */
 
-import { isDevLike } from '../auth/dev-mode.js'
+import { isDevLike, isProduction } from '../auth/dev-mode.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ImprovementProposal } from './proposal.js'
@@ -450,8 +450,7 @@ export class ApprovalGate {
   }) {
     this.bus = opts?.bus
     this.rootDir = opts?.rootDir
-    this.allowMockApproval =
-      process.env.NODE_ENV === 'production' ? false : (opts?.allowMockApproval ?? false)
+    this.allowMockApproval = isProduction() ? false : (opts?.allowMockApproval ?? false)
     this.autoApproveLowRisk = opts?.autoApproveLowRisk ?? process.env.MIRA_APPROVAL_AUTO_LOW !== '0'
     const opRaw =
       opts?.operators !== undefined

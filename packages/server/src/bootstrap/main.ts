@@ -222,7 +222,7 @@ function readMiraEnvFile(): Record<string, string> {
 }
 function provisionFirstRunToken(): void {
   if (process.env.MIRA_NO_AUTOPROVISION === '1') return
-  if (process.env.NODE_ENV === 'production') return // fail-closed refusal below stays authoritative
+  if (isProduction()) return // fail-closed refusal below stays authoritative
   try {
     const file = miraEnvFile()
     if (existsSync(file)) {
@@ -292,7 +292,7 @@ provisionFirstRunToken()
 // ── Security config ────────────────────────────────────────────────
 let REQUIRED_TOKEN = process.env.MIRA_TOKEN ?? ''
 if (REQUIRED_TOKEN === 'change-me-to-a-long-random-secret') {
-  if (process.env.NODE_ENV === 'production') {
+  if (isProduction()) {
     error(
       '❌ MIRA_TOKEN is placeholder — refusing to start with guessable token (set a real secret via /root/.mira/mira.env or env)',
     )
@@ -333,7 +333,7 @@ for (const pair of (process.env.MIRA_API_KEYS ?? '')
   if (role) LEGACY_API_KEY_ROLES.set(owner, role)
 }
 if (
-  process.env.NODE_ENV === 'production' &&
+  isProduction() &&
   !REQUIRED_TOKEN &&
   API_KEY_OWNERS.size === 0 &&
   process.env.MIRA_STRICT_AUTH !== '0'
@@ -429,7 +429,7 @@ const CORS_ORIGIN_LIST = (process.env.CORS_ORIGINS ?? '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean)
-if (process.env.NODE_ENV === 'production' && HOST === '0.0.0.0' && CORS_ORIGIN_LIST.length === 0) {
+if (isProduction() && HOST === '0.0.0.0' && CORS_ORIGIN_LIST.length === 0) {
   error(
     '❌ CORS_ORIGINS must be set when HOST=0.0.0.0 in production — refusing to start with open CORS',
   )
@@ -538,7 +538,7 @@ function terminalToolConfig(): TerminalToolConfig | undefined {
     return undefined
   }
 }
-import { isDevLike } from '../auth/dev-mode'
+import { isDevLike, isProduction } from '../auth/dev-mode'
 function terminalEnabled(): boolean {
   if (process.env.MIRA_TERMINAL_ENABLED === '0') return false
   if (terminalToolConfig()?.enabled === false) return false
@@ -1035,7 +1035,7 @@ async function main() {
     bearerOf,
     orgOfOwner,
     resolveRole,
-    requireAuth: process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0',
+    requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
   mountReviewRoutes(app, {
     db,
@@ -1119,7 +1119,7 @@ async function main() {
   mountLearningRoutes(app, learning, {
     resolveOwner,
     resolveRole,
-    requireAuth: process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0',
+    requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
   // Community distribution (P3.4) — install skills/agents/knowledge modules
   mountCommunityRoutes(app, { knowledge: learning.knowledge })
@@ -1179,7 +1179,7 @@ async function main() {
       // the approval capability itself — a viewer key must not be able to approve.
       resolveOwner,
       resolveRole,
-      requireAuth: process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0',
+      requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
       canaryStart: (affectedEngine: string) => canaryStartAfterPromote?.(affectedEngine) ?? null,
       // ShadowMira binds late (Phase 4 block below) — getter defers to request time.
       get shadowMira() {
@@ -1440,7 +1440,7 @@ async function main() {
           strictPersistence: true,
         })
       } catch (coordErr) {
-        if (process.env.NODE_ENV === 'production') throw coordErr
+        if (isProduction()) throw coordErr
         coordinationHub = new CoordinationHub()
       }
       mountCoordinationRoutes(app, {
@@ -1449,7 +1449,7 @@ async function main() {
         resolveRole,
         workspaceManager,
         orgOfOwner,
-        requireAuth: process.env.NODE_ENV === 'production' && process.env.MIRA_STRICT_AUTH !== '0',
+        requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
       })
       ;(globalThis as unknown as Record<string, unknown>).__miraShadow = shadowMira
       log(

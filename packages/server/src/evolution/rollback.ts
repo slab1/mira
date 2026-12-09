@@ -19,6 +19,7 @@
  * | 10 | Known limitations | Implemented | DB schema migration revert Target; multi-process CAS Target |
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname, normalize } from 'node:path'
 import type { Bus } from '../bus/index.js'
@@ -302,7 +303,7 @@ export class RollbackManager {
       systemAdapters?: SystemRollbackAdapters
     } = {},
   ): Promise<RollbackResult> {
-    const verify = process.env.NODE_ENV === 'production' ? true : (opts.verify ?? false)
+    const verify = isProduction() ? true : (opts.verify ?? false)
     this.ensureTable()
 
     const claim = this.acquireRollbackClaim(ledgerId, opts.owner ?? 'system', opts.idempotencyKey)

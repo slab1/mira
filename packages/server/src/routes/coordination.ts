@@ -17,6 +17,7 @@
  *   GET    /coordination/health            → hub health
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import type { Context, Hono } from 'hono'
 import { CoordinationHub, FencingTokenError } from '../agents/coordination.js'
 import type { SharedCoordinationHub } from '../agents/coordination-pg.js'
@@ -44,9 +45,7 @@ export function mountCoordinationRoutes(
   deps: CoordinationRouteDeps = {},
 ) {
   const hub = deps.hub ?? deps.coordination ?? new CoordinationHub()
-  const strictAuth =
-    deps.requireAuth ??
-    (Boolean(deps.resolveOwner) || process.env.NODE_ENV === 'production')
+  const strictAuth = deps.requireAuth ?? (Boolean(deps.resolveOwner) || isProduction())
 
   const resolveCaller = (
     c: Context<{ Variables: { requestId: string } }>,

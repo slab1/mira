@@ -11,6 +11,7 @@
  * - Version-aware patches (`patchConflicts`), all-or-nothing transactions, shared `status()`
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { createHash } from 'node:crypto'
 import type { MiraDB } from '../storage/db.js'
 
@@ -31,10 +32,7 @@ export interface CoordinationStore {
 }
 
 export type FencingFailureCode =
-  | 'MISSING_LEASE'
-  | 'EXPIRED_LEASE'
-  | 'HOLDER_MISMATCH'
-  | 'STALE_FENCING_TOKEN'
+  'MISSING_LEASE' | 'EXPIRED_LEASE' | 'HOLDER_MISMATCH' | 'STALE_FENCING_TOKEN'
 
 export class FencingTokenError extends Error {
   readonly code: FencingFailureCode
@@ -121,12 +119,10 @@ export interface TransactionalCoordinationStore extends CoordinationStore {
     lockTtlMs: number
     now: number
   }): ClaimDecision
-  releaseTaskTx(input: {
-    taskId: string
-    owner: string
-    fencingToken?: number
-    now: number
-  }): { ok: boolean; error?: string }
+  releaseTaskTx(input: { taskId: string; owner: string; fencingToken?: number; now: number }): {
+    ok: boolean
+    error?: string
+  }
   renewTaskTx(input: {
     taskId: string
     owner: string
@@ -164,12 +160,7 @@ export interface TransactionalCoordinationStore extends CoordinationStore {
     expiresAt?: number
     errors: string[]
   }
-  assertFencingTx(input: {
-    path: string
-    owner: string
-    fencingToken: number
-    now: number
-  }): {
+  assertFencingTx(input: { path: string; owner: string; fencingToken: number; now: number }): {
     ok: boolean
     code?: FencingFailureCode
     error?: string
@@ -1038,9 +1029,8 @@ export function createSqliteCoordinationStore(db: MiraDB): TransactionalCoordina
     },
 
     patchConflictsTx(path, baseHash, owner) {
-      const last = sqlite
-        .prepare('SELECT * FROM coordination_writes WHERE path = ?')
-        .get(path) as WriteRow | undefined
+      const last = sqlite.prepare('SELECT * FROM coordination_writes WHERE path = ?').get(path) as
+        WriteRow | undefined
       if (!last) return { stale: false, conflicts: [] }
       if (last.hash === String(baseHash).slice(0, 64)) return { stale: false, conflicts: [] }
       return {
@@ -1102,10 +1092,10 @@ export interface CoordinationHubOptions {
 function isStoreLike(v: unknown): v is CoordinationStore {
   return Boolean(
     v &&
-      typeof v === 'object' &&
-      typeof (v as CoordinationStore).load === 'function' &&
-      typeof (v as CoordinationStore).save === 'function' &&
-      typeof (v as CoordinationStore).clear === 'function',
+    typeof v === 'object' &&
+    typeof (v as CoordinationStore).load === 'function' &&
+    typeof (v as CoordinationStore).save === 'function' &&
+    typeof (v as CoordinationStore).clear === 'function',
   )
 }
 
@@ -1138,8 +1128,7 @@ export class CoordinationHub {
     this.requireFencingOnWrites = normalizedOpts.requireFencingOnWrites ?? false
     this.store = normalizedOpts.store
     this.strictPersistence =
-      normalizedOpts.strictPersistence ??
-      (isTransactionalStore(this.store) || process.env.NODE_ENV === 'production')
+      normalizedOpts.strictPersistence ?? (isTransactionalStore(this.store) || isProduction())
 
     if (this.store && !isTransactionalStore(this.store)) {
       try {
@@ -1514,7 +1503,9 @@ export class CoordinationHub {
         continue
       }
       if (tok === undefined || lock.fencingToken !== tok) {
-        errors.push(`file ${path} fencing token mismatch (expected ${lock.fencingToken}, got ${tok})`)
+        errors.push(
+          `file ${path} fencing token mismatch (expected ${lock.fencingToken}, got ${tok})`,
+        )
         continue
       }
       lock.expiresAt = newExpiresAt
@@ -1532,7 +1523,8 @@ export class CoordinationHub {
   unlockFiles(
     owner: string,
     paths: string[],
-    nowOrOpts: number | { now?: number; fencingTokens?: number | Record<string, number> } = Date.now(),
+    nowOrOpts:
+      number | { now?: number; fencingTokens?: number | Record<string, number> } = Date.now(),
   ): { unlocked: string[]; errors: string[] } {
     const now = typeof nowOrOpts === 'number' ? nowOrOpts : (nowOrOpts.now ?? Date.now())
     const fencingTokens = typeof nowOrOpts === 'number' ? undefined : nowOrOpts.fencingTokens
@@ -1561,7 +1553,9 @@ export class CoordinationHub {
             ? fencingTokens
             : fencingTokens[path]
       if (tok !== undefined && lock.fencingToken !== tok) {
-        errors.push(`file ${path} fencing token mismatch (expected ${lock.fencingToken}, got ${tok})`)
+        errors.push(
+          `file ${path} fencing token mismatch (expected ${lock.fencingToken}, got ${tok})`,
+        )
         continue
       }
       this.locks.delete(path)
@@ -1648,8 +1642,7 @@ export class CoordinationHub {
     hash: string,
     owner: string,
     nowOrOpts:
-      | number
-      | { now?: number; fencingToken?: number; requireFencing?: boolean } = Date.now(),
+      number | { now?: number; fencingToken?: number; requireFencing?: boolean } = Date.now(),
   ): FileWrite {
     const now = typeof nowOrOpts === 'number' ? nowOrOpts : (nowOrOpts.now ?? Date.now())
     const fencingToken = typeof nowOrOpts === 'number' ? undefined : nowOrOpts.fencingToken
@@ -1865,7 +1858,10 @@ export class CoordinationHub {
  * Scope a coordination resource/file key to an explicit workspaceId so agents
  * operating in isolated workspaces do not falsely collide on relative file paths.
  */
-export function workspaceScopedPath(workspaceId: string | undefined | null, filePath: string): string {
+export function workspaceScopedPath(
+  workspaceId: string | undefined | null,
+  filePath: string,
+): string {
   if (!workspaceId) return filePath
   return `ws:${workspaceId}:${filePath}`
 }
@@ -1880,4 +1876,3 @@ export type {
   SharedCoordinationHubOptions,
   SharedCoordinationStatus,
 } from './coordination-pg.js'
-

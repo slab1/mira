@@ -3,6 +3,7 @@
  * Initialize all core services aligned with bootstrap/main.ts
  */
 
+import { isProduction } from '../auth/dev-mode.js'
 import { Bus } from '../bus/index.js'
 import { SubgatewayRegistry } from '../gateway/registry.js'
 import { GatewayRouter, createRoutingGateway } from '../gateway/router.js'
@@ -306,7 +307,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       strictPersistence: true,
     })
   } catch (coordErr) {
-    if (process.env.NODE_ENV === 'production') throw coordErr
+    if (isProduction()) throw coordErr
     coordination = new CoordinationHub()
   }
 
