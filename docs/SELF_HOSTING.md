@@ -31,10 +31,13 @@ docker run -d --name mira --restart unless-stopped \
   -p 4096:4096 \
   --env-file ~/.mira/mira.env \
   -v mira-data:/app/data \
-  ghcr.io/slab1/mira:main
+  ghcr.io/slab1/mira:latest
 ```
 
-Tags published to GHCR: the branch name (`main`), `sha-<full commit sha>`, and release versions.
+Use `:latest`. It is built by the CD workflow for both `linux/amd64` and `linux/arm64`, so it runs on
+x86 servers and on Arm machines such as Oracle's free Ampere A1 and Raspberry Pi. Other tags: the short
+commit SHA and release versions. Images tagged `main` / `sha-<sha>` come from the Deployment workflow and
+are amd64 only, so avoid them on Arm.
 If the package is private, run `docker login ghcr.io` first (a token with `read:packages`).
 
 Or with the repo's compose file: copy `.env.example` to `.env`, fill it in, then `docker compose up -d`.
@@ -55,7 +58,7 @@ Any other environment (including `NODE_ENV` unset) is treated as production and 
 ## 6. Updating
 
 ```bash
-docker pull ghcr.io/slab1/mira:main && docker rm -f mira && # re-run the command in step 3
+docker pull ghcr.io/slab1/mira:latest && docker rm -f mira && # re-run the command in step 3
 ```
 
 The `mira-data` volume keeps your database across upgrades.
