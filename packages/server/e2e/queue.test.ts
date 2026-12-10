@@ -1,3 +1,4 @@
+// E2E: message queue. Without a provider key the prompt preflight returns 400 NO_API_KEY.
 /** E2E: queue-while-streaming — messages queue during a turn, drain as chained turns */
 import { describe, test, beforeAll, afterAll, expect } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
