@@ -1,6 +1,6 @@
 /**
  * Mira Session Helpers
- * 
+ *
  * Helper functions for session and prompt management.
  */
 
@@ -69,8 +69,10 @@ export function summarizeToolTraces(messages: LoopMessage[], stepCount: number):
       .flatMap((m) => m.toolCalls?.map((tc) => tc.name) ?? [])
       .join(', ')
     const results = toolCallBuffer
-      .flatMap((m) =>
-        m.toolResults?.map((tr) => `${tr.name}: ${JSON.stringify(tr.result).slice(0, 120)}`) ?? [],
+      .flatMap(
+        (m) =>
+          m.toolResults?.map((tr) => `${tr.name}: ${JSON.stringify(tr.result).slice(0, 120)}`) ??
+          [],
       )
       .join('; ')
     summarized.push({
@@ -126,10 +128,7 @@ export function isSubgatewayRegistry(value: unknown): value is SubgatewayRegistr
 /**
  * Resolve the lane for a session based on model and configuration.
  */
-export function resolveLane(
-  modelID: string,
-  configOverrides?: Partial<{ lane: string }>,
-): string {
+export function resolveLane(modelID: string, configOverrides?: Partial<{ lane: string }>): string {
   const cfg = getConfig()
   const routing = cfg.routing as Record<string, unknown> | undefined
   const laneMapping = routing?.laneModel as Record<string, string> | undefined
@@ -163,7 +162,8 @@ export function laneCostCap(lane: string): number {
  */
 export function tierModel(tier: string | undefined, fallbackSmall?: string): string {
   const cfg = getConfig()
-  const tierModels = (cfg as unknown as Record<string, unknown>).tierModels as Record<string, string> | undefined
+  const tierModels = (cfg as unknown as Record<string, unknown>).tierModels as
+    Record<string, string> | undefined
   if (tier && tierModels?.[tier]) {
     return tierModels[tier]
   }
@@ -175,7 +175,8 @@ export function tierModel(tier: string | undefined, fallbackSmall?: string): str
  */
 export function priceForModel(modelID: string): [number, number] {
   const cfg = getConfig()
-  const pricing = (cfg as unknown as Record<string, unknown>).modelPricing as Record<string, [number, number]> | undefined
+  const pricing = (cfg as unknown as Record<string, unknown>).modelPricing as
+    Record<string, [number, number]> | undefined
   return pricing?.[modelID] ?? [0, 0]
 }
 
@@ -249,9 +250,35 @@ export function resolveEffectiveModel(input: {
     candidate = input.sessionModel
   }
 
-  // 4. Config default
+  // 4. Config default — if its provider has no key but another configured fallback does,
+  //    prefer the keyed one so a Google-only (or OpenRouter-less) install works out of the box.
   if (!candidate) {
     candidate = cfg.model
+    try {
+      const reg = buildRegistry(cfg)
+      let defaultKeyless = false
+      try {
+        reg.resolve(cfg.model)
+      } catch (e) {
+        // resolve() throws NO_API_KEY when the default's provider has no credentials
+        defaultKeyless = (e as { code?: string })?.code === 'NO_API_KEY'
+      }
+      if (defaultKeyless) {
+        const fallbacks = (cfg.routing?.fallbacks as string[] | undefined) ?? []
+        for (const fb of fallbacks) {
+          if (isRetired(fb)) continue
+          try {
+            const r = reg.resolve(fb)
+            if (reg.hasKey(r.providerKey)) {
+              candidate = `${r.providerKey}/${r.modelID}`
+              break
+            }
+          } catch {
+            continue
+          }
+        }
+      }
+    } catch {}
   }
 
   // If candidate is retired, fall back to configured fallbacks (preferring keyed providers)
