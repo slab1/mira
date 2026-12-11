@@ -5,6 +5,7 @@
 
 import { Hono, type Context } from 'hono'
 import { hashKey, tokenEquals } from './auth-helpers.js'
+import { terminalEnabled, terminalSandboxed } from './terminal-policy.js'
 import { isDevLike, isProduction } from '../auth/dev-mode'
 import type { Services } from './services.js'
 import type { MiraConfig } from '../types/index.js'
@@ -252,10 +253,8 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     learning,
     gateway,
     metrics,
-    TERMINAL_ENABLED: process.env.MIRA_TERMINAL_ENABLED !== '0',
-    TERMINAL_SANDBOX:
-      process.env.MIRA_TERMINAL_SANDBOX === '1' ||
-      (process.env.MIRA_TERMINAL_SANDBOX !== '0' && !isDevLike()),
+    TERMINAL_ENABLED: terminalEnabled(),
+    TERMINAL_SANDBOX: terminalSandboxed(),
     REQUIRED_TOKEN: requiredToken,
     API_KEY_OWNERS: apiKeys,
     CORS_ORIGIN_LIST: corsOriginList,
