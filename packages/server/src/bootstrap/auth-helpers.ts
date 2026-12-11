@@ -4,7 +4,15 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 
-/** SHA-256 hex digest of a credential; used as the lookup key for stored API keys. */
+/**
+ * SHA-256 hex digest of a credential; used as the lookup key for stored API keys.
+ *
+ * Deliberately NOT a password hash (PBKDF2/bcrypt): API keys are long random secrets, not
+ * human-chosen passwords, so a fast hash is correct for them, and key hashes are persisted
+ * by routes/admin.ts as plain SHA-256 — changing the algorithm here would invalidate every
+ * issued key. A slow KDF would also add ~100ms of CPU to every authenticated request.
+ * CodeQL's js/insufficient-password-hash alert on this function is a false positive.
+ */
 export function hashKey(s: string): string {
   return createHash('sha256').update(s).digest('hex')
 }
