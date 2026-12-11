@@ -311,7 +311,11 @@ export function createAppStore(
     }, delay)
   }
 
-  async function reconcileCurrentSession(reason?: { expected?: number; received?: number; reset?: boolean }) {
+  async function reconcileCurrentSession(reason?: {
+    expected?: number
+    received?: number
+    reset?: boolean
+  }) {
     const id = state.currentId
     if (reason?.reset) {
       console.warn('[realtime] server sequence reset detected — reconciling session state')
@@ -324,11 +328,7 @@ export function createAppStore(
       await loadSessions?.()
     } catch {}
     if (id) {
-      await Promise.all([
-        loadMessages(id),
-        loadTodos(id),
-        loadPendingPermissions(id),
-      ])
+      await Promise.all([loadMessages(id), loadTodos(id), loadPendingPermissions(id)])
     }
   }
 
@@ -603,8 +603,7 @@ export function createAppStore(
       const currentValid = !!state.currentId && sessions.some((s) => s.id === state.currentId)
       if (!currentValid && sessions.length > 0) {
         const saved = savedCurrentId()
-        const target =
-          saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
+        const target = saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
         await selectSession(target)
       } else if (!currentValid && sessions.length === 0) {
         persistCurrentId(null)
@@ -787,7 +786,8 @@ export function createAppStore(
       // Reconcile queue with server truth (queued items drain as chained turns)
       try {
         const q = await apiClient.getQueue(id)
-        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
+          return
         setState('queued', q)
       } catch {}
     } catch (e) {
@@ -898,8 +898,7 @@ export function createAppStore(
     setInput('')
 
     const displaySummary =
-      prompt ||
-      `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
+      prompt || `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
     const optimisticParts: Part[] = []
     if (prompt) {
       optimisticParts.push({ type: 'text', text: prompt })
@@ -1133,9 +1132,7 @@ export function createAppStore(
         const err = e as { status?: number; code?: string; message?: string }
         const message = err?.message || String(e)
         if (!stream.text && state.currentId === sessionId) {
-          setState('messages', (msgs) =>
-            msgs.filter((m) => m.id !== userMsg.id && m.id !== asstId),
-          )
+          setState('messages', (msgs) => msgs.filter((m) => m.id !== userMsg.id && m.id !== asstId))
           if (prompt && !input()) {
             setInput(prompt)
           }
@@ -1150,10 +1147,16 @@ export function createAppStore(
             toast.error(
               'Session workspace directory is missing or unavailable after restart. Start a new chat or select a project to continue.',
             )
-          } else if (err?.status === 403 || err?.code === 'WORKSPACE_FORBIDDEN' || err?.code === 'WORKSPACE_CONFINEMENT_VIOLATION') {
+          } else if (
+            err?.status === 403 ||
+            err?.code === 'WORKSPACE_FORBIDDEN' ||
+            err?.code === 'WORKSPACE_CONFINEMENT_VIOLATION'
+          ) {
             toast.error(`Workspace access denied: ${message}`)
           } else if (err?.status === 404) {
             toast.error('Session not found. Start a new chat to continue.')
+          } else if (err?.code === 'NO_API_KEY' || /no api key configured/i.test(message)) {
+            // The chat error card already explains this and offers "Connect API Key".
           } else {
             toast.error(message)
           }
