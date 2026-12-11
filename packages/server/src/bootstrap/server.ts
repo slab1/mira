@@ -4,7 +4,7 @@
  */
 
 import { Hono, type Context } from 'hono'
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { hashKey, tokenEquals } from './auth-helpers.js'
 import { isDevLike, isProduction } from '../auth/dev-mode'
 import type { Services } from './services.js'
 import type { MiraConfig } from '../types/index.js'
@@ -62,16 +62,6 @@ export interface ServerConfig {
   gitSha?: string
   startedAt?: string
   requireAuth?: boolean
-}
-
-function hashKey(s: string): string {
-  return createHash('sha256').update(s).digest('hex')
-}
-
-function tokenEquals(a: string, b: string): boolean {
-  const ha = createHash('sha256').update(a).digest()
-  const hb = createHash('sha256').update(b).digest()
-  return timingSafeEqual(ha, hb)
 }
 
 /**

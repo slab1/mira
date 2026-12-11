@@ -20,7 +20,8 @@
  */
 
 import { Hono, type Context } from 'hono'
-import { timingSafeEqual, randomBytes, createHash } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
+import { hashKey, tokenEquals } from './auth-helpers.js'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import {
@@ -312,9 +313,6 @@ if (REQUIRED_TOKEN === 'change-me-to-a-long-random-secret') {
   }
   REQUIRED_TOKEN = ''
 }
-function hashKey(s: string): string {
-  return createHash('sha256').update(s).digest('hex')
-}
 const API_KEY_OWNERS = new Map<string, string>()
 // Per-credential roles (keyed by credential hash) — fixes the issue where
 // multiple credentials for the same owner would share a single role.
@@ -406,12 +404,6 @@ function resolveRole(token: string): Role {
     if (legacyRole) return legacyRole
   }
   return roleForOwner(owner, new Map()) // default operator for unknown owners
-}
-function tokenEquals(a: string, b: string): boolean {
-  // Hash then compare — always 32 bytes, no length leak via timing (P3-4)
-  const ha = createHash('sha256').update(a).digest()
-  const hb = createHash('sha256').update(b).digest()
-  return timingSafeEqual(ha, hb)
 }
 let HOST: string = process.env.HOST ?? '127.0.0.1'
 const ALLOWED_HOSTS = new Set(['127.0.0.1', 'localhost', '0.0.0.0', '::1'])
@@ -2213,8 +2205,7 @@ async function main() {
                 const isTerminal = (w.data as MiraWSData | undefined)?.isTerminal === true
                 const token = (event as { token?: string } | null)?.token
                 const cwd =
-                  (event as { cwd?: string } | null)?.cwd ??
-                  (w.data as MiraWSData | undefined)?.cwd
+                  (event as { cwd?: string } | null)?.cwd ?? (w.data as MiraWSData | undefined)?.cwd
                 const projectId =
                   (event as { projectId?: string } | null)?.projectId ??
                   (w.data as MiraWSData | undefined)?.projectId
