@@ -40,7 +40,8 @@ export type FilePill = {
 
 function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
   const isAttachment = () => props.pill.source === 'attachment'
-  const label = () => (isAttachment() ? (props.pill.name ?? props.pill.path) : `@${props.pill.path}`)
+  const label = () =>
+    isAttachment() ? (props.pill.name ?? props.pill.path) : `@${props.pill.path}`
   const sizeBadge = () =>
     isAttachment() && typeof props.pill.size === 'number'
       ? formatAttachmentSize(props.pill.size)
@@ -254,8 +255,18 @@ function ModelSelector(props: {
   // Flatten models grouped by provider, sorting configured/keyed providers first
   const grouped = createMemo(() => {
     const q = search().toLowerCase().trim()
-    const keyed: Array<{ provider: string; providerId: string; hasKey: boolean; models: string[] }> = []
-    const unkeyed: Array<{ provider: string; providerId: string; hasKey: boolean; models: string[] }> = []
+    const keyed: Array<{
+      provider: string
+      providerId: string
+      hasKey: boolean
+      models: string[]
+    }> = []
+    const unkeyed: Array<{
+      provider: string
+      providerId: string
+      hasKey: boolean
+      models: string[]
+    }> = []
     for (const p of providers()) {
       const models = (p.models ?? [])
         .map(providerModelId)
@@ -321,9 +332,7 @@ function ModelSelector(props: {
           gap: '6px',
           padding: '4px 8px',
           'font-size': 'var(--fs-xs)',
-          border: currentMissingKey()
-            ? '1px solid var(--warn-border)'
-            : '1px solid var(--border)',
+          border: currentMissingKey() ? '1px solid var(--warn-border)' : '1px solid var(--border)',
           'border-radius': 'var(--r-md)',
           background: open()
             ? 'var(--bg-active)'
@@ -568,10 +577,7 @@ function ModelSelector(props: {
 
 // ── Agent selector ────────────────────────────────────────────────────
 
-function AgentSelector(props: {
-  value?: string
-  onSelect?: (agent: string) => void
-}) {
+function AgentSelector(props: { value?: string; onSelect?: (agent: string) => void }) {
   const [open, setOpen] = createSignal(false)
   let containerRef: HTMLDivElement | undefined
 
@@ -682,9 +688,18 @@ function AgentSelector(props: {
                 }}
               >
                 <span>{lane.icon}</span>
-                <div style={{ display: 'flex', 'flex-direction': 'column', flex: '1', 'min-width': '0' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    flex: '1',
+                    'min-width': '0',
+                  }}
+                >
                   <span style={{ 'font-weight': '600' }}>{lane.label}</span>
-                  <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)' }}>{lane.desc}</span>
+                  <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)' }}>
+                    {lane.desc}
+                  </span>
                 </div>
                 <Show when={currentLane().id === lane.id}>
                   <span style={{ 'font-size': '10px', color: 'var(--accent)' }}>✓</span>
@@ -699,6 +714,26 @@ function AgentSelector(props: {
 }
 
 // ── PromptInput ──────────────────────────────────────────────────────
+
+// Minimal typing for the browser Web Speech API (not in lib.dom for all targets).
+interface SpeechResultEvent {
+  resultIndex: number
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>
+}
+interface SpeechRecognitionLike {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  onresult: ((ev: SpeechResultEvent) => void) | null
+  onerror: ((ev: { error?: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+type SpeechWindow = {
+  SpeechRecognition?: new () => SpeechRecognitionLike
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike
+}
 
 export function PromptInput(props: {
   value: string
@@ -730,7 +765,7 @@ export function PromptInput(props: {
   const [voiceAvailable, setVoiceAvailable] = createSignal(false)
   const [isDragging, setIsDragging] = createSignal(false)
   let disposed = false
-  let speechRec: any = null
+  let speechRec: SpeechRecognitionLike | null = null
   let mediaRecorder: MediaRecorder | null = null
   let mediaStream: MediaStream | null = null
   let audioChunks: BlobPart[] = []
@@ -847,11 +882,18 @@ export function PromptInput(props: {
       return
     }
     if (blob.size > MAX_AUDIO_BYTES) {
-      toast.warn('Audio clip exceeds 3.5 MB upload limit. Please use a shorter recording or smaller file.')
+      toast.warn(
+        'Audio clip exceeds 3.5 MB upload limit. Please use a shorter recording or smaller file.',
+      )
       return
     }
     const mimeType = inferAudioMime(filename, rawMime)
-    const ext = mimeType.split('/')[1] === 'mpeg' ? 'mp3' : mimeType.split('/')[1] === 'mp4' ? 'm4a' : mimeType.split('/')[1] || 'webm'
+    const ext =
+      mimeType.split('/')[1] === 'mpeg'
+        ? 'mp3'
+        : mimeType.split('/')[1] === 'mp4'
+          ? 'm4a'
+          : mimeType.split('/')[1] || 'webm'
     const safeFilename = filename || `recording.${ext}`
     setIsTranscribing(true)
     try {
@@ -888,7 +930,9 @@ export function PromptInput(props: {
       const msg = (err as Error).message ?? String(err)
       if (msg.includes('501') || msg.includes('NO_VOICE_PROVIDER')) {
         setVoiceAvailable(false)
-        toast.warn('Server voice provider unavailable — using browser speech recognition next time.')
+        toast.warn(
+          'Server voice provider unavailable — using browser speech recognition next time.',
+        )
       } else {
         toast.error(`Transcription failed: ${msg}`)
       }
@@ -896,8 +940,6 @@ export function PromptInput(props: {
       if (!disposed) setIsTranscribing(false)
     }
   }
-
-
 
   const isMicPolicyBlocked = (): boolean => {
     try {
@@ -937,9 +979,13 @@ export function PromptInput(props: {
       notifyMicUnavailable('denied')
       return
     }
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    const SpeechRec =
+      (window as unknown as SpeechWindow).SpeechRecognition ||
+      (window as unknown as SpeechWindow).webkitSpeechRecognition
     if (!SpeechRec) {
-      toast.warn('Voice dictation requires a Gemini/OpenAI API key on the server or browser SpeechRecognition.')
+      toast.warn(
+        'Voice dictation requires a Gemini/OpenAI API key on the server or browser SpeechRecognition.',
+      )
       return
     }
     try {
@@ -950,7 +996,7 @@ export function PromptInput(props: {
       speechRec.continuous = true
       speechRec.interimResults = true
       speechRec.lang = navigator.language || 'en-US'
-      speechRec.onresult = (ev: any) => {
+      speechRec.onresult = (ev: SpeechResultEvent) => {
         if (disposed || !ev?.results) return
         const next = computeSpeechTranscriptUpdate(
           speechBaseText,
@@ -965,7 +1011,7 @@ export function PromptInput(props: {
           queueMicrotask(autoGrow)
         }
       }
-      speechRec.onerror = (ev: any) => {
+      speechRec.onerror = (ev: { error?: string }) => {
         if (disposed) return
         setIsListening(false)
         const err = String(ev?.error ?? '')
@@ -1020,7 +1066,9 @@ export function PromptInput(props: {
       peakLevel = 0
       silenceSampleCount = 0
       try {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
         if (AudioCtx) {
           audioCtx = new AudioCtx()
           void audioCtx.resume().catch(() => {})
@@ -1048,10 +1096,13 @@ export function PromptInput(props: {
         'audio/ogg;codecs=opus',
       ]
       const mimeType =
-        preferredTypes.find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(t)) ||
-        ''
+        preferredTypes.find(
+          (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(t),
+        ) || ''
       audioChunks = []
-      mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream)
+      mediaRecorder = mimeType
+        ? new MediaRecorder(mediaStream, { mimeType })
+        : new MediaRecorder(mediaStream)
       mediaRecorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) audioChunks.push(ev.data)
       }
@@ -1077,7 +1128,11 @@ export function PromptInput(props: {
       if (disposed) return
       setIsListening(false)
       const name = (err as Error)?.name ?? ''
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      if (
+        name === 'NotAllowedError' ||
+        name === 'PermissionDeniedError' ||
+        name === 'SecurityError'
+      ) {
         notifyMicUnavailable('denied')
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         notifyMicUnavailable('missing')
@@ -1127,7 +1182,10 @@ export function PromptInput(props: {
 
     const existingAttachments = (props.filePills ?? []).filter((p) => p.source === 'attachment')
     let attachmentCount = existingAttachments.length
-    let totalEncodedChars = existingAttachments.reduce((sum, p) => sum + attachmentEncodedSize(p), 0)
+    let totalEncodedChars = existingAttachments.reduce(
+      (sum, p) => sum + attachmentEncodedSize(p),
+      0,
+    )
 
     for (const file of files) {
       if (isAudioFile(file.type || '', file.name)) {
@@ -1495,8 +1553,8 @@ export function PromptInput(props: {
         placeholder={
           props.researchMode && props.researchMode !== 'off'
             ? `Live Online Research (${props.researchMode === 'deep-investigation' ? 'Deep Plan' : 'Quick Grounded'}) — ask anything to search the web…`
-            : props.placeholder ??
-              'Message Mira…  ( / for commands · /research · /fanout · @ for files · paste/drop screenshots · ⌘K palette )'
+            : (props.placeholder ??
+              'Message Mira…  ( / for commands · /research · /fanout · @ for files · paste/drop screenshots · ⌘K palette )')
         }
         aria-label="Message Mira"
         aria-autocomplete="list"
@@ -1520,10 +1578,7 @@ export function PromptInput(props: {
             value={props.selectedModel}
             onSelect={props.onModelSelect}
           />
-          <AgentSelector
-            value={props.selectedAgent}
-            onSelect={props.onAgentSelect}
-          />
+          <AgentSelector value={props.selectedAgent} onSelect={props.onAgentSelect} />
           <Show when={props.onResearchModeChange}>
             <button
               type="button"
@@ -1558,8 +1613,7 @@ export function PromptInput(props: {
                   props.researchMode && props.researchMode !== 'off'
                     ? 'var(--accent)'
                     : 'var(--fg-muted)',
-                'font-weight':
-                  props.researchMode && props.researchMode !== 'off' ? '600' : '500',
+                'font-weight': props.researchMode && props.researchMode !== 'off' ? '600' : '500',
                 cursor: 'pointer',
                 'min-height': '32px',
               }}
@@ -1595,7 +1649,17 @@ export function PromptInput(props: {
               'min-height': '32px',
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
               <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
             </svg>
             <span>Attach</span>
@@ -1623,7 +1687,13 @@ export function PromptInput(props: {
                     ? 'Record voice note (Server AI transcription)'
                     : 'Start voice dictation (Speech-to-text)'
             }
-            aria-label={isTranscribing() ? 'Transcribing audio' : isListening() ? 'Stop voice dictation' : 'Start voice recognition'}
+            aria-label={
+              isTranscribing()
+                ? 'Transcribing audio'
+                : isListening()
+                  ? 'Stop voice dictation'
+                  : 'Start voice recognition'
+            }
             aria-pressed={isListening() ? 'true' : 'false'}
             style={{
               display: 'inline-flex',
@@ -1631,23 +1701,44 @@ export function PromptInput(props: {
               gap: '5px',
               padding: '4px 9px',
               'font-size': 'var(--fs-xs)',
-              border: isListening() ? '1px solid var(--danger)' : isTranscribing() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+              border: isListening()
+                ? '1px solid var(--danger)'
+                : isTranscribing()
+                  ? '1px solid var(--accent-border)'
+                  : '1px solid var(--border)',
               'border-radius': 'var(--r-md)',
-              background: isListening() ? 'var(--danger-soft)' : isTranscribing() ? 'var(--accent-soft)' : 'var(--bg-surface)',
-              color: isListening() ? 'var(--danger)' : isTranscribing() ? 'var(--accent)' : 'var(--fg-muted)',
+              background: isListening()
+                ? 'var(--danger-soft)'
+                : isTranscribing()
+                  ? 'var(--accent-soft)'
+                  : 'var(--bg-surface)',
+              color: isListening()
+                ? 'var(--danger)'
+                : isTranscribing()
+                  ? 'var(--accent)'
+                  : 'var(--fg-muted)',
               cursor: isTranscribing() ? 'wait' : 'pointer',
               'font-weight': isListening() || isTranscribing() ? '700' : '500',
               'min-height': '32px',
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
               <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
               <line x1="12" x2="12" y1="19" y2="22" />
             </svg>
             <span>{isTranscribing() ? 'Transcribing…' : isListening() ? 'Stop' : 'Voice'}</span>
           </button>
-
         </div>
         <Show
           when={!props.streaming}
