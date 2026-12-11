@@ -21,7 +21,8 @@
 
 import { Hono, type Context } from 'hono'
 import { randomBytes, createHash } from 'node:crypto'
-import { hashKey, tokenEquals } from './auth-helpers.js'
+import { hashKey } from './auth-helpers.js'
+import { createCredentialResolver } from './credential-resolver.js'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import {
@@ -32,7 +33,7 @@ import {
   readFileSync,
   appendFileSync,
 } from 'node:fs'
-import { parseKeyPair, roleForOwner, isRole, type Role } from '../auth/roles.js'
+import { parseKeyPair, isRole, type Role } from '../auth/roles.js'
 import {
   DEFAULT_SANDBOX_ALLOWED_COMMANDS,
   parseSandboxedCommand,
@@ -351,60 +352,14 @@ function orgOfOwner(owner: string | null | undefined): string | undefined {
   if (!owner) return undefined
   return ORG_MEMBERS.get(owner)?.org
 }
-function resolveOwner(token: string): string | undefined {
-  if (!token) return undefined
-  if (REQUIRED_TOKEN && tokenEquals(token, REQUIRED_TOKEN)) return 'default'
-  if (isDevLike()) {
-    if (tokenEquals(token, 'dev-local-token-not-secret')) return 'default'
-    const devToken = process.env.VITE_MIRA_TOKEN?.trim()
-    if (devToken && tokenEquals(token, devToken)) return 'default'
-  }
-  const h = hashKey(token)
-  // Check if credential is revoked or expired
-  const revokedAt = API_KEY_REVOKED_AT.get(h)
-  if (revokedAt !== undefined && revokedAt !== null) return undefined // revoked
-  const expiresAt = API_KEY_EXPIRES_AT.get(h)
-  if (expiresAt !== undefined && expiresAt !== null && Date.now() > expiresAt) return undefined // expired
-  return API_KEY_OWNERS.get(h) ?? API_KEY_OWNERS.get(token)
-}
-/** RBAC (P3.1): role for a bearer — 'default' owner role is configurable.
- *  Default: admin (backward compatible). Set MIRA_MASTER_TOKEN_ROLE=operator
- *  to use the master token for routine access without admin privileges.
- *  For DB-issued keys, role is per-credential (keyed by hash).
- *  For legacy env keys (MIRA_API_KEYS), role is per-owner (legacy behavior).
- *  Expired or revoked credentials return 'operator' (effectively unauthorized via resolveOwner). */
-function resolveRole(token: string): Role {
-  if (!token) return 'operator'
-  const devToken = process.env.VITE_MIRA_TOKEN?.trim()
-  const isDevMasterToken =
-    isDevLike() &&
-    (tokenEquals(token, 'dev-local-token-not-secret') ||
-      (!!devToken && tokenEquals(token, devToken)))
-  if ((REQUIRED_TOKEN && tokenEquals(token, REQUIRED_TOKEN)) || isDevMasterToken) {
-    // Master token role: configurable via MIRA_MASTER_TOKEN_ROLE (default: admin)
-    const masterRole = process.env.MIRA_MASTER_TOKEN_ROLE?.toLowerCase()
-    if (masterRole === 'viewer' || masterRole === 'operator' || masterRole === 'admin') {
-      return masterRole as Role
-    }
-    return 'admin' // default: backward compatible
-  }
-  const h = hashKey(token)
-  // Check if credential is revoked or expired
-  const revokedAt = API_KEY_REVOKED_AT.get(h)
-  if (revokedAt !== undefined && revokedAt !== null) return 'operator' // revoked
-  const expiresAt = API_KEY_EXPIRES_AT.get(h)
-  if (expiresAt !== undefined && expiresAt !== null && Date.now() > expiresAt) return 'operator' // expired
-  // First check per-credential roles (DB-issued keys)
-  const credRole = API_KEY_CREDENTIAL_ROLES.get(h)
-  if (credRole) return credRole
-  // Fall back to legacy per-owner roles (env MIRA_API_KEYS)
-  const owner = API_KEY_OWNERS.get(h) ?? API_KEY_OWNERS.get(token)
-  if (owner) {
-    const legacyRole = LEGACY_API_KEY_ROLES.get(owner)
-    if (legacyRole) return legacyRole
-  }
-  return roleForOwner(owner, new Map()) // default operator for unknown owners
-}
+const { resolveOwner, resolveRole } = createCredentialResolver({
+  requiredToken: () => REQUIRED_TOKEN,
+  owners: API_KEY_OWNERS,
+  credentialRoles: API_KEY_CREDENTIAL_ROLES,
+  expiresAt: API_KEY_EXPIRES_AT,
+  revokedAt: API_KEY_REVOKED_AT,
+  legacyRoles: LEGACY_API_KEY_ROLES,
+})
 let HOST: string = process.env.HOST ?? '127.0.0.1'
 const ALLOWED_HOSTS = new Set(['127.0.0.1', 'localhost', '0.0.0.0', '::1'])
 if (!ALLOWED_HOSTS.has(HOST)) {
