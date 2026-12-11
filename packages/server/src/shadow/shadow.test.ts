@@ -255,6 +255,9 @@ describe('shadow candidate versioning (§5 candidate ≠ production by measureme
     expect(run.candidateVersion).toBe(registry.get('tool')!.version)
     expect(run.parentVersion).toBe(registry.get('tool')!.version)
     // parity: candidate == production for the shadowed engine
-    expect(run.benchmark.candidate.tool.latencyMs).toBe(run.benchmark.production.tool.latencyMs)
+    // Both sides measure the same engine; allow a few ms of timer jitter (exact equality flaked 0 vs 1ms in CI).
+    expect(
+      Math.abs(run.benchmark.candidate.tool.latencyMs - run.benchmark.production.tool.latencyMs),
+    ).toBeLessThanOrEqual(25)
   })
 })
