@@ -54,7 +54,7 @@ import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, cpSync } from 'node:fs'
 import { relative } from 'node:path'
 import { classifyBashArity } from '../permission/index.js'
 import {
@@ -1730,8 +1730,8 @@ export class SessionPrompt {
     const initialSubscriber = this.createSubscriber(initialWriter)
     activeStream.subscribers.add(initialSubscriber)
 
-    // SSE heartbeat — tunnel intermediaries idle-timeout silent connections
-    const HEARTBEAT_MS = 20_000
+    // SSE heartbeat — intermediaries/proxies idle-timeout silent connections during slow TTFB
+    const HEARTBEAT_MS = 8_000
     const heartbeat = setInterval(() => {
       if (activeStream.status !== 'running') {
         clearInterval(heartbeat)
@@ -1857,7 +1857,14 @@ export class SessionPrompt {
       }
     }
 
-    // Run loop in background (don't block response headers)
+    // Flush an initial sequenced frame immediately so SSE headers and Last-Event-ID
+    // reach clients before context loading or slow upstream model TTFB.
+    send('stream_status', { status: 'running' })
+
+    // Run loop in background (don't block response headers).
+    // Do NOT pass HTTP request `options.signal` into runLoop: transient client/proxy
+    // disconnects are handled by `onInitialDisconnect` -> 60s resumable grace window
+    // rather than immediately cancelling the active generation.
     this.runLoop({
       sessionID,
       assistantMessageID,
@@ -1871,7 +1878,6 @@ export class SessionPrompt {
       maxSteps: options?.maxSteps,
       compactionThreshold: options?.compactionThreshold,
       onStreamClosed: finishStream,
-      signal: options?.signal,
     }).catch(async (err) => {
       console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
       send('error', { error: String(err) })
@@ -2275,6 +2281,10 @@ export class SessionPrompt {
             threshold,
           })
         } catch (compErr) {
+          if (loopSignal.aborted) {
+            send('aborted', { step, reason: 'cancelled' })
+            break loop
+          }
           // Compaction failed — log and stop the loop to avoid exceeding context window
           const errMsg = compErr instanceof Error ? compErr.message : String(compErr)
           console.error(
@@ -2382,6 +2392,7 @@ export class SessionPrompt {
           })
 
           for await (const chunk of stream) {
+            if (loopSignal.aborted) break
             if (chunk.type === 'reasoning-delta' && chunk.text) {
               stepReasoning += chunk.text
               accumulatedReasoning += chunk.text
@@ -2437,6 +2448,14 @@ export class SessionPrompt {
                 break loop
               }
             } else if (chunk.type === 'error') {
+              if (loopSignal.aborted) {
+                if (accumulatedText.length !== lastPersistedLen) {
+                  await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+                  lastPersistedLen = accumulatedText.length
+                }
+                send('aborted', { step, reason: 'cancelled' })
+                break loop
+              }
               turnHadError = true
               send('error', chunk)
               break loop
@@ -2444,6 +2463,14 @@ export class SessionPrompt {
           }
           streamDone = true
         } catch (streamErr) {
+          if (loopSignal.aborted) {
+            if (accumulatedText.length !== lastPersistedLen) {
+              await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+              lastPersistedLen = accumulatedText.length
+            }
+            send('aborted', { step, reason: 'cancelled' })
+            break loop
+          }
           const canRetry =
             attempt < maxStreamAttempts &&
             stepText.length === 0 &&
@@ -2497,6 +2524,15 @@ export class SessionPrompt {
         }
       }
 
+      if (loopSignal.aborted) {
+        if (accumulatedText.length !== lastPersistedLen) {
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+          lastPersistedLen = accumulatedText.length
+        }
+        send('aborted', { step, reason: 'cancelled' })
+        break loop
+      }
+
       // If accumulatedText is still empty but we have reasoning and no tool calls, promote it
       if (!accumulatedText.trim() && accumulatedReasoning.trim() && toolCalls.length === 0) {
         accumulatedText = accumulatedReasoning.trim()
@@ -2519,6 +2555,10 @@ export class SessionPrompt {
         isError: boolean
       }> = []
       for (const tc of toolCalls) {
+        if (loopSignal.aborted) {
+          send('aborted', { step, reason: 'cancelled' })
+          break loop
+        }
         if (['write', 'edit', 'patch', 'bash'].includes(tc.name)) {
           mutatingToolCallCount++
         }
@@ -2792,6 +2832,7 @@ export class SessionPrompt {
             const err = `Aborted while waiting permission for ${tc.name}`
             send('tool_result', { toolCallID: tc.id, name: tc.name, error: err, isError: true })
             await this.persistToolResult(assistantMessageID, sessionID, tc, { error: err }, true)
+            send('aborted', { step, reason: 'cancelled' })
             break loop
           }
 
@@ -2909,9 +2950,14 @@ export class SessionPrompt {
           })
           send('tool_result', { toolCallID: tc.id, name: tc.name, result })
         } catch (err) {
-          result = { error: String(err) }
-          isError = true
-          send('tool_result', { toolCallID: tc.id, name: tc.name, result, isError: true })
+          if (loopSignal.aborted) {
+            result = { error: 'Aborted' }
+            isError = true
+          } else {
+            result = { error: String(err) }
+            isError = true
+            send('tool_result', { toolCallID: tc.id, name: tc.name, result, isError: true })
+          }
         }
         if (this.deps.usage) {
           this.deps.usage
@@ -2919,11 +2965,17 @@ export class SessionPrompt {
               tool: tc.name,
               durationMs: Date.now() - tTool,
               isError,
-              errorKind: isError ? 'execution' : undefined,
+              errorKind: isError ? (loopSignal.aborted ? 'aborted' : 'execution') : undefined,
               sessionID,
               timestamp: Date.now(),
             })
             .catch(() => {})
+        }
+        if (loopSignal.aborted) {
+          await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
+          toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
+          send('aborted', { step, reason: 'cancelled' })
+          break loop
         }
         if (isError) toolErrorCount++
 
@@ -3181,7 +3233,7 @@ export class SessionPrompt {
       | 'VERIFIED'
       | 'FAILED_VERIFICATION'
       | undefined
-    if (mutatingToolCallCount > 0) {
+    if (mutatingToolCallCount > 0 && !loopSignal.aborted) {
       try {
         const verification = await buildVerificationPatch(this.deps.db, sessionID)
         const gate = evaluateMutatingCompletion(mutatingToolCallCount, verification)
@@ -3233,11 +3285,13 @@ export class SessionPrompt {
     })
 
     // Finalize
-    send('finish', {
-      steps: step,
-      text: accumulatedText,
-      ...(verificationState ? { verificationState } : {}),
-    })
+    if (!loopSignal.aborted) {
+      send('finish', {
+        steps: step,
+        text: accumulatedText,
+        ...(verificationState ? { verificationState } : {}),
+      })
+    }
     await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
     this.deps.bus.publish({
       type: 'message.updated',

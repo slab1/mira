@@ -34,7 +34,7 @@ async function boot(gateway = createMockGateway()) {
   const bus = new Bus()
   const permissions = new PermissionManager({})
   const tools = new ToolRegistry({ db, bus, permissions, gateway })
-  return { prompt: new SessionPrompt({ db, bus, gateway, tools, permissions }), db }
+  return { prompt: new SessionPrompt({ db, bus, gateway, tools, permissions }), db, bus }
 }
 
 describe("CHT-02: Resumable chat streams & durable sequence replay", () => {
@@ -119,4 +119,119 @@ describe("CHT-02: Resumable chat streams & durable sequence replay", () => {
     })
     expect(part?.text).toContain("Generation interrupted due to server restart")
   })
+
+  test("HTTP disconnect does not cancel active runLoop and resumeStreamResponse recovers output", async () => {
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async (req) => {
+        return (async function* () {
+          yield { type: "text-delta" as const, text: "Before drop" }
+          await new Promise((r) => setTimeout(r, 40))
+          if (req.signal?.aborted) {
+            throw Object.assign(new Error("aborted"), { name: "AbortError" })
+          }
+          yield { type: "text-delta" as const, text: " — Recovered after disconnect" }
+          yield {
+            type: "finish" as const,
+            finishReason: "stop" as const,
+            usage: { promptTokens: 5, completionTokens: 6 },
+          }
+        })()
+      },
+    }
+
+    const { prompt } = await boot(gateway)
+    const session = await prompt.createSession({ title: "disconnect-resume-test" })
+    const httpAC = new AbortController()
+    const resp = await prompt.streamResponse(session.id, "Keep running", undefined, {
+      signal: httpAC.signal,
+    })
+
+    // Simulate HTTP/proxy disconnect right after the initial sequenced SSE frame arrives
+    const reader = resp.body!.getReader()
+    const firstChunk = await reader.read()
+    const firstText = new TextDecoder().decode(firstChunk.value)
+    expect(firstText).toContain("event: stream_status")
+    expect(firstText).toContain('"status":"running"')
+    httpAC.abort()
+
+    // Wait for background generation to complete within the 60s grace period
+    await new Promise((r) => setTimeout(r, 90))
+
+    const resumed = await prompt.resumeStreamResponse(session.id, "1")
+    expect(resumed).not.toBeNull()
+    const replayText = await resumed!.text()
+    expect(replayText).toContain("Recovered after disconnect")
+    expect(replayText).toContain('"status":"completed"')
+  })
+
+  test("abortSession stops active generation cleanly without error notices", async () => {
+    const busEvents: Array<{ type: string; payload: unknown }> = []
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async (req) => {
+        return (async function* () {
+          yield { type: "text-delta" as const, text: "Partial answer" }
+          await new Promise<void>((resolve, reject) => {
+            if (req.signal?.aborted) {
+              reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }))
+              return
+            }
+            req.signal?.addEventListener(
+              "abort",
+              () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" })),
+              { once: true },
+            )
+            setTimeout(resolve, 2_000)
+          })
+          yield { type: "finish" as const, finishReason: "stop" as const }
+        })()
+      },
+    }
+
+    const { prompt, db, bus } = await boot(gateway)
+    bus.subscribeAll((e) => busEvents.push({ type: e.type, payload: e.payload }))
+    const session = await prompt.createSession({ title: "clean-abort-test" })
+    const resp = await prompt.streamResponse(session.id, "Stop mid-stream")
+
+    const reader = resp.body!.getReader()
+    const decoder = new TextDecoder()
+    let sseText = ""
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      sseText += decoder.decode(value)
+      if (sseText.includes("Partial answer")) break
+    }
+
+    const abortedCount = prompt.abortSession(session.id)
+    expect(abortedCount).toBe(1)
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      sseText += decoder.decode(value)
+    }
+
+    await new Promise((r) => setTimeout(r, 40))
+
+    expect(sseText).toContain("event: aborted")
+    expect(sseText).not.toContain("event: error")
+
+    const msgs = await prompt.getMessages(session.id)
+    const assistantMsg = [...msgs].reverse().find((m) => m.role === "assistant")
+    const assistantText = (assistantMsg?.parts ?? [])
+      .filter((p) => p.type === "text")
+      .map((p) => p.text ?? "")
+      .join("")
+    expect(assistantText).toBe("Partial answer")
+    expect(assistantText).not.toContain("⚠️")
+    expect(busEvents.some((e) => e.type === "server.error")).toBe(false)
+
+    const streamRow = db.sqlite
+      .prepare("SELECT status FROM chat_streams WHERE session_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(session.id) as { status: string } | undefined
+    expect(streamRow?.status).toBe("cancelled")
+  })
 })
+

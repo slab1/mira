@@ -494,7 +494,10 @@ export function ChatView(props: {
       jobsTimer = undefined
     }
     if (!id) return
-    jobsTimer = window.setInterval(() => refetchJobs(), 4000)
+    // Skip polling while the tab is hidden; refresh immediately when it becomes visible again.
+    jobsTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') refetchJobs()
+    }, 4000)
   })
   const runningJobs = () => (jobs() ?? []).filter((j: Job) => j.status === 'running')
 

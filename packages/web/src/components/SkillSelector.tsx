@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { createResource, For, Show } from 'solid-js'
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { api } from '../api/client'
 import { toast } from './Toast'
 
@@ -7,14 +7,32 @@ import { toast } from './Toast'
 export function SkillSelector(props: { onSelect?: (skill: string) => void }) {
   // Use the API client (has auth token + API base URL) — a raw fetch("/skills")
   // hits the static host when web and API live on different origins.
-  const [skills, { refetch }] = createResource(async () => {
-    try {
-      return await api.listSkills()
-    } catch (e) {
-      toast.error(`Skills failed to load: ${(e as Error).message}`)
-      return [] as Array<string | { name: string }>
-    }
+  const [skills, setSkills] = createSignal<unknown>(undefined)
+  const [loading, setLoading] = createSignal(true)
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
   })
+
+  const refetch = async () => {
+    setLoading(true)
+    try {
+      const list = await api.listSkills()
+      if (!disposed) setSkills(list)
+    } catch (e) {
+      if (!disposed) {
+        toast.error(`Skills failed to load: ${(e as Error).message}`)
+        setSkills([])
+      }
+    } finally {
+      if (!disposed) setLoading(false)
+    }
+  }
+
+  onMount(() => {
+    void refetch()
+  })
+
   const names = () => {
     const raw = skills()
     if (!raw) return []
@@ -48,13 +66,13 @@ export function SkillSelector(props: { onSelect?: (skill: string) => void }) {
         }}
       >
         <option value="">Skills…</option>
-        <Show when={!skills.loading} fallback={<option disabled>loading…</option>}>
+        <Show when={!loading()} fallback={<option disabled>loading…</option>}>
           <Show when={names().length > 0} fallback={<option disabled>no skills on server</option>}>
             <For each={names()}>{(s) => <option value={s}>{s}</option>}</For>
           </Show>
         </Show>
       </select>
-      <Show when={skills() !== undefined && names().length === 0}>
+      <Show when={!loading() && skills() !== undefined && names().length === 0}>
         <button
           type="button"
           class="btn btn-ghost"

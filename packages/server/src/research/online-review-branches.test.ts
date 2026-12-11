@@ -346,6 +346,7 @@ describe('Workspace Fingerprint, Review Coverage, Online Research & Mira Branche
     expect(isUsableGeminiApiKey('***')).toBe(false)
     expect(isUsableGeminiApiKey('{env:GEMINI_API_KEY}')).toBe(false)
     expect(isUsableGeminiApiKey('AQ.Ab8RN6ExampleContainerTokenValue')).toBe(false)
+    expect(isUsableGeminiApiKey('__AISTUDIO_SECRET_DDLHO7TUTYXKKI65QVXUXX2G5B__')).toBe(false)
     expect(isUsableGeminiApiKey('AIzaSyFakeExampleKeyValue12345')).toBe(true)
 
     const saved = {

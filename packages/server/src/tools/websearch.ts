@@ -63,7 +63,14 @@ function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   if (!value || typeof value !== 'string') return false
   const t = value.trim()
   return Boolean(
-    t && t !== '***' && !t.includes('{env:') && !t.startsWith('AQ.') && !invalidGeminiKeys.has(t),
+    t &&
+      t !== '***' &&
+      !t.includes('{env:') &&
+      !t.startsWith('AQ.') &&
+      !t.startsWith('__') &&
+      !t.endsWith('__') &&
+      !t.includes('AISTUDIO_SECRET') &&
+      !invalidGeminiKeys.has(t),
   )
 }
 

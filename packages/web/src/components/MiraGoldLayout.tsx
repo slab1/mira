@@ -669,7 +669,7 @@ export function MiraGoldLayout(props: {
 
   const serverLabel = () => resolveServerHost('same-origin')
 
-  const workContent = createMemo(() => (
+  const WorkContent = () => (
     <div
       style={{
         flex: '1',
@@ -1216,7 +1216,7 @@ export function MiraGoldLayout(props: {
         </Show>
       </div>
     </div>
-  ))
+  )
 
   return (
     <div
@@ -2298,7 +2298,7 @@ export function MiraGoldLayout(props: {
                 setCurrentWorkspace('work')
                 setActiveSubTab('chat')
               }}
-              renderWork={workContent()}
+              renderWork={() => <WorkContent />}
             />
           </main>
 

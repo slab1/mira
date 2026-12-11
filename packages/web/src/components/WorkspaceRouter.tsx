@@ -40,7 +40,7 @@ export function WorkspaceRouter(props: {
   store: AppStore;
   viewMode?: string;
   onOpenInChat?: (id: string) => void;
-  renderWork?: JSX.Element;
+  renderWork?: JSX.Element | (() => JSX.Element);
 }) {
   return (
     <LazyBoundary label="workspace view" fallback={<PageLoadingFallback />}>
@@ -76,7 +76,7 @@ export function WorkspaceRouter(props: {
         </Match>
 
         <Match when={props.workspace === 'work'}>
-          {props.renderWork}
+          {typeof props.renderWork === 'function' ? props.renderWork() : props.renderWork}
         </Match>
       </Switch>
     </LazyBoundary>

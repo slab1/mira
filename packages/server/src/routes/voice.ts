@@ -6,7 +6,15 @@ import { getConfig } from '../config/index.js'
 function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   if (!value || typeof value !== 'string') return false
   const t = value.trim()
-  return Boolean(t && t !== '***' && !t.includes('{env:') && !t.startsWith('AQ.'))
+  return Boolean(
+    t &&
+      t !== '***' &&
+      !t.includes('{env:') &&
+      !t.startsWith('AQ.') &&
+      !t.startsWith('__') &&
+      !t.endsWith('__') &&
+      !t.includes('AISTUDIO_SECRET'),
+  )
 }
 
 function expandConfigEnv(value: string | string[] | undefined): string {

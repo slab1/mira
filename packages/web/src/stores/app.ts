@@ -170,10 +170,44 @@ export function createAppStore(
   const [selectedTargetFolder, setSelectedTargetFolderSignal] = createSignal<string>(
     readStorage(SELECTED_TARGET_FOLDER_KEY),
   )
+  const [draftAgent, setDraftAgentSignal] = createSignal<string>(
+    readStorage('mira.draftAgent'),
+  )
   const [workspaces, setWorkspaces] = createSignal<WorkspaceEntry[]>([])
   const [workspacesLoading, setWorkspacesLoading] = createSignal(false)
   const [workspacesLoaded, setWorkspacesLoaded] = createSignal(false)
+  let draftExplicit = false
   let loadWorkspacesSeq = 0
+  let inFlightLoadWorkspaces: Promise<WorkspaceEntry[]> | null = null
+  let inFlightLoadSessions: Promise<void> | null = null
+  let inFlightLoadCost: Promise<void> | null = null
+
+  function setDraftAgent(agent: string) {
+    const normalized = agent.trim()
+    setDraftAgentSignal(normalized)
+    writeStorage('mira.draftAgent', normalized)
+  }
+
+  function startDraft() {
+    draftExplicit = true
+    selectSeq += 1
+    persistCurrentId(null)
+    setState({
+      currentId: null,
+      messages: [],
+      todos: [],
+      queued: [],
+      pendingQuestion: null,
+      pendingPermissions: [],
+      streaming: false,
+      streamText: '',
+      error: null,
+      doomLoop: null,
+      budgetWarning: null,
+      liveJobs: {},
+      liveStreamEvents: [],
+    })
+  }
 
   function setSelectedTargetFolder(folder: string) {
     const normalized = folder.trim()
@@ -201,79 +235,113 @@ export function createAppStore(
     }
   }
 
-  async function loadWorkspaces(): Promise<WorkspaceEntry[]> {
+  function loadWorkspaces(): Promise<WorkspaceEntry[]> {
     if (typeof apiClient.listWorkspaces !== 'function') {
-      return workspaces()
+      return Promise.resolve(workspaces())
     }
+    if (inFlightLoadWorkspaces) return inFlightLoadWorkspaces
     const seq = ++loadWorkspacesSeq
     setWorkspacesLoading(true)
-    try {
-      const [listOk, discovered] = await Promise.all([
-        apiClient.listWorkspaces().then(
-          (v) => ({ ok: true as const, data: v }),
-          () => ({ ok: false as const, data: [] as WorkspaceEntry[] }),
-        ),
-        typeof apiClient.listProjects === 'function'
-          ? apiClient.listProjects().catch(() => [])
-          : Promise.resolve([]),
-      ])
-      if (seq !== loadWorkspacesSeq) return workspaces()
-      if (!listOk.ok && discovered.length === 0) {
-        return workspaces()
-      }
-      const merged: WorkspaceEntry[] = [...listOk.data]
-      for (const proj of discovered) {
-        if (proj.isMiraCore) continue
-        if (
-          !merged.some(
-            (w) =>
-              w.path === proj.canonicalPath ||
-              w.path === proj.repositoryRoot ||
-              (proj.projectId && w.projectId === proj.projectId),
-          )
-        ) {
-          merged.push({
-            id: proj.projectId ?? proj.canonicalPath,
-            projectId: proj.projectId,
-            path: proj.canonicalPath,
-            name: proj.name,
-            addedAt: 0,
-            branch: proj.branch,
-            isGitRepo: proj.isGitRepo,
-            isMiraCore: proj.isMiraCore,
-            manifestKind: proj.manifestKind,
-            source: proj.source === 'discovered' ? 'env' : proj.source,
+    const run = (async () => {
+      try {
+        const [listOk, discovered] = await Promise.all([
+          apiClient.listWorkspaces().then(
+            (v) => ({ ok: true as const, data: v }),
+            () => ({ ok: false as const, data: [] as WorkspaceEntry[] }),
+          ),
+          typeof apiClient.listProjects === 'function'
+            ? apiClient.listProjects().catch(() => [])
+            : Promise.resolve([]),
+        ])
+        if (seq !== loadWorkspacesSeq) return workspaces()
+        if (!listOk.ok && discovered.length === 0) {
+          return workspaces()
+        }
+        const merged: WorkspaceEntry[] = [...listOk.data]
+        for (const proj of discovered) {
+          if (proj.isMiraCore) continue
+          if (
+            !merged.some(
+              (w) =>
+                w.path === proj.canonicalPath ||
+                w.path === proj.repositoryRoot ||
+                (proj.projectId && w.projectId === proj.projectId),
+            )
+          ) {
+            merged.push({
+              id: proj.projectId ?? proj.canonicalPath,
+              projectId: proj.projectId,
+              path: proj.canonicalPath,
+              name: proj.name,
+              addedAt: 0,
+              branch: proj.branch,
+              isGitRepo: proj.isGitRepo,
+              isMiraCore: proj.isMiraCore,
+              manifestKind: proj.manifestKind,
+              source: proj.source === 'discovered' ? 'env' : proj.source,
+            })
+          }
+        }
+        setWorkspaces(merged)
+        setWorkspacesLoaded(true)
+
+        const currentPath = selectedWorkspacePath()
+        const currentPid = selectedProjectId()
+        const matched =
+          (currentPath ? merged.find((w) => w.path === currentPath) : undefined) ??
+          (currentPid
+            ? merged.find((w) => w.projectId === currentPid || w.id === currentPid)
+            : undefined)
+        if (matched) {
+          setActiveProjectSelection({
+            projectId: matched.projectId ?? matched.id,
+            path: matched.path,
           })
         }
+        return merged
+      } catch {
+        return workspaces()
+      } finally {
+        if (seq === loadWorkspacesSeq) {
+          setWorkspacesLoading(false)
+        }
       }
-      setWorkspaces(merged)
-      setWorkspacesLoaded(true)
-
-      const currentPath = selectedWorkspacePath()
-      const currentPid = selectedProjectId()
-      const matched =
-        (currentPath ? merged.find((w) => w.path === currentPath) : undefined) ??
-        (currentPid
-          ? merged.find((w) => w.projectId === currentPid || w.id === currentPid)
-          : undefined)
-      if (matched) {
-        setActiveProjectSelection({
-          projectId: matched.projectId ?? matched.id,
-          path: matched.path,
-        })
-      }
-      return merged
-    } catch {
-      return workspaces()
-    } finally {
-      if (seq === loadWorkspacesSeq) {
-        setWorkspacesLoading(false)
-      }
-    }
+    })().finally(() => {
+      if (inFlightLoadWorkspaces === run) inFlightLoadWorkspaces = null
+    })
+    inFlightLoadWorkspaces = run
+    return run
   }
 
-  async function registerWorkspace(path: string) {
-    const res = await apiClient.addWorkspace(path)
+  async function registerWorkspace(rawPath: string) {
+    let cleaned = rawPath.trim()
+    if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim()
+    }
+    if (!cleaned) {
+      throw new Error('Enter a project directory path.')
+    }
+    let res: Awaited<ReturnType<typeof apiClient.addWorkspace>>
+    try {
+      res = await apiClient.addWorkspace(cleaned)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        const msg = err.message.trim()
+        const hasSpecificReason = /guardrails|viewer|allowed|blocked|role/i.test(msg)
+        if (!hasSpecificReason) {
+          throw new ApiError(
+            403,
+            `Access denied for "${cleaned}" (403 Forbidden). Choose a project directory outside blocked system roots (such as /, /etc, /root, /usr, or ~/.ssh).`,
+            err.body,
+            err.code,
+          )
+        }
+      }
+      throw err
+    }
     const currentDiscovered = workspaces().filter(
       (existing) => !res.workspaces.some((w) => w.path === existing.path),
     )
@@ -291,6 +359,8 @@ export function createAppStore(
     text: string
     events: AppState['liveStreamEvents']
     assistantId: string
+    abortedByUser?: boolean
+    abortPromise?: Promise<unknown>
   }
   const streams = new Map<string, ActiveStream>()
 
@@ -298,24 +368,28 @@ export function createAppStore(
   let reconnectAttempts = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
+  let socketIntentionallyClosed = false
+
   // Exponential backoff reconnect (1s → 2s → 4s … capped at 30s) instead of a
   // fixed 3s interval — avoids thundering-herd reconnect storms on server recovery.
   function scheduleReconnect() {
+    if (socketIntentionallyClosed) return
     if (reconnectTimer) return
-    if (!socket.ws || socket.ws.readyState !== WebSocket.CLOSED) return
+    if (
+      socket.ws &&
+      (socket.ws.readyState === WebSocket.OPEN || socket.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return
+    }
     const delay = Math.min(1000 * 2 ** reconnectAttempts, 30_000)
     reconnectAttempts += 1
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
-      socket.connect()
+      if (!socketIntentionallyClosed) socket.connect()
     }, delay)
   }
 
-  async function reconcileCurrentSession(reason?: {
-    expected?: number
-    received?: number
-    reset?: boolean
-  }) {
+  async function reconcileCurrentSession(reason?: { expected?: number; received?: number; reset?: boolean }) {
     const id = state.currentId
     if (reason?.reset) {
       console.warn('[realtime] server sequence reset detected — reconciling session state')
@@ -328,11 +402,15 @@ export function createAppStore(
       await loadSessions?.()
     } catch {}
     if (id) {
-      await Promise.all([loadMessages(id), loadTodos(id), loadPendingPermissions(id)])
+      await Promise.all([
+        loadMessages(id),
+        loadTodos(id),
+        loadPendingPermissions(id),
+      ])
     }
   }
 
-  const socket = socketFactory({
+  const rawSocket = socketFactory({
     open: () => {
       setState('connected', true)
       reconnectAttempts = 0
@@ -353,13 +431,50 @@ export function createAppStore(
     gap: (info) => {
       if (!info.reset && info.expected > 0) {
         try {
-          socket.send({ type: 'sync', sinceSequence: info.expected - 1 } as never)
+          rawSocket.send({ type: 'sync', sinceSequence: info.expected - 1 } as never)
         } catch {}
       }
       void reconcileCurrentSession(info)
     },
     event: (e: BusEvent) => handleBusEvent(e),
   })
+
+  const socket = {
+    get ws() {
+      return rawSocket.ws
+    },
+    connect() {
+      socketIntentionallyClosed = false
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      return rawSocket.connect()
+    },
+    disconnect() {
+      socketIntentionallyClosed = true
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      rawSocket.disconnect()
+    },
+    reconnect() {
+      socketIntentionallyClosed = false
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      if (typeof rawSocket.reconnect === 'function') {
+        return rawSocket.reconnect()
+      }
+      rawSocket.disconnect()
+      return rawSocket.connect()
+    },
+    send(msg: Parameters<typeof rawSocket.send>[0]) {
+      rawSocket.send(msg)
+    },
+  }
 
   function upsertPendingPermission(perm: PendingPermission) {
     if (!perm?.toolCallID || !perm?.nonce) return
@@ -587,39 +702,43 @@ export function createAppStore(
   }
 
   // ── REST actions ─────────────────────────────────────────────────
-  async function loadSessions() {
-    setState('loading', true)
-    setState('error', null)
-    try {
-      let sessions: Session[] = await apiClient.listSessions()
-      // First-run UX: land straight into a usable chat.
-      // Skip if a session was just created (race with createSession guard).
-      if (sessions.length === 0 && !state.currentId && !creating) {
-        await createSession('New chat')
-        sessions = await apiClient.listSessions()
+  function loadSessions(): Promise<void> {
+    if (inFlightLoadSessions) return inFlightLoadSessions
+    const run = (async () => {
+      setState('loading', true)
+      setState('error', null)
+      try {
+        const sessions: Session[] = await apiClient.listSessions()
+        setState('sessions', sessions)
+        // Restore previously selected session if still present; stay in lazy draft
+        // mode when no sessions exist yet or when user explicitly opened a new draft.
+        const currentValid = !!state.currentId && sessions.some((s) => s.id === state.currentId)
+        if (!currentValid && sessions.length > 0 && !draftExplicit) {
+          const saved = savedCurrentId()
+          const target =
+            saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
+          await selectSession(target)
+        } else if (!currentValid && sessions.length === 0) {
+          persistCurrentId(null)
+          setState('currentId', null)
+        }
+      } catch (e) {
+        setState('error', (e as Error).message)
+      } finally {
+        setState('loading', false)
       }
-      setState('sessions', sessions)
-      // Restore previously selected session if still present; otherwise fall back to first session
-      const currentValid = !!state.currentId && sessions.some((s) => s.id === state.currentId)
-      if (!currentValid && sessions.length > 0) {
-        const saved = savedCurrentId()
-        const target = saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
-        await selectSession(target)
-      } else if (!currentValid && sessions.length === 0) {
-        persistCurrentId(null)
-        setState('currentId', null)
-      }
-    } catch (e) {
-      setState('error', (e as Error).message)
-    } finally {
-      setState('loading', false)
-    }
+    })().finally(() => {
+      if (inFlightLoadSessions === run) inFlightLoadSessions = null
+    })
+    inFlightLoadSessions = run
+    return run
   }
 
   async function createSession(
     title?: string,
     opts: {
       agent?: string
+      model?: string
       cwd?: string
       projectId?: string
       projectName?: string
@@ -634,7 +753,9 @@ export function createAppStore(
       setState('error', null)
       const body: Record<string, any> = {}
       if (title) body.title = title
-      if (opts.agent) body.agent = opts.agent
+      const effectiveAgent = opts.agent ?? (!opts.parentID ? draftAgent() : '')
+      if (effectiveAgent) body.agent = effectiveAgent
+      if (opts.model) body.model = opts.model
       if (opts.parentID) body.parentID = opts.parentID
 
       const hasExplicitTarget = Boolean(
@@ -664,13 +785,15 @@ export function createAppStore(
           setActiveProjectSelection({ projectId: '', path: '', targetFolder: '' })
           const fallbackBody: Record<string, any> = {}
           if (title) fallbackBody.title = title
-          if (opts.agent) fallbackBody.agent = opts.agent
+          if (effectiveAgent) fallbackBody.agent = effectiveAgent
+          if (opts.model) fallbackBody.model = opts.model
           if (opts.parentID) fallbackBody.parentID = opts.parentID
           s = await apiClient.createSession(fallbackBody)
         } else {
           throw err
         }
       }
+      draftExplicit = false
       setState('sessions', (prev) => [s, ...prev.filter((x) => x.id !== s.id)])
       await selectSession(s.id)
       return s
@@ -713,6 +836,7 @@ export function createAppStore(
 
   async function selectSession(id: string) {
     if (!id) return
+    draftExplicit = false
     const seq = ++selectSeq
     persistCurrentId(id)
     const active = streams.get(id)
@@ -778,16 +902,42 @@ export function createAppStore(
     try {
       const msgs = await apiClient.getMessages(id)
       if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
-      if (Array.isArray(msgs) && msgs.length > 0) {
-        setState('messages', normalizeMessages(msgs))
-      } else if (state.messages.length === 0 && Array.isArray(msgs)) {
-        setState('messages', normalizeMessages(msgs))
+      if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
+        let next = normalizeMessages(msgs)
+        const active = streams.get(id)
+        if (active) {
+          const lastIdx = next.length - 1
+          const last = next[lastIdx]
+          if (last && last.role === 'assistant') {
+            active.assistantId = last.id
+            const existingText =
+              last.content ||
+              (last.parts ?? [])
+                .filter((p) => p.type === 'text')
+                .map((p) => p.text || '')
+                .join('')
+            if (active.text.length > existingText.length) {
+              next = next.map((m, idx) => (idx === lastIdx ? { ...m, content: active.text } : m))
+            }
+          } else if (next.length > 0) {
+            next = [
+              ...next,
+              {
+                id: active.assistantId,
+                sessionId: id,
+                role: 'assistant',
+                content: active.text,
+                createdAt: new Date().toISOString(),
+              },
+            ]
+          }
+        }
+        setState('messages', next)
       }
       // Reconcile queue with server truth (queued items drain as chained turns)
       try {
         const q = await apiClient.getQueue(id)
-        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
-          return
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
         setState('queued', q)
       } catch {}
     } catch (e) {
@@ -800,38 +950,45 @@ export function createAppStore(
   }
 
   /** Refresh live spend from the gateway (called on mount, after turns, + interval) */
-  async function loadCost() {
-    try {
-      const dev = await apiClient.devHealth()
-      if (dev.gateway) setState('cost', dev.gateway)
-    } catch {}
-    // Also refresh per-session cost for current session + costCap from config
-    try {
-      const cfg = await apiClient.getConfig()
-      if (cfg.costCap) setState('costCap', cfg.costCap)
-    } catch {}
-    // Refresh current session's costUsd/tokens without full list reload
-    if (state.currentId) {
+  function loadCost(): Promise<void> {
+    if (inFlightLoadCost) return inFlightLoadCost
+    const run = (async () => {
       try {
-        const sess = await apiClient.getSession?.(state.currentId)
-        if (sess) {
-          setState('sessions', (prev) =>
-            prev.map((s) =>
-              s.id === sess.id
-                ? {
-                    ...s,
-                    ...(sess.title ? { title: sess.title } : {}),
-                    ...(sess.updatedAt !== undefined ? { updatedAt: sess.updatedAt } : {}),
-                    costUsd: sess.costUsd,
-                    tokensIn: sess.tokensIn,
-                    tokensOut: sess.tokensOut,
-                  }
-                : s,
-            ),
-          )
-        }
+        const dev = await apiClient.devHealth()
+        if (dev.gateway) setState('cost', dev.gateway)
       } catch {}
-    }
+      // Also refresh per-session cost for current session + costCap from config
+      try {
+        const cfg = await apiClient.getConfig()
+        if (cfg.costCap) setState('costCap', cfg.costCap)
+      } catch {}
+      // Refresh current session's costUsd/tokens without full list reload
+      if (state.currentId) {
+        try {
+          const sess = await apiClient.getSession?.(state.currentId)
+          if (sess) {
+            setState('sessions', (prev) =>
+              prev.map((s) =>
+                s.id === sess.id
+                  ? {
+                      ...s,
+                      ...(sess.title ? { title: sess.title } : {}),
+                      ...(sess.updatedAt !== undefined ? { updatedAt: sess.updatedAt } : {}),
+                      costUsd: sess.costUsd,
+                      tokensIn: sess.tokensIn,
+                      tokensOut: sess.tokensOut,
+                    }
+                  : s,
+              ),
+            )
+          }
+        } catch {}
+      }
+    })().finally(() => {
+      if (inFlightLoadCost === run) inFlightLoadCost = null
+    })
+    inFlightLoadCost = run
+    return run
   }
   // Pause the interval when the page is hidden to avoid wasted polls + HMR leaks.
   // Use sentinels that survive HMR via window-level tracking, and skip polling
@@ -880,13 +1037,21 @@ export function createAppStore(
   })
 
   /** Send a prompt — `model` is a per-message override for this send only. */
-  async function sendPrompt(text?: string, model?: string, attachments?: AttachmentPayload[]) {
+  async function sendPrompt(
+    text?: string,
+    model?: string,
+    attachments?: AttachmentPayload[],
+    agent?: string,
+  ) {
     const prompt = (text ?? input()).trim()
     const cleanAttachments = (attachments ?? []).filter((a) => Boolean(a && a.name))
     if (!prompt && cleanAttachments.length === 0) return
     if (!state.currentId) {
       try {
-        const newSess = await createSession('New Chat')
+        const newSess = await createSession('New Chat', {
+          ...(agent || draftAgent() ? { agent: agent || draftAgent() } : {}),
+          ...(model ? { model } : {}),
+        })
         if (!newSess) return
       } catch (e) {
         toast.error(`Failed to create chat session: ${(e as Error).message}`)
@@ -898,7 +1063,8 @@ export function createAppStore(
     setInput('')
 
     const displaySummary =
-      prompt || `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
+      prompt ||
+      `[Attachment: ${cleanAttachments.map((a) => a.name).join(', ')}]`
     const optimisticParts: Part[] = []
     if (prompt) {
       optimisticParts.push({ type: 'text', text: prompt })
@@ -1028,7 +1194,7 @@ export function createAppStore(
           const msgs = state.messages
           const idx = msgs.length - 1
           const last = msgs[idx]
-          if (last && last.id === asstId) {
+          if (last && last.id === stream.assistantId) {
             setState('messages', idx, 'content', (last.content || '') + chunk)
           }
         },
@@ -1065,7 +1231,7 @@ export function createAppStore(
             const banner = `⚠️ ${msg}`
             setState('messages', (msgs) =>
               msgs.map((mm) => {
-                if (mm.id !== asstId) return mm
+                if (mm.id !== stream.assistantId) return mm
                 const cur = mm.content || ''
                 if (cur.includes(banner)) return mm
                 return { ...mm, content: cur ? `${cur}\n\n${banner}` : banner }
@@ -1112,7 +1278,7 @@ export function createAppStore(
             const banner = `⚠️ Doom-loop detected: ${reason} — tool "${tool}"`
             setState('messages', (msgs) =>
               msgs.map((mm) => {
-                if (mm.id !== asstId) return mm
+                if (mm.id !== stream.assistantId) return mm
                 const cur = mm.content || ''
                 if (cur.includes(banner)) return mm
                 return { ...mm, content: cur ? `${cur}\n\n${banner}` : banner }
@@ -1127,12 +1293,17 @@ export function createAppStore(
         },
       })
     } catch (e) {
-      const isAbort = (e as Error)?.name === 'AbortError'
+      const isAbort =
+        stream.abortedByUser ||
+        controller.signal.aborted ||
+        (e as Error)?.name === 'AbortError'
       if (streams.get(sessionId) === stream && !isAbort) {
         const err = e as { status?: number; code?: string; message?: string }
         const message = err?.message || String(e)
         if (!stream.text && state.currentId === sessionId) {
-          setState('messages', (msgs) => msgs.filter((m) => m.id !== userMsg.id && m.id !== asstId))
+          setState('messages', (msgs) =>
+            msgs.filter((m) => m.id !== userMsg.id && m.id !== stream.assistantId),
+          )
           if (prompt && !input()) {
             setInput(prompt)
           }
@@ -1144,30 +1315,63 @@ export function createAppStore(
             err?.code === 'WORKSPACE_LIFECYCLE_ERROR' ||
             /WORKSPACE_LIFECYCLE_ERROR|Isolated working directory .* is missing/i.test(message)
           ) {
-            toast.error(
-              'Session workspace directory is missing or unavailable after restart. Start a new chat or select a project to continue.',
-            )
-          } else if (
-            err?.status === 403 ||
-            err?.code === 'WORKSPACE_FORBIDDEN' ||
-            err?.code === 'WORKSPACE_CONFINEMENT_VIOLATION'
-          ) {
+            if (/unavailable after restart|server restart/i.test(message)) {
+              toast.warn(
+                'Session workspace was reset after server restart. Started a fresh chat for you.',
+              )
+              startDraft()
+            } else {
+              toast.error(message)
+            }
+          } else if (err?.status === 403 || err?.code === 'WORKSPACE_FORBIDDEN' || err?.code === 'WORKSPACE_CONFINEMENT_VIOLATION') {
             toast.error(`Workspace access denied: ${message}`)
           } else if (err?.status === 404) {
             toast.error('Session not found. Start a new chat to continue.')
-          } else if (err?.code === 'NO_API_KEY' || /no api key configured/i.test(message)) {
-            // The chat error card already explains this and offers "Connect API Key".
           } else {
             toast.error(message)
           }
         }
       }
     } finally {
+      if (stream.abortPromise) {
+        await stream.abortPromise.catch(() => {})
+      }
+      const currentStream = streams.get(sessionId)
+      const supersededByNewStream = Boolean(currentStream && currentStream !== stream)
       // Sync fresh messages from server first so parts and tool calls are populated in store before clearing liveStreamEvents
-      try {
-        await loadMessages(sessionId)
-      } catch (err) {
-        console.warn('Failed to sync messages on stream end:', err)
+      if (!supersededByNewStream) {
+        try {
+          await loadMessages(sessionId)
+        } catch (err) {
+          console.warn('Failed to sync messages on stream end:', err)
+        }
+        if (stream.abortedByUser && stream.text && state.currentId === sessionId) {
+          const msgs = state.messages
+          const idx = msgs.length - 1
+          const last = msgs[idx]
+          if (last && last.role === 'assistant') {
+            const existingText =
+              last.content ||
+              (last.parts ?? [])
+                .filter((p) => p.type === 'text')
+                .map((p) => p.text || '')
+                .join('')
+            if (stream.text.length > existingText.length) {
+              setState('messages', idx, 'content', stream.text)
+            }
+          } else {
+            setState('messages', (prev) => [
+              ...prev,
+              {
+                id: stream.assistantId,
+                sessionId,
+                role: 'assistant',
+                content: stream.text,
+                createdAt: new Date().toISOString(),
+              },
+            ])
+          }
+        }
       }
       void loadCost()
       if (sessionId !== state.currentId) {
@@ -1191,8 +1395,12 @@ export function createAppStore(
 
   function stopStream() {
     const id = state.currentId
-    if (id) void apiClient.abortPrompt?.(id)?.catch(() => {})
+    const abortPromise = id ? apiClient.abortPrompt?.(id)?.catch(() => {}) : undefined
     const stream = id ? streams.get(id) : undefined
+    if (stream) {
+      stream.abortedByUser = true
+      stream.abortPromise = abortPromise
+    }
     stream?.controller.abort()
     if (id && stream) streams.delete(id)
     setState({ streaming: false, streamText: '', liveStreamEvents: [] })
@@ -1298,6 +1506,9 @@ export function createAppStore(
     selectedWorkspacePath,
     selectedProjectId,
     selectedTargetFolder,
+    draftAgent,
+    setDraftAgent,
+    startDraft,
     workspaces,
     workspacesLoading,
     workspacesLoaded,
