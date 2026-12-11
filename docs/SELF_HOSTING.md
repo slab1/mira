@@ -34,10 +34,11 @@ docker run -d --name mira --restart unless-stopped \
   ghcr.io/slab1/mira:latest
 ```
 
-Use `:latest`. It is built by the CD workflow for both `linux/amd64` and `linux/arm64`, so it runs on
-x86 servers and on Arm machines such as Oracle's free Ampere A1 and Raspberry Pi. Other tags: the short
-commit SHA and release versions. Images tagged `main` / `sha-<sha>` come from the Deployment workflow and
-are amd64 only, so avoid them on Arm.
+Use `:latest`. It is built once by the CD workflow for both `linux/amd64` and `linux/arm64`, so it runs on
+x86 servers and on Arm machines such as Oracle's free Ampere A1 and Raspberry Pi. Other tags: the 7-character
+commit SHA and release versions. The Deployment workflow deploys that same SHA-tagged image, it does not build
+its own.
+
 If the package is private, run `docker login ghcr.io` first (a token with `read:packages`).
 
 Or with the repo's compose file: copy `.env.example` to `.env`, fill it in, then `docker compose up -d`.
