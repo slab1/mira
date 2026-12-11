@@ -42,8 +42,7 @@ function ErrorCard(props: { message: string; onRetry?: () => void; onDismiss: ()
     const m = /No API key configured for provider "([^"]+)"/i.exec(props.message)
     return m?.[1]
   }
-  const isMissingKey = () =>
-    /no api key configured|NO_API_KEY/i.test(props.message)
+  const isMissingKey = () => /no api key configured|NO_API_KEY/i.test(props.message)
 
   return (
     <div class="error-card" role="alert">
@@ -156,7 +155,9 @@ export function ChatView(props: {
         if (next.id && prev.some((p) => p.id === next.id)) return prev
         return [...prev, next]
       }
-      return prev.some((p) => p.source !== 'attachment' && p.path === next.path) ? prev : [...prev, next]
+      return prev.some((p) => p.source !== 'attachment' && p.path === next.path)
+        ? prev
+        : [...prev, next]
     })
   }
   const removeFilePill = (index: number) => {
@@ -182,7 +183,6 @@ export function ChatView(props: {
     if (mentions.length === 0) return rawText
     return rawText ? `${rawText}\n${mentions.join(' ')}` : mentions.join(' ')
   }
-
 
   // Inline HITL selections (mirrors QuestionPrompt but anchored above composer so mobile keeps it visible)
   const [inlineSel, setInlineSel] = createSignal<Record<string, string[]>>({})
@@ -277,7 +277,11 @@ export function ChatView(props: {
     setResearchDismissed(false)
   }
 
-  const scheduleResearchRecoveryPoll = (runId: string, expectedSessionId: string | null, ctrl: AbortController) => {
+  const scheduleResearchRecoveryPoll = (
+    runId: string,
+    expectedSessionId: string | null,
+    ctrl: AbortController,
+  ) => {
     if (researchPollTimer) clearTimeout(researchPollTimer)
     researchPollTimer = window.setTimeout(() => {
       if (ctrl.signal.aborted || s().currentId !== expectedSessionId) return
@@ -370,8 +374,12 @@ export function ChatView(props: {
         setSessionResearchRuns(runs)
         if (runs.length > 0) {
           const preferred =
-            runs.find((r) => r.status === 'running' || r.status === 'planning' || r.status === 'awaiting_approval') ??
-            runs[0]!
+            runs.find(
+              (r) =>
+                r.status === 'running' ||
+                r.status === 'planning' ||
+                r.status === 'awaiting_approval',
+            ) ?? runs[0]!
           setActiveResearchRun(preferred)
           if (
             preferred.status === 'running' ||
@@ -513,6 +521,16 @@ export function ChatView(props: {
     if (pinned() && !researchDismissed()) queueMicrotask(() => scrollToBottom(false))
   })
 
+  // Screen readers: announce only the start and end of a response, not every streamed token.
+  const [liveStatus, setLiveStatus] = createSignal('')
+  let wasStreaming = false
+  createEffect(() => {
+    const streaming = !!s().streaming
+    if (streaming && !wasStreaming) setLiveStatus('Mira is responding')
+    else if (!streaming && wasStreaming) setLiveStatus('Response complete')
+    wasStreaming = streaming
+  })
+
   const onScroll = () => {
     const el = scrollRef
     if (!el) return
@@ -568,7 +586,9 @@ export function ChatView(props: {
             toast.success(`Mira will remember you as ${updated.name}`)
           })
           .catch((err) => {
-            toast.error(`Failed to update name: ${err instanceof Error ? err.message : String(err)}`)
+            toast.error(
+              `Failed to update name: ${err instanceof Error ? err.message : String(err)}`,
+            )
           })
       }
       return
@@ -587,7 +607,10 @@ export function ChatView(props: {
     }
     if (low === '/fanout' || low.startsWith('/fanout ')) {
       const spec = raw.slice('/fanout'.length).trim()
-      const parts = spec.split('|').map((p) => p.trim()).filter(Boolean)
+      const parts = spec
+        .split('|')
+        .map((p) => p.trim())
+        .filter(Boolean)
       const sid = s().currentId
       props.store.setInput('')
       if (!parts.length) {
@@ -699,7 +722,9 @@ export function ChatView(props: {
     const sid = s().currentId
     if (!sid) return
     const snippet = contentOf(m).trim().replace(/\s+/g, ' ').slice(0, 36)
-    const label = snippet ? `At: ${snippet}${contentOf(m).trim().length > 36 ? '…' : ''}` : undefined
+    const label = snippet
+      ? `At: ${snippet}${contentOf(m).trim().length > 36 ? '…' : ''}`
+      : undefined
     void api
       .createCheckpoint(sid, { messageID: m.id, label, kind: 'manual' })
       .then((chk) => {
@@ -723,8 +748,19 @@ export function ChatView(props: {
       }}
     >
       {/* Compact Session Bar */}
-      <div class="mira-agent-bar" style={{ 'justify-content': 'space-between', 'flex-wrap': 'wrap', gap: '8px' }}>
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0', flex: '1' }}>
+      <div
+        class="mira-agent-bar"
+        style={{ 'justify-content': 'space-between', 'flex-wrap': 'wrap', gap: '8px' }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            'align-items': 'center',
+            gap: '8px',
+            'min-width': '0',
+            flex: '1',
+          }}
+        >
           <Show when={props.onToggleSessions}>
             <button
               type="button"
@@ -744,12 +780,25 @@ export function ChatView(props: {
                 'flex-shrink': '0',
               }}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <rect width="18" height="18" x="3" y="3" rx="2" />
                 <path d="M9 3v18" />
               </svg>
               <span>Sessions</span>
-              <span class="tabular-nums" style={{ opacity: '0.75', 'font-family': 'var(--font-mono)' }}>
+              <span
+                class="tabular-nums"
+                style={{ opacity: '0.75', 'font-family': 'var(--font-mono)' }}
+              >
                 {s().sessions.length}
               </span>
             </button>
@@ -764,7 +813,8 @@ export function ChatView(props: {
             }}
             title={activeSession()?.title || s().currentId || 'No active session'}
           >
-            {activeSession()?.title || (s().currentId ? `Session ${s().currentId?.slice(0, 8) ?? ''}` : 'No active session')}
+            {activeSession()?.title ||
+              (s().currentId ? `Session ${s().currentId?.slice(0, 8) ?? ''}` : 'No active session')}
           </span>
           <span
             class={`pill ${s().streaming ? 'pill-warn' : s().connected ? 'pill-ok' : ''}`}
@@ -775,7 +825,11 @@ export function ChatView(props: {
               style={{
                 width: '6px',
                 height: '6px',
-                background: s().streaming ? 'var(--warn)' : s().connected ? 'var(--ok)' : 'var(--fg-faint)',
+                background: s().streaming
+                  ? 'var(--warn)'
+                  : s().connected
+                    ? 'var(--ok)'
+                    : 'var(--fg-faint)',
               }}
             />
             {s().streaming ? 'Streaming' : s().connected ? 'Ready' : 'Offline'}
@@ -797,7 +851,9 @@ export function ChatView(props: {
                 padding: '4px 9px',
                 'min-height': '28px',
                 'font-size': 'var(--fs-xs)',
-                border: checkpointsOpen() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                border: checkpointsOpen()
+                  ? '1px solid var(--accent-border)'
+                  : '1px solid var(--border)',
                 'border-radius': 'var(--r-sm)',
                 background: checkpointsOpen() ? 'var(--accent-soft)' : 'transparent',
                 color: checkpointsOpen() ? 'var(--accent)' : 'var(--fg-muted)',
@@ -819,7 +875,9 @@ export function ChatView(props: {
                 padding: '4px 9px',
                 'min-height': '28px',
                 'font-size': 'var(--fs-xs)',
-                border: branchesOpen() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                border: branchesOpen()
+                  ? '1px solid var(--accent-border)'
+                  : '1px solid var(--border)',
                 'border-radius': 'var(--r-sm)',
                 background: branchesOpen() ? 'var(--accent-soft)' : 'transparent',
                 color: branchesOpen() ? 'var(--accent)' : 'var(--fg-muted)',
@@ -866,7 +924,17 @@ export function ChatView(props: {
                 color: props.activityOpen ? 'var(--accent)' : 'var(--fg-muted)',
               }}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
               </svg>
               <span>Activity</span>
@@ -895,18 +963,14 @@ export function ChatView(props: {
                 color: 'var(--fg-muted)',
               }}
             >
-              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-                {ctx().projectName}
-              </span>
+              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>{ctx().projectName}</span>
               <span style={{ color: 'var(--fg-faint)' }}>id:{ctx().projectId.slice(0, 12)}</span>
               <span>branch:{ctx().branch}</span>
               <span>folder:{ctx().selectedSubpath || '.'}</span>
               <span>
                 policy:{ctx().rolePolicy}·{ctx().autonomyLevel}
               </span>
-              <span style={{ color: 'var(--fg-faint)' }}>
-                ws:{ctx().workspaceId.slice(0, 10)}
-              </span>
+              <span style={{ color: 'var(--fg-faint)' }}>ws:{ctx().workspaceId.slice(0, 10)}</span>
             </div>
           )}
         </Match>
@@ -933,7 +997,9 @@ export function ChatView(props: {
               </span>
             </Show>
             <Show when={activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}>
-              <span style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+              <span
+                style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}
+              >
                 dir:{activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}
               </span>
             </Show>
@@ -1055,10 +1121,7 @@ export function ChatView(props: {
           onRestored={async () => {
             const sid = s().currentId
             if (!sid) return
-            await Promise.all([
-              props.store.loadMessages(sid),
-              props.store.loadTodos(sid),
-            ])
+            await Promise.all([props.store.loadMessages(sid), props.store.loadTodos(sid)])
           }}
           onSelectSession={(id) => void props.store.selectSession(id)}
           onRefreshSessions={() => void props.store.loadSessions?.()}
@@ -1085,7 +1148,6 @@ export function ChatView(props: {
               'min-height': '100%',
             }}
           >
-
             <Show
               when={s().currentId}
               fallback={
@@ -1328,7 +1390,9 @@ export function ChatView(props: {
                         snippet = (prevSearchable ?? '').slice(0, 220)
                       }
                       if (!snippet || snippet.replace(/\s+/g, '').length < 2) {
-                        toast.info('Turn has no searchable text — enter a topic in the prompt bar to research.')
+                        toast.info(
+                          'Turn has no searchable text — enter a topic in the prompt bar to research.',
+                        )
                         return
                       }
                       void launchSessionResearch(snippet, 'quick-grounded')
@@ -1459,8 +1523,8 @@ export function ChatView(props: {
                 </Show>
 
                 {/* ARIA live region for streaming */}
-                <div aria-live="polite" aria-atomic="false" class="sr-only">
-                  <Show when={s().streaming}>{s().streamText.slice(-200)}</Show>
+                <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">
+                  {liveStatus()}
                 </div>
               </Show>
               <div style={{ height: '4px', 'flex-shrink': '0' }} />
@@ -1715,11 +1779,20 @@ export function ChatView(props: {
           </Show>
           {/* inline tool permission gates */}
           <Show when={s().pendingPermissions.length > 0}>
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'margin-bottom': '8px' }}>
+            <div
+              style={{
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '8px',
+                'margin-bottom': '8px',
+              }}
+            >
               <For each={s().pendingPermissions}>
                 {(perm) => {
                   const remainingSec = () =>
-                    perm.expiresAt ? Math.max(0, Math.ceil((perm.expiresAt - nowMs()) / 1000)) : null
+                    perm.expiresAt
+                      ? Math.max(0, Math.ceil((perm.expiresAt - nowMs()) / 1000))
+                      : null
                   const argsPreview = () => {
                     const a = perm.args
                     if (!a || typeof a !== 'object') return ''
@@ -1752,7 +1825,9 @@ export function ChatView(props: {
                           'flex-wrap': 'wrap',
                         }}
                       >
-                        <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}>
+                        <span
+                          style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}
+                        >
                           <span>🛡 Permission required</span>
                           <code
                             style={{
@@ -1771,7 +1846,10 @@ export function ChatView(props: {
                             <span
                               style={{
                                 'font-size': 'var(--fs-2xs)',
-                                color: perm.risk === 'critical' || perm.risk === 'high' ? 'var(--danger)' : 'var(--warn)',
+                                color:
+                                  perm.risk === 'critical' || perm.risk === 'high'
+                                    ? 'var(--danger)'
+                                    : 'var(--warn)',
                                 'text-transform': 'uppercase',
                                 'font-weight': '700',
                               }}
@@ -1818,12 +1896,25 @@ export function ChatView(props: {
                           {perm.reason}
                         </div>
                       </Show>
-                      <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'margin-top': '2px' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          gap: '8px',
+                          'flex-wrap': 'wrap',
+                          'margin-top': '2px',
+                        }}
+                      >
                         <button
                           type="button"
                           class="btn btn-solid"
-                          onClick={() => void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')}
-                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                          onClick={() =>
+                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
+                          }
+                          style={{
+                            padding: '6px 12px',
+                            'font-size': 'var(--fs-xs)',
+                            'min-height': '32px',
+                          }}
                         >
                           ✓ Allow Once
                         </button>
@@ -1831,19 +1922,34 @@ export function ChatView(props: {
                           type="button"
                           class="btn btn-outline"
                           onClick={() =>
-                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
-                              alwaysAllowTool: perm.tool,
-                            })
+                            void props.store.answerPermission(
+                              perm.toolCallID,
+                              perm.nonce,
+                              'allow',
+                              {
+                                alwaysAllowTool: perm.tool,
+                              },
+                            )
                           }
-                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                          style={{
+                            padding: '6px 12px',
+                            'font-size': 'var(--fs-xs)',
+                            'min-height': '32px',
+                          }}
                         >
                           Always Allow {perm.tool}
                         </button>
                         <button
                           type="button"
                           class="btn btn-danger-ghost"
-                          onClick={() => void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')}
-                          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+                          onClick={() =>
+                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')
+                          }
+                          style={{
+                            padding: '6px 12px',
+                            'font-size': 'var(--fs-xs)',
+                            'min-height': '32px',
+                          }}
                         >
                           ✕ Deny
                         </button>
@@ -2003,9 +2109,12 @@ export function ChatView(props: {
                   }}
                 >
                   <span style={{ flex: '1', 'min-width': '200px' }}>
-                    ⚠ Model <code style={{ 'font-family': 'var(--font-mono)' }}>{activeEffectiveModel()}</code>{' '}
-                    has no API key configured for provider{' '}
-                    <strong>{prov.name || prov.id}</strong> on this device.
+                    ⚠ Model{' '}
+                    <code style={{ 'font-family': 'var(--font-mono)' }}>
+                      {activeEffectiveModel()}
+                    </code>{' '}
+                    has no API key configured for provider <strong>{prov.name || prov.id}</strong>{' '}
+                    on this device.
                   </span>
                   <button
                     type="button"
@@ -2133,7 +2242,6 @@ export function ChatView(props: {
           </form>
         </div>
       </Show>
-
     </section>
   )
 }
