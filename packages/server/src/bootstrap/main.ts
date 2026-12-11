@@ -22,7 +22,10 @@
 import { Hono, type Context } from 'hono'
 import { randomBytes, createHash } from 'node:crypto'
 import { hashKey } from './auth-helpers.js'
+import { isProduction } from '../auth/dev-mode.js'
 import { createCredentialResolver } from './credential-resolver.js'
+import { createOriginPolicy } from './origin-policy.js'
+import { terminalEnabled, terminalSandboxed, terminalTimeoutMs } from './terminal-policy.js'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import {
@@ -398,115 +401,9 @@ if (HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::1') {
     )
   }
 }
-const isVscodeOrigin = (origin: string): boolean =>
-  origin.startsWith('vscode-webview://') ||
-  origin.startsWith('vscode-file://') ||
-  origin.startsWith('vscode:')
-function isLocalDevOrigin(origin: string): boolean {
-  try {
-    const u = new URL(origin)
-    const host = u.hostname
-    return (
-      (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') &&
-      (u.protocol === 'http:' ||
-        u.protocol === 'https:' ||
-        u.protocol === 'ws:' ||
-        u.protocol === 'wss:')
-    )
-  } catch {
-    return false
-  }
-}
-const normalizedAllowSet = new Set(
-  CORS_ORIGIN_LIST.map((o) => {
-    try {
-      return new URL(o).origin
-    } catch {
-      return o
-    }
-  }),
-)
-function isOriginAllowed(origin: string | null | undefined, hostHeader?: string | null): boolean {
-  // Reject null-origin (no Origin header) — parity with HTTP corsOrigin,
-  // which blocks null origins. Prevents curl/websocat bypassing the allowlist.
-  if (!origin) return false
-  if (isVscodeOrigin(origin)) return true
-  try {
-    const u = new URL(origin)
-    if (hostHeader) {
-      const cleanHost = hostHeader.toLowerCase().trim()
-      if (
-        u.host.toLowerCase() === cleanHost ||
-        u.hostname.toLowerCase() === cleanHost.split(':')[0]
-      ) {
-        return true
-      }
-    }
-    // Dev default (empty allowlist): localhost and common dev-tunnel hosts.
-    // With an explicit allowlist (prod) these are NOT trusted, since anyone can
-    // host a page on those domains.
-    if (CORS_ORIGIN_LIST.length === 0) {
-      const h = u.hostname.toLowerCase()
-      if (
-        h.endsWith('.run.app') ||
-        h.endsWith('.trycloudflare.com') ||
-        h.endsWith('.github.dev') ||
-        h.endsWith('.app.github.dev')
-      ) {
-        return true
-      }
-    }
-  } catch {}
-  if (CORS_ORIGIN_LIST.length === 0) {
-    // Dev default (empty list): only localhost + vscode (not any origin)
-    return isLocalDevOrigin(origin)
-  }
-  // Prod: allow only allowlisted (normalized) or localhost when gated
-  try {
-    const normalized = new URL(origin).origin
-    if (normalizedAllowSet.has(normalized)) return true
-  } catch {
-    if (CORS_ORIGIN_LIST.includes(origin)) return true
-    return false
-  }
-  if (process.env.MIRA_ALLOW_LOCALHOST === '1' && isLocalDevOrigin(origin)) return true
-  return false
-}
+const { isOriginAllowed } = createOriginPolicy(CORS_ORIGIN_LIST)
 
 // ── Terminal WS config ─────────────────────────────────────────────
-type TerminalToolConfig = {
-  enabled?: boolean
-  sandbox?: boolean
-  allowedCommands?: string[]
-  timeoutMs?: number
-}
-function terminalToolConfig(): TerminalToolConfig | undefined {
-  try {
-    return (getConfig() as { tools?: { terminal?: TerminalToolConfig } }).tools?.terminal
-  } catch {
-    return undefined
-  }
-}
-import { isDevLike, isProduction } from '../auth/dev-mode'
-function terminalEnabled(): boolean {
-  if (process.env.MIRA_TERMINAL_ENABLED === '0') return false
-  if (terminalToolConfig()?.enabled === false) return false
-  return true
-}
-function terminalSandboxed(): boolean {
-  if (process.env.MIRA_TERMINAL_SANDBOX === '1') return true
-  if (process.env.MIRA_TERMINAL_SANDBOX === '0') return false
-  const cfg = terminalToolConfig()?.sandbox
-  if (typeof cfg === 'boolean') return cfg
-  // Secure by default: outside dev/test, the raw interactive shell requires an
-  // explicit opt-in (MIRA_TERMINAL_SANDBOX=0 or tools.terminal.sandbox=false).
-  return !isDevLike()
-}
-function terminalTimeoutMs(): number | null {
-  const ms = terminalToolConfig()?.timeoutMs
-  return typeof ms === 'number' && ms > 0 ? ms : null
-}
-
 export function expandEnv(value: string): string {
   if (!value) return value
   return value.replace(/\{env:([^}]+)\}/g, (_, name: string) => process.env[name] ?? '')
