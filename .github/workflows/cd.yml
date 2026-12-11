@@ -92,7 +92,9 @@ jobs:
     needs: docker
     permissions:
       contents: read
-    if: vars.DEPLOY_ENABLED == 'true'
+    # Webhook deploy only. SSH deploys live in deployment.yml; requiring DEPLOY_HOOK_URL here
+    # stops both workflows deploying production at once when DEPLOY_ENABLED is true.
+    if: vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_HOOK_URL != ''
     environment:
       name: production
       url: ${{ vars.DEPLOY_URL }}
@@ -132,7 +134,7 @@ jobs:
         run: |
           echo "Deploying $IMAGE to $DEPLOY_URL"
           # Example: trigger deploy hook / helm upgrade / fly deploy
-          # Read the URL from the environment, not ${{ vars.* }} — direct
+          # Read the URL from the environment, not a vars context expression — direct
           # interpolation into `run:` is the template-injection
           # surface the comment warns about, and a hook URL with a quote in it
           # would otherwise corrupt this script.
