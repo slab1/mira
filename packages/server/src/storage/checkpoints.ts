@@ -142,7 +142,13 @@ function sessionWorkspace(db: MiraDB, sessionID: string): string {
   const row = db.sqlite
     .prepare('SELECT cwd FROM sessions WHERE id = ?')
     .get(sessionID) as { cwd?: string | null } | undefined
-  return row?.cwd || process.cwd()
+  const cwd = row?.cwd || process.cwd()
+  try {
+    if (!existsSync(cwd)) {
+      mkdirSync(cwd, { recursive: true })
+    }
+  } catch {}
+  return cwd
 }
 
 function sha256Of(text: string | null): string | null {

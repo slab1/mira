@@ -129,9 +129,19 @@ const disableHmrClientPlugin = {
   },
 }
 
+const bypassSpaNavigation = (req: any) => {
+  const accept = String(req?.headers?.accept ?? '')
+  const hasAuth = Boolean(req?.headers?.authorization)
+  if ((req?.method === 'GET' || req?.method === 'HEAD') && accept.includes('text/html') && !hasAuth) {
+    return '/index.html'
+  }
+}
+
 const httpProxyOpts = {
   target: API_TARGET,
   changeOrigin: true,
+  timeout: 0,
+  proxyTimeout: 0,
   configure: (proxy: any) => {
     proxy.on('error', (err: Error & { code?: string }, _req: any, res: any) => {
       const code = err?.code ?? ''
@@ -214,7 +224,12 @@ export default defineConfig({
       '/learning': { ...httpProxyOpts },
       '/knowledge': { ...httpProxyOpts },
       '/finding': { ...httpProxyOpts },
-      '/job': { ...httpProxyOpts },
+      '/job': {
+        ...httpProxyOpts,
+        bypass: (req: any) => {
+          if (String(req?.url ?? '').startsWith('/jobs')) return bypassSpaNavigation(req)
+        },
+      },
       '/guardrails': { ...httpProxyOpts },
       '/config': { ...httpProxyOpts },
       '/provider': { ...httpProxyOpts },
@@ -240,8 +255,8 @@ export default defineConfig({
         },
       },
       '/metrics': { ...httpProxyOpts },
-      '/dashboard': { ...httpProxyOpts },
-      '/evolution': { ...httpProxyOpts },
+      '/dashboard': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+      '/evolution': { ...httpProxyOpts, bypass: bypassSpaNavigation },
       '/engines': { ...httpProxyOpts },
       '/shadow': { ...httpProxyOpts },
       '/canary': { ...httpProxyOpts },
@@ -253,12 +268,12 @@ export default defineConfig({
       '/webhooks': { ...httpProxyOpts },
       '/v1': { ...httpProxyOpts },
       '/symbol': { ...httpProxyOpts },
-      '/jobs': { ...httpProxyOpts },
+      '/jobs': { ...httpProxyOpts, bypass: bypassSpaNavigation },
       '/task': { ...httpProxyOpts },
-      '/files': { ...httpProxyOpts },
+      '/files': { ...httpProxyOpts, bypass: bypassSpaNavigation },
       '/artifacts': { ...httpProxyOpts },
-      '/changes': { ...httpProxyOpts },
-      '/missions': { ...httpProxyOpts },
+      '/changes': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+      '/missions': { ...httpProxyOpts, bypass: bypassSpaNavigation },
       '/cost': { ...httpProxyOpts },
       '/research': { ...httpProxyOpts },
       '/review': { ...httpProxyOpts },

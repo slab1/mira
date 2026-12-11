@@ -278,4 +278,154 @@ describe('app store session race regressions', () => {
     const cur = store.state.sessions.find((s) => s.id === store.state.currentId)
     expect(cur?.title).toBe('fix the checkout bug')
   })
+
+  test('stopStream waits for abortPrompt before reconciling messages and preserves partial text without errors', async () => {
+    const abortGate = deferred<{ ok: boolean }>()
+    const callOrder: string[] = []
+    messageLoads.set('A', () => {
+      callOrder.push('loadMessages')
+      return [
+        { id: 'u1', sessionId: 'A', role: 'user', content: 'stop cleanly', createdAt: '1' },
+        { id: 'a1', sessionId: 'A', role: 'assistant', content: '', createdAt: '2' },
+      ]
+    })
+
+    const store = createAppStore(
+      {
+        ...api,
+        abortPrompt: async () => {
+          callOrder.push('abortPrompt:start')
+          const res = await abortGate.promise
+          callOrder.push('abortPrompt:done')
+          return res
+        },
+        streamPrompt: async (_id: string, _prompt: string, options: any) => {
+          options.onChunk('Partial response')
+          await new Promise<void>((_, reject) => {
+            options.signal.addEventListener(
+              'abort',
+              () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+              { once: true },
+            )
+          })
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    await store.selectSession('A')
+    callOrder.length = 0
+
+    const sendPromise = store.sendPrompt('stop cleanly')
+    await Promise.resolve()
+    store.stopStream()
+
+    expect(store.state.streaming).toBe(false)
+    expect(store.state.error).toBeNull()
+    expect(callOrder).toEqual(['abortPrompt:start'])
+
+    abortGate.resolve({ ok: true })
+    await sendPromise
+
+    expect(callOrder).toEqual(['abortPrompt:start', 'abortPrompt:done', 'loadMessages'])
+    expect(store.state.error).toBeNull()
+    const last = store.state.messages[store.state.messages.length - 1]
+    expect(last?.role).toBe('assistant')
+    expect(last?.content).toBe('Partial response')
+  })
+
+  test('mid-stream loadMessages preserves buffered chunks and rebinds live assistant message id', async () => {
+    messageLoads.set('A', () => [
+      { id: 'u1', sessionId: 'A', role: 'user', content: 'hi', createdAt: '1' },
+      { id: 'srv-asst-1', sessionId: 'A', role: 'assistant', content: '', createdAt: '2' },
+    ])
+
+    const store = createAppStore(api as any, socketFactory as any)
+    await store.selectSession('A')
+
+    const sendA = store.sendPrompt('hi')
+    const reqA = streamedRequests.find((r) => r.id === 'A')!
+    reqA.options.onChunk('Hello')
+
+    // Simulate WS message.created / message.updated triggering loadMessages mid-stream
+    await store.loadMessages('A')
+    reqA.options.onChunk(' world')
+
+    const last = store.state.messages[store.state.messages.length - 1]
+    expect(last?.id).toBe('srv-asst-1')
+    expect(last?.content).toBe('Hello world')
+
+    streamResolvers.get('A')!()
+    await sendA
+  })
+
+  test('concurrent loadSessions calls coalesce to a single listSessions and selectSession', async () => {
+    const listGate = deferred<any[]>()
+    let listCalls = 0
+    let getMessagesCalls = 0
+    const store = createAppStore(
+      {
+        ...api,
+        listSessions: async () => {
+          listCalls += 1
+          return listGate.promise
+        },
+        getMessages: async () => {
+          getMessagesCalls += 1
+          return []
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    const p1 = store.loadSessions()
+    const p2 = store.loadSessions()
+    const p3 = store.loadSessions()
+
+    listGate.resolve([
+      { id: 'sess-1', title: 'First', model: 'm', provider: 'p', createdAt: 1, updatedAt: 1 },
+    ])
+    await Promise.all([p1, p2, p3])
+
+    expect(listCalls).toBe(1)
+    expect(getMessagesCalls).toBe(1)
+    expect(store.state.currentId).toBe('sess-1')
+  })
+
+  test('concurrent loadWorkspaces and loadCost calls coalesce while in flight', async () => {
+    const wsGate = deferred<any[]>()
+    const healthGate = deferred<any>()
+    let wsCalls = 0
+    let healthCalls = 0
+
+    const store = createAppStore(
+      {
+        ...api,
+        listWorkspaces: async () => {
+          wsCalls += 1
+          return wsGate.promise
+        },
+        listProjects: async () => [],
+        devHealth: async () => {
+          healthCalls += 1
+          return healthGate.promise
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    const w1 = store.loadWorkspaces()
+    const w2 = store.loadWorkspaces()
+    const c1 = store.loadCost()
+    const c2 = store.loadCost()
+
+    wsGate.resolve([{ id: 'w1', path: '/tmp/w1', name: 'w1', addedAt: 1 }])
+    healthGate.resolve({ gateway: { spentUsd: 1.25 } })
+    await Promise.all([w1, w2, c1, c2])
+
+    expect(wsCalls).toBe(1)
+    expect(healthCalls).toBe(1)
+    expect(store.workspaces().length).toBe(1)
+  })
 })
+

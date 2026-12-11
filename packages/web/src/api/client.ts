@@ -878,6 +878,58 @@ export class ApiError extends Error {
   }
 }
 
+function summarizeHtmlErrorText(text: string, status: number, statusText: string): string {
+  const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(text)
+  const headingMatch = /<h1[^>]*>([^<]+)<\/h1>/i.exec(text)
+  const rawHeading = (titleMatch?.[1] ?? headingMatch?.[1] ?? '').replace(/\s+/g, ' ').trim()
+  if (rawHeading) {
+    return rawHeading.startsWith(String(status)) ? rawHeading : `${status} ${rawHeading}`
+  }
+  const stripped = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (stripped) {
+    const snippet = stripped.slice(0, 140)
+    return snippet.startsWith(String(status)) ? snippet : `${status} ${snippet}`
+  }
+  return `${status}${statusText ? ` ${statusText}` : ''}`.trim()
+}
+
+export function parseHttpErrorBody(
+  status: number,
+  statusText: string,
+  text: string,
+  contentType = '',
+  prefix = '',
+): { message: string; code?: string } {
+  let code: string | undefined
+  const trimmed = text.trim()
+  try {
+    const j = JSON.parse(trimmed) as { error?: string; message?: string; code?: string }
+    if (typeof j.code === 'string' && j.code) code = j.code
+    if (typeof j.error === 'string' && j.error) {
+      return { message: `${status} ${j.error}`, code }
+    }
+    if (typeof j.message === 'string' && j.message) {
+      return { message: `${status} ${j.message}`, code }
+    }
+  } catch {}
+
+  const isHtml =
+    contentType.toLowerCase().includes('text/html') ||
+    /^(?:<!doctype|<html\b|<head\b|<body\b)/i.test(trimmed)
+  if (isHtml) {
+    const summary = summarizeHtmlErrorText(trimmed, status, statusText)
+    return { message: prefix ? `${prefix}: ${summary}` : summary, code }
+  }
+
+  const base = prefix
+    ? `${prefix} ${status}${trimmed ? `: ${trimmed}` : ''}`
+    : `${status}${statusText ? ` ${statusText}` : ''}${trimmed ? `: ${trimmed}` : ''}`
+  return { message: base.trim(), code }
+}
+
 export async function ensureToken(): Promise<string> {
   const t = getToken()
   if (t && t !== 'dev-local-token-not-secret') return t
@@ -921,6 +973,8 @@ export function getToken(): string {
 
 export function setToken(token: string): void {
   try {
+    const prev = getToken()
+    const hadCleared = tokenWasCleared()
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token)
       try {
@@ -944,10 +998,13 @@ export function setToken(token: string): void {
         localStorage.setItem(TOKEN_CLEARED_KEY, '1')
       } catch {}
     }
-    // notify same-tab listeners (storage event only fires cross-tab)
-    try {
-      window.dispatchEvent(new CustomEvent('mira:token-change', { detail: { token } }))
-    } catch {}
+    const changed = token !== prev || (Boolean(token) && hadCleared) || (!token && !hadCleared)
+    if (changed) {
+      // notify same-tab listeners (storage event only fires cross-tab)
+      try {
+        window.dispatchEvent(new CustomEvent('mira:token-change', { detail: { token } }))
+      } catch {}
+    }
   } catch {}
 }
 
@@ -1076,15 +1133,13 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
         }
         if (!res.ok) {
           const text = await res.text().catch(() => '')
-          let msg = `${res.status} ${res.statusText}${text ? `: ${text}` : ''}`
-          let code: string | undefined
-          try {
-            const j = JSON.parse(text) as { error?: string; message?: string; code?: string }
-            if (typeof j.error === 'string' && j.error) msg = `${res.status} ${j.error}`
-            else if (typeof j.message === 'string' && j.message) msg = `${res.status} ${j.message}`
-            if (typeof j.code === 'string' && j.code) code = j.code
-          } catch {}
-          throw new ApiError(res.status, msg, text, code)
+          const parsed = parseHttpErrorBody(
+            res.status,
+            res.statusText,
+            text,
+            res.headers.get('content-type') || '',
+          )
+          throw new ApiError(res.status, parsed.message, text, parsed.code)
         }
         const ct = res.headers.get('content-type') || ''
         if (ct.includes('application/json')) return (await res.json()) as T
@@ -1631,12 +1686,13 @@ export const api = {
       }
       if (!res.ok) {
         const t = await res.text().catch(() => '')
-        let msg = `${res.status} ${res.statusText}`
-        try {
-          const j = JSON.parse(t) as { error?: string }
-          if (j.error) msg = `${res.status} ${j.error}`
-        } catch {}
-        throw new ApiError(res.status, msg, t)
+        const parsed = parseHttpErrorBody(
+          res.status,
+          res.statusText,
+          t,
+          res.headers.get('content-type') || '',
+        )
+        throw new ApiError(res.status, parsed.message, t, parsed.code)
       }
       return await res.text()
     } catch (e) {
@@ -2021,7 +2077,14 @@ export const api = {
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '')
-      throw new ApiError(res.status, `audit export failed ${res.status}: ${t}`)
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        t,
+        res.headers.get('content-type') || '',
+        'audit export failed',
+      )
+      throw new ApiError(res.status, parsed.message, t, parsed.code)
     }
     const blob = await res.blob()
     const url = URL.createObjectURL(blob)
@@ -2260,14 +2323,14 @@ export const api = {
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '')
-      let msg = `prompt failed ${res.status}: ${t}`
-      let code: string | undefined
-      try {
-        const j = JSON.parse(t) as { error?: string; code?: string }
-        if (j.error) msg = j.error
-        if (typeof j.code === 'string' && j.code) code = j.code
-      } catch {}
-      throw new ApiError(res.status, msg, t, code)
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        t,
+        res.headers.get('content-type') || '',
+        'prompt failed',
+      )
+      throw new ApiError(res.status, parsed.message, t, parsed.code)
     }
     if (!res.body) {
       const t = await res.text()
@@ -2348,7 +2411,14 @@ export const api = {
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '')
-      throw new ApiError(res.status, `resume failed ${res.status}: ${t}`, t)
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        t,
+        res.headers.get('content-type') || '',
+        'resume failed',
+      )
+      throw new ApiError(res.status, parsed.message, t, parsed.code)
     }
     if (!res.body) return progress
     await consumeWebSseResponse(res, opts, progress)
@@ -2504,7 +2574,14 @@ export const api = {
     }
     if (!res.ok || !res.body) {
       const txt = await res.text().catch(() => '')
-      throw new ApiError(res.status, txt || `Failed to stream research run ${id}`)
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        txt,
+        res.headers.get('content-type') || '',
+        `Failed to stream research run ${id}`,
+      )
+      throw new ApiError(res.status, parsed.message, txt, parsed.code)
     }
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
@@ -2881,30 +2958,56 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
 } {
   let ws: WebSocket | null = null
   let lastSequence = 0
+  let lastSentToken = ''
+  let closingIntentionally: WebSocket | null = null
 
   function wsUrl(): string {
     return getWsUrl()
   }
 
+  function detachAndClose(sock: WebSocket | null): void {
+    if (!sock) return
+    if (closingIntentionally === sock) closingIntentionally = null
+    sock.onopen = null
+    sock.onmessage = null
+    sock.onclose = null
+    sock.onerror = null
+    try {
+      if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
+        sock.close()
+      }
+    } catch {}
+  }
+
   function doConnect(): WebSocket {
-    if (ws && ws.readyState === WebSocket.OPEN) return ws
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return ws
+    }
+    detachAndClose(closingIntentionally)
+    detachAndClose(ws)
     // fresh baseUrl + token on each connect (handles VITE_API_URL watchdog redeploy)
-    ws = new WebSocket(wsUrl())
-    ws.onopen = async () => {
+    const sock = new WebSocket(wsUrl())
+    ws = sock
+    lastSentToken = ''
+    sock.onopen = async () => {
+      if (ws !== sock) return
       // Servers with auth enabled close unauthenticated sockets after 5s —
       // browsers cannot set WS headers, so authenticate via first message.
       let t = getToken()
       if (!t || t === 'dev-local-token-not-secret') {
         t = await ensureToken().catch(() => '')
       }
-      if (t && ws?.readyState === WebSocket.OPEN) {
+      if (ws !== sock) return
+      if (t && sock.readyState === WebSocket.OPEN) {
         try {
-          ws.send(JSON.stringify({ type: 'auth', token: t }))
+          sock.send(JSON.stringify({ type: 'auth', token: t }))
+          lastSentToken = t
         } catch {}
       }
       handlers.open?.()
     }
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return
       try {
         const data = JSON.parse(String(ev.data)) as BusEvent
         const seq =
@@ -2933,9 +3036,22 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
         // ignore non-JSON heartbeat
       }
     }
-    ws.onclose = () => handlers.close?.()
-    ws.onerror = (e) => handlers.error?.(e as Event)
-    return ws
+    sock.onclose = () => {
+      if (closingIntentionally === sock) {
+        closingIntentionally = null
+        handlers.close?.()
+        return
+      }
+      if (ws !== sock) return
+      ws = null
+      lastSentToken = ''
+      handlers.close?.()
+    }
+    sock.onerror = (e) => {
+      if (ws !== sock) return
+      handlers.error?.(e as Event)
+    }
+    return sock
   }
 
   // re-auth on token change (cross-tab or in-tab)
@@ -2944,14 +3060,16 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
       if (ws && ws.readyState === WebSocket.OPEN) {
         const t = getToken()
         try {
-          if (t) ws.send(JSON.stringify({ type: 'auth', token: t }))
-          else {
-            // token cleared — reconnect to trigger 401 handling
+          if (t) {
+            if (t !== lastSentToken) {
+              ws.send(JSON.stringify({ type: 'auth', token: t }))
+              lastSentToken = t
+            }
+          } else {
+            // token cleared — close to allow clean re-auth
             ws.close()
           }
         } catch {}
-      } else if (ws && ws.readyState === WebSocket.CLOSED) {
-        // will reconnect via interval in app store
       }
     }
     window.addEventListener('mira:auth-invalid', onTokenChange)
@@ -2970,15 +3088,22 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
       // so the store does not treat an intentional disconnect as a drop and arm a reconnect.
       const old = ws
       ws = null
-      try {
-        old?.close()
-      } catch {}
+      lastSentToken = ''
+      if (old) {
+        closingIntentionally = old
+        old.onopen = null
+        old.onmessage = null
+        old.onerror = null
+        try {
+          old.close()
+        } catch {}
+      }
     },
     reconnect() {
-      try {
-        ws?.close()
-      } catch {}
+      const old = ws
       ws = null
+      lastSentToken = ''
+      detachAndClose(old)
       return doConnect()
     },
     send(msg: JsonValue) {

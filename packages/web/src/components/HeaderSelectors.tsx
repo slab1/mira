@@ -199,11 +199,8 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
   createEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setInterval> | null = null
-    let abort: AbortController | null = null
     const fetchOnce = async () => {
       try {
-        abort?.abort()
-        abort = new AbortController()
         const snap = await api.getProviderHealth()
         if (!alive) return
         setHealth(snap as unknown as HealthSnapshot)
@@ -228,9 +225,6 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
     onCleanup(() => {
       alive = false
       if (timer) clearInterval(timer as unknown as number)
-      try {
-        abort?.abort()
-      } catch {}
     })
   })
 

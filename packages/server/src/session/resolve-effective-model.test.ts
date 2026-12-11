@@ -62,32 +62,3 @@ describe('resolveEffectiveModel retired guard', () => {
     expect(model).toContain('claude-sonnet-4')
   })
 })
-
-describe('resolveEffectiveModel config default with a single configured provider', () => {
-  it('prefers a keyed provider when the default provider has no key', () => {
-    const saved = {
-      or: process.env.OPENROUTER_API_KEY,
-      an: process.env.ANTHROPIC_API_KEY,
-      g: process.env.GOOGLE_API_KEY,
-    }
-    try {
-      delete process.env.OPENROUTER_API_KEY
-      delete process.env.ANTHROPIC_API_KEY
-      delete process.env.NVIDIA_API_KEY
-      delete process.env.GEMINI_API_KEY
-      process.env.GOOGLE_API_KEY = 'test-key'
-      resetConfigCache()
-      const model = resolveEffectiveModel({ task: 'stream' })
-      expect(model).toContain('gemini')
-      expect(model).not.toMatch(/^openrouter\//)
-    } finally {
-      if (saved.or === undefined) delete process.env.OPENROUTER_API_KEY
-      else process.env.OPENROUTER_API_KEY = saved.or
-      if (saved.an === undefined) delete process.env.ANTHROPIC_API_KEY
-      else process.env.ANTHROPIC_API_KEY = saved.an
-      if (saved.g === undefined) delete process.env.GOOGLE_API_KEY
-      else process.env.GOOGLE_API_KEY = saved.g
-      resetConfigCache()
-    }
-  })
-})

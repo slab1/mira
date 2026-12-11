@@ -299,22 +299,8 @@ export function SessionList(props: {
   }
 
   const handleCreateSession = () => {
-    const entry = selectedProjectEntry()
-    const cwd = entry?.path || selectedWorkspace() || undefined
-    const projectId = entry?.projectId || props.store.selectedProjectId() || undefined
-    const targetFolder = props.store.selectedTargetFolder().trim() || undefined
-    const opts: { projectId?: string; cwd?: string; targetFolder?: string } = {}
-    if (projectId) opts.projectId = projectId
-    if (cwd) opts.cwd = cwd
-    if (targetFolder) opts.targetFolder = targetFolder
-    void props.store
-      .createSession(undefined, opts)
-      .then((res) => {
-        if (res?.id) props.onAfterSelect?.(res.id)
-      })
-      .catch((err) => {
-        toast.error((err as Error).message || 'Failed to create session')
-      })
+    props.store.startDraft()
+    props.onAfterSelect?.('')
   }
 
   // ── Session import (P2-2) ────────────────────────────────────
@@ -684,11 +670,9 @@ export function SessionList(props: {
           type="button"
           class="btn btn-solid"
           onClick={handleCreateSession}
-          disabled={s().loading}
-          aria-busy={s().loading ? 'true' : 'false'}
           style={{ width: '100%', padding: '8px 12px', 'font-size': 'var(--fs-sm)' }}
         >
-          {s().loading ? 'Creating…' : '＋ New session'}
+          ＋ New draft
         </button>
 
         {/* Search */}
@@ -909,18 +893,16 @@ export function SessionList(props: {
                           'margin-top': '3px',
                         }}
                       >
-                        Spin up your first chat to start working with the agent.
+                        Open a draft to pick a working folder and message Mira.
                       </div>
                     </div>
                     <button
                       type="button"
                       class="btn btn-outline"
                       onClick={handleCreateSession}
-                      disabled={s().loading}
-                      aria-busy={s().loading ? 'true' : 'false'}
                       style={{ padding: '6px 12px', 'font-size': 'var(--fs-sm)' }}
                     >
-                      {s().loading ? 'Creating…' : '＋ New session'}
+                      ＋ New draft
                     </button>
                   </div>
                 }

@@ -71,18 +71,30 @@ export class RealtimeLayer {
   }
 
   connect(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) return
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return
     this.intentionallyClosed = false
     this._connectionState = 'connecting'
     try {
       const targetUrl = this.config.url || getWsUrl()
-      this.ws = new WebSocket(targetUrl)
-      this.ws.onopen = () => {
-        void this.handleOpen()
+      const sock = new WebSocket(targetUrl)
+      this.ws = sock
+      sock.onopen = () => {
+        if (this.ws !== sock) return
+        void this.handleOpen(sock)
       }
-      this.ws.onmessage = (e) => this.handleMessage(e)
-      this.ws.onclose = () => this.handleClose()
-      this.ws.onerror = () => this.handleError()
+      sock.onmessage = (e) => {
+        if (this.ws !== sock) return
+        this.handleMessage(e)
+      }
+      sock.onclose = () => {
+        if (this.ws !== sock) return
+        this.ws = null
+        this.handleClose()
+      }
+      sock.onerror = () => {
+        if (this.ws !== sock) return
+        this.handleError()
+      }
     } catch {
       this._connectionState = 'error'
       this.scheduleReconnect()
@@ -91,10 +103,22 @@ export class RealtimeLayer {
 
   disconnect(): void {
     this.intentionallyClosed = true
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
-    this.ws?.close()
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.stopHeartbeat()
+    const old = this.ws
     this.ws = null
+    if (old) {
+      old.onopen = null
+      old.onmessage = null
+      old.onclose = null
+      old.onerror = null
+      try {
+        old.close()
+      } catch {}
+    }
     this._connectionState = 'closed'
   }
 
@@ -137,7 +161,8 @@ export class RealtimeLayer {
     }
   }
 
-  private async handleOpen(): Promise<void> {
+  private async handleOpen(sock: WebSocket): Promise<void> {
+    if (this.ws !== sock) return
     this._connectionState = 'open'
     this.reconnectAttempts = 0
     try {
@@ -145,14 +170,15 @@ export class RealtimeLayer {
       if (!token || token === 'dev-local-token-not-secret') {
         token = await ensureToken().catch(() => '')
       }
-      if (token && this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ type: 'auth', token }))
+      if (this.ws !== sock) return
+      if (token && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: 'auth', token }))
         if (this.lastServerSequence > 0) {
-          this.ws.send(JSON.stringify({ type: 'sync', sinceSequence: this.lastServerSequence }))
+          sock.send(JSON.stringify({ type: 'sync', sinceSequence: this.lastServerSequence }))
         }
       }
     } catch {}
-    this.startHeartbeat()
+    if (this.ws === sock) this.startHeartbeat()
   }
 
   private handleMessage(e: MessageEvent): void {

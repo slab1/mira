@@ -478,6 +478,7 @@ export function startServer(
     port,
     hostname: host,
     fetch: app.fetch,
+    idleTimeout: 180,
   })
 
   log(`server started on ${host}:${port}`)

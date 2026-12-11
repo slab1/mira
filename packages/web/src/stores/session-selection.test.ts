@@ -10,7 +10,7 @@ mock.module('../components/Toast', () => ({
   },
 }))
 
-import { api, type Session, type Message, type Todo } from '../api/client'
+import { api, ApiError, parseHttpErrorBody, type Session, type Message, type Todo } from '../api/client'
 const { createAppStore } = await import('./app')
 
 function deferred<T>() {
@@ -148,4 +148,153 @@ describe('AppStore session selection integrity', () => {
       dispose()
     })
   })
+
+  test('loadSessions on an empty session list enters lazy draft mode without creating a session', async () => {
+    const createSpy = spyOn(api, 'createSession').mockResolvedValue({
+      id: 'unexpected',
+      title: 'New chat',
+      createdAt: '2026-11-15T00:00:00Z',
+      updatedAt: '2026-11-15T00:00:00Z',
+    })
+    spies.push(
+      createSpy,
+      spyOn(api, 'listSessions').mockResolvedValue([]),
+      spyOn(api, 'getMessages').mockResolvedValue([]),
+      spyOn(api, 'getTodos').mockResolvedValue([]),
+    )
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await store.loadSessions()
+      expect(store.state.currentId).toBeNull()
+      expect(createSpy).not.toHaveBeenCalled()
+      dispose()
+    })
+  })
+
+  test('startDraft preserves workspace/agent setup, stays in draft across loadSessions, and lazily binds them on first prompt', async () => {
+    const sessions: Session[] = [
+      { id: 'sess-1', title: 'Existing', createdAt: '2026-11-15T01:00:00Z', updatedAt: '2026-11-15T01:00:00Z' },
+    ]
+    const createdBodies: Array<Record<string, unknown>> = []
+    const streamedCalls: Array<{ id: string; prompt: string; model?: string }> = []
+
+    spies.push(
+      spyOn(api, 'listSessions').mockResolvedValue(sessions),
+      spyOn(api, 'getMessages').mockResolvedValue([]),
+      spyOn(api, 'getTodos').mockResolvedValue([]),
+      spyOn(api, 'createSession').mockImplementation(async (body) => {
+        createdBodies.push((body ?? {}) as Record<string, unknown>)
+        return {
+          id: 'sess-lazy-1',
+          title: body?.title ?? 'New Chat',
+          cwd: body?.cwd,
+          projectId: body?.projectId,
+          targetFolder: body?.targetFolder,
+          agent: body?.agent,
+          model: body?.model,
+          createdAt: '2026-11-15T02:00:00Z',
+          updatedAt: '2026-11-15T02:00:00Z',
+        }
+      }),
+      spyOn(api, 'streamPrompt').mockImplementation(async (id, prompt, opts) => {
+        streamedCalls.push({ id, prompt, model: opts?.model })
+        opts?.onChunk?.('Ready')
+      }),
+    )
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await store.loadSessions()
+      expect(store.state.currentId).toBe('sess-1')
+
+      store.setActiveProjectSelection({
+        projectId: 'proj-alpha',
+        path: '/tmp/repo-alpha',
+        targetFolder: 'packages/web',
+      })
+      store.setDraftAgent('reviewer')
+      store.startDraft()
+
+      expect(store.state.currentId).toBeNull()
+      expect(store.selectedWorkspacePath()).toBe('/tmp/repo-alpha')
+      expect(store.selectedProjectId()).toBe('proj-alpha')
+      expect(store.selectedTargetFolder()).toBe('packages/web')
+      expect(store.draftAgent()).toBe('reviewer')
+
+      // Background refresh must not override an explicit draft
+      await store.loadSessions()
+      expect(store.state.currentId).toBeNull()
+
+      await store.sendPrompt('Audit router config', 'anthropic/claude-sonnet-4-5')
+      expect(createdBodies.length).toBe(1)
+      expect(createdBodies[0]).toMatchObject({
+        title: 'New Chat',
+        projectId: 'proj-alpha',
+        cwd: '/tmp/repo-alpha',
+        targetFolder: 'packages/web',
+        agent: 'reviewer',
+        model: 'anthropic/claude-sonnet-4-5',
+      })
+      expect(store.state.currentId).toBe('sess-lazy-1')
+      expect(streamedCalls).toEqual([
+        {
+          id: 'sess-lazy-1',
+          prompt: 'Audit router config',
+          model: 'anthropic/claude-sonnet-4-5',
+        },
+      ])
+      dispose()
+    })
+  })
+
+  test('parseHttpErrorBody strips raw HTML error pages and preserves JSON error fields', () => {
+    const htmlParsed = parseHttpErrorBody(
+      403,
+      '',
+      '<html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1></body></html>',
+      'text/html',
+    )
+    expect(htmlParsed.message).toBe('403 Forbidden')
+    expect(htmlParsed.message).not.toContain('<html>')
+
+    const jsonParsed = parseHttpErrorBody(
+      403,
+      'Forbidden',
+      JSON.stringify({ error: 'path not allowed by guardrails: /', code: 'WORKSPACE_FORBIDDEN' }),
+      'application/json',
+    )
+    expect(jsonParsed.message).toBe('403 path not allowed by guardrails: /')
+    expect(jsonParsed.code).toBe('WORKSPACE_FORBIDDEN')
+  })
+
+  test('registerWorkspace trims surrounding quotes and converts proxy 403 HTML into an actionable error', async () => {
+    const calls: string[] = []
+    spies.push(
+      spyOn(api, 'addWorkspace').mockImplementation(async (p: string) => {
+        calls.push(p)
+        if (p === '/') {
+          throw new ApiError(403, '403 Forbidden', '<html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1></body></html>')
+        }
+        return {
+          workspace: { id: 'ws-1', path: p, name: 'my-repo', addedAt: 1, projectId: 'proj-1' },
+          workspaces: [{ id: 'ws-1', path: p, name: 'my-repo', addedAt: 1, projectId: 'proj-1' }],
+        }
+      }),
+    )
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await expect(store.registerWorkspace(' "/" ')).rejects.toThrow(/blocked system roots/i)
+      expect(calls).toEqual(['/'])
+
+      const ok = await store.registerWorkspace(' "/tmp/my-repo" ')
+      expect(calls).toEqual(['/', '/tmp/my-repo'])
+      expect(ok.workspace.path).toBe('/tmp/my-repo')
+      expect(store.selectedWorkspacePath()).toBe('/tmp/my-repo')
+      dispose()
+    })
+  })
 })
+
+

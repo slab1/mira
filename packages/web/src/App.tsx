@@ -38,16 +38,26 @@ function AuthGate(props: { onReady: () => void }) {
   const [checking, setChecking] = createSignal(false)
 
   onMount(() => {
+    let disposed = false
+    let completed = false
+    const finish = () => {
+      if (disposed || completed) return
+      completed = true
+      props.onReady()
+    }
+
     const autoLogin = async () => {
       const disc = await ensureToken().catch(() => '')
+      if (disposed || completed) return
       const cand = disc || getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
       if (cand && cand !== 'dev-local-token-not-secret') {
         setValue(cand)
         setToken(cand)
         try {
           const ok = await validateToken().catch(() => false)
+          if (disposed || completed) return
           if (ok) {
-            props.onReady()
+            finish()
             return
           }
         } catch {}
@@ -56,19 +66,21 @@ function AuthGate(props: { onReady: () => void }) {
     void autoLogin()
 
     const onTokenChange = (e: Event): void => {
-      const detail = (e as CustomEvent<{ token: string }>).detail
+      if (disposed || completed || checking()) return
+      const detail = (e as CustomEvent<{ token?: string }>).detail
       if (detail && typeof detail.token === 'string' && detail.token) {
         setValue(detail.token)
-        void validateToken().then((ok) => {
-          if (ok) props.onReady()
-        }).catch(() => {})
+        void validateToken()
+          .then((ok) => {
+            if (ok) finish()
+          })
+          .catch(() => {})
       }
     }
     window.addEventListener('mira:token-change', onTokenChange)
-    window.addEventListener('mira:auth-invalid', onTokenChange)
     onCleanup(() => {
+      disposed = true
       window.removeEventListener('mira:token-change', onTokenChange)
-      window.removeEventListener('mira:auth-invalid', onTokenChange)
     })
   })
 
@@ -300,7 +312,7 @@ function AuthGate(props: { onReady: () => void }) {
 export default function App() {
   const store = createAppStore()
   const settings = createSettingsStore()
-  const [authorized, setAuthorized] = createSignal(false)
+  const [authState, setAuthState] = createSignal<'checking' | 'authorized' | 'unauthenticated'>('checking')
   const [settingsOpen, setSettingsOpen] = createSignal(false)
   const [paletteOpen, setPaletteOpen] = createSignal(false)
   const [traceOpen, setTraceOpen] = createSignal(false)
@@ -314,36 +326,79 @@ export default function App() {
     setConnectOpen(true)
   }
 
-  onMount(() => {
-    onCleanup(() => store.socket.disconnect())
+  let disposed = false
+  let authRejected = false
+  let workspaceBooted = false
+  let bootPromise: Promise<void> | null = null
+  let lastBootToken = ''
 
-    let authRejected = false
+  const bootWorkspace = (forceReconnect = false): Promise<void> => {
+    const currentToken = getToken()
+    const tokenChanged = Boolean(currentToken && currentToken !== lastBootToken)
+    const ws = store.socket.ws
+    if (forceReconnect || tokenChanged) {
+      if (ws) store.socket.reconnect()
+      else store.socket.connect()
+    } else if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+      store.socket.connect()
+    }
+    lastBootToken = currentToken
+    if (workspaceBooted && !forceReconnect) {
+      return bootPromise ?? Promise.resolve()
+    }
+    if (bootPromise && !forceReconnect) return bootPromise
+    workspaceBooted = true
+    const run = Promise.allSettled([
+      store.loadSessions(),
+      store.loadCost(),
+      store.loadWorkspaces(),
+      settings.loadAll(),
+    ]).then(() => {
+      if (bootPromise === run) bootPromise = null
+    })
+    bootPromise = run
+    return run
+  }
+
+  onMount(() => {
+    onCleanup(() => {
+      disposed = true
+      store.socket.disconnect()
+    })
+
     const onAuthInvalid = () => {
       authRejected = true
-      setAuthorized(false)
+      workspaceBooted = false
+      bootPromise = null
+      setAuthState('unauthenticated')
     }
     window.addEventListener('mira:auth-invalid', onAuthInvalid)
 
     const probe = async (): Promise<void> => {
+      authRejected = false
       let token = await ensureToken().catch(() => '')
+      if (disposed) return
       if (!token || token === 'dev-local-token-not-secret') {
         token = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
       }
       if (token && token !== 'dev-local-token-not-secret') {
         setToken(token)
       }
-      store.socket.connect()
-      try {
-        await store.loadSessions().catch(() => {})
-        if (!authRejected) {
-          void store.loadCost().catch(() => {})
-          void store.loadWorkspaces().catch(() => {})
-          void settings.loadAll().catch(() => {})
-          setAuthorized(true)
-        }
-      } catch {
-        if (!authRejected) setAuthorized(true)
+      let ok = await validateToken().catch(() => null)
+      if (disposed) return
+      // Retry once briefly if server is warming up / transient non-401 failure
+      if (ok === null && !authRejected) {
+        await new Promise((r) => setTimeout(r, 400))
+        if (disposed) return
+        ok = await validateToken().catch(() => null)
       }
+      if (disposed) return
+      if (ok === false || authRejected) {
+        setAuthState('unauthenticated')
+        return
+      }
+      setAuthState('authorized')
+      void bootWorkspace(false)
     }
     void probe()
 
@@ -369,8 +424,12 @@ export default function App() {
     window.addEventListener('mira:open-me', onMeEvent)
 
     const onSignOut = () => {
+      workspaceBooted = false
+      bootPromise = null
+      lastBootToken = ''
       setToken('')
-      setAuthorized(false)
+      store.socket.disconnect()
+      setAuthState('unauthenticated')
     }
     window.addEventListener('mira:sign-out', onSignOut)
 
@@ -423,7 +482,7 @@ export default function App() {
     const trimmed = text.trim()
     const low = trimmed.toLowerCase()
     if (low === '/new') {
-      void store.createSession().catch(() => {})
+      store.startDraft()
       return
     }
     if (low === '/clear') {
@@ -460,41 +519,44 @@ export default function App() {
     store.setInput(text)
   }
 
+  const loadingSplash = (
+    <div
+      style={{
+        height: '100dvh',
+        display: 'grid',
+        'place-items': 'center',
+        background: 'var(--bg-app)',
+        color: 'var(--fg-muted)',
+      }}
+    >
+      Loading Mira…
+    </div>
+  )
+
   return (
     <Show
-      when={authorized()}
-      fallback={
-        <AuthGate
-          onReady={() => {
-            setAuthorized(true)
-            store.socket.reconnect()
-            void store.loadSessions()
-            void store.loadCost()
-            void store.loadWorkspaces()
-            void settings.loadAll()
-          }}
-        />
-      }
+      when={authState() !== 'checking'}
+      fallback={loadingSplash}
     >
-      <LazyBoundary
-        label="Mira workspace"
-        fullHeight
+      <Show
+        when={authState() === 'authorized'}
         fallback={
-          <div
-            style={{
-              height: '100dvh',
-              display: 'grid',
-              'place-items': 'center',
-              background: 'var(--bg-app)',
-              color: 'var(--fg-muted)',
+          <AuthGate
+            onReady={() => {
+              authRejected = false
+              setAuthState('authorized')
+              void bootWorkspace(true)
             }}
-          >
-            Loading Mira…
-          </div>
+          />
         }
       >
-        <MiraGoldLayout store={store} settings={settings} />
-      </LazyBoundary>
+        <LazyBoundary
+          label="Mira workspace"
+          fullHeight
+          fallback={loadingSplash}
+        >
+          <MiraGoldLayout store={store} settings={settings} />
+        </LazyBoundary>
       <SettingsPanel
         store={settings}
         open={settingsOpen()}
@@ -528,6 +590,7 @@ export default function App() {
         onClose={() => setMeOpen(false)}
       />
       <ToastViewport />
+      </Show>
     </Show>
   )
 }

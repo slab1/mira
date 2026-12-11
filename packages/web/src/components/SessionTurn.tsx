@@ -177,29 +177,18 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
   const [open, setOpen] = createSignal(props.defaultOpen ?? false)
   const count = () => props.parts.length
   return (
-    <div data-slot="turn-tools" style={{ margin: '6px 0' }}>
+    <div data-slot="turn-tools" class="ai-studio-thinking">
       <button
         type="button"
         data-slot="turn-tools-trigger"
+        class="ai-studio-thinking-trigger"
         onClick={() => setOpen(!open())}
         aria-expanded={open() ? 'true' : 'false'}
-        style={{
-          display: 'inline-flex',
-          'align-items': 'center',
-          gap: '6px',
-          padding: '4px 8px',
-          'font-size': 'var(--fs-xs)',
-          border: '1px solid var(--border)',
-          'border-radius': 'var(--r-md)',
-          background: open() ? 'var(--bg-surface)' : 'transparent',
-          color: 'var(--fg-subtle)',
-          cursor: 'pointer',
-          'font-family': 'inherit',
-        }}
       >
         <span
           style={{
             'font-size': '10px',
+            color: 'var(--accent)',
             transform: open() ? 'rotate(90deg)' : 'none',
             transition: 'transform var(--dur-fast) var(--ease)',
             display: 'inline-block',
@@ -207,27 +196,18 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
         >
           ▶
         </span>
-        {open() ? 'Hide' : 'Show'} details
-        <span
-          style={{
-            'font-size': 'var(--fs-2xs)',
-            padding: '1px 6px',
-            'border-radius': 'var(--r-full)',
-            background: 'var(--accent-soft)',
-            color: 'var(--accent)',
-            border: '1px solid var(--accent-border)',
-            'font-family': 'var(--font-mono)',
-          }}
-        >
-          {count()} tool{count() === 1 ? '' : 's'}
+        <span style={{ 'font-weight': '600', color: 'var(--fg)' }}>
+          Thought for {count()} {count() === 1 ? 'step' : 'steps'}
+        </span>
+        <span style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)', 'margin-left': 'auto' }}>
+          {open() ? 'Click to collapse' : 'Click to inspect execution'}
         </span>
       </button>
       <Show when={open()}>
-        <div
-          data-slot="turn-tools-content"
-          style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'margin-top': '8px' }}
-        >
-          <For each={props.parts}>{(part) => <MessagePartView part={part} />}</For>
+        <div data-slot="turn-tools-content" class="ai-studio-thinking-content">
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+            <For each={props.parts}>{(part) => <MessagePartView part={part} />}</For>
+          </div>
         </div>
       </Show>
     </div>

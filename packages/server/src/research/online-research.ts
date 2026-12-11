@@ -101,6 +101,9 @@ export function isUsableGeminiApiKey(value: string | undefined | null): boolean 
     t === '***' ||
     t.includes('{env:') ||
     t.startsWith('AQ.') ||
+    t.startsWith('__') ||
+    t.endsWith('__') ||
+    t.includes('AISTUDIO_SECRET') ||
     invalidGeminiKeys.has(t) ||
     isInvalidGeminiKey(t)
   ) {
