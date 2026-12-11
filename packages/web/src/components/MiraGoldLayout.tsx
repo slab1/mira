@@ -41,13 +41,33 @@ function NavIcon(props: { name: string; size?: number }) {
   switch (props.name) {
     case 'work':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
       )
     case 'missions':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <circle cx="12" cy="12" r="9" />
           <circle cx="12" cy="12" r="3" />
           <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
@@ -55,7 +75,17 @@ function NavIcon(props: { name: string; size?: number }) {
       )
     case 'intelligence':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <circle cx="12" cy="5" r="2.5" />
           <circle cx="5" cy="18" r="2.5" />
           <circle cx="19" cy="18" r="2.5" />
@@ -64,7 +94,17 @@ function NavIcon(props: { name: string; size?: number }) {
       )
     case 'changes':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <circle cx="18" cy="18" r="3" />
           <circle cx="6" cy="6" r="3" />
           <path d="M6 9v12M13 6h3a2 2 0 0 1 2 2v7" />
@@ -72,58 +112,148 @@ function NavIcon(props: { name: string; size?: number }) {
       )
     case 'evolution':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />
         </svg>
       )
     case 'system':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
         </svg>
       )
     case 'dashboard':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M3 3v18h18" />
           <path d="M7 15v-3M12 15V8M17 15v-5" />
         </svg>
       )
     case 'brio':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <polygon points="12 2 22 12 12 22 2 12 12 2" />
         </svg>
       )
     case 'terminal':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <polyline points="4 17 10 11 4 5" />
           <line x1="12" x2="20" y1="19" y2="19" />
         </svg>
       )
     case 'agents':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <rect x="4" y="4" width="16" height="16" rx="2" />
           <path d="M9 9h6v6H9z" />
         </svg>
       )
     case 'tools':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
         </svg>
       )
     case 'files':
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
         </svg>
       )
     default:
       return (
-        <svg width={s()} height={s()} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <line x1="4" x2="20" y1="6" y2="6" />
           <line x1="4" x2="20" y1="12" y2="12" />
           <line x1="4" x2="20" y1="18" y2="18" />
@@ -142,7 +272,7 @@ export function MiraGoldLayout(props: {
   const initialLink = getInitialDeepLink()
   const initialWorkspace =
     props.initialWorkspace ??
-    (isValidWorkspace(initialLink.workspace) ? initialLink.workspace as WorkspaceId : 'work')
+    (isValidWorkspace(initialLink.workspace) ? (initialLink.workspace as WorkspaceId) : 'work')
   const [currentWorkspace, setCurrentWorkspace] = createSignal<WorkspaceId>(initialWorkspace)
   const [activeSubTab, setActiveSubTab] = createSignal<WorkSubTabId>('chat')
   const [searchQuery, setSearchQuery] = createSignal<string>('')
@@ -186,23 +316,18 @@ export function MiraGoldLayout(props: {
   const loadAllRealData = async () => {
     setLoadingState(true)
     try {
-      const [
-        healthData,
-        gatewayData,
-        agentsData,
-        toolsData,
-        propsData,
-        auditData,
-        meData,
-      ] = await Promise.all([
-        req<any>('/health').catch(() => null),
-        api.getGatewayHealth().catch(() => null),
-        api.listAgents().catch(() => []),
-        api.listToolsCached().catch(() => []),
-        req<{ proposals: PatchProposal[] }>('/evolution/proposals').catch(() => ({ proposals: [] })),
-        api.listAuditTrail({ limit: 30 }).catch(() => ({ entries: [] })),
-        api.getMe().catch(() => null),
-      ])
+      const [healthData, gatewayData, agentsData, toolsData, propsData, auditData, meData] =
+        await Promise.all([
+          req<any>('/health').catch(() => null),
+          api.getGatewayHealth().catch(() => null),
+          api.listAgents().catch(() => []),
+          api.listToolsCached().catch(() => []),
+          req<{ proposals: PatchProposal[] }>('/evolution/proposals').catch(() => ({
+            proposals: [],
+          })),
+          api.listAuditTrail({ limit: 30 }).catch(() => ({ entries: [] })),
+          api.getMe().catch(() => null),
+        ])
 
       if (meData) {
         setMeProfile(meData)
@@ -228,9 +353,12 @@ export function MiraGoldLayout(props: {
         }
       }
       if (healthData?.ok) {
-        const score = typeof healthData.healthScore === 'number'
-          ? healthData.healthScore
-          : (healthData.status === 'healthy' || healthData.ok === true) ? 100 : null
+        const score =
+          typeof healthData.healthScore === 'number'
+            ? healthData.healthScore
+            : healthData.status === 'healthy' || healthData.ok === true
+              ? 100
+              : null
         setSystemHealthPct(score)
         if (healthData?.memoryUsage) {
           setMemoryUsageGb(Number((healthData.memoryUsage / 1024 / 1024 / 1024).toFixed(2)))
@@ -262,7 +390,12 @@ export function MiraGoldLayout(props: {
       if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const target = e.target as HTMLElement | null
         const tag = target?.tagName?.toLowerCase()
-        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !target?.isContentEditable) {
+        if (
+          tag !== 'input' &&
+          tag !== 'textarea' &&
+          tag !== 'select' &&
+          !target?.isContentEditable
+        ) {
           e.preventDefault()
           const el = document.getElementById('mira-global-search') as HTMLInputElement | null
           el?.focus()
@@ -302,7 +435,10 @@ export function MiraGoldLayout(props: {
       if (detail?.name) {
         setMeProfile(detail)
       } else {
-        void api.getMe().then((me) => setMeProfile(me)).catch(() => {})
+        void api
+          .getMe()
+          .then((me) => setMeProfile(me))
+          .catch(() => {})
       }
     }
     window.addEventListener('mira:me-updated', onMeUpdated)
@@ -313,7 +449,10 @@ export function MiraGoldLayout(props: {
         if (p && typeof p.name === 'string') {
           setMeProfile((prev) => (prev ? { ...prev, name: p.name as string } : prev))
         }
-        void api.getMe().then((me) => setMeProfile(me)).catch(() => {})
+        void api
+          .getMe()
+          .then((me) => setMeProfile(me))
+          .catch(() => {})
       }
     })
 
@@ -407,9 +546,13 @@ export function MiraGoldLayout(props: {
     setGuardrailResult('Checking guardrail...')
     try {
       const res = await api.checkGuardrails({ tool: guardrailToolInput().trim() })
-      setGuardrailResult(`Decision: ${res.decision.toUpperCase()} ${res.reason ? `(${res.reason})` : ''}`)
+      setGuardrailResult(
+        `Decision: ${res.decision.toUpperCase()} ${res.reason ? `(${res.reason})` : ''}`,
+      )
     } catch (err) {
-      setGuardrailResult(`Error checking guardrail: ${err instanceof Error ? err.message : String(err)}`)
+      setGuardrailResult(
+        `Error checking guardrail: ${err instanceof Error ? err.message : String(err)}`,
+      )
     }
   }
 
@@ -417,14 +560,20 @@ export function MiraGoldLayout(props: {
     const q = searchQuery().toLowerCase().trim()
     const list = realAgents()
     if (!q) return list
-    return list.filter((a) => (a.name || '').toLowerCase().includes(q) || (a.description || '').toLowerCase().includes(q))
+    return list.filter(
+      (a) =>
+        (a.name || '').toLowerCase().includes(q) || (a.description || '').toLowerCase().includes(q),
+    )
   })
 
   const filteredTools = createMemo(() => {
     const q = searchQuery().toLowerCase().trim()
     const list = realTools()
     if (!q) return list
-    return list.filter((t) => (t.name || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q))
+    return list.filter(
+      (t) =>
+        (t.name || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q),
+    )
   })
 
   const themeOptions: Array<{ id: ThemeChoice; label: string }> = [
@@ -434,14 +583,25 @@ export function MiraGoldLayout(props: {
   ]
 
   // Recent Activity derived exclusively from real backend data (audit logs, proposals, sessions)
-  const recentActivityCache = new Map<string, { id: string; label: string; kind: 'ok' | 'warn' | 'accent'; time: number }>()
+  const recentActivityCache = new Map<
+    string,
+    { id: string; label: string; kind: 'ok' | 'warn' | 'accent'; time: number }
+  >()
   const recentActivityItems = createMemo(() => {
-    const items: Array<{ id: string; label: string; kind: 'ok' | 'warn' | 'accent'; time: number }> = []
+    const items: Array<{
+      id: string
+      label: string
+      kind: 'ok' | 'warn' | 'accent'
+      time: number
+    }> = []
     for (const log of auditLogs().slice(0, 3)) {
       const id = `audit-${log.id}`
       const label = `${log.tool} (${log.decision})`
       const kind = log.decision === 'allow' ? 'ok' : 'warn'
-      const time = typeof log.createdAt === 'number' ? log.createdAt : (Date.parse(String(log.createdAt || '')) || 0)
+      const time =
+        typeof log.createdAt === 'number'
+          ? log.createdAt
+          : Date.parse(String(log.createdAt || '')) || 0
       let it = recentActivityCache.get(id)
       if (it) {
         it.label = label
@@ -457,7 +617,8 @@ export function MiraGoldLayout(props: {
       const id = `prop-${p.id}`
       const label = `${p.id}: ${p.state}`
       const kind = p.state.includes('FAILED') ? 'warn' : 'accent'
-      const time = typeof p.createdAt === 'number' ? p.createdAt : (Date.parse(String(p.createdAt || '')) || 0)
+      const time =
+        typeof p.createdAt === 'number' ? p.createdAt : Date.parse(String(p.createdAt || '')) || 0
       let it = recentActivityCache.get(id)
       if (it) {
         it.label = label
@@ -474,7 +635,10 @@ export function MiraGoldLayout(props: {
         const id = `sess-${s.id}`
         const label = s.title || `Session ${s.id.slice(0, 6)}`
         const kind = 'accent'
-        const rawTs = typeof s.updatedAt === 'number' ? s.updatedAt : Date.parse(String(s.updatedAt || s.createdAt || ''))
+        const rawTs =
+          typeof s.updatedAt === 'number'
+            ? s.updatedAt
+            : Date.parse(String(s.updatedAt || s.createdAt || ''))
         const time = Number.isFinite(rawTs) ? rawTs : 0
         let it = recentActivityCache.get(id)
         if (it) {
@@ -573,7 +737,15 @@ export function MiraGoldLayout(props: {
       >
         {/* 1. CHAT WORKBENCH (Sessions + ChatView + ActivityPanel) */}
         <Show when={activeSubTab() === 'chat'}>
-          <div style={{ flex: '1', display: 'flex', overflow: 'hidden', 'min-height': '0', position: 'relative' }}>
+          <div
+            style={{
+              flex: '1',
+              display: 'flex',
+              overflow: 'hidden',
+              'min-height': '0',
+              position: 'relative',
+            }}
+          >
             {/* Desktop Session Sidebar */}
             <Show when={showSessions() && !isMobileScreen()}>
               <SessionList store={props.store} open={true} width={264} />
@@ -613,7 +785,9 @@ export function MiraGoldLayout(props: {
                       background: 'var(--bg-canvas)',
                     }}
                   >
-                    <span style={{ 'font-size': '12px', 'font-weight': '700', color: 'var(--accent)' }}>
+                    <span
+                      style={{ 'font-size': '12px', 'font-weight': '700', color: 'var(--accent)' }}
+                    >
                       Sessions
                     </span>
                     <button
@@ -673,7 +847,11 @@ export function MiraGoldLayout(props: {
                       'justify-content': 'flex-end',
                     }}
                   >
-                    <div role="presentation" onClick={(e) => e.stopPropagation()} style={{ height: '100%', display: 'flex' }}>
+                    <div
+                      role="presentation"
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ height: '100%', display: 'flex' }}
+                    >
                       <ActivityPanel
                         store={props.store}
                         collapsed={false}
@@ -697,14 +875,27 @@ export function MiraGoldLayout(props: {
         {/* 2. BRIO SCORING */}
         <Show when={activeSubTab() === 'brio'}>
           <div style={{ flex: '1', overflow: 'auto', display: 'flex', 'flex-direction': 'column' }}>
-            <LazyBoundary label="Brio" fallback={<div style={{ padding: '24px', color: 'var(--fg-muted)' }}>Loading Brio…</div>}>
+            <LazyBoundary
+              label="Brio"
+              fallback={
+                <div style={{ padding: '24px', color: 'var(--fg-muted)' }}>Loading Brio…</div>
+              }
+            >
               <BrioPage />
             </LazyBoundary>
           </div>
         </Show>
         {/* 3. TERMINAL */}
         <Show when={activeSubTab() === 'terminal'}>
-          <div style={{ flex: '1', display: 'flex', 'flex-direction': 'column', padding: isMobileScreen() ? '8px' : '14px', 'min-height': '0' }}>
+          <div
+            style={{
+              flex: '1',
+              display: 'flex',
+              'flex-direction': 'column',
+              padding: isMobileScreen() ? '8px' : '14px',
+              'min-height': '0',
+            }}
+          >
             <TerminalView
               open={activeSubTab() === 'terminal'}
               cwd={activeWorkspaceCwd() || activeSession()?.cwd || undefined}
@@ -714,8 +905,25 @@ export function MiraGoldLayout(props: {
         </Show>
         {/* 4. AGENTS */}
         <Show when={activeSubTab() === 'agents'}>
-          <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
-            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
+          <div
+            style={{
+              flex: '1',
+              overflow: 'auto',
+              padding: isMobileScreen() ? '12px' : '20px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '14px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'center',
+                'flex-wrap': 'wrap',
+                gap: '8px',
+              }}
+            >
               <div>
                 <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
                   Registered Agents (<span class="tabular-nums">{filteredAgents().length}</span>)
@@ -726,19 +934,41 @@ export function MiraGoldLayout(props: {
               </div>
             </div>
             <Show when={!initialLoaded() && loadingState()}>
-              <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(2, 1fr)',
+                  gap: '12px',
+                }}
+              >
                 <div class="skeleton" style={{ height: '110px' }} />
                 <div class="skeleton" style={{ height: '110px' }} />
               </div>
             </Show>
             <Show when={initialLoaded() && filteredAgents().length === 0}>
-              <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
+              <div
+                class="card"
+                style={{
+                  padding: '24px',
+                  'text-align': 'center',
+                  color: 'var(--fg-muted)',
+                  'font-size': '13px',
+                }}
+              >
                 {searchQuery().trim()
                   ? `No agents match "${searchQuery().trim()}".`
                   : 'No backend agents reported. Click Sync in the header to retry.'}
               </div>
             </Show>
-            <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
+            <div
+              style={{
+                display: 'grid',
+                'grid-template-columns': isMobileScreen()
+                  ? '1fr'
+                  : 'repeat(auto-fit, minmax(280px, 1fr))',
+                gap: '12px',
+              }}
+            >
               <For each={filteredAgents()}>
                 {(agent) => (
                   <div
@@ -752,24 +982,70 @@ export function MiraGoldLayout(props: {
                       gap: '8px',
                     }}
                   >
-                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' }}>
-                      <div style={{ 'font-weight': '700', color: 'var(--accent)', 'font-size': '14px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                        gap: '8px',
+                      }}
+                    >
+                      <div
+                        style={{
+                          'font-weight': '700',
+                          color: 'var(--accent)',
+                          'font-size': '14px',
+                        }}
+                      >
                         {agent.name}
                       </div>
                       <Show when={agent.permissions}>
-                        <span style={{ 'font-family': 'var(--font-mono)', 'font-size': '10.5px', color: 'var(--fg-muted)', background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '2px 6px', 'border-radius': '4px' }}>
+                        <span
+                          style={{
+                            'font-family': 'var(--font-mono)',
+                            'font-size': '10.5px',
+                            color: 'var(--fg-muted)',
+                            background: 'var(--bg-app)',
+                            border: '1px solid var(--border)',
+                            padding: '2px 6px',
+                            'border-radius': '4px',
+                          }}
+                        >
                           {agent.permissions}
                         </span>
                       </Show>
                     </div>
-                    <div style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
+                    <div
+                      style={{
+                        'font-size': '12px',
+                        color: 'var(--fg-muted)',
+                        'line-height': '1.45',
+                      }}
+                    >
                       {agent.description || 'Agent persona configured on server.'}
                     </div>
                     <Show when={Array.isArray(agent.tools) && agent.tools.length > 0}>
-                      <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'margin-top': '2px' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          gap: '6px',
+                          'flex-wrap': 'wrap',
+                          'margin-top': '2px',
+                        }}
+                      >
                         <For each={agent.tools}>
                           {(tool) => (
-                            <span style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', color: 'var(--accent-strong)', padding: '2px 6px', 'border-radius': '4px', 'font-size': '10.5px', 'font-family': 'var(--font-mono)' }}>
+                            <span
+                              style={{
+                                background: 'var(--bg-app)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--accent-strong)',
+                                padding: '2px 6px',
+                                'border-radius': '4px',
+                                'font-size': '10.5px',
+                                'font-family': 'var(--font-mono)',
+                              }}
+                            >
                               {tool}
                             </span>
                           )}
@@ -784,8 +1060,25 @@ export function MiraGoldLayout(props: {
         </Show>
         {/* 5. TOOLS */}
         <Show when={activeSubTab() === 'tools'}>
-          <div style={{ flex: '1', overflow: 'auto', padding: isMobileScreen() ? '12px' : '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
-            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
+          <div
+            style={{
+              flex: '1',
+              overflow: 'auto',
+              padding: isMobileScreen() ? '12px' : '20px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '14px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'center',
+                'flex-wrap': 'wrap',
+                gap: '8px',
+              }}
+            >
               <div>
                 <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--fg)' }}>
                   Registered Tools (<span class="tabular-nums">{filteredTools().length}</span>)
@@ -813,13 +1106,29 @@ export function MiraGoldLayout(props: {
               </button>
             </div>
             <Show when={initialLoaded() && filteredTools().length === 0}>
-              <div class="card" style={{ padding: '24px', 'text-align': 'center', color: 'var(--fg-muted)', 'font-size': '13px' }}>
+              <div
+                class="card"
+                style={{
+                  padding: '24px',
+                  'text-align': 'center',
+                  color: 'var(--fg-muted)',
+                  'font-size': '13px',
+                }}
+              >
                 {searchQuery().trim()
                   ? `No tools match "${searchQuery().trim()}".`
                   : 'No tools reported by server.'}
               </div>
             </Show>
-            <div style={{ display: 'grid', 'grid-template-columns': isMobileScreen() ? '1fr' : 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+            <div
+              style={{
+                display: 'grid',
+                'grid-template-columns': isMobileScreen()
+                  ? '1fr'
+                  : 'repeat(auto-fit, minmax(260px, 1fr))',
+                gap: '10px',
+              }}
+            >
               <For each={filteredTools()}>
                 {(tool) => (
                   <div
@@ -833,15 +1142,43 @@ export function MiraGoldLayout(props: {
                       gap: '6px',
                     }}
                   >
-                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                      <span style={{ 'font-weight': '700', color: 'var(--accent)', 'font-family': 'var(--font-mono)', 'font-size': '12.5px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                      }}
+                    >
+                      <span
+                        style={{
+                          'font-weight': '700',
+                          color: 'var(--accent)',
+                          'font-family': 'var(--font-mono)',
+                          'font-size': '12.5px',
+                        }}
+                      >
                         {tool.name}
                       </span>
-                      <span style={{ 'font-size': '10px', color: 'var(--ok)', background: 'var(--ok-soft)', padding: '2px 6px', 'border-radius': '4px', 'font-weight': '600' }}>
+                      <span
+                        style={{
+                          'font-size': '10px',
+                          color: 'var(--ok)',
+                          background: 'var(--ok-soft)',
+                          padding: '2px 6px',
+                          'border-radius': '4px',
+                          'font-weight': '600',
+                        }}
+                      >
                         ENABLED
                       </span>
                     </div>
-                    <div style={{ 'font-size': '11.5px', color: 'var(--fg-muted)', 'line-height': '1.45' }}>
+                    <div
+                      style={{
+                        'font-size': '11.5px',
+                        color: 'var(--fg-muted)',
+                        'line-height': '1.45',
+                      }}
+                    >
                       {tool.description || 'Server capability handler.'}
                     </div>
                   </div>
@@ -852,7 +1189,15 @@ export function MiraGoldLayout(props: {
         </Show>
         {/* 6. FILES (Interactive Tree Explorer, Preview, Git Badges, Chat @Attach, Editor) */}
         <Show when={activeSubTab() === 'files'}>
-          <div style={{ flex: '1', overflow: 'hidden', display: 'flex', 'flex-direction': 'column', 'min-height': '0' }}>
+          <div
+            style={{
+              flex: '1',
+              overflow: 'hidden',
+              display: 'flex',
+              'flex-direction': 'column',
+              'min-height': '0',
+            }}
+          >
             <WorkspaceExplorer
               cwd={activeWorkspaceCwd()}
               sessionId={props.store.state.currentId ?? undefined}
@@ -917,9 +1262,26 @@ export function MiraGoldLayout(props: {
               gap: '14px',
             }}
           >
-            <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', 'border-bottom': '1px solid var(--border)', 'padding-bottom': '12px' }}>
+            <div
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                'justify-content': 'space-between',
+                'border-bottom': '1px solid var(--border)',
+                'padding-bottom': '12px',
+              }}
+            >
               <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-                <div style={{ 'font-size': '19px', 'font-weight': '900', color: 'var(--accent)', 'letter-spacing': '0.06em' }}>MIRA</div>
+                <div
+                  style={{
+                    'font-size': '19px',
+                    'font-weight': '900',
+                    color: 'var(--accent)',
+                    'letter-spacing': '0.06em',
+                  }}
+                >
+                  MIRA
+                </div>
                 <span style={{ 'font-size': '11px', color: 'var(--fg-muted)' }}>Platform</span>
               </div>
               <button
@@ -946,7 +1308,16 @@ export function MiraGoldLayout(props: {
               <HeaderModelSelector settings={props.settings} />
             </div>
 
-            <nav aria-label="Primary workspaces" style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', flex: '1', overflow: 'auto' }}>
+            <nav
+              aria-label="Primary workspaces"
+              style={{
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '4px',
+                flex: '1',
+                overflow: 'auto',
+              }}
+            >
               <For each={filteredNavItems()}>
                 {(item) => {
                   const active = () => currentWorkspace() === item.id
@@ -961,7 +1332,9 @@ export function MiraGoldLayout(props: {
                         'justify-content': 'space-between',
                         padding: '10px 12px',
                         'border-radius': '10px',
-                        border: active() ? '1px solid var(--accent-border)' : '1px solid transparent',
+                        border: active()
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid transparent',
                         background: active() ? 'var(--grad-brand)' : 'transparent',
                         color: active() ? 'var(--on-accent)' : 'var(--fg-muted)',
                         'font-size': '13.5px',
@@ -975,6 +1348,23 @@ export function MiraGoldLayout(props: {
                         <NavIcon name={item.id} size={17} />
                         <span>{item.label}</span>
                       </div>
+                      <Show
+                        when={item.id === 'evolution' && pendingProposalsCount() > 0 && !active()}
+                      >
+                        <span
+                          class="tabular-nums"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            'font-size': '11px',
+                            'font-weight': '700',
+                            padding: '1px 7px',
+                            'border-radius': '9px',
+                          }}
+                        >
+                          {pendingProposalsCount()}
+                        </span>
+                      </Show>
                       <Show when={active()}>
                         <span style={{ 'font-size': '14px', 'font-weight': '800' }}>›</span>
                       </Show>
@@ -984,7 +1374,15 @@ export function MiraGoldLayout(props: {
               </For>
             </nav>
 
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'padding-top': '10px', 'border-top': '1px solid var(--border)' }}>
+            <div
+              style={{
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '8px',
+                'padding-top': '10px',
+                'border-top': '1px solid var(--border)',
+              }}
+            >
               <UXModeSwitcher compact />
               <div
                 role="radiogroup"
@@ -1011,7 +1409,9 @@ export function MiraGoldLayout(props: {
                         style={{
                           padding: '4px 6px',
                           'border-radius': 'calc(var(--r-md) - 3px)',
-                          border: active() ? '1px solid var(--accent-border)' : '1px solid transparent',
+                          border: active()
+                            ? '1px solid var(--accent-border)'
+                            : '1px solid transparent',
                           background: active() ? 'var(--bg-surface)' : 'transparent',
                           color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                           'font-size': 'var(--fs-2xs)',
@@ -1155,21 +1555,53 @@ export function MiraGoldLayout(props: {
                   <stop offset="100%" stop-color="#C5962B" />
                 </linearGradient>
               </defs>
-              <path d="M4 38 L16 4 L27 28 L38 4 L50 38" stroke="url(#miraGold)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M12 38 L22 14 L27 24 L32 14 L42 38" stroke="url(#miraGold)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.8" />
+              <path
+                d="M4 38 L16 4 L27 28 L38 4 L50 38"
+                stroke="url(#miraGold)"
+                stroke-width="5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M12 38 L22 14 L27 24 L32 14 L42 38"
+                stroke="url(#miraGold)"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                opacity="0.8"
+              />
             </svg>
             <div>
-              <div style={{ 'font-size': '17px', 'font-weight': '900', 'letter-spacing': '0.08em', color: 'var(--accent)', 'line-height': '1.1' }}>
+              <div
+                style={{
+                  'font-size': '17px',
+                  'font-weight': '900',
+                  'letter-spacing': '0.08em',
+                  color: 'var(--accent)',
+                  'line-height': '1.1',
+                }}
+              >
                 MIRA
               </div>
-              <div style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)', 'font-weight': '500' }}>
+              <div
+                style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)', 'font-weight': '500' }}
+              >
                 Autonomous AI
               </div>
             </div>
           </button>
 
           {/* Navigation List */}
-          <nav aria-label="Workspaces" style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', flex: '1', overflow: 'auto' }}>
+          <nav
+            aria-label="Workspaces"
+            style={{
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '4px',
+              flex: '1',
+              overflow: 'auto',
+            }}
+          >
             <For each={filteredNavItems()}>
               {(item) => {
                 const active = () => currentWorkspace() === item.id
@@ -1201,7 +1633,9 @@ export function MiraGoldLayout(props: {
                       <NavIcon name={item.id} size={16} />
                       <span>{item.label}</span>
                     </div>
-                    <Show when={item.id === 'evolution' && pendingProposalsCount() > 0 && !active()}>
+                    <Show
+                      when={item.id === 'evolution' && pendingProposalsCount() > 0 && !active()}
+                    >
                       <span
                         class="tabular-nums"
                         style={{
@@ -1260,7 +1694,9 @@ export function MiraGoldLayout(props: {
                       style={{
                         padding: '4px 6px',
                         'border-radius': 'calc(var(--r-md) - 3px)',
-                        border: active() ? '1px solid var(--accent-border)' : '1px solid transparent',
+                        border: active()
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid transparent',
                         background: active() ? 'var(--bg-surface)' : 'transparent',
                         color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                         'font-size': 'var(--fs-2xs)',
@@ -1293,7 +1729,16 @@ export function MiraGoldLayout(props: {
               <span>Command Palette</span>
               <span class="kbd">⌘K</span>
             </button>
-            <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', padding: '2px 4px', 'font-size': '11px', color: 'var(--fg-subtle)' }}>
+            <div
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                'justify-content': 'space-between',
+                padding: '2px 4px',
+                'font-size': '11px',
+                color: 'var(--fg-subtle)',
+              }}
+            >
               <span style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
                 <span
                   style={{
@@ -1306,7 +1751,10 @@ export function MiraGoldLayout(props: {
                 {props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
               </span>
               <Show when={uxMode() !== 'beginner'}>
-                <span class="tabular-nums" style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px' }}>
+                <span
+                  class="tabular-nums"
+                  style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px' }}
+                >
                   {activeAgentsCount() !== null ? `${activeAgentsCount()} agents` : '—'}
                 </span>
               </Show>
@@ -1316,7 +1764,16 @@ export function MiraGoldLayout(props: {
       </Show>
 
       {/* 2. MAIN CONTENT AREA */}
-      <div style={{ flex: '1', display: 'flex', 'flex-direction': 'column', 'min-width': '0', height: '100%', position: 'relative' }}>
+      <div
+        style={{
+          flex: '1',
+          display: 'flex',
+          'flex-direction': 'column',
+          'min-width': '0',
+          height: '100%',
+          position: 'relative',
+        }}
+      >
         {/* TOP HEADER BAR */}
         <header
           class="mira-gold-header"
@@ -1373,7 +1830,18 @@ export function MiraGoldLayout(props: {
               'min-height': '36px',
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ 'flex-shrink': '0', opacity: '0.65' }}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              style={{ 'flex-shrink': '0', opacity: '0.65' }}
+            >
               <circle cx="11" cy="11" r="8" />
               <path d="m21 21-4.3-4.3" />
             </svg>
@@ -1381,7 +1849,9 @@ export function MiraGoldLayout(props: {
               id="mira-global-search"
               type="search"
               aria-label="Filter agents, tools, and workspace files"
-              placeholder={isMobileScreen() ? 'Filter files…' : 'Filter agents, tools, files… ( / )'}
+              placeholder={
+                isMobileScreen() ? 'Filter files…' : 'Filter agents, tools, files… ( / )'
+              }
               value={searchQuery()}
               onInput={(e) => setSearchQuery(e.currentTarget.value)}
               style={{
@@ -1401,7 +1871,14 @@ export function MiraGoldLayout(props: {
           </Show>
 
           {/* Right Header Controls */}
-          <div style={{ display: 'flex', 'align-items': 'center', gap: isMobileScreen() ? '6px' : '8px', 'flex-shrink': '0' }}>
+          <div
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              gap: isMobileScreen() ? '6px' : '8px',
+              'flex-shrink': '0',
+            }}
+          >
             <Show when={!isMobileScreen()}>
               <button
                 type="button"
@@ -1422,7 +1899,17 @@ export function MiraGoldLayout(props: {
                   'min-height': '34px',
                 }}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="M12 22v-5" />
                   <path d="M9 8V2" />
                   <path d="M15 8V2" />
@@ -1494,7 +1981,17 @@ export function MiraGoldLayout(props: {
                   'place-items': 'center',
                 }}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <circle cx="12" cy="12" r="3" />
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
                 </svg>
@@ -1511,8 +2008,12 @@ export function MiraGoldLayout(props: {
                 style={{
                   position: 'relative',
                   cursor: 'pointer',
-                  background: currentWorkspace() === 'evolution' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                  border: currentWorkspace() === 'evolution' ? '1px solid var(--accent-border)' : '1px solid var(--border-strong)',
+                  background:
+                    currentWorkspace() === 'evolution' ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  border:
+                    currentWorkspace() === 'evolution'
+                      ? '1px solid var(--accent-border)'
+                      : '1px solid var(--border-strong)',
                   color: 'var(--accent)',
                   width: isMobileScreen() ? '38px' : '34px',
                   height: isMobileScreen() ? '38px' : '34px',
@@ -1522,7 +2023,17 @@ export function MiraGoldLayout(props: {
                   'flex-shrink': '0',
                 }}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
                   <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                 </svg>
@@ -1573,7 +2084,17 @@ export function MiraGoldLayout(props: {
                   'flex-shrink': '0',
                 }}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <rect width="18" height="18" x="3" y="3" rx="2" />
                   <path d="M15 3v18" />
                 </svg>
@@ -1627,11 +2148,25 @@ export function MiraGoldLayout(props: {
                     'z-index': '1100',
                   }}
                 >
-                  <div style={{ padding: '8px 10px', 'border-bottom': '1px solid var(--border)', 'margin-bottom': '4px' }}>
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      'border-bottom': '1px solid var(--border)',
+                      'margin-bottom': '4px',
+                    }}
+                  >
                     <div style={{ 'font-size': '13px', 'font-weight': '700', color: 'var(--fg)' }}>
                       {isMeUnnamed() ? 'User (unnamed)' : meDisplayName()}
                     </div>
-                    <div style={{ 'font-size': '11px', color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)', overflow: 'hidden', 'text-overflow': 'ellipsis' }}>
+                    <div
+                      style={{
+                        'font-size': '11px',
+                        color: 'var(--fg-subtle)',
+                        'font-family': 'var(--font-mono)',
+                        overflow: 'hidden',
+                        'text-overflow': 'ellipsis',
+                      }}
+                    >
                       {serverLabel()}
                     </div>
                   </div>
@@ -1664,7 +2199,12 @@ export function MiraGoldLayout(props: {
                       window.dispatchEvent(new CustomEvent('mira:open-connect'))
                     }}
                     class="btn btn-ghost"
-                    style={{ 'justify-content': 'flex-start', padding: '8px 10px', 'font-size': '12.5px', 'border-radius': '8px' }}
+                    style={{
+                      'justify-content': 'flex-start',
+                      padding: '8px 10px',
+                      'font-size': '12.5px',
+                      'border-radius': '8px',
+                    }}
                   >
                     Provider Connections
                   </button>
@@ -1676,7 +2216,12 @@ export function MiraGoldLayout(props: {
                       window.dispatchEvent(new CustomEvent('mira:open-settings'))
                     }}
                     class="btn btn-ghost"
-                    style={{ 'justify-content': 'flex-start', padding: '8px 10px', 'font-size': '12.5px', 'border-radius': '8px' }}
+                    style={{
+                      'justify-content': 'flex-start',
+                      padding: '8px 10px',
+                      'font-size': '12.5px',
+                      'border-radius': '8px',
+                    }}
                   >
                     Settings & Config
                   </button>
@@ -1688,7 +2233,12 @@ export function MiraGoldLayout(props: {
                       window.dispatchEvent(new CustomEvent('mira:open-trace'))
                     }}
                     class="btn btn-ghost"
-                    style={{ 'justify-content': 'flex-start', padding: '8px 10px', 'font-size': '12.5px', 'border-radius': '8px' }}
+                    style={{
+                      'justify-content': 'flex-start',
+                      padding: '8px 10px',
+                      'font-size': '12.5px',
+                      'border-radius': '8px',
+                    }}
                   >
                     Trace Viewer
                   </button>
@@ -1702,7 +2252,13 @@ export function MiraGoldLayout(props: {
                       window.dispatchEvent(new CustomEvent('mira:sign-out'))
                     }}
                     class="btn btn-ghost"
-                    style={{ 'justify-content': 'flex-start', padding: '8px 10px', 'font-size': '12.5px', color: 'var(--danger)', 'border-radius': '8px' }}
+                    style={{
+                      'justify-content': 'flex-start',
+                      padding: '8px 10px',
+                      'font-size': '12.5px',
+                      color: 'var(--danger)',
+                      'border-radius': '8px',
+                    }}
                   >
                     Disconnect Server
                   </button>
@@ -1713,7 +2269,16 @@ export function MiraGoldLayout(props: {
         </header>
 
         {/* WORKSPACE & OPTIONAL RIGHT OVERVIEW DRAWER */}
-        <div style={{ flex: '1', display: 'flex', overflow: 'hidden', background: 'var(--bg-app)', 'margin-bottom': isMobileScreen() ? '56px' : '0', 'min-height': '0' }}>
+        <div
+          style={{
+            flex: '1',
+            display: 'flex',
+            overflow: 'hidden',
+            background: 'var(--bg-app)',
+            'margin-bottom': isMobileScreen() ? '56px' : '0',
+            'min-height': '0',
+          }}
+        >
           {/* CENTER WORKSPACE */}
           <main
             style={{
@@ -1771,8 +2336,16 @@ export function MiraGoldLayout(props: {
                 'box-shadow': isMobileScreen() ? 'var(--shadow-pop)' : 'none',
               }}
             >
-              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                <span style={{ 'font-weight': '700', 'font-size': '13px', color: 'var(--fg)' }}>System Overview</span>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'justify-content': 'space-between',
+                }}
+              >
+                <span style={{ 'font-weight': '700', 'font-size': '13px', color: 'var(--fg)' }}>
+                  System Overview
+                </span>
                 <button
                   type="button"
                   onClick={() => setIsRightSidebarOpen(false)}
@@ -1805,8 +2378,22 @@ export function MiraGoldLayout(props: {
                   gap: '10px',
                 }}
               >
-                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                  <span style={{ 'font-weight': '700', 'font-size': '12px', color: 'var(--fg-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                  }}
+                >
+                  <span
+                    style={{
+                      'font-weight': '700',
+                      'font-size': '12px',
+                      color: 'var(--fg-muted)',
+                      'text-transform': 'uppercase',
+                      'letter-spacing': '0.04em',
+                    }}
+                  >
                     Runtime Health
                   </span>
                   <span
@@ -1819,20 +2406,61 @@ export function MiraGoldLayout(props: {
                       'font-weight': '600',
                     }}
                   >
-                    <span style={{ width: '6px', height: '6px', 'border-radius': '50%', background: systemHealthPct() !== null ? 'var(--ok)' : 'var(--fg-subtle)' }} />
+                    <span
+                      style={{
+                        width: '6px',
+                        height: '6px',
+                        'border-radius': '50%',
+                        background: systemHealthPct() !== null ? 'var(--ok)' : 'var(--fg-subtle)',
+                      }}
+                    />
                     {systemHealthPct() !== null ? 'Live' : 'Pending'}
                   </span>
                 </div>
 
-                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px' }}>
-                  <div style={{ position: 'relative', width: '78px', height: '78px', display: 'grid', 'place-items': 'center', 'flex-shrink': '0' }}>
-                    <svg width="78" height="78" viewBox="0 0 82 82" style={{ transform: 'rotate(-90deg)' }}>
-                      <circle cx="41" cy="41" r="32" stroke="var(--bg-hover)" stroke-width="7" fill="none" />
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                    gap: '10px',
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: '78px',
+                      height: '78px',
+                      display: 'grid',
+                      'place-items': 'center',
+                      'flex-shrink': '0',
+                    }}
+                  >
+                    <svg
+                      width="78"
+                      height="78"
+                      viewBox="0 0 82 82"
+                      style={{ transform: 'rotate(-90deg)' }}
+                    >
                       <circle
                         cx="41"
                         cy="41"
                         r="32"
-                        stroke={systemHealthPct() !== null ? (systemHealthPct()! >= 80 ? 'var(--ok)' : 'var(--warn)') : 'var(--border-strong)'}
+                        stroke="var(--bg-hover)"
+                        stroke-width="7"
+                        fill="none"
+                      />
+                      <circle
+                        cx="41"
+                        cy="41"
+                        r="32"
+                        stroke={
+                          systemHealthPct() !== null
+                            ? systemHealthPct()! >= 80
+                              ? 'var(--ok)'
+                              : 'var(--warn)'
+                            : 'var(--border-strong)'
+                        }
                         stroke-width="7"
                         fill="none"
                         stroke-dasharray="201.06"
@@ -1841,29 +2469,68 @@ export function MiraGoldLayout(props: {
                       />
                     </svg>
                     <div style={{ position: 'absolute', 'text-align': 'center' }}>
-                      <div class="tabular-nums" style={{ 'font-size': '12.5px', 'font-weight': '800', color: 'var(--fg)', 'line-height': '1.1' }}>
+                      <div
+                        class="tabular-nums"
+                        style={{
+                          'font-size': '12.5px',
+                          'font-weight': '800',
+                          color: 'var(--fg)',
+                          'line-height': '1.1',
+                        }}
+                      >
                         {systemHealthPct() !== null ? `${systemHealthPct()}%` : 'Unknown'}
                       </div>
                       <div style={{ 'font-size': '9.5px', color: 'var(--fg-subtle)' }}>Health</div>
                     </div>
                   </div>
 
-                  <div class="tabular-nums" style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'font-size': '11.5px', flex: '1' }}>
+                  <div
+                    class="tabular-nums"
+                    style={{
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '6px',
+                      'font-size': '11.5px',
+                      flex: '1',
+                    }}
+                  >
                     <div style={{ display: 'flex', 'justify-content': 'space-between' }}>
                       <span style={{ color: 'var(--fg-subtle)' }}>Latency</span>
-                      <span style={{ 'font-weight': '700', color: 'var(--fg)', 'font-family': 'var(--font-mono)' }}>
-                        {responseTimeMs() !== null ? `${responseTimeMs()}ms` : latencySec() !== null ? `${latencySec()}s` : '—'}
+                      <span
+                        style={{
+                          'font-weight': '700',
+                          color: 'var(--fg)',
+                          'font-family': 'var(--font-mono)',
+                        }}
+                      >
+                        {responseTimeMs() !== null
+                          ? `${responseTimeMs()}ms`
+                          : latencySec() !== null
+                            ? `${latencySec()}s`
+                            : '—'}
                       </span>
                     </div>
                     <div style={{ display: 'flex', 'justify-content': 'space-between' }}>
                       <span style={{ color: 'var(--fg-subtle)' }}>Memory</span>
-                      <span style={{ 'font-weight': '700', color: 'var(--fg)', 'font-family': 'var(--font-mono)' }}>
+                      <span
+                        style={{
+                          'font-weight': '700',
+                          color: 'var(--fg)',
+                          'font-family': 'var(--font-mono)',
+                        }}
+                      >
                         {memoryUsageGb() !== null ? `${memoryUsageGb()} GB` : '—'}
                       </span>
                     </div>
                     <div style={{ display: 'flex', 'justify-content': 'space-between' }}>
                       <span style={{ color: 'var(--fg-subtle)' }}>Requests</span>
-                      <span style={{ 'font-weight': '700', color: 'var(--fg)', 'font-family': 'var(--font-mono)' }}>
+                      <span
+                        style={{
+                          'font-weight': '700',
+                          color: 'var(--fg)',
+                          'font-family': 'var(--font-mono)',
+                        }}
+                      >
                         {gatewayHealth()?.gateway?.requests ?? '—'}
                       </span>
                     </div>
@@ -1883,9 +2550,19 @@ export function MiraGoldLayout(props: {
                   gap: '10px',
                 }}
               >
-                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                  }}
+                >
                   <span style={{ 'font-weight': '700', 'font-size': '12.5px', color: 'var(--fg)' }}>
-                    Agents (<span class="tabular-nums">{activeAgentsCount() !== null ? activeAgentsCount() : '—'}</span>)
+                    Agents (
+                    <span class="tabular-nums">
+                      {activeAgentsCount() !== null ? activeAgentsCount() : '—'}
+                    </span>
+                    )
                   </span>
                   <button
                     type="button"
@@ -1907,7 +2584,9 @@ export function MiraGoldLayout(props: {
                 <Show
                   when={realAgents().length > 0}
                   fallback={
-                    <div style={{ 'font-size': '11.5px', color: 'var(--fg-subtle)', padding: '4px 0' }}>
+                    <div
+                      style={{ 'font-size': '11.5px', color: 'var(--fg-subtle)', padding: '4px 0' }}
+                    >
                       No active backend agents loaded.
                     </div>
                   }
@@ -1923,8 +2602,24 @@ export function MiraGoldLayout(props: {
                             border: '1px solid var(--border)',
                           }}
                         >
-                          <div style={{ 'font-size': '12px', 'font-weight': '600', color: 'var(--accent)' }}>{agent.name}</div>
-                          <div style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+                          <div
+                            style={{
+                              'font-size': '12px',
+                              'font-weight': '600',
+                              color: 'var(--accent)',
+                            }}
+                          >
+                            {agent.name}
+                          </div>
+                          <div
+                            style={{
+                              'font-size': '10.5px',
+                              color: 'var(--fg-subtle)',
+                              overflow: 'hidden',
+                              'text-overflow': 'ellipsis',
+                              'white-space': 'nowrap',
+                            }}
+                          >
                             {agent.description || 'Configured persona'}
                           </div>
                         </div>
@@ -1946,8 +2641,16 @@ export function MiraGoldLayout(props: {
                   gap: '10px',
                 }}
               >
-                <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                  <span style={{ 'font-weight': '700', 'font-size': '12.5px', color: 'var(--fg)' }}>Recent Activity</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                  }}
+                >
+                  <span style={{ 'font-weight': '700', 'font-size': '12.5px', color: 'var(--fg)' }}>
+                    Recent Activity
+                  </span>
                   <button
                     type="button"
                     onClick={() => selectWorkspace('evolution')}
@@ -1968,7 +2671,9 @@ export function MiraGoldLayout(props: {
                 <Show
                   when={recentActivityItems().length > 0}
                   fallback={
-                    <div style={{ 'font-size': '11.5px', color: 'var(--fg-subtle)', padding: '4px 0' }}>
+                    <div
+                      style={{ 'font-size': '11.5px', color: 'var(--fg-subtle)', padding: '4px 0' }}
+                    >
                       No recent audit, proposal, or session events recorded yet.
                     </div>
                   }
@@ -1976,23 +2681,63 @@ export function MiraGoldLayout(props: {
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
                     <For each={recentActivityItems()}>
                       {(item) => (
-                        <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px', 'font-size': '11px' }}>
-                          <div style={{ display: 'flex', 'align-items': 'center', gap: '7px', 'min-width': '0' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            'justify-content': 'space-between',
+                            gap: '8px',
+                            'font-size': '11px',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              'align-items': 'center',
+                              gap: '7px',
+                              'min-width': '0',
+                            }}
+                          >
                             <span
                               style={{
                                 width: '7px',
                                 height: '7px',
                                 'border-radius': '50%',
-                                background: item.kind === 'ok' ? 'var(--ok)' : item.kind === 'warn' ? 'var(--warn)' : 'var(--accent)',
+                                background:
+                                  item.kind === 'ok'
+                                    ? 'var(--ok)'
+                                    : item.kind === 'warn'
+                                      ? 'var(--warn)'
+                                      : 'var(--accent)',
                                 'flex-shrink': '0',
                               }}
                             />
-                            <span style={{ color: 'var(--fg)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+                            <span
+                              style={{
+                                color: 'var(--fg)',
+                                overflow: 'hidden',
+                                'text-overflow': 'ellipsis',
+                                'white-space': 'nowrap',
+                              }}
+                            >
                               {item.label}
                             </span>
                           </div>
-                          <span class="tabular-nums" style={{ color: 'var(--fg-subtle)', 'flex-shrink': '0', 'font-family': 'var(--font-mono)', 'font-size': '10px' }}>
-                            {item.time ? new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                          <span
+                            class="tabular-nums"
+                            style={{
+                              color: 'var(--fg-subtle)',
+                              'flex-shrink': '0',
+                              'font-family': 'var(--font-mono)',
+                              'font-size': '10px',
+                            }}
+                          >
+                            {item.time
+                              ? new Date(item.time).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '—'}
                           </span>
                         </div>
                       )}
@@ -2025,7 +2770,8 @@ export function MiraGoldLayout(props: {
           >
             <For each={filteredMobileBottomNavItems()}>
               {(item) => {
-                const active = () => item.id === 'menu' ? isMobileMenuOpen() : currentWorkspace() === item.id
+                const active = () =>
+                  item.id === 'menu' ? isMobileMenuOpen() : currentWorkspace() === item.id
                 return (
                   <button
                     type="button"
@@ -2053,7 +2799,32 @@ export function MiraGoldLayout(props: {
                       gap: '3px',
                     }}
                   >
-                    <NavIcon name={item.id} size={18} />
+                    <span style={{ position: 'relative', display: 'inline-flex' }}>
+                      <NavIcon name={item.id} size={18} />
+                      <Show when={item.id === 'evolution' && pendingProposalsCount() > 0}>
+                        <span
+                          class="tabular-nums"
+                          aria-label={`${pendingProposalsCount()} pending`}
+                          style={{
+                            position: 'absolute',
+                            top: '-6px',
+                            right: '-10px',
+                            'min-width': '16px',
+                            height: '16px',
+                            padding: '0 4px',
+                            'border-radius': '8px',
+                            background: 'var(--accent)',
+                            color: 'var(--on-accent)',
+                            'font-size': '10px',
+                            'font-weight': '700',
+                            'line-height': '16px',
+                            'text-align': 'center',
+                          }}
+                        >
+                          {pendingProposalsCount()}
+                        </span>
+                      </Show>
+                    </span>
                     <span>{item.label}</span>
                   </button>
                 )
@@ -2098,8 +2869,17 @@ export function MiraGoldLayout(props: {
               'overflow-y': 'auto',
             }}
           >
-            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-              <div id="guardrail-modal-title" style={{ 'font-size': '15px', 'font-weight': '800', color: 'var(--accent)' }}>
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'center',
+              }}
+            >
+              <div
+                id="guardrail-modal-title"
+                style={{ 'font-size': '15px', 'font-weight': '800', color: 'var(--accent)' }}
+              >
                 Test Tool Guardrail
               </div>
               <button
@@ -2122,7 +2902,10 @@ export function MiraGoldLayout(props: {
               </button>
             </div>
             <div>
-              <label for="guardrail-tool-input" style={{ 'font-size': '11px', 'font-weight': '700', color: 'var(--fg-muted)' }}>
+              <label
+                for="guardrail-tool-input"
+                style={{ 'font-size': '11px', 'font-weight': '700', color: 'var(--fg-muted)' }}
+              >
                 Tool Name
               </label>
               <input
@@ -2145,7 +2928,17 @@ export function MiraGoldLayout(props: {
               />
             </div>
             <Show when={guardrailResult()}>
-              <div style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '10px 12px', 'border-radius': '8px', 'font-size': '12px', color: 'var(--ok)', 'font-family': 'var(--font-mono)' }}>
+              <div
+                style={{
+                  background: 'var(--bg-app)',
+                  border: '1px solid var(--border)',
+                  padding: '10px 12px',
+                  'border-radius': '8px',
+                  'font-size': '12px',
+                  color: 'var(--ok)',
+                  'font-family': 'var(--font-mono)',
+                }}
+              >
                 {guardrailResult()}
               </div>
             </Show>
