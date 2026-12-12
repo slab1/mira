@@ -33,6 +33,8 @@ interface Hunk {
 /** Parse hunks from a unified diff (context/+/− lines). */
 function parseHunks(change: string): Hunk[] {
   const lines = String(change).split('\n')
+  // A diff normally ends with a newline; that trailing empty element is not a context line.
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
   const hunks: Hunk[] = []
   let current: Hunk | null = null
   for (const line of lines) {
