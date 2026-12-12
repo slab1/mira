@@ -110,6 +110,7 @@ import { mountDashboardRoutes } from '../routes/dashboard.js'
 import { mountStaticRoutes } from '../routes/static.js'
 import { mountEvolutionRoutes } from '../routes/evolution.js'
 import { ImprovementLedger } from '../evolution/ledger.js'
+import { createLlmCandidateSynthesizer } from '../evolution/synthesizer.js'
 import { EvolutionObserver } from '../evolution/observer.js'
 import { mountShadowRoutes } from '../routes/shadow.js'
 import { mountCoordinationRoutes } from '../routes/coordination.js'
@@ -1126,6 +1127,18 @@ async function main() {
     // The scheduler's governance gate was built before the coordinator existed;
     // bind it now so promote/rollback transitions reach the coordinator ledger.
     learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
+    // Opt-in: let the coordinator draft its own candidate diff from a diagnosis.
+    // Output is validated (suspected files only, no control-plane paths, size cap)
+    // and still passes every gate, shadow verification and governance below.
+    if (process.env.MIRA_EVOLUTION_SYNTHESIZE === '1') {
+      evolutionMount.coordinator.setCandidateSynthesizer(
+        createLlmCandidateSynthesizer({
+          gateway,
+          model: process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
+        }),
+      )
+      log('evolution candidate synthesizer enabled (MIRA_EVOLUTION_SYNTHESIZE=1)')
+    }
 
     log(
       `evolution ready — observer watching Bus, ledger=evolution_ledger, routes /evolution/* (Phase 1 read-only)`,
