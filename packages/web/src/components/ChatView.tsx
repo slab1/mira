@@ -235,7 +235,8 @@ function PermissionGateCard(props: {
   const [nowMs, setNowMs] = createSignal(Date.now())
   let timer: number | undefined
   onMount(() => {
-    timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    // Only tick when there is a countdown to show.
+    if (props.perm.expiresAt) timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     onCleanup(() => {
       if (timer) clearInterval(timer)
     })
