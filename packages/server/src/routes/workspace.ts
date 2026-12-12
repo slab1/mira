@@ -1,6 +1,14 @@
 import type { Hono } from 'hono'
 import { Glob } from 'bun'
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync, readdirSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+  readdirSync,
+} from 'node:fs'
 import { isPathAllowed, sanitizePath } from '../guardrails/index.js'
 import { dirname, isAbsolute, join, sep } from 'node:path'
 import type { MiraDB } from '../storage/db.js'
@@ -283,7 +291,10 @@ export type EnrichedWorkspaceEntry = WorkspaceEntry & {
   source?: 'user' | 'env' | 'system'
 }
 
-function allWorkspaces(manager?: WorkspaceManager, actor?: WorkspaceActor): EnrichedWorkspaceEntry[] {
+function allWorkspaces(
+  manager?: WorkspaceManager,
+  actor?: WorkspaceActor,
+): EnrichedWorkspaceEntry[] {
   const file = loadWorkspacesFromFile()
   const env = envWorkspaces()
   const map = new Map<string, EnrichedWorkspaceEntry>()
@@ -317,7 +328,8 @@ function allWorkspaces(manager?: WorkspaceManager, actor?: WorkspaceActor): Enri
   const out: EnrichedWorkspaceEntry[] = []
   for (const entry of map.values()) {
     const canonical = existsSync(entry.path) ? resolveCanonicalPath(entry.path) : entry.path
-    const registered = manager?.getProject(entry.projectId ?? canonical) ?? manager?.getProject(canonical)
+    const registered =
+      manager?.getProject(entry.projectId ?? canonical) ?? manager?.getProject(canonical)
     const git = existsSync(canonical) ? isGitRepo(canonical) : false
     const branch = entry.branch ?? (git ? getGitHeadAndBranch(canonical).branch : 'main')
     const manifest = existsSync(canonical) ? inspectProjectManifest(canonical) : {}
@@ -356,7 +368,9 @@ export function mountWorkspaceRoutes(
     return raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim()
   }
 
-  const actorFromReq = (c: { req: { header: (name: string) => string | undefined } }): WorkspaceActor | undefined => {
+  const actorFromReq = (c: {
+    req: { header: (name: string) => string | undefined }
+  }): WorkspaceActor | undefined => {
     const bearer = extractBearer(c)
     const resolvedOwner = deps?.resolveOwner?.(bearer)
     const resolvedOrg = resolvedOwner ? deps?.orgOfOwner?.(resolvedOwner) : undefined
@@ -745,7 +759,11 @@ export function mountWorkspaceRoutes(
   })
 
   app.post('/workspaces/agents/:id/escalate', async (c) => {
-    let body: { requestedLevel?: 'L1' | 'L2' | 'L3' | 'L4' | 'L5'; reason?: string; initiatedByAgent?: boolean } = {}
+    let body: {
+      requestedLevel?: 'L1' | 'L2' | 'L3' | 'L4' | 'L5'
+      reason?: string
+      initiatedByAgent?: boolean
+    } = {}
     try {
       body = (await c.req.json()) as typeof body
     } catch {}
@@ -894,6 +912,10 @@ export function mountWorkspaceRoutes(
 
   app.post('/workspaces/recover', async (c) => {
     try {
+      const actor = actorFromReq(c)
+      if (actor && actor.role !== 'admin') {
+        return c.json({ error: 'admin role required', code: 'WORKSPACE_FORBIDDEN' }, 403)
+      }
       const report = manager.recoverOnStartup()
       return c.json({ ok: true, report })
     } catch (err) {
@@ -943,7 +965,12 @@ export function mountWorkspaceRoutes(
         } catch {
           continue
         }
-        if (!isExplicitCwd && allowedRoots.length > 0 && !isPathAllowed(absFile, allowedRoots, cwdReal)) continue
+        if (
+          !isExplicitCwd &&
+          allowedRoots.length > 0 &&
+          !isPathAllowed(absFile, allowedRoots, cwdReal)
+        )
+          continue
         if (isIgnored(file, patterns)) continue
         allFiles.push(file)
         if (allFiles.length >= 5000) break
@@ -1062,7 +1089,13 @@ export function mountWorkspaceRoutes(
 
   // Shared handler for PUT (save/create) and POST (create new file)
   const writeWorkspaceFile = async (c: any, createOnly: boolean) => {
-    let body: { path?: string; content?: string; cwd?: string; projectId?: string; sessionId?: string }
+    let body: {
+      path?: string
+      content?: string
+      cwd?: string
+      projectId?: string
+      sessionId?: string
+    }
     try {
       body = (await c.req.json()) as typeof body
     } catch {

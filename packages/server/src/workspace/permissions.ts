@@ -39,18 +39,25 @@ export {
   WorkspaceLifecycleError,
 }
 
-export function resolveEffectiveAllowedRoots(cwd: string): string[] {
+/**
+ * Allowed roots come only from server-controlled sources: env override, then
+ * the server's own config (read from the server process cwd). The requested
+ * `cwd` is untrusted input, so its own config must never widen the boundary.
+ * With nothing configured, enforced mode accepts the requested project dir
+ * (still subject to the blocked-roots list); set MIRA_WORKSPACE_ROOTS to pin.
+ */
+export function resolveEffectiveAllowedRoots(requestedCwd: string): string[] {
   const envRoots = parseWorkspaceRoots()
   if (envRoots) return envRoots
   try {
-    const cfg = getConfig(cwd)
+    const cfg = getConfig(resolve(process.cwd()))
     if (cfg.guardrails?.allowedRoots !== undefined) {
       return cfg.guardrails.allowedRoots
     }
   } catch {
     // Fall through to enforce default
   }
-  return isEnforceEnabled() ? [resolve(cwd)] : []
+  return isEnforceEnabled() ? [resolve(requestedCwd)] : []
 }
 
 export function resolveWorkspaceCwd(
@@ -84,7 +91,11 @@ export function resolveWorkspaceCwd(
   const sanitizedCwd = sanitizePath(cwd)
   if (!sanitizedCwd.ok) {
     const reason = sanitizedCwd.reason ?? ''
-    if (reason.includes('traversal') || reason.includes('null byte') || reason.includes('encoded')) {
+    if (
+      reason.includes('traversal') ||
+      reason.includes('null byte') ||
+      reason.includes('encoded')
+    ) {
       return { ok: false, status: 400, error: `invalid cwd: ${reason}` }
     }
   } else {
@@ -130,7 +141,9 @@ export function resolveConfinedFile(
   cwdReal: string,
   rawPath: string,
   allowNonExistent: boolean,
-): { ok: true; relPath: string; resolvedPath: string } | { ok: false; status: number; error: string } {
+):
+  | { ok: true; relPath: string; resolvedPath: string }
+  | { ok: false; status: number; error: string } {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
     return { ok: false, status: 400, error: 'path is required' }
   }
@@ -143,7 +156,8 @@ export function resolveConfinedFile(
   }
   const sanitized = sanitizePath(cleanRel)
   if (!sanitized.ok) {
-    const isSensitive = sanitized.reason?.includes('sensitive') || sanitized.reason?.includes('blocked')
+    const isSensitive =
+      sanitized.reason?.includes('sensitive') || sanitized.reason?.includes('blocked')
     return { ok: false, status: isSensitive ? 403 : 400, error: sanitized.reason ?? 'invalid path' }
   }
   const sensitiveReason = isSensitiveRelativePath(cleanRel)
@@ -254,9 +268,7 @@ export function confineToolPath(
     }
   }
 
-  const candidate = isAbsolute(rawPath)
-    ? resolve(rawPath)
-    : resolve(relativeAnchor, rawPath)
+  const candidate = isAbsolute(rawPath) ? resolve(rawPath) : resolve(relativeAnchor, rawPath)
 
   if (candidate !== rootReal && !candidate.startsWith(rootWithSep)) {
     throw new WorkspaceConfinementError(
@@ -312,7 +324,8 @@ export function assertCanEscalateWorkspace(
   requestedLevel: AutonomyLevel,
   opts?: { initiatedByAgent?: boolean; l5Authorized?: boolean },
 ): void {
-  const currentLevel: AutonomyLevel = ws.autonomyLevel ?? (ws.rolePolicy === 'readonly' ? 'L0' : 'L2')
+  const currentLevel: AutonomyLevel =
+    ws.autonomyLevel ?? (ws.rolePolicy === 'readonly' ? 'L0' : 'L2')
   try {
     assertNoPrivilegeEscalation({
       currentLevel,
