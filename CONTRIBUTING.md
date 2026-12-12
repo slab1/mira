@@ -2,13 +2,13 @@
 
 ## Branch Naming
 
-| Pattern | Purpose | Example |
-|---------|---------|---------|
-| `feat/<short-name>` | New feature | `feat/memory-search` |
-| `fix/<short-name>` | Bug fix | `fix/session-timeout` |
+| Pattern                 | Purpose            | Example                  |
+| ----------------------- | ------------------ | ------------------------ |
+| `feat/<short-name>`     | New feature        | `feat/memory-search`     |
+| `fix/<short-name>`      | Bug fix            | `fix/session-timeout`    |
 | `refactor/<short-name>` | Code restructuring | `refactor/tool-registry` |
-| `chore/<short-name>` | Tooling/config | `chore/update-deps` |
-| `docs/<short-name>` | Documentation | `docs/api-reference` |
+| `chore/<short-name>`    | Tooling/config     | `chore/update-deps`      |
+| `docs/<short-name>`     | Documentation      | `docs/api-reference`     |
 
 ## Commit Convention
 
@@ -27,6 +27,7 @@ Mira uses [Conventional Commits](https://www.conventionalcommits.org/). Enforced
 **Scopes:** `server`, `web`, `tui`, `cli`, `shared`, `slack`, `vscode`, `deps`, `ci`, `dx`, `eval`, `gateway`, `memory`, `auth`, `guardrails`, `lsp`, `mcp`
 
 **Examples:**
+
 ```
 feat(memory): add semantic search retrieval
 fix(server): handle concurrent session writes
@@ -59,6 +60,7 @@ Installed via Husky. On every `git commit`:
 2. **commitlint** validates commit message format
 
 To bypass (emergency only):
+
 ```bash
 git commit --no-verify -m "chore: emergency fix"
 ```
@@ -86,3 +88,7 @@ mira/
 ├── turbo.json     — Turborepo task config
 └── .github/       — CI/CD workflows
 ```
+
+## Lint ratchet
+
+`bun run lint` fails if the repo has more than 79 warnings (`--max-warnings` in the root `package.json`), so new unused imports, unused variables and `let` that should be `const` cannot slip in. When you remove warnings, lower the number in the same PR. Never raise it; fix the warning or prefix an intentionally unused name with `_`.
