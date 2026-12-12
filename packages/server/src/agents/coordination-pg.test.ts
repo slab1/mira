@@ -117,11 +117,7 @@ class FakePgPool implements PgPoolLike {
       return { rows: val ? [{ next_token: val } as R] : [], rowCount: val ? 1 : 0 }
     }
 
-    if (
-      sql.startsWith(
-        'DELETE FROM coordination_transactions WHERE expires_at <= $1',
-      )
-    ) {
+    if (sql.startsWith('DELETE FROM coordination_transactions WHERE expires_at <= $1')) {
       const now = Number(params[0])
       let removed = 0
       for (const [k, v] of st.transactions) {
@@ -143,7 +139,11 @@ class FakePgPool implements PgPoolLike {
       return { rows: rows as R[], rowCount: rows.length }
     }
 
-    if (sql.startsWith("DELETE FROM coordination_leases WHERE resource_kind = 'lock' AND expires_at <= $1")) {
+    if (
+      sql.startsWith(
+        "DELETE FROM coordination_leases WHERE resource_kind = 'lock' AND expires_at <= $1",
+      )
+    ) {
       const now = Number(params[0])
       let removed = 0
       for (const [k, v] of st.leases) {
@@ -189,7 +189,9 @@ class FakePgPool implements PgPoolLike {
     }
 
     if (
-      sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND resource_key = $1") &&
+      sql.includes(
+        "FROM coordination_leases WHERE resource_kind = 'claim' AND resource_key = $1",
+      ) &&
       sql.includes('expires_at > $2')
     ) {
       const row = st.leases.get(`claim:${String(params[0])}`)
@@ -208,30 +210,40 @@ class FakePgPool implements PgPoolLike {
       return { rows: hit as R[], rowCount: hit.length }
     }
 
-    if (sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND resource_key = $1")) {
+    if (
+      sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND resource_key = $1")
+    ) {
       const row = st.leases.get(`claim:${String(params[0])}`)
       const hit = row ? [{ ...row }] : []
       return { rows: hit as R[], rowCount: hit.length }
     }
 
-    if (sql.includes("FROM coordination_leases WHERE resource_kind = 'lock' AND resource_key = $1")) {
+    if (
+      sql.includes("FROM coordination_leases WHERE resource_kind = 'lock' AND resource_key = $1")
+    ) {
       const row = st.leases.get(`lock:${String(params[0])}`)
       const hit = row ? [{ ...row }] : []
       return { rows: hit as R[], rowCount: hit.length }
     }
 
     if (
-      sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND expires_at > $1 AND holder_id != $2")
+      sql.includes(
+        "FROM coordination_leases WHERE resource_kind = 'claim' AND expires_at > $1 AND holder_id != $2",
+      )
     ) {
       const now = Number(params[0])
       const owner = String(params[1])
       const rows = [...st.leases.values()]
-        .filter((r) => r.resource_kind === 'claim' && Number(r.expires_at) > now && r.holder_id !== owner)
+        .filter(
+          (r) => r.resource_kind === 'claim' && Number(r.expires_at) > now && r.holder_id !== owner,
+        )
         .map((r) => ({ ...r }))
       return { rows: rows as R[], rowCount: rows.length }
     }
 
-    if (sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND expires_at > $1")) {
+    if (
+      sql.includes("FROM coordination_leases WHERE resource_kind = 'claim' AND expires_at > $1")
+    ) {
       const now = Number(params[0])
       const rows = [...st.leases.values()]
         .filter((r) => r.resource_kind === 'claim' && Number(r.expires_at) > now)
@@ -326,7 +338,9 @@ class FakePgPool implements PgPoolLike {
       return { rows: [], rowCount: deleted ? 1 : 0 }
     }
 
-    if (sql.startsWith('SELECT COUNT(*) AS cnt FROM coordination_transactions WHERE expires_at > $1')) {
+    if (
+      sql.startsWith('SELECT COUNT(*) AS cnt FROM coordination_transactions WHERE expires_at > $1')
+    ) {
       const now = Number(params[0])
       const cnt = [...st.transactions.values()].filter((t) => Number(t.expires_at) > now).length
       return { rows: [{ cnt: String(cnt) } as R], rowCount: 1 }
@@ -511,7 +525,12 @@ describe('C-01: Multi-host shared coordination provider', () => {
     expect(w2.fencingToken).toBe(2)
 
     // Cross-host transaction: begin on Host A, abort from Host B releases locks!
-    const txBegin = await hostA.beginTransaction('agent-alpha', ['src/a.ts', 'src/b.ts'], [], t0 + 6_300)
+    const txBegin = await hostA.beginTransaction(
+      'agent-alpha',
+      ['src/a.ts', 'src/b.ts'],
+      [],
+      t0 + 6_300,
+    )
     expect(txBegin.ok).toBe(true)
     expect(txBegin.txId).toBeTruthy()
     const stDuring = await hostB.status(t0 + 6_350)
@@ -523,7 +542,9 @@ describe('C-01: Multi-host shared coordination provider', () => {
     expect(lockAfterAbort.locked).toEqual(['src/a.ts'])
 
     // Verify no interpolated user inputs leaked into SQL queries (parameterized only)
-    expect(pool.recordedSql.some((s) => s.includes('agent-alpha') || s.includes('src/shared.ts'))).toBe(false)
+    expect(
+      pool.recordedSql.some((s) => s.includes('agent-alpha') || s.includes('src/shared.ts')),
+    ).toBe(false)
   })
 
   test('SQLite wrapper and Postgres backend share identical coordination contract + HTTP routes', async () => {

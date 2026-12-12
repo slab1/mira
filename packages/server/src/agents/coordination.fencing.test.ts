@@ -51,7 +51,10 @@ describe('Phase 3 SQLite Transactional Leases & Fencing Tokens (AC 10-12)', () =
     expect(token1).toBe(1)
 
     // Connection 2 immediately sees lock & conflicts for Agent B
-    const lockBConflict = hub2.lockFiles('agent-b', ['src/core.ts'], { ttlMs: 1_000, now: t0 + 500 })
+    const lockBConflict = hub2.lockFiles('agent-b', ['src/core.ts'], {
+      ttlMs: 1_000,
+      now: t0 + 500,
+    })
     expect(lockBConflict.locked).toHaveLength(0)
     expect(lockBConflict.conflicts[0]?.holder).toBe('agent-a')
 
@@ -412,7 +415,11 @@ describe('Phase 3 SQLite Transactional Leases & Fencing Tokens (AC 10-12)', () =
     const aliceTask = await app.request('/coordination/tasks', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-alice' },
-      body: JSON.stringify({ taskId: 't-alice', files: ['a.ts'], workspaceId: aliceWs.workspaceId }),
+      body: JSON.stringify({
+        taskId: 't-alice',
+        files: ['a.ts'],
+        workspaceId: aliceWs.workspaceId,
+      }),
     })
     expect(aliceTask.status).toBe(200)
 
