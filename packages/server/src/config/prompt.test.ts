@@ -91,3 +91,12 @@ describe('buildSystemPrompt presence (P3.3)', () => {
     expect(await buildSystemPrompt(dir, undefined, undefined)).toBe(base)
   })
 })
+
+describe('buildSystemPrompt working method', () => {
+  test('includes general and coding discipline', async () => {
+    const out = await buildSystemPrompt(mkdtempSync(join(tmpdir(), 'mira-prompt-')))
+    expect(out).toContain('How you work:')
+    expect(out).toContain('Verify before claiming done')
+    expect(out).toContain('Never invent files, APIs, citations')
+  })
+})

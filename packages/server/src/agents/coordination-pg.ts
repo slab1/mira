@@ -143,7 +143,12 @@ export interface AsyncTransactionalCoordinationStore {
     taskIds: string[]
     ttlMs: number
     now: number
-  }): Promise<{ ok: boolean; txId?: string; tokens?: Record<string, number>; conflicts: Conflict[] }>
+  }): Promise<{
+    ok: boolean
+    txId?: string
+    tokens?: Record<string, number>
+    conflicts: Conflict[]
+  }>
   commitTransactionTx(input: {
     txId: string
     owner: string
@@ -715,7 +720,11 @@ export function createPostgresCoordinationStore(
         [path],
       )
       const existing = res.rows[0]
-      if (existing && Number(existing.expires_at) > input.now && existing.holder_id !== input.owner) {
+      if (
+        existing &&
+        Number(existing.expires_at) > input.now &&
+        existing.holder_id !== input.owner
+      ) {
         conflicts.push({
           kind: 'lock',
           path,
@@ -784,7 +793,11 @@ export function createPostgresCoordinationStore(
           [input.taskId],
         )
         const existing = existingRes.rows[0]
-        if (existing && Number(existing.expires_at) > input.now && existing.holder_id !== input.owner) {
+        if (
+          existing &&
+          Number(existing.expires_at) > input.now &&
+          existing.holder_id !== input.owner
+        ) {
           const c = parsePgClaimRow(existing)
           conflicts.push({
             kind: 'claim',
@@ -1060,9 +1073,7 @@ export function createPostgresCoordinationStore(
           }
           const activeToken = Number(row.fencing_token)
           if (tok === undefined || activeToken !== tok) {
-            errors.push(
-              `file ${path} fencing token mismatch (expected ${activeToken}, got ${tok})`,
-            )
+            errors.push(`file ${path} fencing token mismatch (expected ${activeToken}, got ${tok})`)
             continue
           }
           const updated = parsePgLockRow(row)
@@ -1394,7 +1405,8 @@ export class SharedCoordinationHub {
   async unlockFiles(
     owner: string,
     paths: string[],
-    nowOrOpts: number | { now?: number; fencingTokens?: number | Record<string, number> } = Date.now(),
+    nowOrOpts:
+      number | { now?: number; fencingTokens?: number | Record<string, number> } = Date.now(),
   ): Promise<{ unlocked: string[]; errors: string[] }> {
     const now = typeof nowOrOpts === 'number' ? nowOrOpts : (nowOrOpts.now ?? Date.now())
     const fencingTokens = typeof nowOrOpts === 'number' ? undefined : nowOrOpts.fencingTokens
@@ -1420,8 +1432,7 @@ export class SharedCoordinationHub {
     hash: string,
     owner: string,
     nowOrOpts:
-      | number
-      | { now?: number; fencingToken?: number; requireFencing?: boolean } = Date.now(),
+      number | { now?: number; fencingToken?: number; requireFencing?: boolean } = Date.now(),
   ): Promise<FileWrite> {
     const now = typeof nowOrOpts === 'number' ? nowOrOpts : (nowOrOpts.now ?? Date.now())
     const fencingToken = typeof nowOrOpts === 'number' ? undefined : nowOrOpts.fencingToken
@@ -1465,7 +1476,12 @@ export class SharedCoordinationHub {
     paths: string[],
     taskIds: string[] = [],
     now = Date.now(),
-  ): Promise<{ ok: boolean; txId?: string; tokens?: Record<string, number>; conflicts: Conflict[] }> {
+  ): Promise<{
+    ok: boolean
+    txId?: string
+    tokens?: Record<string, number>
+    conflicts: Conflict[]
+  }> {
     const txId = `tx_${txIdHash(`${owner}:${paths.join(',')}:${now}:${Math.random()}`)}`
     return this.store.beginTransactionTx({
       txId,
@@ -1477,11 +1493,19 @@ export class SharedCoordinationHub {
     })
   }
 
-  async commit(txId: string, owner: string, now = Date.now()): Promise<{ ok: boolean; error?: string }> {
+  async commit(
+    txId: string,
+    owner: string,
+    now = Date.now(),
+  ): Promise<{ ok: boolean; error?: string }> {
     return this.store.commitTransactionTx({ txId, owner, now })
   }
 
-  async abort(txId: string, owner: string, now = Date.now()): Promise<{ ok: boolean; error?: string }> {
+  async abort(
+    txId: string,
+    owner: string,
+    now = Date.now(),
+  ): Promise<{ ok: boolean; error?: string }> {
     return this.store.abortTransactionTx({ txId, owner, now })
   }
 
@@ -1491,7 +1515,9 @@ export class SharedCoordinationHub {
 }
 
 export function isSharedCoordinationHub(v: unknown): v is SharedCoordinationHub {
-  return Boolean(v && typeof v === 'object' && (v as Partial<SharedCoordinationHub>).asyncHub === true)
+  return Boolean(
+    v && typeof v === 'object' && (v as Partial<SharedCoordinationHub>).asyncHub === true,
+  )
 }
 
 /**
@@ -1508,7 +1534,11 @@ export function createSharedCoordinationHub(
   } = {},
 ): SharedCoordinationHub {
   let store: AsyncTransactionalCoordinationStore
-  if (isPostgres(db) || (typeof (db as PgPoolLike).connect === 'function' && typeof (db as PgPoolLike).query === 'function')) {
+  if (
+    isPostgres(db) ||
+    (typeof (db as PgPoolLike).connect === 'function' &&
+      typeof (db as PgPoolLike).query === 'function')
+  ) {
     store = createPostgresCoordinationStore(db as PgMiraDB | PgPoolLike, opts.pgOptions)
   } else {
     store = wrapSyncCoordinationStore(createSqliteCoordinationStore(db as MiraDB))

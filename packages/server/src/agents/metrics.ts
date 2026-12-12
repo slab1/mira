@@ -76,7 +76,14 @@ export class AgentMetricsStore {
                 MAX(ts) last_ts
          FROM agent_runs ${agent ? 'WHERE agent = ?' : ''} GROUP BY agent`,
       )
-      .all(...(agent ? [agent] : [])) as { agent: string; runs: number; successes: number; avglat: number; cost: number; last_ts: number }[]
+      .all(...(agent ? [agent] : [])) as {
+      agent: string
+      runs: number
+      successes: number
+      avglat: number
+      cost: number
+      last_ts: number
+    }[]
     return rows.map((r) => {
       const successRate = r.runs ? r.successes / r.runs : 0
       const failureRate = 1 - successRate
@@ -97,7 +104,9 @@ export class AgentMetricsStore {
 
   /** Rank agents by reliability for a task (used by planners). */
   ranked(agents: string[]): AgentStats[] {
-    return this.stats().filter((s) => agents.includes(s.agent)).sort((a, b) => b.reliabilityScore - a.reliabilityScore)
+    return this.stats()
+      .filter((s) => agents.includes(s.agent))
+      .sort((a, b) => b.reliabilityScore - a.reliabilityScore)
   }
 }
 
