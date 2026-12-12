@@ -112,3 +112,10 @@ describe('applyChange — precedence and fail-closed behaviour', () => {
     expect(out).toContain('<!-- Mira Patch')
   })
 })
+
+describe('applyUnifiedDiff trailing newline', () => {
+  test('a diff ending in a newline applies cleanly', () => {
+    const d = '--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n'
+    expect(applyUnifiedDiff('a\n', d)).toBe('b\n')
+  })
+})

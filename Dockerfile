@@ -6,7 +6,7 @@ ENV HOST=0.0.0.0
 ENV PORT=4096
 
 # Install system deps for healthcheck and tool operations (e.g. patch)
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates patch && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates patch git && rm -rf /var/lib/apt/lists/*
 
 # Dependencies stage (all deps — needed for build)
 FROM base AS deps

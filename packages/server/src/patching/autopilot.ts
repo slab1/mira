@@ -1,10 +1,22 @@
 /**
  * Mira Autopilot — turn verified self-patches into GitHub PRs
  *
- * Opt-in via MIRA_AUTOPILOT=1. After the patching engine applies a verified
- * patch, this stages the file on a dedicated branch, commits, pushes, and
- * opens a PR via `gh`. Never force-pushes; always restores the original branch.
+ * Opt-in via MIRA_AUTOPILOT=1. For a verified patch this makes a throwaway
+ * shallow clone, applies the change there, commits on a dedicated branch,
+ * pushes, and opens a PR. The live checkout is never touched, so it works the
+ * same in a container with no .git directory. Never force-pushes.
+ *
+ * Remote:  MIRA_PR_REPO=owner/repo (or a git URL); else the live checkout's origin.
+ * Base:    MIRA_PR_BASE (default "main").
+ * Auth:    GITHUB_PAT — used for clone/push via a per-command header and for the
+ *          GitHub REST API (no `gh` binary needed). Without it, falls back to
+ *          ambient git auth plus `gh` when installed.
  */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
+import { applyChange, isUnifiedDiff } from './apply-change.js'
+import { protectedWriteReason } from '../evolution/apply-guard.js'
 
 export interface AutopilotResult {
   created: boolean
@@ -12,8 +24,11 @@ export interface AutopilotResult {
   reason?: string
 }
 
-async function sh(cmd: string[], opts: { cwd?: string } = {}): Promise<{ code: number; out: string }> {
-  const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe" })
+async function sh(
+  cmd: string[],
+  opts: { cwd?: string } = {},
+): Promise<{ code: number; out: string }> {
+  const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: 'pipe', stderr: 'pipe' })
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -22,109 +37,160 @@ async function sh(cmd: string[], opts: { cwd?: string } = {}): Promise<{ code: n
   return { code, out: `${out}${err}`.trim() }
 }
 
+function repoUrl(spec: string): string {
+  return /^(https?:|git@|ssh:|\/|\.)/.test(spec) ? spec : `https://github.com/${spec}.git`
+}
+
+function slugFromUrl(url: string): string | null {
+  const m = url.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)
+  return m ? m[1] : null
+}
+
 export async function createPullRequestForPatch(opts: {
   repoRoot: string
-  files: string[]           // repo-relative paths changed by the patch
+  files: string[] // repo-relative paths changed by the patch
   painPointId: string
   reason: string
   change: string
   patchId: string
 }): Promise<AutopilotResult> {
-  if (process.env.MIRA_AUTOPILOT !== "1") {
-    return { created: false, reason: "MIRA_AUTOPILOT not enabled" }
+  if (process.env.MIRA_AUTOPILOT !== '1') {
+    return { created: false, reason: 'MIRA_AUTOPILOT not enabled' }
   }
-  if (!Bun.which("git")) return { created: false, reason: "git not available" }
-  if (!Bun.which("gh")) return { created: false, reason: "gh CLI not available" }
-
-  const cwd = opts.repoRoot
-  // Branch-collision guard: timestamp suffixes can theoretically repeat, so
-  // verify the name is free (retry with extra entropy) instead of failing on
-  // `checkout -b` or — worse — committing onto someone else's branch.
-  let branch = `mira/autopilot/${opts.painPointId}-${Date.now().toString(36)}`
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const exists = await sh(['git', 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], {
-      cwd,
-    })
-    if (exists.code !== 0) break
-    branch = `mira/autopilot/${opts.painPointId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-    if (attempt === 2) return { created: false, reason: 'could not pick a free branch name' }
+  if (!Bun.which('git')) return { created: false, reason: 'git not available' }
+  if (opts.files.length !== 1) {
+    return { created: false, reason: 'autopilot supports exactly one target file per patch' }
+  }
+  const target = opts.files[0]
+  const norm = target.split('\\').join('/')
+  if (!norm || norm.startsWith('/') || norm.split('/').includes('..')) {
+    return { created: false, reason: `unsafe target path: ${target}` }
   }
 
-  // Dedicated token auth for push: GITHUB_PAT via per-command extraHeader so the
-  // PAT never lands in .git/config or the shell history. Falls back to ambient
-  // git auth (e.g. credential manager) when unset.
   const pat = process.env.GITHUB_PAT ?? ''
-  const pushStep = pat
+  const base = process.env.MIRA_PR_BASE?.trim() || 'main'
+  let remote = process.env.MIRA_PR_REPO?.trim()
+  if (!remote) {
+    const o = await sh(['git', 'remote', 'get-url', 'origin'], { cwd: opts.repoRoot })
+    if (o.code !== 0) {
+      return { created: false, reason: 'no MIRA_PR_REPO set and the checkout has no origin remote' }
+    }
+    remote = o.out
+  }
+  const url = repoUrl(remote)
+  const slug = slugFromUrl(url)
+  const auth = pat
     ? [
-        'git',
         '-c',
         `http.extraHeader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${pat}`).toString('base64')}`,
-        'push',
-        '-u',
-        'origin',
-        branch,
       ]
-    : ['git', 'push', '-u', 'origin', branch]
+    : []
 
-  // Remember current branch to restore later
-  const cur = await sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], { cwd })
-  if (cur.code !== 0) return { created: false, reason: `not a git repo: ${cur.out.slice(0, 120)}` }
-  const original = cur.out
-  let branchCreated = false
-  let prResult: AutopilotResult | null = null
+  const dir = await mkdtemp(join(tmpdir(), 'mira-autopilot-'))
   try {
-    for (const step of [
+    const clone = await sh(['git', ...auth, 'clone', '--depth', '1', '--branch', base, url, dir])
+    if (clone.code !== 0) {
+      return { created: false, reason: `clone failed: ${clone.out.slice(0, 200)}` }
+    }
+    const abs = resolve(dir, norm)
+    if (!abs.startsWith(resolve(dir) + sep)) {
+      return { created: false, reason: `target escapes the clone: ${target}` }
+    }
+    const protectedReason = protectedWriteReason(abs, dir)
+    if (protectedReason) return { created: false, reason: protectedReason }
+    const file = Bun.file(abs)
+    if (!(await file.exists()))
+      return { created: false, reason: `target missing in ${base}: ${norm}` }
+    const original = await file.text()
+    const patched = applyChange(original, opts.change, norm)
+    if (patched === original) {
+      return {
+        created: false,
+        reason: isUnifiedDiff(opts.change)
+          ? `diff does not apply to ${base} (context drift)`
+          : 'change produced no difference',
+      }
+    }
+    await Bun.write(abs, patched)
+
+    let branch = `mira/autopilot/${opts.painPointId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    branch = branch.replace(/[^A-Za-z0-9/_.-]/g, '-')
+    const steps: string[][] = [
       ['git', 'checkout', '-b', branch],
-      ['git', 'add', '--', ...opts.files],
+      ['git', 'add', '--', norm],
       [
         'git',
+        '-c',
+        'user.name=Mira Autopilot',
+        '-c',
+        'user.email=mira-autopilot@users.noreply.github.com',
         'commit',
         '-m',
-        `mira(autopilot): fix ${opts.painPointId}\n\n${opts.reason.slice(0, 300)}\n\nPatch: ${opts.change.slice(0, 500)}`,
+        `mira(autopilot): fix ${opts.painPointId}\n\n${opts.reason.slice(0, 300)}`,
       ],
-      pushStep,
-    ] as string[][]) {
-      const r = await sh(step, { cwd })
-      if (step[1] === "checkout" && step[2] === "-b" && r.code === 0) branchCreated = true
+      ['git', ...auth, 'push', '-u', 'origin', branch],
+    ]
+    for (const step of steps) {
+      const r = await sh(step, { cwd: dir })
       if (r.code !== 0) {
-        prResult = { created: false, reason: `${step.join(" ")} failed: ${r.out.slice(0, 200)}` }
-        return prResult
+        return {
+          created: false,
+          reason: `${step.slice(0, 4).join(' ')} failed: ${r.out.slice(0, 200)}`,
+        }
       }
     }
 
     const title = `mira(autopilot): ${opts.painPointId}`
     const body = [
-      "## Mira self-improvement patch",
-      "",
+      '## Mira self-improvement patch',
+      '',
       `**Pain point:** ${opts.painPointId}`,
       `**Reason:** ${opts.reason}`,
-      "",
-      "**Proposed change:**",
-      "```",
+      `**Patch id:** ${opts.patchId}`,
+      '',
+      '**Proposed change:**',
+      '```',
       opts.change.slice(0, 1500),
-      "```",
-      "",
-      `_Shadow-verified by the patching engine. Human review required._`,
-    ].join("\n")
-    const pr = await sh(["gh", "pr", "create", "--title", title, "--body", body], { cwd })
-    if (pr.code !== 0) {
-      prResult = { created: false, reason: `pr create failed: ${pr.out.slice(0, 200)}` }
-      return prResult
-    }
+      '```',
+      '',
+      '_Verified and approved through Mira governance. Human review and CI required before merge._',
+    ].join('\n')
 
-    prResult = { created: true, prUrl: pr.out.split("\n").find(l => l.startsWith("http")) }
-    return prResult
+    if (pat && slug) {
+      const res = await fetch(`https://api.github.com/repos/${slug}/pulls`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${pat}`,
+          accept: 'application/vnd.github+json',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ title, head: branch, base, body }),
+      })
+      if (!res.ok) {
+        return {
+          created: false,
+          reason: `PR API ${res.status}: ${(await res.text()).slice(0, 160)}`,
+        }
+      }
+      const j = (await res.json()) as { html_url?: string }
+      return { created: true, prUrl: j.html_url }
+    }
+    if (!Bun.which('gh')) {
+      return {
+        created: false,
+        reason: 'branch pushed but no GITHUB_PAT and no gh CLI to open the PR',
+      }
+    }
+    const pr = await sh(
+      ['gh', 'pr', 'create', '--title', title, '--body', body, '--base', base, '--head', branch],
+      { cwd: dir },
+    )
+    if (pr.code !== 0)
+      return { created: false, reason: `pr create failed: ${pr.out.slice(0, 200)}` }
+    return { created: true, prUrl: pr.out.split('\n').find((l) => l.startsWith('http')) }
   } catch (e) {
-    prResult = { created: false, reason: String(e).slice(0, 200) }
-    return prResult
+    return { created: false, reason: String(e).slice(0, 200) }
   } finally {
-    // Always restore original branch, even on early return/failure
-    if (branchCreated) {
-      await sh(["git", "checkout", original], { cwd }).catch(() => {})
-    }
-    // Clean up failed branch locally to avoid clutter (keep remote if pushed)
-    if (prResult && !prResult.created && branchCreated) {
-      await sh(["git", "branch", "-D", branch], { cwd }).catch(() => {})
-    }
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 }

@@ -70,3 +70,17 @@ The `mira-data` volume keeps your database across upgrades.
 It is off until the repository variable `DEPLOY_ENABLED` is `true`. Per GitHub Environment you need
 `MIRA_TOKEN`, `MIRA_APPROVAL_SIGNING_KEY`, and `<ENV>_HOST`, `<ENV>_USER`, `<ENV>_SSH_KEY` (optional `<ENV>_PORT`).
 The target host needs Docker, and its SSH user must be in the `docker` group.
+
+## 8. Self-improvement PRs (optional)
+
+Mira can open pull requests for patches that passed verification and approval. It never edits the running container: it makes a throwaway clone, applies the patch there, pushes a `mira/autopilot/*` branch and opens a PR. You review and merge as usual, and CI plus your image rebuild ship it.
+
+```
+MIRA_AUTOPILOT=1
+MIRA_PR_REPO=owner/repo      # repository to open PRs against
+MIRA_PR_BASE=main            # optional, default main
+GITHUB_PAT=...               # fine-grained token: Contents and Pull requests read/write on that repo only
+MIRA_EVOLUTION_SYNTHESIZE=1  # optional: let the coordinator draft the diff itself
+```
+
+Without `MIRA_AUTOPILOT=1` nothing is pushed. Without a token the branch is pushed only if git has other credentials, and no PR is opened.
