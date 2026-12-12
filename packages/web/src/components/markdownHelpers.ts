@@ -1,10 +1,15 @@
 export type InlineNode =
   | { type: 'text'; value: string }
-  | { type: 'code' | 'strong' | 'em' | 'del' | 'link'; value: string; href?: string }
+  | { type: 'code'; value: string }
+  | { type: 'strong'; value: string }
+  | { type: 'em'; value: string }
+  | { type: 'del'; value: string }
+  | { type: 'link'; value: string; href?: string }
   | { type: 'break' }
 
 export type MarkdownBlock =
-  | { type: 'paragraph' | 'quote'; value: string }
+  | { type: 'paragraph'; value: string }
+  | { type: 'quote'; value: string }
   | { type: 'heading'; level: number; value: string }
   | { type: 'list'; ordered: boolean; items: string[] }
   | { type: 'rule' }
@@ -21,10 +26,12 @@ function isSafeLink(href: string): boolean {
 }
 
 function textNodes(value: string): InlineNode[] {
-  return value.split('\n').flatMap((line, index) => [
-    ...(index > 0 ? [{ type: 'break' as const }] : []),
-    ...(line ? [{ type: 'text' as const, value: line }] : []),
-  ])
+  return value
+    .split('\n')
+    .flatMap((line, index) => [
+      ...(index > 0 ? [{ type: 'break' as const }] : []),
+      ...(line ? [{ type: 'text' as const, value: line }] : []),
+    ])
 }
 
 export function parseInlineMarkdown(text: string): InlineNode[] {
@@ -59,7 +66,7 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
   const blocks: MarkdownBlock[] = []
 
-  for (let index = 0; index < lines.length; ) {
+  for (let index = 0; index < lines.length;) {
     const line = lines[index]!
     if (!line.trim()) {
       index++

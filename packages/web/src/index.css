@@ -251,6 +251,7 @@ input:focus-visible,
 /* Thin, quiet scrollbars that only appear where content scrolls */
 .scroll {
   overflow: auto;
+  overflow-anchor: none;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
@@ -2393,7 +2394,7 @@ input:focus-visible,
 }
 
 .msg-in {
-  animation: fade-up var(--dur-med) var(--ease) both;
+  opacity: 1;
 }
 
 /* Spinner — inline loading indicator for buttons */

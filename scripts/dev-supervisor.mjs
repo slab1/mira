@@ -93,7 +93,7 @@ async function main() {
   await cleanupStaleDevProcesses()
   resetPortFiles()
 
-  const child = spawn('bunx', ['turbo', 'dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack'], {
+  const child = spawn('bunx', ['turbo', 'dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'], {
     cwd: ROOT_DIR,
     stdio: 'inherit',
     detached: true,

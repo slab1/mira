@@ -1,4 +1,4 @@
-import { For, Show, createSignal, createMemo, onMount, onCleanup } from 'solid-js'
+import { For, Index, Show, createSignal, createMemo, onMount, onCleanup } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView, DiffViewer } from './MessagePart'
 import {
@@ -868,22 +868,25 @@ function FencedContent(props: { text: string; streaming?: boolean }) {
       data-slot="fenced-content"
       style={{ display: 'flex', 'flex-direction': 'column', gap: '0' }}
     >
-      <For each={segments()}>
-        {(seg) =>
-          seg.type === 'code' ? (
-            <CodeFence lang={seg.lang ?? ''} code={seg.content} />
-          ) : (
-            <div
-              style={{
-                'font-size': 'var(--fs-md)',
-                color: 'var(--fg)',
-              }}
-            >
-              <MarkdownContent text={seg.content} />
-            </div>
-          )
-        }
-      </For>
+      <Index each={segments()}>
+        {(seg) => (
+          <Show
+            when={seg().type === 'code'}
+            fallback={
+              <div
+                style={{
+                  'font-size': 'var(--fs-md)',
+                  color: 'var(--fg)',
+                }}
+              >
+                <MarkdownContent text={seg().content} />
+              </div>
+            }
+          >
+            <CodeFence lang={seg().lang ?? ''} code={seg().content} />
+          </Show>
+        )}
+      </Index>
     </div>
   )
 }
@@ -970,16 +973,14 @@ export function SessionTurn(props: {
         display: 'flex',
         'flex-direction': 'column',
         gap: 'var(--sp-3)',
-        animation: 'fade-up var(--dur-med) var(--ease) both',
       }}
     >
       {/* User message */}
       <Show when={userMsg()}>
         {(um) => {
-          const m = um()
-          const isPinned = () => props.pinnedIds?.has(m.id) ?? false
-          const userText = () => extractMessageTextOnly(m)
-          const fileParts = () => (m.parts ?? []).filter((p) => p.type === 'file')
+          const isPinned = () => props.pinnedIds?.has(um().id) ?? false
+          const userText = () => extractMessageTextOnly(um())
+          const fileParts = () => (um().parts ?? []).filter((p) => p.type === 'file')
           return (
             <div
               data-slot="turn-user"
@@ -994,8 +995,8 @@ export function SessionTurn(props: {
                   'margin-bottom': '3px',
                 }}
               >
-                You · {timeOf(m)}
-                {m.queued ? ' · ⏳ queued' : ''}
+                You · {timeOf(um())}
+                {um().queued ? ' · ⏳ queued' : ''}
                 <Show when={isPinned()}>
                   <span class="msg-pinned-badge" style={{ 'margin-left': '6px' }}>
                     📌 pinned
@@ -1101,12 +1102,12 @@ export function SessionTurn(props: {
                 </Show>
               </div>
               <div class="msg-actions" data-slot="turn-user-actions">
-                <CopyButton text={contentOf(m)} onCopy={props.onCopy} />
+                <CopyButton text={contentOf(um())} onCopy={props.onCopy} />
                 <Show when={props.onPin}>
                   <button
                     type="button"
                     class="msg-action-btn"
-                    onClick={() => props.onPin?.(m.id)}
+                    onClick={() => props.onPin?.(um().id)}
                     aria-label={isPinned() ? 'Unpin' : 'Pin'}
                   >
                     {isPinned() ? 'Unpin' : '📌 Pin'}
@@ -1116,7 +1117,7 @@ export function SessionTurn(props: {
                   <button
                     type="button"
                     class="msg-action-btn"
-                    onClick={() => props.onBranch?.(m)}
+                    onClick={() => props.onBranch?.(um())}
                     aria-label="Branch"
                   >
                     ⎇ Branch
@@ -1372,27 +1373,52 @@ export function TurnList(props: {
     return [...t.slice(0, -1), { ...last, error: props.error }]
   })
 
+  // Key <For> by primitive turn IDs so streamed chunks, message reconciliation,
+  // or streaming/error toggles update turns in-place without unmounting/remounting
+  // the entire chat DOM tree.
+  const turnsById = createMemo(() => {
+    const map = new Map<string, Turn>()
+    for (const t of turnsWithError()) map.set(t.id, t)
+    return map
+  })
+  const turnIds = createMemo(
+    () => turnsWithError().map((t) => t.id),
+    undefined,
+    {
+      equals: (prev, next) =>
+        prev.length === next.length && prev.every((id, i) => id === next[i]),
+    },
+  )
+  const lastTurnId = () => {
+    const ids = turnIds()
+    return ids.length > 0 ? ids[ids.length - 1] : undefined
+  }
+
   return (
     <div
       data-slot="turn-list"
       style={{ display: 'flex', 'flex-direction': 'column', gap: 'var(--sp-5)' }}
     >
-      <For each={turnsWithError()}>
-        {(turn, idx) => (
-          <SessionTurn
-            turn={turn}
-            liveStreamEvents={
-              idx() === turnsWithError().length - 1 ? props.liveStreamEvents : undefined
-            }
-            onCopy={props.onCopy}
-            onBranch={props.onBranch}
-            onCheckpoint={props.onCheckpoint}
-            onFanout={props.onFanout}
-            onResearchFromTurn={props.onResearchFromTurn}
-            onRewind={props.onRewind}
-            onPin={props.onPin}
-            pinnedIds={props.pinnedIds}
-          />
+      <For each={turnIds()}>
+        {(turnId) => (
+          <Show when={turnsById().get(turnId)}>
+            {(t) => (
+              <SessionTurn
+                turn={t()}
+                liveStreamEvents={
+                  turnId === lastTurnId() ? props.liveStreamEvents : undefined
+                }
+                onCopy={props.onCopy}
+                onBranch={props.onBranch}
+                onCheckpoint={props.onCheckpoint}
+                onFanout={props.onFanout}
+                onResearchFromTurn={props.onResearchFromTurn}
+                onRewind={props.onRewind}
+                onPin={props.onPin}
+                pinnedIds={props.pinnedIds}
+              />
+            )}
+          </Show>
         )}
       </For>
       {/* Typing indicator when streaming but no assistant message yet */}
