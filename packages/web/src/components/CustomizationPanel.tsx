@@ -26,8 +26,14 @@ function loadState(): CustomizationState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CustomizationState>
       return {
-        layout: parsed.layout === 'compact' || parsed.layout === 'spacious' ? parsed.layout : 'comfortable',
-        theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : 'system',
+        layout:
+          parsed.layout === 'compact' || parsed.layout === 'spacious'
+            ? parsed.layout
+            : 'comfortable',
+        theme:
+          parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
+            ? parsed.theme
+            : 'system',
         hiddenMetrics: Array.isArray(parsed.hiddenMetrics) ? parsed.hiddenMetrics : [],
       }
     }
@@ -71,7 +77,11 @@ export function CustomizationPanel(props: {
   }
 
   function reset(): void {
-    const defaults: CustomizationState = { layout: 'comfortable', theme: 'system', hiddenMetrics: [] }
+    const defaults: CustomizationState = {
+      layout: 'comfortable',
+      theme: 'system',
+      hiddenMetrics: [],
+    }
     setState(defaults)
     saveState(defaults)
     props.onLayoutChange?.(defaults.layout)
@@ -84,7 +94,16 @@ export function CustomizationPanel(props: {
 
       {/* Layout */}
       <div style={{ 'margin-bottom': '16px' }}>
-        <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'margin-bottom': '8px', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+        <div
+          style={{
+            'font-size': 'var(--fs-xs)',
+            'font-weight': '600',
+            color: 'var(--fg-muted)',
+            'margin-bottom': '8px',
+            'text-transform': 'uppercase',
+            'letter-spacing': '0.04em',
+          }}
+        >
           Layout
         </div>
         <div style={{ display: 'flex', gap: '6px' }}>
@@ -111,7 +130,16 @@ export function CustomizationPanel(props: {
 
       {/* Theme */}
       <div style={{ 'margin-bottom': '16px' }}>
-        <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'margin-bottom': '8px', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+        <div
+          style={{
+            'font-size': 'var(--fs-xs)',
+            'font-weight': '600',
+            color: 'var(--fg-muted)',
+            'margin-bottom': '8px',
+            'text-transform': 'uppercase',
+            'letter-spacing': '0.04em',
+          }}
+        >
           Theme
         </div>
         <div style={{ display: 'flex', gap: '6px' }}>
@@ -138,7 +166,16 @@ export function CustomizationPanel(props: {
 
       {/* Metric visibility */}
       <div style={{ 'margin-bottom': '16px' }}>
-        <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'margin-bottom': '8px', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+        <div
+          style={{
+            'font-size': 'var(--fs-xs)',
+            'font-weight': '600',
+            color: 'var(--fg-muted)',
+            'margin-bottom': '8px',
+            'text-transform': 'uppercase',
+            'letter-spacing': '0.04em',
+          }}
+        >
           Visible Metrics
         </div>
         <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>

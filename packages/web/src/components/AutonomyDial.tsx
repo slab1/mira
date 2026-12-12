@@ -27,9 +27,7 @@ const MODES: ModeDef[] = [
 
 const STORAGE_KEY = 'mira.autonomyMode'
 
-export function AutonomyDial(props: {
-  onChange?: (mode: AutonomyMode) => void
-}) {
+export function AutonomyDial(props: { onChange?: (mode: AutonomyMode) => void }) {
   const [mode, setMode] = createSignal<AutonomyMode>('assist')
 
   onMount(() => {
@@ -81,7 +79,6 @@ export function AutonomyDial(props: {
         const active = mode() === m.id
         return (
           <button
-            
             role="radio"
             aria-checked={active}
             title={`${m.label}: ${m.desc}`}
@@ -98,7 +95,8 @@ export function AutonomyDial(props: {
               'font-size': 'var(--fs-xs)',
               'font-weight': active ? '600' : '500',
               cursor: 'pointer',
-              transition: 'background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease)',
+              transition:
+                'background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease)',
             }}
           >
             <span aria-hidden="true">{m.icon}</span>

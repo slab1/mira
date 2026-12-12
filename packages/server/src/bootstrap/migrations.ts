@@ -26,21 +26,22 @@ export async function migrateRetiredModels(db: MiraDB): Promise<number> {
       return 0
     }
 
-    const sessionsTable = db.sqlite.prepare('SELECT id, model, created_at FROM sessions WHERE model IS NOT NULL')
+    const sessionsTable = db.sqlite
+      .prepare('SELECT id, model, created_at FROM sessions WHERE model IS NOT NULL')
       .all() as Array<{ id: string; model: string; created_at: number }>
 
     const cfgModel = typeof cfg.model === 'string' ? cfg.model : ''
     const cfgModelRetired =
       !cfgModel || [...retired].some((r) => cfgModel.toLowerCase().includes(r))
-    const targetModel = !cfgModelRetired
-      ? cfgModel
-      : 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b'
+    const targetModel = !cfgModelRetired ? cfgModel : 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b'
     let migrated = 0
     for (const session of sessionsTable) {
       const modelLower = session.model.toLowerCase()
       for (const retiredModel of retired) {
         if (modelLower.includes(retiredModel)) {
-          db.sqlite.prepare('UPDATE sessions SET model = ?, updated_at = ? WHERE id = ?').run(targetModel, Date.now(), session.id)
+          db.sqlite
+            .prepare('UPDATE sessions SET model = ?, updated_at = ? WHERE id = ?')
+            .run(targetModel, Date.now(), session.id)
           log(`migrated session ${session.id} from ${session.model} to ${targetModel}`)
           migrated++
           break

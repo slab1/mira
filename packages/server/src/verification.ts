@@ -19,10 +19,7 @@ import { EVIDENCE_CAP, type EvidenceRef } from './memory/provenance.js'
 import type { JsonValue } from './types/index.js'
 
 export type VerificationState =
-  | 'UNVERIFIED'
-  | 'PARTIALLY_VERIFIED'
-  | 'VERIFIED'
-  | 'FAILED_VERIFICATION'
+  'UNVERIFIED' | 'PARTIALLY_VERIFIED' | 'VERIFIED' | 'FAILED_VERIFICATION'
 
 /** Closed class set (§3.2) — matches diagnose's check enum. */
 export type VerificationClass = 'typecheck' | 'test' | 'build'
@@ -76,21 +73,16 @@ export function buildCompletionReport(input: {
   toolErrors: number
   latencyMs: number
 }): CompletionReport {
-  const status = input.turnHadError
-    ? 'failed'
-    : input.aborted
-      ? 'cancelled'
-      : 'completed'
+  const status = input.turnHadError ? 'failed' : input.aborted ? 'cancelled' : 'completed'
   const verificationState =
-    input.mutatingToolCallCount > 0
-      ? (input.verificationState ?? 'UNVERIFIED')
-      : 'NOT_APPLICABLE'
+    input.mutatingToolCallCount > 0 ? (input.verificationState ?? 'UNVERIFIED') : 'NOT_APPLICABLE'
   const unresolvedRisks: string[] = []
   if (input.turnHadError) unresolvedRisks.push('Turn reported a runtime or verification failure')
   if (input.aborted) unresolvedRisks.push('Turn was cancelled before completion')
   if (verificationState === 'UNVERIFIED') unresolvedRisks.push('Verification evidence is missing')
   if (verificationState === 'PARTIALLY_VERIFIED') unresolvedRisks.push('Verification is partial')
-  if (verificationState === 'FAILED_VERIFICATION') unresolvedRisks.push('A verification check failed')
+  if (verificationState === 'FAILED_VERIFICATION')
+    unresolvedRisks.push('A verification check failed')
   if (input.toolErrors > 0) unresolvedRisks.push(`${input.toolErrors} tool call(s) returned errors`)
   return {
     status,
@@ -121,21 +113,25 @@ export function evaluateMutatingCompletion(
     return {
       state,
       shouldFail: false,
-      notice: 'Verification incomplete: no classifiable test, typecheck, or build evidence was recorded.',
+      notice:
+        'Verification incomplete: no classifiable test, typecheck, or build evidence was recorded.',
     }
   }
   if (state === 'PARTIALLY_VERIFIED') {
     return {
       state,
       shouldFail: false,
-      notice: 'Verification partial: at least one check passed, but complete test verification is not recorded.',
+      notice:
+        'Verification partial: at least one check passed, but complete test verification is not recorded.',
     }
   }
   return { state, shouldFail: false, notice: undefined }
 }
 
 function asRecord(v: JsonValue | null | undefined): Record<string, JsonValue> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, JsonValue>) : undefined
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, JsonValue>)
+    : undefined
 }
 
 /**
@@ -213,7 +209,8 @@ export function computeVerification(input: readonly VerificationPartInput[]): Ve
   const latest = new Map<VerificationClass, boolean>()
   for (const r of runs) latest.set(r.cls, r.ok)
 
-  for (const ok of latest.values()) if (!ok) return { state: 'FAILED_VERIFICATION', evidence: evidence_capped }
+  for (const ok of latest.values())
+    if (!ok) return { state: 'FAILED_VERIFICATION', evidence: evidence_capped }
   if (latest.get('test')) return { state: 'VERIFIED', evidence: evidence_capped }
   return { state: 'PARTIALLY_VERIFIED', evidence: evidence_capped }
 }
@@ -257,8 +254,10 @@ export async function buildVerificationPatch(
     // bash crash parts carry no `command` in `result` — resolve it from the
     // sibling tool-call part (tool-result parts don't store `args`, §1).
     const unresolved = rows.filter((r) => r.tool === 'bash' && !hasCommand(r.result))
-    let cmdByCall = new Map<string, string>()
-    const callIDs = [...new Set(unresolved.map((r) => r.toolCallID).filter((v): v is string => !!v))]
+    const cmdByCall = new Map<string, string>()
+    const callIDs = [
+      ...new Set(unresolved.map((r) => r.toolCallID).filter((v): v is string => !!v)),
+    ]
     if (callIDs.length) {
       const calls = await db
         .select({ toolCallID: parts.toolCallID, args: parts.args })
@@ -275,7 +274,11 @@ export async function buildVerificationPatch(
       command: r.toolCallID ? (cmdByCall.get(r.toolCallID) ?? null) : null,
     }))
     const { state, evidence } = computeVerification(input)
-    return { verificationState: state, verificationEvidence: evidence, verificationUpdatedAt: Date.now() }
+    return {
+      verificationState: state,
+      verificationEvidence: evidence,
+      verificationUpdatedAt: Date.now(),
+    }
   } catch (e) {
     console.warn('[verification] patch build failed:', String(e))
     return undefined // fail-closed: no patch → row keeps honest defaults

@@ -42,7 +42,9 @@ export class AgentEngine implements MiraEngine {
     let details: JsonValue = null
     try {
       const mod = await import('../agents/templates.js')
-      const templates = this.deps?.templates ? this.deps.templates() : (mod.getAgentTemplates() as Record<string, unknown>)
+      const templates = this.deps?.templates
+        ? this.deps.templates()
+        : (mod.getAgentTemplates() as Record<string, unknown>)
       templateCount = Object.keys(templates).length
       for (const [name, template] of Object.entries(templates)) {
         if (this.isValidTemplate(template)) {
@@ -60,10 +62,7 @@ export class AgentEngine implements MiraEngine {
           const template = templates[name]
           return this.isValidTemplate(template)
         })
-      subagentsReady =
-        laneContractReady &&
-        names.has('explorer') &&
-        names.has('fixer')
+      subagentsReady = laneContractReady && names.has('explorer') && names.has('fixer')
       readonlySafetyReady = Object.entries(templates).every(([name, template]) => {
         if (!this.isValidTemplate(template)) return false
         const record = template as Record<string, unknown>
@@ -147,8 +146,12 @@ export class AgentEngine implements MiraEngine {
     if (!template || typeof template !== 'object') return false
     const record = template as Record<string, unknown>
     if (typeof record.system !== 'string' || record.system.trim().length < 10) return false
-    if (typeof record.description !== 'string' || record.description.trim().length === 0) return false
-    if (!Array.isArray(record.tools) || !record.tools.every((tool) => typeof tool === 'string' && tool.length > 0)) {
+    if (typeof record.description !== 'string' || record.description.trim().length === 0)
+      return false
+    if (
+      !Array.isArray(record.tools) ||
+      !record.tools.every((tool) => typeof tool === 'string' && tool.length > 0)
+    ) {
       return false
     }
     if (!['readonly', 'standard', 'elevated'].includes(String(record.permissions))) return false
@@ -163,7 +166,14 @@ export class AgentEngine implements MiraEngine {
   }
 
   async upgrade(): Promise<UpgradeResult> {
-    return { id: this.id, fromVersion: this.version, toVersion: this.version, upgraded: false, reason: 'refused upgrade: verified engine artifact required', timestamp: Date.now() }
+    return {
+      id: this.id,
+      fromVersion: this.version,
+      toVersion: this.version,
+      upgraded: false,
+      reason: 'refused upgrade: verified engine artifact required',
+      timestamp: Date.now(),
+    }
   }
 
   async rollback(): Promise<void> {

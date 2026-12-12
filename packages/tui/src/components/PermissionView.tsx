@@ -230,7 +230,8 @@ export default function PermissionView(props: Props) {
                 'font-size': '12px',
               }}
             >
-              <u>A</u>llow{destructive() ? ' anyway' : ''} <span style={{ opacity: '0.7' }}>(Enter / 1)</span>
+              <u>A</u>llow{destructive() ? ' anyway' : ''}{' '}
+              <span style={{ opacity: '0.7' }}>(Enter / 1)</span>
             </button>
           </div>
 

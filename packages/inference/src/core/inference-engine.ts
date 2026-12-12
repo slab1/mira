@@ -28,7 +28,10 @@ export class InferenceEngine {
     }
   }
 
-  async execute(request: InferenceRequest, overridePolicy?: Partial<InferencePolicy>): Promise<InferenceResponse> {
+  async execute(
+    request: InferenceRequest,
+    overridePolicy?: Partial<InferencePolicy>,
+  ): Promise<InferenceResponse> {
     const policy: InferencePolicy = { ...this.defaultPolicy, ...overridePolicy }
     const localAvailable = await this.ollama.isAvailable()
     const routing = evaluateRouting(policy, localAvailable)
@@ -64,7 +67,11 @@ export class InferenceEngine {
           const cloudAvailable = await this.cloud.isAvailable()
           if (cloudAvailable) {
             try {
-              const cloudResponse = await this.executeWithRetry(this.cloud, request, policy.maxRetries)
+              const cloudResponse = await this.executeWithRetry(
+                this.cloud,
+                request,
+                policy.maxRetries,
+              )
               this.metrics.record({
                 model: request.model,
                 provider: 'cloud-fallback',
@@ -74,7 +81,9 @@ export class InferenceEngine {
               })
               return cloudResponse
             } catch (cloudErr: any) {
-              throw new Error(`Local inference failed (${err.message}) and cloud fallback failed (${cloudErr.message})`)
+              throw new Error(
+                `Local inference failed (${err.message}) and cloud fallback failed (${cloudErr.message})`,
+              )
             }
           }
         }
@@ -98,7 +107,11 @@ export class InferenceEngine {
     }
   }
 
-  private async executeWithRetry(provider: OllamaProvider | CloudFallbackProvider, request: InferenceRequest, maxRetries: number): Promise<InferenceResponse> {
+  private async executeWithRetry(
+    provider: OllamaProvider | CloudFallbackProvider,
+    request: InferenceRequest,
+    maxRetries: number,
+  ): Promise<InferenceResponse> {
     let attempts = 0
     let lastError: any = null
 

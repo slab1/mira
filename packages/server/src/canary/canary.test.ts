@@ -48,7 +48,14 @@ function buildRegistry(): EngineRegistry {
   r.register(new LearningEngine())
   r.register(new ToolEngine({ count: () => 22 }))
   r.register(new SecurityEngine())
-  r.register(new ModelEngine({ providerKeys: () => ['nvidia', 'colibri', 'anthropic'], hasKey: (k) => k === 'nvidia', primary: 'nvidia', fallback: 'colibri' }))
+  r.register(
+    new ModelEngine({
+      providerKeys: () => ['nvidia', 'colibri', 'anthropic'],
+      hasKey: (k) => k === 'nvidia',
+      primary: 'nvidia',
+      fallback: 'colibri',
+    }),
+  )
   return r
 }
 
@@ -106,22 +113,62 @@ describe('canary monitor healthy/degraded/failed', () => {
     expect(canary.getMonitorStatus(id)).toBe('healthy')
 
     // healthy: within gates
-    canary.monitor.record(id, { success: 0.90, errors: 0, regression: 0.04, latency: 9000, cost: 0.14, timestamp: Date.now() })
+    canary.monitor.record(id, {
+      success: 0.9,
+      errors: 0,
+      regression: 0.04,
+      latency: 9000,
+      cost: 0.14,
+      timestamp: Date.now(),
+    })
     expect(canary.getMonitorStatus(id)).toBe('healthy')
 
     // degraded: latency +30% (>+20% gate) → degraded (single gate)
-    canary.monitor.record(id, { success: 0.87, errors: 0, regression: 0.04, latency: 16000, cost: 0.18, timestamp: Date.now() })
+    canary.monitor.record(id, {
+      success: 0.87,
+      errors: 0,
+      regression: 0.04,
+      latency: 16000,
+      cost: 0.18,
+      timestamp: Date.now(),
+    })
     expect(canary.getMonitorStatus(id)).toBe('degraded')
 
     // failed: 2 gates fail (latency +30% and cost +30%) → failed
-    canary.monitor.record(id, { success: 0.86, errors: 0, regression: 0.04, latency: 16000, cost: 0.25, timestamp: Date.now() })
+    canary.monitor.record(id, {
+      success: 0.86,
+      errors: 0,
+      regression: 0.04,
+      latency: 16000,
+      cost: 0.25,
+      timestamp: Date.now(),
+    })
     expect(canary.getMonitorStatus(id)).toBe('failed')
 
     // also test circuit breaker path via gatewayRegistry healthSnapshot mock (opportunistic)
-    const badGateway = { healthSnapshot: () => ({ lanes: { default: { state: 'OPEN', failureCount: 5 } }, providers: {} }) }
+    const badGateway = {
+      healthSnapshot: () => ({
+        lanes: { default: { state: 'OPEN', failureCount: 5 } },
+        providers: {},
+      }),
+    }
     const monitor2 = new CanaryMonitor({ bus, metrics, gatewayRegistry: badGateway })
-    monitor2.start('x', { success: 0.87, errors: 0, regression: 0.04, latency: 12000, cost: 0.18, timestamp: Date.now() })
-    monitor2.record('x', { success: 0.87, errors: 0, regression: 0.04, latency: 12000, cost: 0.18, timestamp: Date.now() })
+    monitor2.start('x', {
+      success: 0.87,
+      errors: 0,
+      regression: 0.04,
+      latency: 12000,
+      cost: 0.18,
+      timestamp: Date.now(),
+    })
+    monitor2.record('x', {
+      success: 0.87,
+      errors: 0,
+      regression: 0.04,
+      latency: 12000,
+      cost: 0.18,
+      timestamp: Date.now(),
+    })
     expect(monitor2.getStatus('x')).toBe('failed') // circuit OPEN
     monitor2.clear()
 
@@ -145,7 +192,14 @@ describe('canary promote/rollback via CanaryPromoter', () => {
     const out = canary.startCanary('tool', 5, 60_000)
     const id = out.canaryId
     // make canary better than baseline
-    canary.monitor.record(id, { success: 0.91, errors: 0, regression: 0.02, latency: 9000, cost: 0.14, timestamp: Date.now() })
+    canary.monitor.record(id, {
+      success: 0.91,
+      errors: 0,
+      regression: 0.02,
+      latency: 9000,
+      cost: 0.14,
+      timestamp: Date.now(),
+    })
 
     // Shadow gate: if no shadow for tool, evaluate should promote when healthy+better
     // Start a shadow for tool so we test the gate — ensure shadow verdict influences decision
@@ -169,7 +223,14 @@ describe('canary promote/rollback via CanaryPromoter', () => {
     const canary2 = new CanaryManager({ registry, bus, ledger, metrics }) // no shadow
     const out2 = canary2.startCanary('memory', 5, 60_000)
     const id2 = out2.canaryId
-    canary2.monitor.record(id2, { success: 0.91, errors: 0, regression: 0.02, latency: 9000, cost: 0.14, timestamp: Date.now() })
+    canary2.monitor.record(id2, {
+      success: 0.91,
+      errors: 0,
+      regression: 0.02,
+      latency: 9000,
+      cost: 0.14,
+      timestamp: Date.now(),
+    })
     const eval2 = canary2.evaluate(id2)
     expect(eval2.decision).toBe('promote')
 
@@ -185,7 +246,14 @@ describe('canary promote/rollback via CanaryPromoter', () => {
     // degraded canary → rollback
     const out3 = canary2.startCanary('agent', 5, 60_000)
     const id3 = out3.canaryId
-    canary2.monitor.record(id3, { success: 0.80, errors: 10, regression: 0.12, latency: 20000, cost: 0.30, timestamp: Date.now() })
+    canary2.monitor.record(id3, {
+      success: 0.8,
+      errors: 10,
+      regression: 0.12,
+      latency: 20000,
+      cost: 0.3,
+      timestamp: Date.now(),
+    })
     const eval3 = canary2.evaluate(id3)
     expect(eval3.decision).toBe('rollback')
     const beforeRollback = registry.get('agent')!.version
@@ -217,7 +285,7 @@ describe('canary routes 200', () => {
     // GET /canary/health — 200 phase Phase 5 Canary, primary nvidia fallback colibri
     let res = await app.request('/canary/health')
     expect(res.status).toBe(200)
-    let j = (await res.json()) as { ok: boolean; phase: string; primary: string; fallback: string }
+    const j = (await res.json()) as { ok: boolean; phase: string; primary: string; fallback: string }
     expect(j.ok).toBe(true)
     expect(j.phase).toBe('Phase 5 Canary')
     expect(j.primary).toBe('nvidia')
@@ -230,9 +298,20 @@ describe('canary routes 200', () => {
     expect(list.count).toBe(0)
 
     // POST /canary/start — 200 {canaryId,candidateVersion,traffic,startedAt}
-    res = await app.request('/canary/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ candidateId: 'tool', traffic: 5, duration: 60000 }) })
+    res = await app.request('/canary/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ candidateId: 'tool', traffic: 5, duration: 60000 }),
+    })
     expect(res.status).toBe(200)
-    const started = (await res.json()) as { ok: boolean; canaryId: string; candidateVersion: string; traffic: number; startedAt: number; candidateId: string }
+    const started = (await res.json()) as {
+      ok: boolean
+      canaryId: string
+      candidateVersion: string
+      traffic: number
+      startedAt: number
+      candidateId: string
+    }
     expect(started.ok).toBe(true)
     expect(started.canaryId).toMatch(/^canary_/)
     expect(started.candidateVersion).toBeDefined()
@@ -249,14 +328,24 @@ describe('canary routes 200', () => {
     // GET /canary/:id — 200 with baseline/metrics/health/evaluation
     res = await app.request(`/canary/${canaryId}`)
     expect(res.status).toBe(200)
-    const one = (await res.json()) as { ok: boolean; canary: { canaryId: string; candidateId: string; baseline: unknown; health: string } }
+    const one = (await res.json()) as {
+      ok: boolean
+      canary: { canaryId: string; candidateId: string; baseline: unknown; health: string }
+    }
     expect(one.ok).toBe(true)
     expect(one.canary.canaryId).toBe(canaryId)
     expect(one.canary.candidateId).toBe('tool')
     expect(one.canary.health).toBeDefined()
 
     // Make canary healthy for promote (record better)
-    manager.monitor.record(canaryId, { success: 0.91, errors: 0, regression: 0.02, latency: 9000, cost: 0.14, timestamp: Date.now() })
+    manager.monitor.record(canaryId, {
+      success: 0.91,
+      errors: 0,
+      regression: 0.02,
+      latency: 9000,
+      cost: 0.14,
+      timestamp: Date.now(),
+    })
 
     // POST /canary/:id/promote — 200 (promote swaps EngineRegistry version + ledger promoted)
     res = await app.request(`/canary/${canaryId}/promote`, { method: 'POST' })
@@ -267,11 +356,22 @@ describe('canary routes 200', () => {
     expect(promoted.ledger).toBe('promoted')
 
     // second canary for rollback path
-    res = await app.request('/canary/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ candidateId: 'agent', traffic: 5, duration: 60000 }) })
+    res = await app.request('/canary/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ candidateId: 'agent', traffic: 5, duration: 60000 }),
+    })
     expect(res.status).toBe(200)
     const started2 = (await res.json()) as { canaryId: string }
     const canaryId2 = started2.canaryId
-    manager.monitor.record(canaryId2, { success: 0.80, errors: 10, regression: 0.12, latency: 20000, cost: 0.30, timestamp: Date.now() })
+    manager.monitor.record(canaryId2, {
+      success: 0.8,
+      errors: 10,
+      regression: 0.12,
+      latency: 20000,
+      cost: 0.3,
+      timestamp: Date.now(),
+    })
 
     // POST /canary/:id/rollback — 200
     res = await app.request(`/canary/${canaryId2}/rollback`, { method: 'POST' })
@@ -282,10 +382,18 @@ describe('canary routes 200', () => {
     expect(rb.ledger).toBe('rolledback')
 
     // 400 on missing candidateId
-    res = await app.request('/canary/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })
+    res = await app.request('/canary/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
     expect(res.status).toBe(400)
     // 404 on unknown engine
-    res = await app.request('/canary/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ candidateId: 'unknown_engine' }) })
+    res = await app.request('/canary/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ candidateId: 'unknown_engine' }),
+    })
     expect(res.status).toBe(404)
     // 404 on unknown canary
     res = await app.request('/canary/not_exist')

@@ -193,7 +193,9 @@ function Elapsed(props: { since: number }) {
   const [now, setNow] = createSignal(Date.now())
   const iv = setInterval(() => setNow(Date.now()), 1000)
   onCleanup(() => clearInterval(iv))
-  return <span style={{ 'font-family': 'var(--font-mono)' }}>{formatElapsed(now() - props.since)}</span>
+  return (
+    <span style={{ 'font-family': 'var(--font-mono)' }}>{formatElapsed(now() - props.since)}</span>
+  )
 }
 
 function StateChip(props: { state: MissionState }) {
@@ -408,8 +410,14 @@ function EmptyBox(props: { children: string; action?: unknown }) {
 
 function SectionError(props: { message: string; onRetry: () => void }) {
   return (
-    <div class="alert" role="alert" style={{ 'align-items': 'center', 'font-size': 'var(--fs-xs)' }}>
-      <span style={{ flex: '1', 'min-width': 0, 'word-break': 'break-word' }}>⚠ {props.message}</span>
+    <div
+      class="alert"
+      role="alert"
+      style={{ 'align-items': 'center', 'font-size': 'var(--fs-xs)' }}
+    >
+      <span style={{ flex: '1', 'min-width': 0, 'word-break': 'break-word' }}>
+        ⚠ {props.message}
+      </span>
       <button
         type="button"
         class="btn btn-ghost"
@@ -432,7 +440,9 @@ function SkeletonRows(props: { rows: number; height: string }) {
   return (
     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }} aria-hidden="true">
       <For each={Array.from({ length: props.rows }, (_, i) => i)}>
-        {() => <div class="skeleton" style={{ height: props.height, 'border-radius': 'var(--r-md)' }} />}
+        {() => (
+          <div class="skeleton" style={{ height: props.height, 'border-radius': 'var(--r-md)' }} />
+        )}
       </For>
     </div>
   )
@@ -1003,7 +1013,9 @@ export default function MissionsPage(props: {
                 'justify-content': 'space-between',
               }}
             >
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': 0 }}>
+              <div
+                style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': 0 }}
+              >
                 <div
                   style={{
                     width: '28px',
@@ -1214,7 +1226,9 @@ export default function MissionsPage(props: {
                                 selected={selectedId() === s.id}
                                 state={stateOf(s)}
                                 jobCount={jobsFor(s.id).length}
-                                runningJobs={jobsFor(s.id).filter((j) => j.status === 'running').length}
+                                runningJobs={
+                                  jobsFor(s.id).filter((j) => j.status === 'running').length
+                                }
                                 childCount={kids().length}
                                 updatedLabel={relTime(ts(s.updatedAt || s.createdAt), clock())}
                                 onSelect={() => selectMission(s.id)}
@@ -1393,7 +1407,10 @@ export default function MissionsPage(props: {
                             </h2>
                             <StateChip state={stateOf(s())} />
                             <Show when={childOfSelected().length > 0}>
-                              <span class="pill pill-accent" style={{ 'font-size': 'var(--fs-2xs)' }}>
+                              <span
+                                class="pill pill-accent"
+                                style={{ 'font-size': 'var(--fs-2xs)' }}
+                              >
                                 {childOfSelected().length} sub-agent
                                 {childOfSelected().length === 1 ? '' : 's'}
                               </span>
@@ -1614,9 +1631,16 @@ export default function MissionsPage(props: {
                                       >
                                         <span
                                           class="pill pill-warn"
-                                          style={{ 'font-size': 'var(--fs-2xs)', padding: '1px 6px' }}
+                                          style={{
+                                            'font-size': 'var(--fs-2xs)',
+                                            padding: '1px 6px',
+                                          }}
                                         >
-                                          <span class="dot dot-pulse" style={{ background: 'var(--warn)' }} aria-hidden="true" />
+                                          <span
+                                            class="dot dot-pulse"
+                                            style={{ background: 'var(--warn)' }}
+                                            aria-hidden="true"
+                                          />
                                           running
                                         </span>
                                         <span
@@ -1642,7 +1666,14 @@ export default function MissionsPage(props: {
                                         {(op().job?.prompt?.length ?? 0) > 220 ? '…' : ''}
                                       </div>
                                     </div>
-                                    <div style={{ display: 'flex', gap: '6px', 'align-items': 'center', flex: 'none' }}>
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        gap: '6px',
+                                        'align-items': 'center',
+                                        flex: 'none',
+                                      }}
+                                    >
                                       <Show when={op().job?.childSessionID}>
                                         <button
                                           type="button"
@@ -1730,7 +1761,11 @@ export default function MissionsPage(props: {
                             />
                             <StatTile
                               label="Cost"
-                              value={costError() ? '—' : usd(cost()?.persisted?.costUSD ?? cost()?.costUSD)}
+                              value={
+                                costError()
+                                  ? '—'
+                                  : usd(cost()?.persisted?.costUSD ?? cost()?.costUSD)
+                              }
                               hint={
                                 cost()?.requests
                                   ? `live: ${cost()!.requests} request${cost()!.requests === 1 ? '' : 's'} · ${usd(cost()?.costUSD)}`
@@ -1741,7 +1776,9 @@ export default function MissionsPage(props: {
                             />
                             <StatTile
                               label="Files changed"
-                              value={costLoading() && !snapshots() ? '' : String(fileChanges().length)}
+                              value={
+                                costLoading() && !snapshots() ? '' : String(fileChanges().length)
+                              }
                               hint={`${snapshots().length} snapshot${snapshots().length === 1 ? '' : 's'}`}
                               loading={snapshotsLoading() && snapshots().length === 0}
                             />
@@ -1766,7 +1803,10 @@ export default function MissionsPage(props: {
                           </div>
 
                           <Show when={costError()}>
-                            <SectionError message={costError()!} onRetry={() => void loadCostFor(s().id)} />
+                            <SectionError
+                              message={costError()!}
+                              onRetry={() => void loadCostFor(s().id)}
+                            />
                           </Show>
 
                           {/* Sub-agents */}
@@ -1806,7 +1846,9 @@ export default function MissionsPage(props: {
                                     <button
                                       type="button"
                                       class="btn btn-ghost"
-                                      onClick={() => parentOfSelected() && selectMission(parentOfSelected()!.id)}
+                                      onClick={() =>
+                                        parentOfSelected() && selectMission(parentOfSelected()!.id)
+                                      }
                                       style={{
                                         padding: '1px 6px',
                                         'font-size': 'var(--fs-xs)',
@@ -1877,7 +1919,12 @@ export default function MissionsPage(props: {
                           role="tabpanel"
                           aria-labelledby="mc-tab-tools"
                           tabIndex={0}
-                          style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', outline: 'none' }}
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '8px',
+                            outline: 'none',
+                          }}
                         >
                           <div
                             style={{
@@ -2028,7 +2075,12 @@ export default function MissionsPage(props: {
                           role="tabpanel"
                           aria-labelledby="mc-tab-files"
                           tabIndex={0}
-                          style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', outline: 'none' }}
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '8px',
+                            outline: 'none',
+                          }}
                         >
                           <div
                             style={{
@@ -2139,7 +2191,12 @@ export default function MissionsPage(props: {
                           role="tabpanel"
                           aria-labelledby="mc-tab-transcript"
                           tabIndex={0}
-                          style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', outline: 'none' }}
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '8px',
+                            outline: 'none',
+                          }}
                         >
                           <div
                             style={{
@@ -2237,8 +2294,8 @@ export default function MissionsPage(props: {
             }}
           >
             <span style={{ 'font-weight': 700, color: 'var(--fg-muted)' }}>Live:</span>
-            BusEvent session.created / session.updated / session.abort + job.created /
-            job.updated / job.cancelled — 3s job poll is the fallback.
+            BusEvent session.created / session.updated / session.abort + job.created / job.updated /
+            job.cancelled — 3s job poll is the fallback.
             <span
               style={{
                 'margin-left': 'auto',

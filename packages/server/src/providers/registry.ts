@@ -137,7 +137,8 @@ export class ProviderRegistry {
         providerKey = key
         const rest = expanded.slice(key.length + 1)
         const cfgModels = this.providers.get(key)?.models
-        const isNvidia = keyLower === 'nvidia' || this.providers.get(key)?.options?.kind === 'nvidia'
+        const isNvidia =
+          keyLower === 'nvidia' || this.providers.get(key)?.options?.kind === 'nvidia'
         const hasExactCatalogKey =
           isNvidia &&
           cfgModels &&
@@ -335,7 +336,8 @@ export class ProviderRegistry {
     // retryable errors and dead/gone model errors (410) should fall back to next candidate
     if (cls === 'retryable' || cls === 'fallback') return true
     // also check explicit codes
-    if (error.code === 'RATE_LIMITED' || error.code === 'TIMEOUT' || error.code === 'NO_API_KEY') return true
+    if (error.code === 'RATE_LIMITED' || error.code === 'TIMEOUT' || error.code === 'NO_API_KEY')
+      return true
     return false
   }
 

@@ -252,7 +252,12 @@ describe('client errors stay terminal (no pointless retry)', () => {
       provider: {
         aaa: {
           name: 'A',
-          options: { baseURL: 'https://a.test/v1', apiKey: ['***', '***'], timeout: 5000, kind: 'aaa' },
+          options: {
+            baseURL: 'https://a.test/v1',
+            apiKey: ['***', '***'],
+            timeout: 5000,
+            kind: 'aaa',
+          },
           models: {},
         },
         bbb: {
@@ -333,7 +338,7 @@ describe('provider health reflects real outcomes (P0-3)', () => {
     controller.abort()
     // consume; the stream should throw or end, but never blame the provider
     try {
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+       
       for await (const _chunk of it) {
         /* drain */
       }

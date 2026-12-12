@@ -700,7 +700,12 @@ export class KnowledgeBase {
   /** Update an active entry's title, content, tags, or metadata while preserving provenance. */
   async update(
     id: string,
-    patch: { title?: string; content?: string; tags?: string[]; metadata?: Record<string, JsonValue> },
+    patch: {
+      title?: string
+      content?: string
+      tags?: string[]
+      metadata?: Record<string, JsonValue>
+    },
     scope?: MemoryScope,
   ): Promise<MemoryEntry | null> {
     await this.load()
@@ -726,9 +731,8 @@ export class KnowledgeBase {
     const sqlite = this.deps.db?.sqlite
     if (!this.entries.has(id) && sqlite) {
       try {
-        const r = sqlite
-          .prepare('SELECT * FROM knowledge_entries WHERE id = ?')
-          .get(id) as KnowledgeRow | undefined
+        const r = sqlite.prepare('SELECT * FROM knowledge_entries WHERE id = ?').get(id) as
+          KnowledgeRow | undefined
         if (r) {
           const restoredMeta = safeJsonParse<Record<string, JsonValue>>(r.metadata, {})
           delete restoredMeta.tombstone

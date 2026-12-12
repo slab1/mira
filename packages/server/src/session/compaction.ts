@@ -220,7 +220,9 @@ export async function compactMessages(
         .reverse()
         .find((m) => m.role === 'assistant' && readableMessageContent(m.content).text.trim())
       if (lastAssistant) {
-        lines.push(`Last state: ${readableMessageContent(lastAssistant.content).text.slice(0, 300)}`)
+        lines.push(
+          `Last state: ${readableMessageContent(lastAssistant.content).text.slice(0, 300)}`,
+        )
       }
       lines.push(
         `(${head.length} messages condensed extractively — set an API key for abstractive summaries)`,

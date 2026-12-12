@@ -43,7 +43,10 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
     const db = createDatabase(join(dir, 'inbox-redirect.db'))
     await migrate(db)
     const bus = new Bus()
-    const permissions = new PermissionManager({ read: { '*': 'allow' }, external_directory: 'allow' })
+    const permissions = new PermissionManager({
+      read: { '*': 'allow' },
+      external_directory: 'allow',
+    })
     const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
     const sampleFile = join(dir, 'sample.txt')
     writeFileSync(sampleFile, 'hello sample\n')
@@ -59,7 +62,9 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
       stream: ({ messages }) => {
         streamCalls++
         capturedPrompts.push(
-          messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))),
+          messages.map((m) =>
+            typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          ),
         )
         if (streamCalls === 1) {
           // Deliver a live redirection while step 1 is executing before step 2 begins
@@ -116,9 +121,7 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
       close: async () => {},
     } as unknown as WritableStreamDefaultWriter<Uint8Array>
 
-    await (
-      sp as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }
-    ).runLoop({
+    await (sp as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }).runLoop({
       sessionID: sess.id,
       assistantMessageID,
       userText: 'Audit the repository',
@@ -129,7 +132,11 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
     })
 
     expect(streamCalls).toBe(2)
-    expect(capturedPrompts[1].some((m) => m.includes('[LIVE RUN REDIRECT] Focus exclusively on unit tests instead'))).toBe(true)
+    expect(
+      capturedPrompts[1].some((m) =>
+        m.includes('[LIVE RUN REDIRECT] Focus exclusively on unit tests instead'),
+      ),
+    ).toBe(true)
     expect(
       busEvents.some(
         (e) =>

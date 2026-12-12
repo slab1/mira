@@ -21,7 +21,7 @@ export function createOptimizedMemo<T>(
 ): Accessor<T> {
   // In dev, label helps identify memos in Solid DevTools
   if (label && import.meta.env?.DEV) {
-    // eslint-disable-next-line no-console
+     
     console.debug(`[memo] ${label}`)
   }
   return createMemo(fn)
@@ -38,7 +38,9 @@ export function createFeatureContext<T>(_displayName: string) {
 }
 
 /** Hook to access feature context — throws if provider is missing */
-export function useFeatureContext<T>(ctx: ReturnType<typeof createFeatureContext<T>>): FeatureContextValue<T> {
+export function useFeatureContext<T>(
+  ctx: ReturnType<typeof createFeatureContext<T>>,
+): FeatureContextValue<T> {
   const value = useContext(ctx)
   if (!value) {
     throw new Error('useFeatureContext must be used within a provider')
@@ -74,10 +76,7 @@ export function createFeatureStore<T extends object>(initialState: T) {
  * Wraps a memo to detect if it depends on itself (directly or indirectly).
  * In dev mode, logs a warning when a potential loop is detected.
  */
-export function createSafeMemo<T>(
-  fn: (prev: T | undefined) => T,
-  label?: string,
-): Accessor<T> {
+export function createSafeMemo<T>(fn: (prev: T | undefined) => T, label?: string): Accessor<T> {
   let computing = false
   return createMemo((prev) => {
     if (computing && import.meta.env?.DEV) {

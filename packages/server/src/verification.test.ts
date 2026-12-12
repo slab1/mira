@@ -71,7 +71,9 @@ async function seedChild(
 ): Promise<string> {
   await addSession(db, childID)
   const messageID = `m-${childID}`
-  await db.insert(messages).values({ id: messageID, sessionID: childID, role: 'assistant', createdAt: NOW })
+  await db
+    .insert(messages)
+    .values({ id: messageID, sessionID: childID, role: 'assistant', createdAt: NOW })
   let i = 0
   for (const d of opts.diag ?? []) {
     await db.insert(parts).values({
@@ -100,7 +102,12 @@ async function seedChild(
         ? { error: 'spawn failed' }
         : b.exitCode === undefined
           ? { stdout: 'All tests passed!', stderr: '', command: b.command }
-          : { stdout: '', stderr: b.exitCode === 0 ? '' : 'x', exitCode: b.exitCode, command: b.command },
+          : {
+              stdout: '',
+              stderr: b.exitCode === 0 ? '' : 'x',
+              exitCode: b.exitCode,
+              command: b.command,
+            },
       isError: b.isError ?? false,
       createdAt: NOW + (b.offset ?? i),
     })
@@ -131,7 +138,13 @@ async function seedChild(
   return childID
 }
 
-type RunOpts = { prompt: string; parentID: string; agent?: string; title?: string; signal?: AbortSignal }
+type RunOpts = {
+  prompt: string
+  parentID: string
+  agent?: string
+  title?: string
+  signal?: AbortSignal
+}
 
 function runnerSeed(
   db: MiraDB,
@@ -151,14 +164,16 @@ function payloadOf(e: CapturedEvent | undefined): Record<string, unknown> {
 
 describe('completion report', () => {
   test('read-only turn reports not applicable verification', () => {
-    expect(buildCompletionReport({
-      turnHadError: false,
-      aborted: false,
-      mutatingToolCallCount: 0,
-      toolCalls: 2,
-      toolErrors: 0,
-      latencyMs: 125,
-    })).toEqual({
+    expect(
+      buildCompletionReport({
+        turnHadError: false,
+        aborted: false,
+        mutatingToolCallCount: 0,
+        toolCalls: 2,
+        toolErrors: 0,
+        latencyMs: 125,
+      }),
+    ).toEqual({
       status: 'completed',
       verificationState: 'NOT_APPLICABLE',
       toolCalls: 2,
@@ -242,7 +257,11 @@ const t1 = NOW
 const t2 = NOW + 1000
 const t3 = NOW + 2000
 
-function diag(check: 'typecheck' | 'test' | 'build', ok: boolean, at: number): VerificationPartInput {
+function diag(
+  check: 'typecheck' | 'test' | 'build',
+  ok: boolean,
+  at: number,
+): VerificationPartInput {
   return {
     messageID: 'm1',
     toolCallID: `tc-${check}-${at}`,
@@ -281,135 +300,178 @@ function bashCrashP(command: string, at: number): VerificationPartInput {
   }
 }
 
-const scenarios: Array<{ name: string; parts: VerificationPartInput[]; state: VerificationState }> = [
-  { name: 'no entries → UNVERIFIED', parts: [], state: 'UNVERIFIED' },
-  { name: 'diagnose[typecheck] ok → PARTIALLY_VERIFIED', parts: [diag('typecheck', true, t1)], state: 'PARTIALLY_VERIFIED' },
-  { name: 'diagnose[test] ok → VERIFIED', parts: [diag('test', true, t1)], state: 'VERIFIED' },
-  { name: 'diagnose[build] ok → PARTIALLY_VERIFIED', parts: [diag('build', true, t1)], state: 'PARTIALLY_VERIFIED' },
-  {
-    name: 'test ok then typecheck fail → FAILED_VERIFICATION',
-    parts: [diag('test', true, t1), diag('typecheck', false, t2)],
-    state: 'FAILED_VERIFICATION',
-  },
-  {
-    name: 'typecheck fail then test ok (typecheck never re-run) → FAILED (fail-closed stickiness)',
-    parts: [diag('typecheck', false, t1), diag('test', true, t2)],
-    state: 'FAILED_VERIFICATION',
-  },
-  {
-    name: 'failed class re-runs passing → PARTIALLY_VERIFIED (§2.1 transition)',
-    parts: [diag('typecheck', false, t1), diag('typecheck', true, t2)],
-    state: 'PARTIALLY_VERIFIED',
-  },
-  {
-    name: 'failed class re-passes + test pass → VERIFIED (§2.1 transition)',
-    parts: [diag('typecheck', false, t1), diag('test', true, t2), diag('typecheck', true, t3)],
-    state: 'VERIFIED',
-  },
-  {
-    name: 'latest-per-class: older test fail superseded by newer pass → VERIFIED',
-    parts: [diag('test', false, t1), diag('test', true, t2)],
-    state: 'VERIFIED',
-  },
-  {
-    name: 'latest-per-class: older test pass superseded by newer fail → FAILED',
-    parts: [diag('test', true, t1), diag('test', false, t2)],
-    state: 'FAILED_VERIFICATION',
-  },
-  {
-    name: 'one diagnose run, mixed checks (typecheck ok + test fail) → FAILED',
-    parts: [
-      {
-        messageID: 'm1',
-        toolCallID: 'tc-mixed',
-        tool: 'diagnose',
-        isError: false,
-        createdAt: t1,
-        result: {
-          ok: false,
-          checks: ['typecheck', 'test'],
-          results: [
-            { check: 'typecheck', ok: true },
-            { check: 'test', ok: false },
-          ],
+const scenarios: Array<{ name: string; parts: VerificationPartInput[]; state: VerificationState }> =
+  [
+    { name: 'no entries → UNVERIFIED', parts: [], state: 'UNVERIFIED' },
+    {
+      name: 'diagnose[typecheck] ok → PARTIALLY_VERIFIED',
+      parts: [diag('typecheck', true, t1)],
+      state: 'PARTIALLY_VERIFIED',
+    },
+    { name: 'diagnose[test] ok → VERIFIED', parts: [diag('test', true, t1)], state: 'VERIFIED' },
+    {
+      name: 'diagnose[build] ok → PARTIALLY_VERIFIED',
+      parts: [diag('build', true, t1)],
+      state: 'PARTIALLY_VERIFIED',
+    },
+    {
+      name: 'test ok then typecheck fail → FAILED_VERIFICATION',
+      parts: [diag('test', true, t1), diag('typecheck', false, t2)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'typecheck fail then test ok (typecheck never re-run) → FAILED (fail-closed stickiness)',
+      parts: [diag('typecheck', false, t1), diag('test', true, t2)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'failed class re-runs passing → PARTIALLY_VERIFIED (§2.1 transition)',
+      parts: [diag('typecheck', false, t1), diag('typecheck', true, t2)],
+      state: 'PARTIALLY_VERIFIED',
+    },
+    {
+      name: 'failed class re-passes + test pass → VERIFIED (§2.1 transition)',
+      parts: [diag('typecheck', false, t1), diag('test', true, t2), diag('typecheck', true, t3)],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'latest-per-class: older test fail superseded by newer pass → VERIFIED',
+      parts: [diag('test', false, t1), diag('test', true, t2)],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'latest-per-class: older test pass superseded by newer fail → FAILED',
+      parts: [diag('test', true, t1), diag('test', false, t2)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'one diagnose run, mixed checks (typecheck ok + test fail) → FAILED',
+      parts: [
+        {
+          messageID: 'm1',
+          toolCallID: 'tc-mixed',
+          tool: 'diagnose',
+          isError: false,
+          createdAt: t1,
+          result: {
+            ok: false,
+            checks: ['typecheck', 'test'],
+            results: [
+              { check: 'typecheck', ok: true },
+              { check: 'test', ok: false },
+            ],
+          },
         },
-      },
-    ],
-    state: 'FAILED_VERIFICATION',
-  },
-  {
-    name: 'one diagnose run, all checks pass → VERIFIED',
-    parts: [
-      {
-        messageID: 'm1',
-        toolCallID: 'tc-all',
-        tool: 'diagnose',
-        isError: false,
-        createdAt: t1,
-        result: {
-          ok: true,
-          checks: ['typecheck', 'test'],
-          results: [
-            { check: 'typecheck', ok: true },
-            { check: 'test', ok: true },
-          ],
+      ],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'one diagnose run, all checks pass → VERIFIED',
+      parts: [
+        {
+          messageID: 'm1',
+          toolCallID: 'tc-all',
+          tool: 'diagnose',
+          isError: false,
+          createdAt: t1,
+          result: {
+            ok: true,
+            checks: ['typecheck', 'test'],
+            results: [
+              { check: 'typecheck', ok: true },
+              { check: 'test', ok: true },
+            ],
+          },
         },
-      },
-    ],
-    state: 'VERIFIED',
-  },
-  { name: 'bash `bun test` exit 0 → VERIFIED', parts: [bashP('bun test', 0, t1)], state: 'VERIFIED' },
-  { name: 'bash `bun test src/x` exit 1 → FAILED', parts: [bashP('bun test src/x', 1, t1)], state: 'FAILED_VERIFICATION' },
-  { name: 'bash `npm test` exit 0 → VERIFIED', parts: [bashP('npm test', 0, t1)], state: 'VERIFIED' },
-  { name: 'bash `pytest -q` exit 0 → VERIFIED', parts: [bashP('pytest -q', 0, t1)], state: 'VERIFIED' },
-  {
-    name: 'bash `tsc --noEmit` exit 0 → PARTIALLY_VERIFIED',
-    parts: [bashP('node node_modules/typescript/bin/tsc --noEmit', 0, t1)],
-    state: 'PARTIALLY_VERIFIED',
-  },
-  { name: 'bash `bun run build` exit 0 → PARTIALLY_VERIFIED', parts: [bashP('bun run build', 0, t1)], state: 'PARTIALLY_VERIFIED' },
-  { name: 'bash `ls` exit 0 → ignored (unrecognized) → UNVERIFIED', parts: [bashP('ls', 0, t1)], state: 'UNVERIFIED' },
-  { name: 'bash `git status` exit 0 → ignored → UNVERIFIED', parts: [bashP('git status', 0, t1)], state: 'UNVERIFIED' },
-  {
-    name: 'evidence WITHOUT exit code (prose stdout claim) → UNVERIFIED',
-    parts: [
-      {
-        messageID: 'm1',
-        toolCallID: 'tc-prose',
-        tool: 'bash',
-        isError: false,
-        createdAt: t1,
-        result: { stdout: 'All tests passed!', stderr: '', command: 'echo tests passed' },
-      },
-    ],
-    state: 'UNVERIFIED',
-  },
-  {
-    name: 'evidence WITHOUT exit code (diagnose crash, no results[]) → UNVERIFIED',
-    parts: [
-      {
-        messageID: 'm1',
-        toolCallID: 'tc-crash',
-        tool: 'diagnose',
-        isError: true,
-        createdAt: t1,
-        result: { error: 'spawn failed' },
-      },
-    ],
-    state: 'UNVERIFIED',
-  },
-  {
-    name: 'bash tool-crash ({error}, isError) on MATCHING command → FAILED',
-    parts: [bashCrashP('bun test', t1)],
-    state: 'FAILED_VERIFICATION',
-  },
-  {
-    name: 'matching command, missing exitCode, not isError → FAILED (fail-closed)',
-    parts: [bashP('bun test', undefined, t1)],
-    state: 'FAILED_VERIFICATION',
-  },
-  { name: 'non-tool parts (read/text) → UNVERIFIED', parts: [{ tool: 'read', messageID: 'm1', toolCallID: 'r1', createdAt: t1, result: { file: 'x' } }], state: 'UNVERIFIED' },
-]
+      ],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'bash `bun test` exit 0 → VERIFIED',
+      parts: [bashP('bun test', 0, t1)],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'bash `bun test src/x` exit 1 → FAILED',
+      parts: [bashP('bun test src/x', 1, t1)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'bash `npm test` exit 0 → VERIFIED',
+      parts: [bashP('npm test', 0, t1)],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'bash `pytest -q` exit 0 → VERIFIED',
+      parts: [bashP('pytest -q', 0, t1)],
+      state: 'VERIFIED',
+    },
+    {
+      name: 'bash `tsc --noEmit` exit 0 → PARTIALLY_VERIFIED',
+      parts: [bashP('node node_modules/typescript/bin/tsc --noEmit', 0, t1)],
+      state: 'PARTIALLY_VERIFIED',
+    },
+    {
+      name: 'bash `bun run build` exit 0 → PARTIALLY_VERIFIED',
+      parts: [bashP('bun run build', 0, t1)],
+      state: 'PARTIALLY_VERIFIED',
+    },
+    {
+      name: 'bash `ls` exit 0 → ignored (unrecognized) → UNVERIFIED',
+      parts: [bashP('ls', 0, t1)],
+      state: 'UNVERIFIED',
+    },
+    {
+      name: 'bash `git status` exit 0 → ignored → UNVERIFIED',
+      parts: [bashP('git status', 0, t1)],
+      state: 'UNVERIFIED',
+    },
+    {
+      name: 'evidence WITHOUT exit code (prose stdout claim) → UNVERIFIED',
+      parts: [
+        {
+          messageID: 'm1',
+          toolCallID: 'tc-prose',
+          tool: 'bash',
+          isError: false,
+          createdAt: t1,
+          result: { stdout: 'All tests passed!', stderr: '', command: 'echo tests passed' },
+        },
+      ],
+      state: 'UNVERIFIED',
+    },
+    {
+      name: 'evidence WITHOUT exit code (diagnose crash, no results[]) → UNVERIFIED',
+      parts: [
+        {
+          messageID: 'm1',
+          toolCallID: 'tc-crash',
+          tool: 'diagnose',
+          isError: true,
+          createdAt: t1,
+          result: { error: 'spawn failed' },
+        },
+      ],
+      state: 'UNVERIFIED',
+    },
+    {
+      name: 'bash tool-crash ({error}, isError) on MATCHING command → FAILED',
+      parts: [bashCrashP('bun test', t1)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'matching command, missing exitCode, not isError → FAILED (fail-closed)',
+      parts: [bashP('bun test', undefined, t1)],
+      state: 'FAILED_VERIFICATION',
+    },
+    {
+      name: 'non-tool parts (read/text) → UNVERIFIED',
+      parts: [
+        { tool: 'read', messageID: 'm1', toolCallID: 'r1', createdAt: t1, result: { file: 'x' } },
+      ],
+      state: 'UNVERIFIED',
+    },
+  ]
 
 describe('computeVerification (§3 state machine, table-driven)', () => {
   for (const s of scenarios) {
@@ -426,7 +488,9 @@ describe('classifyBashCommand (§3.2)', () => {
     expect(classifyBashCommand('npm test')).toBe('test')
     expect(classifyBashCommand('pytest -q')).toBe('test')
     expect(classifyBashCommand('bunx tsc --noEmit')).toBe('typecheck')
-    expect(classifyBashCommand('node node_modules/typescript/bin/tsc --noEmit -p packages/server')).toBe('typecheck')
+    expect(
+      classifyBashCommand('node node_modules/typescript/bin/tsc --noEmit -p packages/server'),
+    ).toBe('typecheck')
     expect(classifyBashCommand('bun run build')).toBe('build')
   })
   test('unrecognized commands return null (fail-closed — ignored, never verified)', () => {
@@ -487,7 +551,11 @@ describe('buildVerificationPatch (§5 input)', () => {
     await seedChild(db, 'child-crash', { bash: [{ command: 'bun test', isError: true }] })
     const patch = await buildVerificationPatch(db, 'child-crash')
     expect(patch?.verificationState).toBe('FAILED_VERIFICATION')
-    expect(patch?.verificationEvidence[0]).toMatchObject({ kind: 'message', check: 'test', ok: false })
+    expect(patch?.verificationEvidence[0]).toMatchObject({
+      kind: 'message',
+      check: 'test',
+      ok: false,
+    })
   })
 })
 
@@ -499,7 +567,11 @@ describe('e2e settles (§5 b — chokepoints)', () => {
     await addSession(db, 'sess-fg')
     const events: CapturedEvent[] = []
     const bus = makeBus(events)
-    const ctx = makeCtx({ sessionID: 'sess-fg', bus, subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }) })
+    const ctx = makeCtx({
+      sessionID: 'sess-fg',
+      bus,
+      subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }),
+    })
     ;(ctx as ToolContext & { db: MiraDB }).db = db
 
     const res = await taskTool.execute({ description: 'v', prompt: 'p' }, ctx)
@@ -570,9 +642,7 @@ describe('e2e settles (§5 b — chokepoints)', () => {
     expect(row?.status).toBe('completed')
     expect(row?.verificationState).toBe('VERIFIED')
     // additive message.updated payload carries the view (§6)
-    const msg = events.find(
-      (e) => e.type === 'message.updated' && !!payloadOf(e).verification,
-    )
+    const msg = events.find((e) => e.type === 'message.updated' && !!payloadOf(e).verification)
     expect(payloadOf(msg).verification).toMatchObject({ state: 'VERIFIED' })
   }, 10_000)
 
@@ -588,7 +658,11 @@ describe('e2e settles (§5 b — chokepoints)', () => {
     ;(ctx as ToolContext & { db: MiraDB }).db = db
 
     await orchestrateTool.execute(
-      { goal: 'verify me', tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }], mergeStrategy: 'lead-synthesis' },
+      {
+        goal: 'verify me',
+        tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }],
+        mergeStrategy: 'lead-synthesis',
+      },
       ctx,
     )
     const rows = await listJobs(db, 'sess-orch')
@@ -614,7 +688,11 @@ describe('e2e settles (§5 b — chokepoints)', () => {
     ;(ctx as ToolContext & { db: MiraDB }).db = db
 
     await orchestrateTool.execute(
-      { goal: 'fail', tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }], mergeStrategy: 'lead-synthesis' },
+      {
+        goal: 'fail',
+        tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }],
+        mergeStrategy: 'lead-synthesis',
+      },
       ctx,
     )
     const rows = await listJobs(db, 'sess-orch-f')
@@ -677,7 +755,9 @@ describe('settle edge cases (§5 c–e)', () => {
     })
     ;(ctx as ToolContext & { db: MiraDB }).db = db
 
-    await expect(taskTool.execute({ description: 'v', prompt: 'p' }, ctx)).rejects.toThrow('runner exploded')
+    await expect(taskTool.execute({ description: 'v', prompt: 'p' }, ctx)).rejects.toThrow(
+      'runner exploded',
+    )
     const rows = await listJobs(db, 'sess-throws')
     expect(rows[0]?.status).toBe('failed')
     expect(rows[0]?.verificationState).toBe('UNVERIFIED')
@@ -753,7 +833,11 @@ describe('enforcement sweep (§5 b, both writers)', () => {
     // 1. fg completed with evidence (chokepoint 1)
     const fg = await taskTool.execute(
       { description: 'a', prompt: 'p' },
-      makeCtx({ sessionID: 'sess-sweep', db, subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }) }),
+      makeCtx({
+        sessionID: 'sess-sweep',
+        db,
+        subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }),
+      }),
     )
     expect(fg.jobID).toBeTruthy()
 
@@ -774,7 +858,11 @@ describe('enforcement sweep (§5 b, both writers)', () => {
     // 3. bg completed with evidence (chokepoint 1, :155)
     const bg = await taskTool.execute(
       { description: 'c', prompt: 'p', background: true },
-      makeCtx({ sessionID: 'sess-sweep', db, subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }) }),
+      makeCtx({
+        sessionID: 'sess-sweep',
+        db,
+        subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }),
+      }),
     )
     const deadline = Date.now() + 5000
     let bgRow = await getJob(db, bg.jobID as string)
@@ -786,8 +874,16 @@ describe('enforcement sweep (§5 b, both writers)', () => {
 
     // 4. orchestrate completed with evidence (chokepoint 2)
     await orchestrateTool.execute(
-      { goal: 'sweep', tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }], mergeStrategy: 'lead-synthesis' },
-      makeCtx({ sessionID: 'sess-sweep', db, subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }) }),
+      {
+        goal: 'sweep',
+        tasks: [{ id: 'a', prompt: 'p', budgetSteps: 10 }],
+        mergeStrategy: 'lead-synthesis',
+      },
+      makeCtx({
+        sessionID: 'sess-sweep',
+        db,
+        subagentRunner: runnerSeed(db, { diag: [{ check: 'test', ok: true }] }),
+      }),
     )
 
     // 5. raw SQL bypass → DEFAULT backstop

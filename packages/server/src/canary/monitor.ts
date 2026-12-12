@@ -49,14 +49,21 @@ function pctDelta(candidate: number, baseline: number): number {
 export class CanaryMonitor {
   private bus?: Bus
   private metrics?: MetricsCollector
-  private gatewayRegistry?: { healthSnapshot?: () => unknown; health?: () => Record<string, unknown>; providersHealth?: () => Record<string, unknown> }
+  private gatewayRegistry?: {
+    healthSnapshot?: () => unknown
+    health?: () => Record<string, unknown>
+    providersHealth?: () => Record<string, unknown>
+  }
   private history = new Map<string, CanaryMetrics[]>()
   private baselines = new Map<string, CanaryMetrics>()
   private statuses = new Map<string, CanaryHealth>()
   private timers = new Map<string, ReturnType<typeof setInterval>>()
   private errorCounts = new Map<string, number>()
   private sampleCounts = new Map<string, number>()
-  private routedLanes = new Map<string, { canary: number; default: number; lastRoutedAt?: number }>()
+  private routedLanes = new Map<
+    string,
+    { canary: number; default: number; lastRoutedAt?: number }
+  >()
   private recordedLanes = new Map<string, { canary: number; default: number }>()
   private onHealthUpdate?: (canaryId: string, health: CanaryHealth, metrics: CanaryMetrics) => void
   private onSampleRecorded?: (
@@ -95,12 +102,17 @@ export class CanaryMonitor {
           }
         }
         // typed subscribe fallback to subscribeAll if typed not available
-        this.unsub = this.bus.subscribeAll?.((e) => {
-          if (e.type === 'server.error' || e.type === 'gateway.fallback' || e.type === 'server.heartbeat') {
-            // server.error and gateway.fallback count, heartbeat ignored
-            if (e.type !== 'server.heartbeat') handler()
-          }
-        }) ?? undefined
+        this.unsub =
+          this.bus.subscribeAll?.((e) => {
+            if (
+              e.type === 'server.error' ||
+              e.type === 'gateway.fallback' ||
+              e.type === 'server.heartbeat'
+            ) {
+              // server.error and gateway.fallback count, heartbeat ignored
+              if (e.type !== 'server.heartbeat') handler()
+            }
+          }) ?? undefined
       }
     } catch {}
   }
@@ -214,14 +226,22 @@ export class CanaryMonitor {
   poll(canaryId: string): CanaryMetrics {
     const baseline = this.baselines.get(canaryId)
     const last = this.history.get(canaryId)?.slice(-1)[0]
-    const base = baseline ?? last ?? { success: 0.87, errors: 0, regression: 0.04, latency: 12000, cost: 0.18, timestamp: Date.now() }
+    const base = baseline ??
+      last ?? {
+        success: 0.87,
+        errors: 0,
+        regression: 0.04,
+        latency: 12000,
+        cost: 0.18,
+        timestamp: Date.now(),
+      }
 
     // Derive metrics from Bus/metrics/gateway (opportunistic, no hardware)
     let success = last?.success ?? base.success
     let errors = this.errorCounts.get(canaryId) ?? 0
-    let regression = last?.regression ?? base.regression
+    const regression = last?.regression ?? base.regression
     let latency = last?.latency ?? base.latency
-    let cost = last?.cost ?? base.cost
+    const cost = last?.cost ?? base.cost
 
     // metrics collector: use durationsByRoute / httpRequestsTotal as latency/cost proxy
     try {
@@ -243,7 +263,8 @@ export class CanaryMonitor {
           if (count > 0) {
             const avgMs = (totalLatencySec / count) * 1000
             // blend with baseline: opportunistic, not authoritative
-            if (avgMs > 0 && avgMs < 100000) latency = Math.round((latency * 0.9 + avgMs * 0.1) * 10) / 10
+            if (avgMs > 0 && avgMs < 100000)
+              latency = Math.round((latency * 0.9 + avgMs * 0.1) * 10) / 10
           }
         }
         // error proxy: 5xx count in httpRequestsTotal
@@ -314,26 +335,33 @@ export class CanaryMonitor {
     const circuitOpen = this.isCircuitOpen()
 
     // failed: circuit breaker OPEN or success badly regressed or 2+ gates fail
-    const fails = [!successPass, !regressionPass, !latencyPass, !costPass, !errorsPass].filter(Boolean).length
+    const fails = [!successPass, !regressionPass, !latencyPass, !costPass, !errorsPass].filter(
+      Boolean,
+    ).length
     if (circuitOpen) return 'failed'
     if (!successPass && current.success < baseline.success - 0.01) return 'failed' // >1pp drop
     if (fails >= 2) return 'failed'
-    if (!successPass || !regressionPass || !latencyPass || !costPass || !errorsPass) return 'degraded'
+    if (!successPass || !regressionPass || !latencyPass || !costPass || !errorsPass)
+      return 'degraded'
     return 'healthy'
   }
 
   isCircuitOpen(): boolean {
     try {
       const snap = this.gatewayRegistry?.healthSnapshot?.() as
-        | { lanes?: Record<string, unknown>; providers?: Record<string, unknown> }
-        | undefined
+        { lanes?: Record<string, unknown>; providers?: Record<string, unknown> } | undefined
       if (snap) {
         // check any lane with circuit OPEN or cooldownUntil > now
         for (const [, v] of Object.entries(snap.lanes ?? {})) {
           const lane = v as Record<string, unknown>
-          const circuit = lane.circuit ?? lane.circuitBreaker ?? (lane.health as Record<string, unknown> | undefined)?.circuit
+          const circuit =
+            lane.circuit ??
+            lane.circuitBreaker ??
+            (lane.health as Record<string, unknown> | undefined)?.circuit
           if (circuit === 'OPEN' || lane.state === 'OPEN') return true
-          const cooldown = lane.cooldownUntil ?? (lane.health as Record<string, unknown> | undefined)?.cooldownUntil
+          const cooldown =
+            lane.cooldownUntil ??
+            (lane.health as Record<string, unknown> | undefined)?.cooldownUntil
           if (typeof cooldown === 'number' && cooldown > Date.now()) return true
           const failures = lane.failureCount ?? lane.failures
           if (typeof failures === 'number' && failures >= 5) return true
@@ -362,10 +390,14 @@ export class CanaryMonitor {
   startPolling(canaryId: string, intervalMs = 60_000): void {
     this.stopPolling(canaryId)
     const timer = setInterval(() => {
-      try { this.poll(canaryId) } catch {}
+      try {
+        this.poll(canaryId)
+      } catch {}
     }, intervalMs)
     // don't block process exit
-    try { (timer as unknown as { unref?: () => void }).unref?.() } catch {}
+    try {
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+    } catch {}
     this.timers.set(canaryId, timer)
   }
 
