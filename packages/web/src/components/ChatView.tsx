@@ -1,8 +1,6 @@
 import {
   For,
   Show,
-  Switch,
-  Match,
   createSignal,
   createEffect,
   createMemo,
@@ -16,8 +14,10 @@ import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } fr
 import { api, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
-import { TurnList } from './SessionTurn'
+import { TurnList, deriveLiveStage } from './SessionTurn'
 import { PromptInput, type FilePill } from './PromptInput'
+import { PreviewModal, type PreviewResource } from './PreviewModal'
+import { uxMode } from '../stores/uxMode'
 import {
   extractMessageDisplayText,
   findMissingKeyProvider,
@@ -27,36 +27,69 @@ import { BranchExplorerDrawer } from './BranchExplorerDrawer'
 import { CheckpointDrawer } from './CheckpointDrawer'
 import { ResearchTimeline } from './ResearchTimeline'
 
-const EXAMPLE_PROMPTS = [
-  "Explain this repo's architecture",
-  'Write tests for the utils module',
-  'Find and fix TODO comments',
+const WORKSPACE_STARTER_PROMPTS = [
+  "Explain this project's architecture",
+  'Find likely bugs or fragile error paths',
+  'Summarize recent changes and suggest tests',
+]
+
+const GENERAL_STARTER_PROMPTS = [
+  'Help me break down a technical architecture problem',
+  'Draft a checklist for reviewing production code',
+  'Search the web for latest best practices on…',
 ]
 
 const contentOf = (m: Message) => extractMessageDisplayText(m)
 
 // ── Error recovery card ───────────────────────────────────────────────
 
-function ErrorCard(props: { message: string; onRetry?: () => void; onDismiss: () => void }) {
+function ErrorCard(props: {
+  message: string
+  fallbackModel?: string
+  onSwitchModel?: () => void
+  onResetWorkspace?: () => void
+  onRetry?: () => void
+  onDismiss: () => void
+}) {
   const missingProvider = () => {
     const m = /No API key configured for provider "([^"]+)"/i.exec(props.message)
     return m?.[1]
   }
   const isMissingKey = () => /no api key configured|NO_API_KEY/i.test(props.message)
+  const isWorkspaceErr = () =>
+    /WORKSPACE_LIFECYCLE_ERROR|missing or unavailable|Isolated working directory .* is missing|WORKSPACE_FORBIDDEN|WORKSPACE_CONFINEMENT_VIOLATION/i.test(
+      props.message,
+    )
+  const isRateLimit = () => /429|rate limit|quota|overloaded|too many requests/i.test(props.message)
+
+  const title = () => {
+    if (isMissingKey()) return 'Provider API key required'
+    if (isWorkspaceErr()) return 'Workspace unavailable'
+    if (isRateLimit()) return 'Model rate limit reached'
+    return 'Could not complete request'
+  }
+
+  const whyText = () => {
+    if (isMissingKey()) {
+      return 'No API key is configured for this model or provider yet. Connect a provider key or switch to a configured model.'
+    }
+    if (isWorkspaceErr()) {
+      return 'The session workspace folder could not be accessed (for example after a server restart or moved directory). Start a fresh chat or choose a workspace.'
+    }
+    if (isRateLimit()) {
+      return 'The upstream model provider temporarily throttled requests. Switch models or retry in a moment.'
+    }
+    return 'The request failed or the agent encountered an error. Review the details below and retry.'
+  }
 
   return (
     <div class="error-card" role="alert">
-      <div class="error-card-title">
-        {isMissingKey() ? 'Provider API key required' : 'Something went wrong'}
-      </div>
+      <div class="error-card-title">{title()}</div>
       <div class="error-card-why">
         <strong>What happened:</strong> {props.message}
       </div>
       <div class="error-card-why">
-        <strong>Why:</strong>{' '}
-        {isMissingKey()
-          ? 'No API key is configured for this model or provider yet. Connect a provider key or switch to a configured model.'
-          : 'The request failed or the agent encountered an error. Check your connection and try again.'}
+        <strong>Why:</strong> {whyText()}
       </div>
       <div class="error-card-next">
         <Show when={isMissingKey()}>
@@ -76,10 +109,36 @@ function ErrorCard(props: { message: string; onRetry?: () => void; onDismiss: ()
             Connect API Key
           </button>
         </Show>
-        <Show when={props.onRetry && !isMissingKey()}>
+        <Show when={(isMissingKey() || isRateLimit()) && props.onSwitchModel && props.fallbackModel}>
+          <button
+            type="button"
+            class="btn btn-outline"
+            onClick={() => {
+              props.onSwitchModel?.()
+              props.onDismiss()
+            }}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            Switch to {props.fallbackModel}
+          </button>
+        </Show>
+        <Show when={isWorkspaceErr() && props.onResetWorkspace}>
           <button
             type="button"
             class="btn btn-solid"
+            onClick={() => {
+              props.onResetWorkspace?.()
+              props.onDismiss()
+            }}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            Start fresh chat
+          </button>
+        </Show>
+        <Show when={props.onRetry && !isMissingKey()}>
+          <button
+            type="button"
+            class={isWorkspaceErr() ? 'btn btn-outline' : 'btn btn-solid'}
             onClick={props.onRetry}
             style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
           >
@@ -99,6 +158,241 @@ function ErrorCard(props: { message: string; onRetry?: () => void; onDismiss: ()
         >
           Dismiss
         </button>
+      </div>
+    </div>
+  )
+}
+
+function describePermissionAction(
+  tool: string,
+  args: unknown,
+): { action: string; target: string; raw: string } {
+  const t = tool.toLowerCase()
+  const obj = args && typeof args === 'object' ? (args as Record<string, unknown>) : null
+  let raw = ''
+  if (obj) {
+    try {
+      raw = JSON.stringify(obj, null, 2)
+    } catch {
+      raw = String(args)
+    }
+  } else if (args !== undefined) {
+    raw = String(args)
+  }
+
+  if (t === 'bash' || t === 'shell' || t === 'exec') {
+    const cmd = typeof obj?.command === 'string' ? obj.command : raw
+    return { action: 'Run shell command', target: cmd.slice(0, 240), raw }
+  }
+  if (t === 'edit' || t === 'patch') {
+    const p = typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
+    return { action: 'Edit workspace file', target: p || '(unspecified file)', raw }
+  }
+  if (t === 'write') {
+    const p = typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
+    return { action: 'Write workspace file', target: p || '(unspecified file)', raw }
+  }
+  if (t === 'delete' || t === 'remove' || t === 'rm') {
+    const p = typeof obj?.path === 'string' ? obj.path : ''
+    return { action: 'Delete file', target: p || raw.slice(0, 140), raw }
+  }
+  if (t === 'webfetch' || t === 'fetch' || t === 'websearch') {
+    const u = typeof obj?.url === 'string' ? obj.url : typeof obj?.query === 'string' ? obj.query : ''
+    return { action: 'Access web resource', target: u || '(external URL)', raw }
+  }
+  const fallbackTarget =
+    typeof obj?.path === 'string'
+      ? obj.path
+      : typeof obj?.command === 'string'
+        ? obj.command
+        : raw.slice(0, 140)
+  return { action: `Run tool: ${tool}`, target: fallbackTarget, raw }
+}
+
+function PermissionGateCard(props: {
+  perm: {
+    toolCallID: string
+    tool: string
+    args?: unknown
+    nonce: string
+    reason?: string
+    risk?: string
+    blastRadius?: string
+    canUndo?: boolean
+    expiresAt?: number
+  }
+  nowMs: number
+  onAllowOnce: () => void
+  onAlwaysAllow: () => void
+  onDeny: () => void
+}) {
+  const [showRaw, setShowRaw] = createSignal(false)
+  const summary = createMemo(() => describePermissionAction(props.perm.tool, props.perm.args))
+  const remainingSec = () =>
+    props.perm.expiresAt ? Math.max(0, Math.ceil((props.perm.expiresAt - props.nowMs) / 1000)) : null
+  const riskLabel = () => {
+    const r = props.perm.risk
+    if (!r) return null
+    if (r === 'critical' || r === 'high') return { text: `${r} risk`, color: 'var(--danger)' }
+    if (r === 'medium') return { text: 'medium risk', color: 'var(--warn)' }
+    return { text: 'low risk', color: 'var(--fg-muted)' }
+  }
+
+  return (
+    <div
+      class="approval-gate"
+      role="dialog"
+      aria-label={`Permission required for ${props.perm.tool}`}
+      style={{
+        border: '1px solid var(--warn-border)',
+        background: 'var(--bg-surface)',
+      }}
+    >
+      <div
+        class="approval-gate-title"
+        style={{
+          display: 'flex',
+          'align-items': 'center',
+          'justify-content': 'space-between',
+          gap: '8px',
+          'flex-wrap': 'wrap',
+        }}
+      >
+        <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+          <span>🛡 Permission required</span>
+          <span style={{ 'font-weight': '700', color: 'var(--fg)' }}>{summary().action}</span>
+          <Show when={riskLabel()}>
+            {(rl) => (
+              <span
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  color: rl().color,
+                  'text-transform': 'uppercase',
+                  'font-weight': '700',
+                }}
+              >
+                {rl().text}
+              </span>
+            )}
+          </Show>
+        </span>
+        <Show when={remainingSec() !== null}>
+          <span
+            class="tabular-nums"
+            style={{
+              'font-size': 'var(--fs-2xs)',
+              'font-family': 'var(--font-mono)',
+              color: remainingSec()! <= 30 ? 'var(--danger)' : 'var(--fg-faint)',
+            }}
+          >
+            {remainingSec()}s left
+          </span>
+        </Show>
+      </div>
+
+      <div class="mira-perm-grid">
+        <Show when={summary().target}>
+          <div class="mira-perm-row">
+            <span class="mira-perm-key">Target</span>
+            <code class="mira-perm-val">{summary().target}</code>
+          </div>
+        </Show>
+        <Show when={props.perm.reason}>
+          <div class="mira-perm-row">
+            <span class="mira-perm-key">Why</span>
+            <span class="mira-perm-text">{props.perm.reason}</span>
+          </div>
+        </Show>
+        <Show when={props.perm.blastRadius || typeof props.perm.canUndo === 'boolean'}>
+          <div class="mira-perm-row">
+            <span class="mira-perm-key">Impact</span>
+            <span class="mira-perm-text">
+              {[
+                props.perm.blastRadius,
+                typeof props.perm.canUndo === 'boolean'
+                  ? props.perm.canUndo
+                    ? 'Reversible via snapshot'
+                    : 'Not automatically reversible'
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </div>
+        </Show>
+      </div>
+
+      <Show when={showRaw() && summary().raw}>
+        <pre
+          style={{
+            margin: '0',
+            padding: '8px 10px',
+            'border-radius': 'var(--r-sm)',
+            background: 'var(--bg-app)',
+            border: '1px solid var(--border)',
+            'font-family': 'var(--font-mono)',
+            'font-size': 'var(--fs-xs)',
+            'white-space': 'pre-wrap',
+            'word-break': 'break-word',
+            'max-height': '140px',
+            overflow: 'auto',
+            color: 'var(--fg)',
+          }}
+        >
+          {summary().raw.slice(0, 600)}
+        </pre>
+      </Show>
+
+      <div
+        style={{
+          display: 'flex',
+          gap: '8px',
+          'flex-wrap': 'wrap',
+          'align-items': 'center',
+          'margin-top': '2px',
+        }}
+      >
+        <button
+          type="button"
+          class="btn btn-solid"
+          onClick={props.onAllowOnce}
+          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+        >
+          ✓ Allow once
+        </button>
+        <button
+          type="button"
+          class="btn btn-outline"
+          onClick={props.onAlwaysAllow}
+          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+        >
+          Always allow {props.perm.tool}
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger-ghost"
+          onClick={props.onDeny}
+          style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
+        >
+          ✕ Deny
+        </button>
+        <Show when={summary().raw}>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => setShowRaw((v) => !v)}
+            aria-expanded={showRaw() ? 'true' : 'false'}
+            style={{
+              'margin-left': 'auto',
+              padding: '4px 8px',
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-subtle)',
+              'min-height': '28px',
+            }}
+          >
+            {showRaw() ? 'Hide raw payload' : 'Show raw payload'}
+          </button>
+        </Show>
       </div>
     </div>
   )
@@ -208,14 +502,27 @@ export function ChatView(props: {
     setInlineSel({})
   }
 
-  // Model selector — sync with active session model if set
+  // Model selector — sync only on explicit session switch so draft selection sticks
   const [selectedModel, setSelectedModel] = createSignal('')
+  let prevModelSid: string | null = null
   createEffect(() => {
-    const sess = activeSession()
-    setSelectedModel(sess?.model ?? '')
+    const id = s().currentId
+    if (id !== prevModelSid) {
+      prevModelSid = id
+      const sess = activeSession()
+      if (sess?.model) setSelectedModel(sess.model)
+      else if (!id) {
+        // Keep user's draft selection when starting a fresh draft
+      } else {
+        setSelectedModel('')
+      }
+    }
   })
   const activeEffectiveModel = () =>
     selectedModel() || activeSession()?.model || props.settings?.state.config?.model || ''
+  const fallbackConfiguredModel = createMemo(() =>
+    pickFirstConfiguredModel(props.settings?.state.providers ?? [], props.settings?.state.config?.model),
+  )
   const missingKeyProvider = createMemo(() => {
     const providers = props.settings?.state.providers ?? []
     const model = activeEffectiveModel()
@@ -226,6 +533,21 @@ export function ChatView(props: {
       !selectedModel() || selectedModel() === sess?.model ? sess?.provider : undefined,
     )
   })
+
+  // Workspace details popover, preview-first rewind, and last prompt tracking for retry
+  const [workspaceDetailsOpen, setWorkspaceDetailsOpen] = createSignal(false)
+  const [pendingRewindMsg, setPendingRewindMsg] = createSignal<Message | null>(null)
+  const [skipRewindPreview, setSkipRewindPreview] = createSignal<boolean>((() => {
+    try {
+      return localStorage.getItem('mira.skipRewindPreview') === '1'
+    } catch {
+      return false
+    }
+  })())
+  const [lastSubmittedPrompt, setLastSubmittedPrompt] = createSignal<{
+    text: string
+    attachments?: AttachmentPayload[]
+  } | null>(null)
 
   // Mira Branches & Checkpoints & Live Online Research state
   const [branchesOpen, setBranchesOpen] = createSignal(false)
@@ -675,6 +997,10 @@ export function ChatView(props: {
     const effectiveText = buildEffectivePrompt(raw, pills)
     if (!effectiveText && attachments.length === 0) return
     setFilePills([])
+    setLastSubmittedPrompt({
+      text: effectiveText,
+      attachments: attachments.length > 0 ? attachments : undefined,
+    })
     void props.store.sendPrompt(
       effectiveText,
       selectedModel() || undefined,
@@ -737,6 +1063,84 @@ export function ChatView(props: {
       })
       .catch((err) => toast.error(`Checkpoint failed: ${(err as Error).message}`))
   }
+
+  const executeRewind = (m: Message) => {
+    const sessionId = props.store.state.currentId
+    const messageId = m.id
+    if (!sessionId || !messageId) return
+    void api
+      .revertSession(sessionId, messageId)
+      .then((res) => {
+        void props.store.loadMessages(sessionId)
+        toast.success(
+          res.reverted > 0
+            ? `Rewound ${res.reverted} file change${res.reverted === 1 ? '' : 's'}`
+            : 'Rewound conversation to message',
+        )
+      })
+      .catch((e) => toast.error(`Rewind failed: ${(e as Error).message}`))
+  }
+
+  const requestRewind = (m: Message) => {
+    if (skipRewindPreview()) {
+      executeRewind(m)
+      return
+    }
+    setPendingRewindMsg(m)
+  }
+
+  const rewindPreviewResources = createMemo<PreviewResource[]>(() => {
+    const target = pendingRewindMsg()
+    if (!target) return []
+    const msgs = s().messages
+    const idx = msgs.findIndex((msg) => msg.id === target.id)
+    if (idx === -1) return []
+    const subsequent = msgs.slice(idx + 1)
+    const out: PreviewResource[] = []
+    if (subsequent.length > 0) {
+      out.push({
+        name: `${subsequent.length} subsequent ${subsequent.length === 1 ? 'message' : 'messages'} will be removed`,
+        type: 'Conversation',
+      })
+    }
+    const seenFiles = new Set<string>()
+    for (const msg of subsequent) {
+      for (const part of msg.parts ?? []) {
+        if (part.type !== 'tool_call' && part.type !== 'tool_result') continue
+        const t = String(part.tool || '').toLowerCase()
+        if (t !== 'write' && t !== 'edit' && t !== 'patch') continue
+        const inp = (part.input && typeof part.input === 'object' ? part.input : {}) as Record<
+          string,
+          unknown
+        >
+        const p = typeof inp.path === 'string' ? inp.path.trim() : ''
+        if (p && !seenFiles.has(p)) {
+          seenFiles.add(p)
+          out.push({ name: p, type: 'Revert file' })
+        }
+      }
+    }
+    if (out.length === 0) {
+      out.push({
+        name: 'Restore workspace & conversation state to selected turn',
+        type: 'Snapshot',
+      })
+    }
+    return out
+  })
+
+  const liveStageInfo = createMemo(() => deriveLiveStage(s().liveStreamEvents, []))
+  const starterPrompts = createMemo(() =>
+    currentCwd() ? WORKSPACE_STARTER_PROMPTS : GENERAL_STARTER_PROMPTS,
+  )
+  const workspaceDisplayName = createMemo(() => {
+    const ctx = activeSession()?.projectContext
+    if (ctx?.projectName) return ctx.projectName
+    const cwd = currentCwd()
+    if (!cwd) return null
+    const clean = cwd.replace(/\/+$/, '').split('/').filter(Boolean)
+    return clean[clean.length - 1] || cwd
+  })
 
   return (
     <section
@@ -814,32 +1218,37 @@ export function ChatView(props: {
               'text-overflow': 'ellipsis',
               'white-space': 'nowrap',
             }}
-            title={activeSession()?.title || s().currentId || 'No active session'}
+            title={activeSession()?.title || s().currentId || 'New chat'}
           >
             {activeSession()?.title ||
-              (s().currentId ? `Session ${s().currentId?.slice(0, 8) ?? ''}` : 'No active session')}
+              (s().currentId ? `Session ${s().currentId?.slice(0, 8) ?? ''}` : 'New chat')}
           </span>
-          <span
-            class={`pill ${s().streaming ? 'pill-warn' : s().connected ? 'pill-ok' : ''}`}
-            style={{ 'font-size': '10.5px', padding: '1px 7px', 'flex-shrink': '0' }}
-          >
+          <Show when={s().streaming || !s().connected}>
             <span
-              class={`dot ${s().streaming ? 'dot-pulse' : ''}`}
               style={{
-                width: '6px',
-                height: '6px',
-                background: s().streaming
-                  ? 'var(--warn)'
-                  : s().connected
-                    ? 'var(--ok)'
-                    : 'var(--fg-faint)',
+                display: 'inline-flex',
+                'align-items': 'center',
+                gap: '5px',
+                'font-size': 'var(--fs-2xs)',
+                color: s().streaming ? 'var(--warn)' : 'var(--danger)',
+                'font-weight': '600',
+                'flex-shrink': '0',
               }}
-            />
-            {s().streaming ? 'Streaming' : s().connected ? 'Ready' : 'Offline'}
-          </span>
+            >
+              <span
+                class={s().streaming ? 'dot dot-pulse' : 'dot'}
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  background: s().streaming ? 'var(--warn)' : 'var(--danger)',
+                }}
+              />
+              {s().streaming ? 'Working' : 'Offline'}
+            </span>
+          </Show>
         </div>
         <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-shrink': '0' }}>
-          <Show when={s().currentId}>
+          <Show when={s().currentId && uxMode() !== 'beginner'}>
             <button
               type="button"
               class="btn btn-ghost"
@@ -893,11 +1302,10 @@ export function ChatView(props: {
             type="button"
             class="btn btn-ghost"
             onClick={() => {
-              void props.store.createSession().catch((err) => {
-                toast.error((err as Error).message || 'Failed to create session')
-              })
+              props.store.startDraft()
+              queueMicrotask(() => inputRef?.focus())
             }}
-            title="Start a new session"
+            title="Start a new chat"
             style={{
               padding: '4px 9px',
               'min-height': '28px',
@@ -946,97 +1354,123 @@ export function ChatView(props: {
         </div>
       </div>
 
-      {/* Authoritative Project & Workspace Boundary Strip */}
-      <Switch>
-        <Match when={activeSession()?.projectContext}>
-          {(ctx) => (
-            <div
-              aria-label="Project workspace context"
-              title={`Repo: ${ctx().repositoryRoot}\nSelected: ${ctx().selectedWorkingDirectory}\nIsolated: ${ctx().isolatedWorkingDirectory}\nWorkspace: ${ctx().workspaceId}`}
-              style={{
-                display: 'flex',
-                'align-items': 'center',
-                gap: '10px',
-                'flex-wrap': 'wrap',
-                padding: '5px 14px',
-                'border-bottom': '1px solid var(--border)',
-                background: 'var(--bg-surface)',
-                'font-size': 'var(--fs-2xs)',
-                'font-family': 'var(--font-mono)',
-                color: 'var(--fg-muted)',
-              }}
-            >
-              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>{ctx().projectName}</span>
-              <span style={{ color: 'var(--fg-faint)' }}>id:{ctx().projectId.slice(0, 12)}</span>
-              <span>branch:{ctx().branch}</span>
-              <span>folder:{ctx().selectedSubpath || '.'}</span>
-              <span>
-                policy:{ctx().rolePolicy}·{ctx().autonomyLevel}
-              </span>
-              <span style={{ color: 'var(--fg-faint)' }}>ws:{ctx().workspaceId.slice(0, 10)}</span>
-            </div>
-          )}
-        </Match>
-        <Match when={activeSession()?.projectId || activeSession()?.cwd}>
-          <div
-            aria-label="Project workspace context"
-            title={`cwd: ${activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd ?? ''}`}
-            style={{
-              display: 'flex',
-              'align-items': 'center',
-              gap: '10px',
-              'flex-wrap': 'wrap',
-              padding: '5px 14px',
-              'border-bottom': '1px solid var(--border)',
-              background: 'var(--bg-surface)',
-              'font-size': 'var(--fs-2xs)',
-              'font-family': 'var(--font-mono)',
-              color: 'var(--fg-muted)',
-            }}
-          >
-            <Show when={activeSession()?.projectId}>
-              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-                project:{activeSession()?.projectId}
-              </span>
-            </Show>
-            <Show when={activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}>
-              <span
-                style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}
-              >
-                dir:{activeSession()?.selectedWorkingDirectory ?? activeSession()?.cwd}
-              </span>
-            </Show>
-            <Show when={activeSession()?.workspaceId}>
-              <span style={{ color: 'var(--fg-faint)' }}>ws:{activeSession()?.workspaceId}</span>
-            </Show>
-          </div>
-        </Match>
-        <Match when={props.store.selectedWorkspacePath() || props.store.selectedProjectId()}>
-          <div
-            aria-label="Selected target project"
-            style={{
-              display: 'flex',
-              'align-items': 'center',
-              gap: '10px',
-              'flex-wrap': 'wrap',
-              padding: '5px 14px',
-              'border-bottom': '1px solid var(--border)',
-              background: 'var(--bg-surface)',
-              'font-size': 'var(--fs-2xs)',
-              'font-family': 'var(--font-mono)',
-              color: 'var(--fg-muted)',
-            }}
-          >
-            <span>Target project:</span>
+      {/* Human-Readable Workspace Context Breadcrumb + Inspectable Details */}
+      <Show when={activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()}>
+        <div
+          class="mira-workspace-crumb"
+          aria-label="Workspace context"
+          style={{ position: 'relative' }}
+        >
+          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0', flex: '1', 'flex-wrap': 'wrap' }}>
             <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-              {props.store.selectedWorkspacePath() || props.store.selectedProjectId()}
+              {workspaceDisplayName() || props.store.selectedProjectId() || 'Workspace'}
             </span>
-            <Show when={props.store.selectedTargetFolder()}>
-              <span>folder:{props.store.selectedTargetFolder()}</span>
+            <Show when={activeSession()?.projectContext?.branch}>
+              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
+                · {activeSession()?.projectContext?.branch}
+              </span>
+            </Show>
+            <Show
+              when={
+                activeSession()?.projectContext?.selectedSubpath &&
+                activeSession()?.projectContext?.selectedSubpath !== '.'
+              }
+            >
+              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
+                · {activeSession()?.projectContext?.selectedSubpath}
+              </span>
+            </Show>
+            <Show when={!activeSession()?.projectContext && props.store.selectedTargetFolder()}>
+              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
+                · {props.store.selectedTargetFolder()}
+              </span>
             </Show>
           </div>
-        </Match>
-      </Switch>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => setWorkspaceDetailsOpen((v) => !v)}
+            aria-expanded={workspaceDetailsOpen() ? 'true' : 'false'}
+            aria-label="Inspect workspace details"
+            style={{
+              padding: '2px 8px',
+              'min-height': '24px',
+              'font-size': 'var(--fs-2xs)',
+              color: workspaceDetailsOpen() ? 'var(--accent)' : 'var(--fg-muted)',
+              'flex-shrink': '0',
+            }}
+          >
+            {workspaceDetailsOpen() ? 'Hide details' : 'Workspace details'}
+          </button>
+          <Show when={workspaceDetailsOpen()}>
+            <div class="mira-workspace-popover" role="region" aria-label="Workspace details">
+              <Show when={activeSession()?.projectContext}>
+                {(ctx) => (
+                  <>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Project</span>
+                      <code class="mira-perm-val">
+                        {ctx().projectName} ({ctx().projectId})
+                      </code>
+                    </div>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Branch</span>
+                      <code class="mira-perm-val">{ctx().branch}</code>
+                    </div>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Repository</span>
+                      <code class="mira-perm-val">{ctx().repositoryRoot}</code>
+                    </div>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Working dir</span>
+                      <code class="mira-perm-val">{ctx().selectedWorkingDirectory}</code>
+                    </div>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Isolated ws</span>
+                      <code class="mira-perm-val">
+                        {ctx().isolatedWorkingDirectory} ({ctx().workspaceId.slice(0, 12)})
+                      </code>
+                    </div>
+                    <div class="mira-perm-row">
+                      <span class="mira-perm-key">Policy</span>
+                      <code class="mira-perm-val">
+                        {ctx().rolePolicy} · {ctx().autonomyLevel}
+                      </code>
+                    </div>
+                  </>
+                )}
+              </Show>
+              <Show when={!activeSession()?.projectContext}>
+                <div class="mira-perm-row">
+                  <span class="mira-perm-key">Directory</span>
+                  <code class="mira-perm-val">{currentCwd() || 'Not bound'}</code>
+                </div>
+                <Show when={activeSession()?.workspaceId || props.store.selectedProjectId()}>
+                  <div class="mira-perm-row">
+                    <span class="mira-perm-key">Identifier</span>
+                    <code class="mira-perm-val">
+                      {activeSession()?.workspaceId || props.store.selectedProjectId()}
+                    </code>
+                  </div>
+                </Show>
+              </Show>
+              <div style={{ display: 'flex', 'justify-content': 'flex-end', 'margin-top': '4px' }}>
+                <button
+                  type="button"
+                  class="btn btn-outline"
+                  onClick={() => {
+                    setWorkspaceDetailsOpen(false)
+                    window.dispatchEvent(new CustomEvent('mira:open-settings'))
+                  }}
+                  style={{ padding: '4px 10px', 'font-size': 'var(--fs-xs)' }}
+                >
+                  Change workspace
+                </button>
+              </div>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       {/* Parent / child session lineage strip */}
       <Show when={parentSession() || childSessions().length > 0}>
@@ -1152,7 +1586,10 @@ export function ChatView(props: {
             }}
           >
             <Show
-              when={s().currentId}
+              when={
+                s().currentId &&
+                (s().messages.length > 0 || (activeResearchRun() && !researchDismissed()))
+              }
               fallback={
                 <div
                   style={{
@@ -1168,20 +1605,21 @@ export function ChatView(props: {
                       display: 'flex',
                       'flex-direction': 'column',
                       'align-items': 'center',
-                      gap: '12px',
+                      gap: '10px',
                     }}
                   >
                     <div
+                      aria-hidden="true"
                       style={{
-                        width: '46px',
-                        height: '46px',
+                        width: '40px',
+                        height: '40px',
                         'border-radius': 'var(--r-md)',
-                        background: 'var(--grad-brand)',
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-border)',
                         display: 'grid',
                         'place-items': 'center',
-                        color: 'var(--on-accent)',
-                        'font-size': '20px',
-                        'box-shadow': 'var(--shadow-card)',
+                        color: 'var(--accent)',
+                        'font-size': '17px',
                       }}
                     >
                       ✦
@@ -1193,133 +1631,58 @@ export function ChatView(props: {
                         'font-size': 'var(--fs-lg)',
                       }}
                     >
-                      Welcome to Mira
+                      {s().currentId ? 'Start the conversation' : 'Ready when you are'}
                     </div>
                     <div
                       style={{
                         'font-size': 'var(--fs-sm)',
                         color: 'var(--fg-subtle)',
                         'max-width': '44ch',
-                        'line-height': '1.6',
+                        'line-height': '1.55',
                       }}
                     >
-                      A self-hosted coding agent with streaming answers, tool execution, and
-                      snapshot undo. Create a session to start.
+                      {workspaceDisplayName()
+                        ? `Working in ${workspaceDisplayName()}. Ask Mira to explore code, edit files safely with diffs, or run commands.`
+                        : 'Type directly below to begin — Mira streams answers, cites sources, and tracks every file change with undo.'}
                     </div>
-                    <button
-                      type="button"
-                      class="btn btn-solid"
-                      onClick={() => {
-                        void props.store.createSession().catch((err) => {
-                          toast.error((err as Error).message || 'Failed to create session')
-                        })
-                      }}
+                    <div
                       style={{
-                        padding: '8px 14px',
-                        'font-size': 'var(--fs-sm)',
-                        'margin-top': '4px',
+                        display: 'flex',
+                        'flex-wrap': 'wrap',
+                        gap: '6px',
+                        'justify-content': 'center',
+                        'margin-top': '6px',
                       }}
                     >
-                      ＋ New session
-                    </button>
+                      <For each={starterPrompts()}>
+                        {(ex) => (
+                          <button type="button" class="chip" onClick={() => useExample(ex)}>
+                            {ex}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        onClick={() => setResearchDismissed(false)}
+                        style={{
+                          'margin-top': '6px',
+                          padding: '5px 11px',
+                          'font-size': 'var(--fs-xs)',
+                          border: '1px solid var(--accent-border)',
+                          color: 'var(--accent)',
+                          'border-radius': 'var(--r-sm)',
+                        }}
+                      >
+                        🌐 Show Session Research ({sessionResearchRuns().length})
+                      </button>
+                    </Show>
                   </div>
                 </div>
               }
             >
-              <Show
-                when={s().messages.length > 0 || (activeResearchRun() && !researchDismissed())}
-                fallback={
-                  <div
-                    style={{
-                      flex: '1',
-                      display: 'grid',
-                      'place-items': 'center',
-                      'text-align': 'center',
-                      padding: 'var(--sp-6)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        'flex-direction': 'column',
-                        'align-items': 'center',
-                        gap: '10px',
-                      }}
-                    >
-                      <div
-                        aria-hidden="true"
-                        style={{
-                          width: '38px',
-                          height: '38px',
-                          'border-radius': 'var(--r-md)',
-                          background: 'var(--accent-soft)',
-                          border: '1px solid var(--accent-border)',
-                          display: 'grid',
-                          'place-items': 'center',
-                          color: 'var(--accent)',
-                          'font-size': '16px',
-                        }}
-                      >
-                        ✦
-                      </div>
-                      <div
-                        style={{
-                          'font-weight': '600',
-                          color: 'var(--fg)',
-                          'font-size': 'var(--fs-md)',
-                        }}
-                      >
-                        Start the conversation
-                      </div>
-                      <div
-                        style={{
-                          'font-size': 'var(--fs-sm)',
-                          color: 'var(--fg-subtle)',
-                          'max-width': '42ch',
-                          'line-height': '1.55',
-                        }}
-                      >
-                        Ask anything — Mira streams the answer, runs tools, and edits files with
-                        undo.
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          'flex-wrap': 'wrap',
-                          gap: '6px',
-                          'justify-content': 'center',
-                          'margin-top': '6px',
-                        }}
-                      >
-                        <For each={EXAMPLE_PROMPTS}>
-                          {(ex) => (
-                            <button type="button" class="chip" onClick={() => useExample(ex)}>
-                              {ex}
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                      <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
-                        <button
-                          type="button"
-                          class="btn btn-ghost"
-                          onClick={() => setResearchDismissed(false)}
-                          style={{
-                            'margin-top': '6px',
-                            padding: '5px 11px',
-                            'font-size': 'var(--fs-xs)',
-                            border: '1px solid var(--accent-border)',
-                            color: 'var(--accent)',
-                            'border-radius': 'var(--r-sm)',
-                          }}
-                        >
-                          🌐 Show Session Research ({sessionResearchRuns().length})
-                        </button>
-                      </Show>
-                    </div>
-                  </div>
-                }
-              >
                 <Show when={s().messages.length > 0}>
                   {/* Pinned messages strip */}
                   <Show when={pinnedIds().size > 0}>
@@ -1374,6 +1737,7 @@ export function ChatView(props: {
                   <TurnList
                     messages={s().messages}
                     streaming={s().streaming}
+                    liveStreamEvents={s().liveStreamEvents}
                     error={s().error}
                     pinnedIds={pinnedIds()}
                     onCopy={() => toast.success('Copied')}
@@ -1400,18 +1764,7 @@ export function ChatView(props: {
                       }
                       void launchSessionResearch(snippet, 'quick-grounded')
                     }}
-                    onRewind={(m) => {
-                      const sessionId = props.store.state.currentId
-                      const messageId = m.id
-                      if (!sessionId || !messageId) return
-                      void api
-                        .revertSession(sessionId, messageId)
-                        .then(() => {
-                          props.store.loadMessages(sessionId)
-                          toast.success('Rewound to message')
-                        })
-                        .catch((e) => toast.error(`Rewind failed: ${(e as Error).message}`))
-                    }}
+                    onRewind={requestRewind}
                     onPin={togglePin}
                     onClearError={() => props.store.clearError()}
                   />
@@ -1529,7 +1882,6 @@ export function ChatView(props: {
                 <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">
                   {liveStatus()}
                 </div>
-              </Show>
               <div style={{ height: '4px', 'flex-shrink': '0' }} />
             </Show>
           </div>
@@ -1549,9 +1901,8 @@ export function ChatView(props: {
         </Show>
       </div>
 
-      {/* composer */}
-      <Show when={s().currentId}>
-        <div style={{ padding: '0 var(--sp-4) var(--sp-3)' }}>
+      {/* composer — always visible & ready even before a session exists */}
+      <div style={{ padding: '0 var(--sp-4) var(--sp-3)' }}>
           <Show when={runningJobs().length > 0}>
             <div
               style={{
@@ -1753,7 +2104,7 @@ export function ChatView(props: {
               after the current turn
             </div>
           </Show>
-          {/* silent SSE — streaming with no delta yet (event:error store path keeps ErrorCard wired) */}
+          {/* live execution stage while streaming before text deltas */}
           <Show
             when={
               s().streaming &&
@@ -1767,17 +2118,37 @@ export function ChatView(props: {
                 class="dot dot-pulse"
                 style={{ background: 'var(--accent)', width: '8px', height: '8px', flex: 'none' }}
               />
-              <span>Agent is thinking — waiting for the first token…</span>
-              <span
-                style={{
-                  'margin-left': 'auto',
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                }}
-              >
-                SSE stream open
+              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+                {liveStageInfo().stage}
               </span>
+              <Show when={liveStageInfo().detail}>
+                <span
+                  style={{
+                    'font-family': 'var(--font-mono)',
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-muted)',
+                    overflow: 'hidden',
+                    'text-overflow': 'ellipsis',
+                    'white-space': 'nowrap',
+                  }}
+                >
+                  {liveStageInfo().detail}
+                </span>
+              </Show>
+              <Show when={liveStageInfo().steps > 0}>
+                <span
+                  class="tabular-nums"
+                  style={{
+                    'margin-left': 'auto',
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-faint)',
+                    'font-family': 'var(--font-mono)',
+                    'flex-shrink': '0',
+                  }}
+                >
+                  Step {liveStageInfo().steps}
+                </span>
+              </Show>
             </div>
           </Show>
           {/* inline tool permission gates */}
@@ -1791,175 +2162,23 @@ export function ChatView(props: {
               }}
             >
               <For each={s().pendingPermissions}>
-                {(perm) => {
-                  const remainingSec = () =>
-                    perm.expiresAt
-                      ? Math.max(0, Math.ceil((perm.expiresAt - nowMs()) / 1000))
-                      : null
-                  const argsPreview = () => {
-                    const a = perm.args
-                    if (!a || typeof a !== 'object') return ''
-                    if (typeof (a as { command?: unknown }).command === 'string') {
-                      return (a as { command: string }).command
+                {(perm) => (
+                  <PermissionGateCard
+                    perm={perm}
+                    nowMs={nowMs()}
+                    onAllowOnce={() =>
+                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
                     }
-                    try {
-                      return JSON.stringify(a, null, 2).slice(0, 320)
-                    } catch {
-                      return String(a)
+                    onAlwaysAllow={() =>
+                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
+                        alwaysAllowTool: perm.tool,
+                      })
                     }
-                  }
-                  return (
-                    <div
-                      class="approval-gate"
-                      role="dialog"
-                      aria-label={`Permission required for ${perm.tool}`}
-                      style={{
-                        border: '1px solid var(--warn-border)',
-                        background: 'var(--bg-surface)',
-                      }}
-                    >
-                      <div
-                        class="approval-gate-title"
-                        style={{
-                          display: 'flex',
-                          'align-items': 'center',
-                          'justify-content': 'space-between',
-                          gap: '8px',
-                          'flex-wrap': 'wrap',
-                        }}
-                      >
-                        <span
-                          style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}
-                        >
-                          <span>🛡 Permission required</span>
-                          <code
-                            style={{
-                              'font-family': 'var(--font-mono)',
-                              'font-size': 'var(--fs-xs)',
-                              padding: '1px 6px',
-                              'border-radius': 'var(--r-sm)',
-                              background: 'var(--warn-soft)',
-                              color: 'var(--warn)',
-                              border: '1px solid var(--warn-border)',
-                            }}
-                          >
-                            {perm.tool}
-                          </code>
-                          <Show when={perm.risk && perm.risk !== 'low'}>
-                            <span
-                              style={{
-                                'font-size': 'var(--fs-2xs)',
-                                color:
-                                  perm.risk === 'critical' || perm.risk === 'high'
-                                    ? 'var(--danger)'
-                                    : 'var(--warn)',
-                                'text-transform': 'uppercase',
-                                'font-weight': '700',
-                              }}
-                            >
-                              {perm.risk}
-                            </span>
-                          </Show>
-                        </span>
-                        <Show when={remainingSec() !== null}>
-                          <span
-                            class="tabular-nums"
-                            style={{
-                              'font-size': 'var(--fs-2xs)',
-                              'font-family': 'var(--font-mono)',
-                              color: remainingSec()! <= 30 ? 'var(--danger)' : 'var(--fg-faint)',
-                            }}
-                          >
-                            {remainingSec()}s left
-                          </span>
-                        </Show>
-                      </div>
-                      <Show when={argsPreview()}>
-                        <pre
-                          style={{
-                            margin: '0',
-                            padding: '8px 10px',
-                            'border-radius': 'var(--r-sm)',
-                            background: 'var(--bg-app)',
-                            border: '1px solid var(--border)',
-                            'font-family': 'var(--font-mono)',
-                            'font-size': 'var(--fs-xs)',
-                            'white-space': 'pre-wrap',
-                            'word-break': 'break-word',
-                            'max-height': '140px',
-                            overflow: 'auto',
-                            color: 'var(--fg)',
-                          }}
-                        >
-                          {argsPreview()}
-                        </pre>
-                      </Show>
-                      <Show when={perm.reason}>
-                        <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-                          {perm.reason}
-                        </div>
-                      </Show>
-                      <div
-                        style={{
-                          display: 'flex',
-                          gap: '8px',
-                          'flex-wrap': 'wrap',
-                          'margin-top': '2px',
-                        }}
-                      >
-                        <button
-                          type="button"
-                          class="btn btn-solid"
-                          onClick={() =>
-                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
-                          }
-                          style={{
-                            padding: '6px 12px',
-                            'font-size': 'var(--fs-xs)',
-                            'min-height': '32px',
-                          }}
-                        >
-                          ✓ Allow Once
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-outline"
-                          onClick={() =>
-                            void props.store.answerPermission(
-                              perm.toolCallID,
-                              perm.nonce,
-                              'allow',
-                              {
-                                alwaysAllowTool: perm.tool,
-                              },
-                            )
-                          }
-                          style={{
-                            padding: '6px 12px',
-                            'font-size': 'var(--fs-xs)',
-                            'min-height': '32px',
-                          }}
-                        >
-                          Always Allow {perm.tool}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-danger-ghost"
-                          onClick={() =>
-                            void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')
-                          }
-                          style={{
-                            padding: '6px 12px',
-                            'font-size': 'var(--fs-xs)',
-                            'min-height': '32px',
-                          }}
-                        >
-                          ✕ Deny
-                        </button>
-                      </div>
-                    </div>
-                  )
-                }}
+                    onDeny={() =>
+                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')
+                    }
+                  />
+                )}
               </For>
             </div>
           </Show>
@@ -2168,9 +2387,31 @@ export function ChatView(props: {
             <div style={{ 'margin-bottom': '8px' }}>
               <ErrorCard
                 message={s().error!}
+                fallbackModel={fallbackConfiguredModel()}
+                onSwitchModel={() => {
+                  const next = fallbackConfiguredModel()
+                  setSelectedModel(next)
+                  const sid = s().currentId
+                  if (sid) void props.store.updateSession(sid, { model: next })
+                  toast.info(`Switched model to ${next}`)
+                }}
+                onResetWorkspace={() => {
+                  props.store.startDraft()
+                  queueMicrotask(() => inputRef?.focus())
+                }}
                 onDismiss={() => props.store.clearError()}
                 onRetry={() => {
                   props.store.clearError()
+                  const prev = lastSubmittedPrompt()
+                  if (prev) {
+                    void props.store.sendPrompt(
+                      prev.text,
+                      selectedModel() || undefined,
+                      prev.attachments,
+                    )
+                  } else {
+                    queueMicrotask(() => inputRef?.focus())
+                  }
                 }}
               />
             </div>
@@ -2213,6 +2454,10 @@ export function ChatView(props: {
                 const effectiveText = buildEffectivePrompt(raw, pills)
                 if (!effectiveText && attachments.length === 0) return
                 setFilePills([])
+                setLastSubmittedPrompt({
+                  text: effectiveText,
+                  attachments: attachments.length > 0 ? attachments : undefined,
+                })
                 void props.store.sendPrompt(
                   effectiveText,
                   selectedModel() || undefined,
@@ -2229,10 +2474,15 @@ export function ChatView(props: {
                 const id = s().currentId
                 if (id) void props.store.updateSession(id, { model: m })
               }}
-              selectedAgent={s().sessions.find((x) => x.id === s().currentId)?.agent || ''}
+              selectedAgent={
+                s().currentId
+                  ? s().sessions.find((x) => x.id === s().currentId)?.agent || ''
+                  : props.store.draftAgent()
+              }
               onAgentSelect={(a) => {
                 const id = s().currentId
                 if (id) void props.store.updateSession(id, { agent: a })
+                else props.store.setDraftAgent(a)
               }}
               filePills={filePills()}
               onRemovePill={removeFilePill}
@@ -2244,7 +2494,28 @@ export function ChatView(props: {
             />
           </form>
         </div>
-      </Show>
+
+      <PreviewModal
+        open={pendingRewindMsg() !== null}
+        title="Preview rewind"
+        description="Rewinding restores workspace snapshots and removes messages added after the selected turn."
+        resources={rewindPreviewResources()}
+        confirmLabel="Rewind to here"
+        cancelLabel="Keep current state"
+        showDontShowAgain={true}
+        onDontShowAgain={(checked) => {
+          setSkipRewindPreview(checked)
+          try {
+            localStorage.setItem('mira.skipRewindPreview', checked ? '1' : '0')
+          } catch {}
+        }}
+        onConfirm={() => {
+          const target = pendingRewindMsg()
+          setPendingRewindMsg(null)
+          if (target) executeRewind(target)
+        }}
+        onCancel={() => setPendingRewindMsg(null)}
+      />
     </section>
   )
 }

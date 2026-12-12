@@ -1,6 +1,6 @@
-import { For, Show, createSignal, createMemo, onCleanup } from 'solid-js'
+import { For, Show, createSignal, createMemo, onMount, onCleanup } from 'solid-js'
 import type { Message, Part } from '../api/client'
-import { MessagePartView } from './MessagePart'
+import { MessagePartView, DiffViewer } from './MessagePart'
 import {
   MarkdownContent,
   speakText,
@@ -9,12 +9,196 @@ import {
   textForSpeech,
 } from './MarkdownContent'
 import { ProvenancePanel } from './ProvenancePanel'
+import { uxMode } from '../stores/uxMode'
 import {
   extractFilePartMeta,
   extractMessageDisplayText,
   extractMessageTextOnly,
   formatAttachmentSize,
 } from './promptHelpers'
+
+export type LiveStreamEvent = {
+  type: string
+  payload: Record<string, unknown>
+  timestamp: number
+}
+
+type ChangedFileEntry = {
+  path: string
+  action: 'Write' | 'Edit' | 'Patch'
+  added: number
+  removed: number
+  diff?: string
+  before?: string
+  after?: string
+}
+
+function countDiffLines(diff: string): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+') && !line.startsWith('+++')) added++
+    else if (line.startsWith('-') && !line.startsWith('---')) removed++
+  }
+  return { added, removed }
+}
+
+function extractTurnFileChanges(assistantMsgs: Message[], toolMsgs: Message[]): ChangedFileEntry[] {
+  const byPath = new Map<string, ChangedFileEntry>()
+  const allMsgs = [...assistantMsgs, ...toolMsgs]
+  for (const msg of allMsgs) {
+    for (const part of msg.parts ?? []) {
+      if (part.type !== 'tool_call' && part.type !== 'tool_result') continue
+      const toolName = String(part.tool || '').toLowerCase()
+      if (toolName !== 'write' && toolName !== 'edit' && toolName !== 'patch') continue
+      const input = (part.input && typeof part.input === 'object' ? part.input : {}) as Record<
+        string,
+        unknown
+      >
+      const rawPath =
+        typeof input.path === 'string'
+          ? input.path
+          : typeof input.file === 'string'
+            ? input.file
+            : ''
+      const filePath = rawPath.trim()
+      if (!filePath) continue
+
+      const diffRaw =
+        typeof input.diff === 'string'
+          ? input.diff
+          : typeof input.patch === 'string'
+            ? input.patch
+            : typeof part.output === 'string' &&
+                (part.output.includes('@@') || part.output.includes('+++'))
+              ? part.output
+              : undefined
+      const oldStr = typeof input.oldString === 'string' ? input.oldString : undefined
+      const newStr = typeof input.newString === 'string' ? input.newString : undefined
+      const contentStr = typeof input.content === 'string' ? input.content : undefined
+
+      let added = 0
+      let removed = 0
+      if (diffRaw) {
+        const stats = countDiffLines(diffRaw)
+        added = stats.added
+        removed = stats.removed
+      } else if (oldStr !== undefined || newStr !== undefined) {
+        added = newStr ? newStr.split('\n').length : 0
+        removed = oldStr ? oldStr.split('\n').length : 0
+      } else if (contentStr !== undefined) {
+        added = contentStr.split('\n').length
+      }
+
+      const action: ChangedFileEntry['action'] =
+        toolName === 'write' ? 'Write' : toolName === 'patch' ? 'Patch' : 'Edit'
+      const prev = byPath.get(filePath)
+      byPath.set(filePath, {
+        path: filePath,
+        action: prev ? prev.action : action,
+        added: (prev?.added ?? 0) + added,
+        removed: (prev?.removed ?? 0) + removed,
+        diff: diffRaw ?? prev?.diff,
+        before: oldStr ?? prev?.before,
+        after: newStr ?? contentStr ?? prev?.after,
+      })
+    }
+  }
+  return [...byPath.values()]
+}
+
+function shortBasename(p: string): string {
+  const parts = p.split('/').filter(Boolean)
+  if (parts.length <= 2) return p
+  return `…/${parts.slice(-2).join('/')}`
+}
+
+export function deriveLiveStage(
+  events: LiveStreamEvent[] | undefined,
+  parts: Part[],
+): { stage: string; detail?: string; steps: number } {
+  const list = events ?? []
+  let steps = 0
+  let lastTool: { name: string; target?: string } | null = null
+  let sawTextAfterTool = false
+  let sawReasoning = false
+
+  for (const ev of list) {
+    if (ev.type === 'step_start' || ev.type === 'tool_call') steps++
+    if (ev.type === 'tool_call') {
+      const p = ev.payload ?? {}
+      const name = String(p.tool ?? p.name ?? '').toLowerCase()
+      const input = (p.input && typeof p.input === 'object' ? p.input : p) as Record<
+        string,
+        unknown
+      >
+      const target =
+        typeof input.path === 'string'
+          ? shortBasename(input.path)
+          : typeof input.command === 'string'
+            ? input.command.slice(0, 44)
+            : typeof input.pattern === 'string'
+              ? `/${input.pattern.slice(0, 32)}/`
+              : typeof input.url === 'string'
+                ? input.url.slice(0, 44)
+                : undefined
+      lastTool = { name, target }
+      sawTextAfterTool = false
+    } else if (ev.type === 'tool_result') {
+      sawTextAfterTool = false
+    } else if (ev.type === 'reasoning') {
+      sawReasoning = true
+    } else if (ev.type === 'text_delta') {
+      sawTextAfterTool = true
+    }
+  }
+
+  if (!lastTool && parts.length > 0) {
+    for (const part of parts) {
+      if (part.type === 'tool_call' || part.type === 'reasoning') steps++
+      if (part.type === 'tool_call' && part.tool) {
+        const inp = (part.input && typeof part.input === 'object' ? part.input : {}) as Record<
+          string,
+          unknown
+        >
+        const target =
+          typeof inp.path === 'string'
+            ? shortBasename(inp.path)
+            : typeof inp.command === 'string'
+              ? inp.command.slice(0, 44)
+              : undefined
+        lastTool = { name: part.tool.toLowerCase(), target }
+      }
+    }
+  }
+
+  if (sawTextAfterTool && lastTool) {
+    return { stage: 'Synthesizing answer', detail: undefined, steps }
+  }
+  if (lastTool) {
+    const t = lastTool.name
+    if (t === 'read' || t === 'glob' || t === 'list') {
+      return { stage: 'Reading workspace files', detail: lastTool.target, steps }
+    }
+    if (t === 'grep' || t === 'search') {
+      return { stage: 'Searching codebase', detail: lastTool.target, steps }
+    }
+    if (t === 'edit' || t === 'write' || t === 'patch') {
+      return { stage: 'Editing workspace', detail: lastTool.target, steps }
+    }
+    if (t === 'bash') {
+      return { stage: 'Running command', detail: lastTool.target, steps }
+    }
+    if (t === 'webfetch' || t === 'web' || t === 'fetch' || t === 'websearch') {
+      return { stage: 'Checking external source', detail: lastTool.target, steps }
+    }
+    return { stage: `Running ${lastTool.name}`, detail: lastTool.target, steps }
+  }
+  if (sawReasoning) {
+    return { stage: 'Planning next steps', steps }
+  }
+  return { stage: 'Understanding request', steps }
+}
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -99,26 +283,54 @@ export function groupIntoTurns(messages: Message[], streaming: boolean): Turn[] 
 
 // ── Sub-components ───────────────────────────────────────────────────
 
-function TurnProgress(props: { streaming: boolean }) {
+function TurnProgress(props: {
+  streaming: boolean
+  liveEvents?: LiveStreamEvent[]
+  parts: Part[]
+}) {
+  const info = createMemo(() => deriveLiveStage(props.liveEvents, props.parts))
   return (
     <Show when={props.streaming}>
       <div
         data-slot="turn-progress"
-        style={{
-          display: 'flex',
-          'align-items': 'center',
-          gap: '8px',
-          padding: '6px 0',
-          'font-size': 'var(--fs-xs)',
-          color: 'var(--fg-subtle)',
-        }}
+        class="mira-live-stage"
+        role="status"
+        aria-live="polite"
       >
-        <div class="streaming-indicator" aria-label="Generating">
+        <div class="streaming-indicator" aria-label="Working">
           <span class="streaming-dot" />
           <span class="streaming-dot" />
           <span class="streaming-dot" />
         </div>
-        <span>Generating…</span>
+        <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>{info().stage}</span>
+        <Show when={info().detail}>
+          <span
+            style={{
+              'font-family': 'var(--font-mono)',
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-muted)',
+              overflow: 'hidden',
+              'text-overflow': 'ellipsis',
+              'white-space': 'nowrap',
+            }}
+          >
+            {info().detail}
+          </span>
+        </Show>
+        <Show when={info().steps > 0}>
+          <span
+            class="tabular-nums"
+            style={{
+              'margin-left': 'auto',
+              'font-family': 'var(--font-mono)',
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-subtle)',
+              'flex-shrink': '0',
+            }}
+          >
+            Step {info().steps}
+          </span>
+        </Show>
       </div>
     </Show>
   )
@@ -175,7 +387,26 @@ function TurnError(props: { message: string; onDismiss?: () => void; onRetry?: (
 
 function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
   const [open, setOpen] = createSignal(props.defaultOpen ?? false)
-  const count = () => props.parts.length
+  const summary = createMemo(() => {
+    const toolNames: string[] = []
+    let toolCount = 0
+    let reasoningCount = 0
+    for (const p of props.parts) {
+      if (p.type === 'tool_call') {
+        toolCount++
+        if (p.tool && !toolNames.includes(p.tool)) toolNames.push(p.tool)
+      } else if (p.type === 'reasoning') {
+        reasoningCount++
+      }
+    }
+    if (toolCount > 0) {
+      const preview = toolNames.slice(0, 3).join(', ')
+      const more = toolNames.length > 3 ? ` +${toolNames.length - 3}` : ''
+      return `Used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}${preview ? ` (${preview}${more})` : ''}`
+    }
+    const total = reasoningCount || props.parts.length
+    return `Thought through ${total} ${total === 1 ? 'step' : 'steps'}`
+  })
   return (
     <div data-slot="turn-tools" class="ai-studio-thinking">
       <button
@@ -196,11 +427,9 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
         >
           ▶
         </span>
-        <span style={{ 'font-weight': '600', color: 'var(--fg)' }}>
-          Thought for {count()} {count() === 1 ? 'step' : 'steps'}
-        </span>
+        <span style={{ 'font-weight': '600', color: 'var(--fg)' }}>{summary()}</span>
         <span style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)', 'margin-left': 'auto' }}>
-          {open() ? 'Click to collapse' : 'Click to inspect execution'}
+          {open() ? 'Hide trace' : 'Inspect trace'}
         </span>
       </button>
       <Show when={open()}>
@@ -208,6 +437,308 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
             <For each={props.parts}>{(part) => <MessagePartView part={part} />}</For>
           </div>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
+function TurnChangesSummary(props: {
+  changes: ChangedFileEntry[]
+  onUndoTurn?: () => void
+}) {
+  const [expanded, setExpanded] = createSignal(false)
+  const [selectedPath, setSelectedPath] = createSignal<string | null>(null)
+  const totals = createMemo(() => {
+    let added = 0
+    let removed = 0
+    for (const c of props.changes) {
+      added += c.added
+      removed += c.removed
+    }
+    return { added, removed }
+  })
+  const activeEntry = createMemo(() => {
+    const p = selectedPath() ?? props.changes[0]?.path
+    return props.changes.find((c) => c.path === p) ?? props.changes[0]
+  })
+  return (
+    <div data-slot="turn-changes-summary" class="mira-turn-changes">
+      <div class="mira-turn-changes-header">
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap', 'min-width': '0' }}>
+          <span style={{ 'font-weight': '600', color: 'var(--fg)', 'font-size': 'var(--fs-xs)' }}>
+            <span class="tabular-nums">{props.changes.length}</span>{' '}
+            {props.changes.length === 1 ? 'file changed' : 'files changed'}
+          </span>
+          <span
+            class="tabular-nums"
+            style={{
+              display: 'inline-flex',
+              gap: '6px',
+              'font-family': 'var(--font-mono)',
+              'font-size': 'var(--fs-2xs)',
+              'font-weight': '600',
+            }}
+          >
+            <Show when={totals().added > 0}>
+              <span style={{ color: 'var(--ok)' }}>+{totals().added}</span>
+            </Show>
+            <Show when={totals().removed > 0}>
+              <span style={{ color: 'var(--danger)' }}>−{totals().removed}</span>
+            </Show>
+          </span>
+          <span
+            style={{
+              'font-family': 'var(--font-mono)',
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-subtle)',
+              overflow: 'hidden',
+              'text-overflow': 'ellipsis',
+              'white-space': 'nowrap',
+            }}
+          >
+            {props.changes
+              .slice(0, 3)
+              .map((c) => shortBasename(c.path))
+              .join(' · ')}
+            {props.changes.length > 3 ? ` +${props.changes.length - 3}` : ''}
+          </span>
+        </div>
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-shrink': '0' }}>
+          <button
+            type="button"
+            class="msg-action-btn"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded() ? 'true' : 'false'}
+            aria-label={expanded() ? 'Hide file diffs' : 'Review file diffs'}
+            style={{ color: expanded() ? 'var(--accent)' : undefined }}
+          >
+            {expanded() ? 'Hide diff' : 'Review diff'}
+          </button>
+          <Show when={props.onUndoTurn}>
+            <button
+              type="button"
+              class="msg-action-btn"
+              onClick={() => props.onUndoTurn?.()}
+              aria-label="Undo this turn's file changes"
+            >
+              ↩ Undo
+            </button>
+          </Show>
+        </div>
+      </div>
+      <Show when={expanded()}>
+        <div style={{ 'border-top': '1px solid var(--border)', padding: '8px 10px', display: 'flex', 'flex-direction': 'column', gap: '8px', background: 'var(--bg-app)' }}>
+          <Show when={props.changes.length > 1}>
+            <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px' }}>
+              <For each={props.changes}>
+                {(ch) => {
+                  const isSel = () => (activeEntry()?.path ?? '') === ch.path
+                  return (
+                    <button
+                      type="button"
+                      class="msg-action-btn"
+                      onClick={() => setSelectedPath(ch.path)}
+                      aria-label={`Inspect diff for ${ch.path}`}
+                      style={{
+                        'font-family': 'var(--font-mono)',
+                        background: isSel() ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        color: isSel() ? 'var(--accent)' : 'var(--fg-muted)',
+                        border: isSel() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                      }}
+                    >
+                      {shortBasename(ch.path)}
+                    </button>
+                  )
+                }}
+              </For>
+            </div>
+          </Show>
+          <Show when={activeEntry()}>
+            {(entry) => (
+              <DiffViewer
+                path={entry().path}
+                diff={entry().diff}
+                before={entry().before}
+                after={entry().after}
+              />
+            )}
+          </Show>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
+function CopyButton(props: { text: string; onCopy?: (text: string) => void }) {
+  const [copied, setCopied] = createSignal(false)
+  let timer: number | undefined
+  onCleanup(() => {
+    if (timer) clearTimeout(timer)
+  })
+  return (
+    <button
+      type="button"
+      class="msg-action-btn"
+      onClick={() => {
+        void navigator.clipboard.writeText(props.text)
+        props.onCopy?.(props.text)
+        setCopied(true)
+        if (timer) clearTimeout(timer)
+        timer = window.setTimeout(() => setCopied(false), 1400)
+      }}
+      aria-label={copied() ? 'Copied to clipboard' : 'Copy message'}
+      style={{ color: copied() ? 'var(--ok)' : undefined }}
+    >
+      {copied() ? '✓ Copied' : '⧉ Copy'}
+    </button>
+  )
+}
+
+function AssistantTurnActions(props: {
+  message: Message
+  msgText: string
+  isPinned: boolean
+  isStreamingLatest: boolean
+  onCopy?: (text: string) => void
+  onRewind?: (msg: Message) => void
+  onPin?: (id: string) => void
+  onBranch?: (msg: Message) => void
+  onCheckpoint?: (msg: Message) => void
+  onFanout?: (msg: Message) => void
+  onResearchFromTurn?: (msg: Message) => void
+}) {
+  const [moreOpen, setMoreOpen] = createSignal(false)
+  let rootRef: HTMLDivElement | undefined
+
+  onMount(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (moreOpen() && rootRef && !rootRef.contains(e.target as Node)) {
+        setMoreOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && moreOpen()) setMoreOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    window.addEventListener('keydown', onKey)
+    onCleanup(() => {
+      document.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('keydown', onKey)
+    })
+  })
+
+  const hasMoreItems = () =>
+    Boolean(
+      props.onPin ||
+        props.onBranch ||
+        props.onCheckpoint ||
+        (props.onFanout && uxMode() !== 'beginner') ||
+        props.onResearchFromTurn,
+    )
+
+  return (
+    <div
+      ref={rootRef}
+      class="msg-actions"
+      data-slot="turn-assistant-actions"
+      style={{ position: 'relative' }}
+    >
+      <CopyButton text={props.msgText} onCopy={props.onCopy} />
+      <Show when={textForSpeech(props.msgText)}>
+        <SpeakButton text={props.msgText} disabled={props.isStreamingLatest} />
+      </Show>
+      <Show when={props.onRewind}>
+        <button
+          type="button"
+          class="msg-action-btn"
+          onClick={() => props.onRewind?.(props.message)}
+          aria-label="Rewind to this message"
+        >
+          ↩ Rewind
+        </button>
+      </Show>
+      <Show when={hasMoreItems()}>
+        <div style={{ position: 'relative', display: 'inline-flex' }}>
+          <button
+            type="button"
+            class="msg-action-btn"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-label="More turn actions"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen() ? 'true' : 'false'}
+          >
+            •••
+          </button>
+          <Show when={moreOpen()}>
+            <div role="menu" aria-label="More turn actions" class="mira-more-menu">
+              <Show when={props.onPin}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="mira-more-menu-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    props.onPin?.(props.message.id)
+                  }}
+                >
+                  {props.isPinned ? 'Unpin message' : 'Pin message'}
+                </button>
+              </Show>
+              <Show when={props.onBranch}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="mira-more-menu-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    props.onBranch?.(props.message)
+                  }}
+                >
+                  Branch from here
+                </button>
+              </Show>
+              <Show when={props.onCheckpoint}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="mira-more-menu-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    props.onCheckpoint?.(props.message)
+                  }}
+                >
+                  Save checkpoint
+                </button>
+              </Show>
+              <Show when={props.onFanout && uxMode() !== 'beginner'}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="mira-more-menu-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    props.onFanout?.(props.message)
+                  }}
+                >
+                  Fan out parallel tracks
+                </button>
+              </Show>
+              <Show when={props.onResearchFromTurn}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="mira-more-menu-item"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    props.onResearchFromTurn?.(props.message)
+                  }}
+                >
+                  Research this topic
+                </button>
+              </Show>
+            </div>
+          </Show>
         </div>
       </Show>
     </div>
@@ -401,6 +932,7 @@ function SpeakButton(props: { text: string; disabled?: boolean }) {
 
 export function SessionTurn(props: {
   turn: Turn
+  liveStreamEvents?: LiveStreamEvent[]
   onCopy?: (text: string) => void
   onBranch?: (msg: Message) => void
   onCheckpoint?: (msg: Message) => void
@@ -414,6 +946,17 @@ export function SessionTurn(props: {
   const userMsg = () => turn().userMessage
   const assistantMsgs = () => turn().assistantMessages
   const toolMsgs = () => turn().toolMessages
+  const turnChanges = createMemo(() => extractTurnFileChanges(assistantMsgs(), toolMsgs()))
+  const allTurnParts = createMemo(() => {
+    const out: Part[] = []
+    for (const m of assistantMsgs()) {
+      if (m.parts) out.push(...m.parts)
+    }
+    for (const m of toolMsgs()) {
+      if (m.parts) out.push(...m.parts)
+    }
+    return out
+  })
 
   const timeOf = (m: Message) => new Date(m.createdAt).toLocaleTimeString()
   const contentOf = (m: Message) => extractMessageDisplayText(m)
@@ -558,6 +1101,7 @@ export function SessionTurn(props: {
                 </Show>
               </div>
               <div class="msg-actions" data-slot="turn-user-actions">
+                <CopyButton text={contentOf(m)} onCopy={props.onCopy} />
                 <Show when={props.onPin}>
                   <button
                     type="button"
@@ -568,7 +1112,7 @@ export function SessionTurn(props: {
                     {isPinned() ? 'Unpin' : '📌 Pin'}
                   </button>
                 </Show>
-                <Show when={props.onBranch}>
+                <Show when={props.onBranch && uxMode() !== 'beginner'}>
                   <button
                     type="button"
                     class="msg-action-btn"
@@ -578,17 +1122,6 @@ export function SessionTurn(props: {
                     ⎇ Branch
                   </button>
                 </Show>
-                <button
-                  type="button"
-                  class="msg-action-btn"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(contentOf(m))
-                    props.onCopy?.(contentOf(m))
-                  }}
-                  aria-label="Copy"
-                >
-                  ⧉ Copy
-                </button>
               </div>
             </div>
           )
@@ -688,82 +1221,19 @@ export function SessionTurn(props: {
                 </Show>
 
                 {/* Actions */}
-                <div class="msg-actions" data-slot="turn-assistant-actions">
-                  <Show when={props.onPin}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onPin?.(m.id)}
-                      aria-label={isPinned() ? 'Unpin' : 'Pin'}
-                    >
-                      {isPinned() ? 'Unpin' : '📌 Pin'}
-                    </button>
-                  </Show>
-                  <Show when={props.onBranch}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onBranch?.(m)}
-                      aria-label="Branch"
-                    >
-                      ⎇ Branch
-                    </button>
-                  </Show>
-                  <Show when={props.onCheckpoint}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onCheckpoint?.(m)}
-                      aria-label="Save checkpoint"
-                    >
-                      ⚑ Checkpoint
-                    </button>
-                  </Show>
-                  <Show when={props.onFanout}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onFanout?.(m)}
-                      aria-label="Fan out parallel branches"
-                    >
-                      ⑂ Fan Out
-                    </button>
-                  </Show>
-                  <Show when={props.onResearchFromTurn}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onResearchFromTurn?.(m)}
-                      aria-label="Research online from turn"
-                    >
-                      🌐 Research
-                    </button>
-                  </Show>
-                  <button
-                    type="button"
-                    class="msg-action-btn"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(msgText())
-                      props.onCopy?.(msgText())
-                    }}
-                    aria-label="Copy"
-                  >
-                    ⧉ Copy
-                  </button>
-                  <Show when={textForSpeech(msgText())}>
-                    <SpeakButton text={msgText()} disabled={isLatestStreamingMessage()} />
-                  </Show>
-                  <Show when={props.onRewind}>
-                    <button
-                      type="button"
-                      class="msg-action-btn"
-                      onClick={() => props.onRewind?.(m)}
-                      aria-label="Rewind"
-                    >
-                      ↩ Rewind
-                    </button>
-                  </Show>
-                </div>
+                <AssistantTurnActions
+                  message={m}
+                  msgText={msgText()}
+                  isPinned={isPinned()}
+                  isStreamingLatest={isLatestStreamingMessage()}
+                  onCopy={props.onCopy}
+                  onRewind={props.onRewind}
+                  onPin={props.onPin}
+                  onBranch={props.onBranch}
+                  onCheckpoint={props.onCheckpoint}
+                  onFanout={props.onFanout}
+                  onResearchFromTurn={props.onResearchFromTurn}
+                />
               </div>
             </div>
           )
@@ -848,8 +1318,24 @@ export function SessionTurn(props: {
         )}
       </For>
 
+      {/* Per-turn modified files summary + inline diff + undo */}
+      <Show when={!turn().isStreaming && turnChanges().length > 0}>
+        <TurnChangesSummary
+          changes={turnChanges()}
+          onUndoTurn={
+            props.onRewind && (userMsg() || assistantMsgs()[0])
+              ? () => props.onRewind?.(userMsg() ?? assistantMsgs()[0]!)
+              : undefined
+          }
+        />
+      </Show>
+
       {/* Progress indicator */}
-      <TurnProgress streaming={turn().isStreaming} />
+      <TurnProgress
+        streaming={turn().isStreaming}
+        liveEvents={props.liveStreamEvents}
+        parts={allTurnParts()}
+      />
 
       {/* Error */}
       <Show when={turn().error}>
@@ -864,6 +1350,7 @@ export function SessionTurn(props: {
 export function TurnList(props: {
   messages: Message[]
   streaming: boolean
+  liveStreamEvents?: LiveStreamEvent[]
   error?: string | null
   onCopy?: (text: string) => void
   onBranch?: (msg: Message) => void
@@ -891,9 +1378,12 @@ export function TurnList(props: {
       style={{ display: 'flex', 'flex-direction': 'column', gap: 'var(--sp-5)' }}
     >
       <For each={turnsWithError()}>
-        {(turn) => (
+        {(turn, idx) => (
           <SessionTurn
             turn={turn}
+            liveStreamEvents={
+              idx() === turnsWithError().length - 1 ? props.liveStreamEvents : undefined
+            }
             onCopy={props.onCopy}
             onBranch={props.onBranch}
             onCheckpoint={props.onCheckpoint}

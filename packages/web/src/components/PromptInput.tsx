@@ -1554,7 +1554,7 @@ export function PromptInput(props: {
           props.researchMode && props.researchMode !== 'off'
             ? `Live Online Research (${props.researchMode === 'deep-investigation' ? 'Deep Plan' : 'Quick Grounded'}) — ask anything to search the web…`
             : (props.placeholder ??
-              'Message Mira…  ( / for commands · /research · /fanout · @ for files · paste/drop screenshots · ⌘K palette )')
+              'Ask Mira anything…  ( / commands · @ files · paste screenshots · ⌘K )')
         }
         aria-label="Message Mira"
         aria-autocomplete="list"

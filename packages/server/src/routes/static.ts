@@ -55,6 +55,10 @@ const API_ROUTE_PREFIXES = [
   '/review',
   // Registered route (index.ts: /eval/model/:model) that had no prefix.
   '/eval',
+  '/orgs',
+  '/coordination',
+  '/goal',
+  '/repo',
 ]
 
 function isApiRoute(path: string): boolean {

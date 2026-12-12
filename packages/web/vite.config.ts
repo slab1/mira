@@ -172,6 +172,121 @@ const httpProxyOpts = {
   },
 }
 
+const proxyConfig = {
+  // Proxy API + WebSocket to Mira server (IPv4 — server binds 127.0.0.1).
+  // changeOrigin: true forwards the Origin/Authorization headers so the
+  // server's auth gate sees the bearer token the browser sent.
+  '/auth': { ...httpProxyOpts },
+  '/me': { ...httpProxyOpts },
+  '/orgs': { ...httpProxyOpts },
+  '/session': { ...httpProxyOpts },
+  '/tools': { ...httpProxyOpts },
+  '/permission': { ...httpProxyOpts },
+  '/health': { ...httpProxyOpts },
+  '/skills': { ...httpProxyOpts },
+  '/mcp': { ...httpProxyOpts },
+  '/dev': { ...httpProxyOpts },
+  '/learning': { ...httpProxyOpts },
+  '/knowledge': { ...httpProxyOpts },
+  '/finding': { ...httpProxyOpts },
+  '/goal': { ...httpProxyOpts },
+  '/repo': { ...httpProxyOpts },
+  '/coordination': { ...httpProxyOpts },
+  '/job': {
+    ...httpProxyOpts,
+    bypass: (req: any) => {
+      if (String(req?.url ?? '').startsWith('/jobs')) return bypassSpaNavigation(req)
+    },
+  },
+  '/guardrails': { ...httpProxyOpts },
+  '/config': { ...httpProxyOpts },
+  '/provider': { ...httpProxyOpts },
+  '/providers': { ...httpProxyOpts },
+  '/commands': { ...httpProxyOpts },
+  '/agents': { ...httpProxyOpts },
+  '/admin': { ...httpProxyOpts },
+  '/workspaces': { ...httpProxyOpts },
+  '/workspace': { ...httpProxyOpts },
+  '/voice': { ...httpProxyOpts },
+  '/complete': { ...httpProxyOpts },
+  '/autocomplete': { ...httpProxyOpts },
+  '/terminal': {
+    target: API_TARGET,
+    changeOrigin: true,
+    ws: true,
+    rewriteWsOrigin: true,
+    configure: (proxy: any) => {
+      proxy.on('error', () => {})
+      proxy.on('proxyReqWs', (_proxyReq: any, _req: any, socket: any) => {
+        socket.on('error', () => {})
+      })
+    },
+  },
+  '/metrics': { ...httpProxyOpts },
+  '/dashboard': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/evolution': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/engines': { ...httpProxyOpts },
+  '/shadow': { ...httpProxyOpts },
+  '/canary': { ...httpProxyOpts },
+  '/memory': { ...httpProxyOpts },
+  '/gateway': { ...httpProxyOpts },
+  '/eval': { ...httpProxyOpts },
+  '/community': { ...httpProxyOpts },
+  '/manager': { ...httpProxyOpts },
+  '/webhooks': { ...httpProxyOpts },
+  '/v1': { ...httpProxyOpts },
+  '/symbol': { ...httpProxyOpts },
+  '/jobs': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/task': { ...httpProxyOpts },
+  '/files': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/artifacts': { ...httpProxyOpts },
+  '/changes': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/missions': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/cost': { ...httpProxyOpts },
+  '/research': { ...httpProxyOpts },
+  '/review': { ...httpProxyOpts },
+  '/ws': {
+    target: API_TARGET,
+    ws: true,
+    changeOrigin: true,
+    rewriteWsOrigin: true,
+    configure: (proxy: any) => {
+      // Gracefully ignore writeAfterFIN during watch restart (HMR reconnect)
+      // and ECONNREFUSED/ECONNRESET while the server is (re)starting or client disconnects.
+      proxy.on('error', (err: Error & { code?: string }) => {
+        const msg = String(err?.message ?? err)
+        const code = (err as { code?: string })?.code
+        if (
+          msg.includes('writeAfterFIN') ||
+          code === 'ECONNRESET' ||
+          code === 'ECONNREFUSED' ||
+          msg.includes('ECONNREFUSED') ||
+          msg.includes('ECONNRESET') ||
+          msg.includes('read ECONNRESET')
+        )
+          return
+      })
+      proxy.on('proxyReqWs', (_proxyReq: any, _req: any, socket: any) => {
+        socket.on('error', (err: any) => {
+          if (err?.code === 'ECONNRESET' || String(err?.message || '').includes('ECONNRESET')) {
+            return
+          }
+        })
+      })
+    },
+  },
+}
+
+const mountTokenMiddlewares = (middlewares: any) => {
+  const sendToken = (_req: any, res: any) => {
+    res.setHeader('Content-Type', 'application/json')
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
+  }
+  middlewares.use('/auth/token', sendToken)
+  middlewares.use('/__mira/token', sendToken)
+}
+
 export default defineConfig({
   root: __dirname,
   customLogger: logger,
@@ -181,16 +296,10 @@ export default defineConfig({
     {
       name: 'mira-auth-token-endpoint',
       configureServer(server: any) {
-        server.middlewares.use('/auth/token', (_req: any, res: any) => {
-          res.setHeader('Content-Type', 'application/json')
-          res.setHeader('Access-Control-Allow-Origin', '*')
-          res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
-        })
-        server.middlewares.use('/__mira/token', (_req: any, res: any) => {
-          res.setHeader('Content-Type', 'application/json')
-          res.setHeader('Access-Control-Allow-Origin', '*')
-          res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
-        })
+        mountTokenMiddlewares(server.middlewares)
+      },
+      configurePreviewServer(server: any) {
+        mountTokenMiddlewares(server.middlewares)
       },
     } as any,
   ],
@@ -208,106 +317,15 @@ export default defineConfig({
     cors: true,
     // Allow Cloudflare tunnel hosts — Vite ServerOptions allows boolean true (Vite 6+)
     allowedHosts: true,
-    proxy: {
-      // Proxy API + WebSocket to Mira server (IPv4 — server binds 127.0.0.1).
-      // changeOrigin: true forwards the Origin/Authorization headers so the
-      // server's auth gate sees the bearer token the browser sent.
-      '/auth': { ...httpProxyOpts },
-      '/me': { ...httpProxyOpts },
-      '/session': { ...httpProxyOpts },
-      '/tools': { ...httpProxyOpts },
-      '/permission': { ...httpProxyOpts },
-      '/health': { ...httpProxyOpts },
-      '/skills': { ...httpProxyOpts },
-      '/mcp': { ...httpProxyOpts },
-      '/dev': { ...httpProxyOpts },
-      '/learning': { ...httpProxyOpts },
-      '/knowledge': { ...httpProxyOpts },
-      '/finding': { ...httpProxyOpts },
-      '/job': {
-        ...httpProxyOpts,
-        bypass: (req: any) => {
-          if (String(req?.url ?? '').startsWith('/jobs')) return bypassSpaNavigation(req)
-        },
-      },
-      '/guardrails': { ...httpProxyOpts },
-      '/config': { ...httpProxyOpts },
-      '/provider': { ...httpProxyOpts },
-      '/providers': { ...httpProxyOpts },
-      '/commands': { ...httpProxyOpts },
-      '/agents': { ...httpProxyOpts },
-      '/admin': { ...httpProxyOpts },
-      '/workspaces': { ...httpProxyOpts },
-      '/workspace': { ...httpProxyOpts },
-      '/voice': { ...httpProxyOpts },
-      '/complete': { ...httpProxyOpts },
-      '/autocomplete': { ...httpProxyOpts },
-      '/terminal': {
-        target: API_TARGET,
-        changeOrigin: true,
-        ws: true,
-        rewriteWsOrigin: true,
-        configure: (proxy) => {
-          proxy.on('error', () => {})
-          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
-            socket.on('error', () => {})
-          })
-        },
-      },
-      '/metrics': { ...httpProxyOpts },
-      '/dashboard': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/evolution': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/engines': { ...httpProxyOpts },
-      '/shadow': { ...httpProxyOpts },
-      '/canary': { ...httpProxyOpts },
-      '/memory': { ...httpProxyOpts },
-      '/gateway': { ...httpProxyOpts },
-      '/eval': { ...httpProxyOpts },
-      '/community': { ...httpProxyOpts },
-      '/manager': { ...httpProxyOpts },
-      '/webhooks': { ...httpProxyOpts },
-      '/v1': { ...httpProxyOpts },
-      '/symbol': { ...httpProxyOpts },
-      '/jobs': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/task': { ...httpProxyOpts },
-      '/files': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/artifacts': { ...httpProxyOpts },
-      '/changes': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/missions': { ...httpProxyOpts, bypass: bypassSpaNavigation },
-      '/cost': { ...httpProxyOpts },
-      '/research': { ...httpProxyOpts },
-      '/review': { ...httpProxyOpts },
-      '/ws': {
-        target: API_TARGET,
-        ws: true,
-        changeOrigin: true,
-        rewriteWsOrigin: true,
-        configure: (proxy) => {
-          // Gracefully ignore writeAfterFIN during watch restart (HMR reconnect)
-          // and ECONNREFUSED/ECONNRESET while the server is (re)starting or client disconnects.
-          proxy.on('error', (err: Error & { code?: string }) => {
-            const msg = String(err?.message ?? err)
-            const code = (err as { code?: string })?.code
-            if (
-              msg.includes('writeAfterFIN') ||
-              code === 'ECONNRESET' ||
-              code === 'ECONNREFUSED' ||
-              msg.includes('ECONNREFUSED') ||
-              msg.includes('ECONNRESET') ||
-              msg.includes('read ECONNRESET')
-            )
-              return
-          })
-          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
-            socket.on('error', (err: any) => {
-              if (err?.code === 'ECONNRESET' || String(err?.message || '').includes('ECONNRESET')) {
-                return
-              }
-            })
-          })
-        },
-      },
-    },
+    proxy: proxyConfig,
+  },
+  preview: {
+    port: Number(process.env.MIRA_WEB_PORT ?? 3000),
+    host: true,
+    strictPort: false,
+    cors: true,
+    allowedHosts: true,
+    proxy: proxyConfig,
   },
   build: {
     outDir: 'dist',

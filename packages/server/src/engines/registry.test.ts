@@ -343,6 +343,25 @@ describe('engines registry', () => {
     const hj = (await res.json()) as { ok: boolean; health: { id: string } }
     expect(hj.ok).toBe(true)
     expect(hj.health.id).toBe('agent')
+
+    // GET /engines/registry/health
+    res = await app.fetch(new Request('http://x/engines/registry/health'))
+    expect(res.status).toBe(200)
+    const rhj = (await res.json()) as { ok: boolean; health: { id: string; status: string; capabilities: string[] } }
+    expect(rhj.ok).toBe(true)
+    expect(rhj.health.id).toBe('registry')
+    expect(rhj.health.status).toBe('healthy')
+    expect(rhj.health.capabilities).toContain('registry-core')
+
+    // GET /engines/health
+    res = await app.fetch(new Request('http://x/engines/health'))
+    expect(res.status).toBe(200)
+    const allH = (await res.json()) as { ok: boolean; count: number; health: Record<string, { id: string; status: string }> }
+    expect(allH.ok).toBe(true)
+    expect(allH.count).toBe(15)
+    expect(allH.health.registry).toBeDefined()
+    expect(allH.health.registry.status).toBe('healthy')
+
     // POST /engines/:id/benchmark
     res = await app.fetch(new Request('http://x/engines/model/benchmark', { method: 'POST' }))
     expect(res.status).toBe(200)

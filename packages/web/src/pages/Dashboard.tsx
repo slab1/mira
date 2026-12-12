@@ -74,7 +74,23 @@ export default function DashboardPage() {
       ])
       if (dashRes) setData(dashRes)
       if (engRes?.engines) setEngines(engRes.engines)
-      if (healthRes?.health) setEngineHealth(healthRes.health)
+      if (healthRes?.health) {
+        const hMap = { ...healthRes.health }
+        if (!hMap['registry']) {
+          const list = engRes?.engines || []
+          const count = list.length || Object.keys(hMap).length
+          if (count > 0) {
+            const hasUnhealthy = Object.values(hMap).some((h) => h.status === 'unhealthy')
+            hMap['registry'] = {
+              id: 'registry',
+              status: hasUnhealthy ? 'degraded' : 'healthy',
+              latencyMs: 0,
+              message: `${count} modular engines governed`,
+            }
+          }
+        }
+        setEngineHealth(hMap)
+      }
       if (Array.isArray(agentsRes)) setAgentTemplates(agentsRes)
     } catch (e) {
       setError(String(e))
@@ -91,7 +107,7 @@ export default function DashboardPage() {
 
   const metrics = (): KeyMetric[] => {
     const list: KeyMetric[] = []
-    const healthEntries = Object.values(engineHealth())
+    const healthEntries = Object.values(engineHealth()).filter((h) => h.id !== 'registry')
     const engTotal = engines().length || healthEntries.length
     const healthyEngs = healthEntries.filter((h) => h.status === 'healthy').length
     list.push({
@@ -390,9 +406,29 @@ export default function DashboardPage() {
           >
             <For each={flagshipInitiatives}>
               {(init) => {
-                const health = () => engineHealth()[init.id]
+                const health = () => {
+                  const direct = engineHealth()[init.id]
+                  if (direct) return direct
+                  if (init.id === 'registry') {
+                    const list = engines()
+                    const healthMap = engineHealth()
+                    const total = list.length || Object.keys(healthMap).filter((k) => k !== 'registry').length
+                    if (total > 0) {
+                      const healthVals = Object.values(healthMap).filter((h) => h.id !== 'registry')
+                      const hasUnhealthy = healthVals.some((h) => h.status === 'unhealthy')
+                      return {
+                        id: 'registry',
+                        status: hasUnhealthy ? 'degraded' : 'healthy',
+                        latencyMs: 0,
+                        message: `${total} engines governed`,
+                      }
+                    }
+                  }
+                  return undefined
+                }
                 const status = () => health()?.status ?? 'unknown'
                 const isHealthy = () => status() === 'healthy'
+                const isDegraded = () => status() === 'degraded'
                 const isUnknown = () => status() === 'unknown'
                 return (
                   <div
@@ -419,15 +455,19 @@ export default function DashboardPage() {
                           'border-radius': '4px',
                           background: isHealthy()
                             ? 'var(--ok-soft)'
-                            : isUnknown()
-                              ? 'var(--bg-canvas)'
-                              : 'var(--danger-soft)',
+                            : isDegraded()
+                              ? 'var(--warn-soft)'
+                              : isUnknown()
+                                ? 'var(--bg-canvas)'
+                                : 'var(--danger-soft)',
                           color: isHealthy()
                             ? 'var(--ok)'
-                            : isUnknown()
-                              ? 'var(--fg-subtle)'
-                              : 'var(--danger)',
-                          border: isUnknown() ? '1px solid var(--border)' : 'none',
+                            : isDegraded()
+                              ? 'var(--warn)'
+                              : isUnknown()
+                                ? 'var(--fg-subtle)'
+                                : 'var(--danger)',
+                          border: isUnknown() ? '1px solid var(--border)' : isDegraded() ? '1px solid var(--warn-border)' : 'none',
                         }}
                       >
                         {status().toUpperCase()}

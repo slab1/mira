@@ -3029,3 +3029,157 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
+/* ── UX Refresh: Workspace Breadcrumb, Turn Changes, Live Stage & Menus ── */
+
+.mira-workspace-crumb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+.mira-workspace-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 14px;
+  width: min(440px, calc(100vw - 28px));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 90;
+}
+
+.mira-live-stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: var(--fs-xs);
+  color: var(--fg-subtle);
+}
+
+.mira-turn-changes {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+  max-width: 82ch;
+}
+
+.mira-turn-changes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  flex-wrap: wrap;
+}
+
+.mira-more-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  min-width: 192px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 80;
+}
+
+.mira-more-menu-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  padding: 7px 10px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.mira-more-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.mira-perm-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+}
+
+.mira-perm-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  font-size: var(--fs-xs);
+}
+
+.mira-perm-key {
+  color: var(--fg-faint);
+  font-weight: 600;
+  font-size: var(--fs-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-top: 2px;
+}
+
+.mira-perm-val {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--fg);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.mira-perm-text {
+  color: var(--fg-muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+@media (max-width: 767px) {
+  .mira-workspace-crumb {
+    padding: 4px 10px;
+  }
+  .mira-workspace-popover {
+    right: 10px;
+    left: 10px;
+    width: auto;
+  }
+  .msg-actions {
+    opacity: 1;
+  }
+  .msg-action-btn,
+  .mira-more-menu-item {
+    min-height: 36px;
+  }
+}

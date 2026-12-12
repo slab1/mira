@@ -284,6 +284,22 @@ export function MiraGoldLayout(props: {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = createSignal<boolean>(false)
   const [isRightSidebarOpen, setIsRightSidebarOpen] = createSignal<boolean>(false)
   const [showSessions, setShowSessions] = createSignal<boolean>(window.innerWidth >= 1024)
+  const [navCollapsed, setNavCollapsed] = createSignal<boolean>((() => {
+    try {
+      return localStorage.getItem('mira.navCollapsed') === '1'
+    } catch {
+      return false
+    }
+  })())
+  const toggleNavCollapsed = () => {
+    setNavCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('mira.navCollapsed', next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }
   const [showActivity, setShowActivity] = createSignal<boolean>(false)
   const [showProfileMenu, setShowProfileMenu] = createSignal<boolean>(false)
   const [meProfile, setMeProfile] = createSignal<MeProfile | null>(null)
@@ -1161,15 +1177,12 @@ export function MiraGoldLayout(props: {
                       </span>
                       <span
                         style={{
-                          'font-size': '10px',
-                          color: 'var(--ok)',
-                          background: 'var(--ok-soft)',
-                          padding: '2px 6px',
-                          'border-radius': '4px',
-                          'font-weight': '600',
+                          'font-size': '10.5px',
+                          color: 'var(--fg-subtle)',
+                          'font-family': 'var(--font-mono)',
                         }}
                       >
-                        ENABLED
+                        Ready
                       </span>
                     </div>
                     <div
@@ -1335,8 +1348,8 @@ export function MiraGoldLayout(props: {
                         border: active()
                           ? '1px solid var(--accent-border)'
                           : '1px solid transparent',
-                        background: active() ? 'var(--grad-brand)' : 'transparent',
-                        color: active() ? 'var(--on-accent)' : 'var(--fg-muted)',
+                        background: active() ? 'var(--accent-soft)' : 'transparent',
+                        color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                         'font-size': '13.5px',
                         'font-weight': active() ? '700' : '500',
                         cursor: 'pointer',
@@ -1517,79 +1530,113 @@ export function MiraGoldLayout(props: {
         <aside
           aria-label="Primary navigation"
           style={{
-            width: '216px',
+            width: navCollapsed() ? '66px' : '204px',
             'flex-shrink': '0',
             background: 'var(--bg-canvas)',
             'border-right': '1px solid var(--border)',
             display: 'flex',
             'flex-direction': 'column',
-            padding: '14px 12px',
-            gap: '14px',
+            padding: navCollapsed() ? '12px 8px' : '14px 12px',
+            gap: '12px',
             'user-select': 'none',
+            transition: 'width 0.16s ease, padding 0.16s ease',
           }}
         >
-          {/* Brand Monogram Header */}
-          <button
-            type="button"
-            onClick={() => selectWorkspace('work', 'chat')}
-            title="Go to Mira Chat"
+          {/* Brand Monogram Header + Collapse Toggle */}
+          <div
             style={{
               display: 'flex',
               'align-items': 'center',
-              gap: '10px',
-              padding: '6px 8px 14px',
+              'justify-content': navCollapsed() ? 'center' : 'space-between',
+              gap: '6px',
+              padding: navCollapsed() ? '2px 0 12px' : '4px 4px 12px',
               'border-bottom': '1px solid var(--border)',
-              background: 'transparent',
-              borderTop: 'none',
-              borderLeft: 'none',
-              borderRight: 'none',
-              cursor: 'pointer',
-              'text-align': 'left',
+              'flex-direction': navCollapsed() ? 'column' : 'row',
             }}
           >
-            <svg width="34" height="28" viewBox="0 0 54 42" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="miraGold" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#FCE183" />
-                  <stop offset="50%" stop-color="#E5B842" />
-                  <stop offset="100%" stop-color="#C5962B" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M4 38 L16 4 L27 28 L38 4 L50 38"
-                stroke="url(#miraGold)"
-                stroke-width="5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M12 38 L22 14 L27 24 L32 14 L42 38"
-                stroke="url(#miraGold)"
-                stroke-width="3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                opacity="0.8"
-              />
-            </svg>
-            <div>
-              <div
-                style={{
-                  'font-size': '17px',
-                  'font-weight': '900',
-                  'letter-spacing': '0.08em',
-                  color: 'var(--accent)',
-                  'line-height': '1.1',
-                }}
-              >
-                MIRA
-              </div>
-              <div
-                style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)', 'font-weight': '500' }}
-              >
-                Autonomous AI
-              </div>
-            </div>
-          </button>
+            <button
+              type="button"
+              onClick={() => selectWorkspace('work', 'chat')}
+              title="Go to Mira Chat"
+              aria-label="Go to Mira Chat"
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                gap: '10px',
+                padding: '2px',
+                background: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                'text-align': 'left',
+              }}
+            >
+              <svg width="30" height="24" viewBox="0 0 54 42" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="miraGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#FCE183" />
+                    <stop offset="50%" stop-color="#E5B842" />
+                    <stop offset="100%" stop-color="#C5962B" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M4 38 L16 4 L27 28 L38 4 L50 38"
+                  stroke="url(#miraGold)"
+                  stroke-width="5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M12 38 L22 14 L27 24 L32 14 L42 38"
+                  stroke="url(#miraGold)"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  opacity="0.8"
+                />
+              </svg>
+              <Show when={!navCollapsed()}>
+                <div>
+                  <div
+                    style={{
+                      'font-size': '16px',
+                      'font-weight': '900',
+                      'letter-spacing': '0.08em',
+                      color: 'var(--accent)',
+                      'line-height': '1.1',
+                    }}
+                  >
+                    MIRA
+                  </div>
+                  <div
+                    style={{ 'font-size': '10px', color: 'var(--fg-subtle)', 'font-weight': '500' }}
+                  >
+                    Autonomous AI
+                  </div>
+                </div>
+              </Show>
+            </button>
+            <button
+              type="button"
+              onClick={toggleNavCollapsed}
+              aria-label={navCollapsed() ? 'Expand navigation rail' : 'Collapse navigation rail'}
+              title={navCollapsed() ? 'Expand sidebar' : 'Compact sidebar'}
+              style={{
+                width: '26px',
+                height: '26px',
+                display: 'grid',
+                'place-items': 'center',
+                background: 'transparent',
+                border: '1px solid var(--border)',
+                'border-radius': '6px',
+                color: 'var(--fg-subtle)',
+                cursor: 'pointer',
+                'flex-shrink': '0',
+                'font-size': '11px',
+              }}
+            >
+              {navCollapsed() ? '›' : '‹'}
+            </button>
+          </div>
 
           {/* Navigation List */}
           <nav
@@ -1610,28 +1657,41 @@ export function MiraGoldLayout(props: {
                     type="button"
                     onClick={() => selectWorkspace(item.id)}
                     aria-current={active() ? 'page' : undefined}
-                    title={item.desc}
+                    aria-label={item.label}
+                    title={`${item.label} — ${item.desc}`}
                     style={{
                       display: 'flex',
                       'align-items': 'center',
-                      'justify-content': 'space-between',
-                      padding: '9px 12px',
-                      'border-radius': '10px',
-                      border: 'none',
-                      background: active() ? 'var(--grad-brand)' : 'transparent',
-                      color: active() ? 'var(--on-accent)' : 'var(--fg-muted)',
+                      'justify-content': navCollapsed() ? 'center' : 'space-between',
+                      padding: navCollapsed() ? '9px' : '8px 11px',
+                      'border-radius': '9px',
+                      border: active()
+                        ? '1px solid var(--accent-border)'
+                        : '1px solid transparent',
+                      background: active() ? 'var(--accent-soft)' : 'transparent',
+                      color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                       'font-size': '13px',
                       'font-weight': active() ? '700' : '500',
                       cursor: 'pointer',
-                      transition: 'all 0.14s ease',
-                      'box-shadow': active() ? 'var(--shadow-card)' : 'none',
+                      transition: 'background 0.14s ease, color 0.14s ease, border-color 0.14s ease',
+                      'box-shadow': active() && !navCollapsed() ? 'inset 3px 0 0 var(--accent)' : 'none',
                       'text-align': 'left',
                       'min-height': '38px',
+                      position: 'relative',
                     }}
                   >
-                    <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-                      <NavIcon name={item.id} size={16} />
-                      <span>{item.label}</span>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        gap: '10px',
+                        'justify-content': navCollapsed() ? 'center' : 'flex-start',
+                      }}
+                    >
+                      <NavIcon name={item.id} size={17} />
+                      <Show when={!navCollapsed()}>
+                        <span>{item.label}</span>
+                      </Show>
                     </div>
                     <Show
                       when={item.id === 'evolution' && pendingProposalsCount() > 0 && !active()}
@@ -1643,8 +1703,11 @@ export function MiraGoldLayout(props: {
                           color: 'var(--accent)',
                           'font-size': '10px',
                           'font-weight': '700',
-                          padding: '1px 6px',
+                          padding: navCollapsed() ? '0 4px' : '1px 6px',
                           'border-radius': '6px',
+                          position: navCollapsed() ? 'absolute' : 'static',
+                          top: navCollapsed() ? '4px' : undefined,
+                          right: navCollapsed() ? '4px' : undefined,
                         }}
                       >
                         {pendingProposalsCount()}
@@ -1657,109 +1720,135 @@ export function MiraGoldLayout(props: {
           </nav>
 
           {/* Bottom Quick Utilities */}
-          <div
-            style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border)',
-              'border-radius': '12px',
-              padding: '10px',
-              display: 'flex',
-              'flex-direction': 'column',
-              gap: '8px',
-            }}
-          >
-            <UXModeSwitcher compact />
-            <div
-              role="radiogroup"
-              aria-label="Color theme"
-              style={{
-                display: 'grid',
-                'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
-                gap: '3px',
-                padding: '3px',
-                background: 'var(--bg-app)',
-                border: '1px solid var(--border)',
-                'border-radius': 'var(--r-md)',
-              }}
-            >
-              <For each={themeOptions}>
-                {(opt) => {
-                  const active = () => props.settings.state.theme === opt.id
-                  return (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={active() ? 'true' : 'false'}
-                      onClick={() => props.settings.setTheme(opt.id)}
-                      style={{
-                        padding: '4px 6px',
-                        'border-radius': 'calc(var(--r-md) - 3px)',
-                        border: active()
-                          ? '1px solid var(--accent-border)'
-                          : '1px solid transparent',
-                        background: active() ? 'var(--bg-surface)' : 'transparent',
-                        color: active() ? 'var(--accent)' : 'var(--fg-muted)',
-                        'font-size': 'var(--fs-2xs)',
-                        'font-weight': active() ? '700' : '500',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  )
+          <Show
+            when={!navCollapsed()}
+            fallback={
+              <div
+                style={{
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  'align-items': 'center',
+                  gap: '8px',
+                  'padding-top': '8px',
+                  'border-top': '1px solid var(--border)',
                 }}
-              </For>
-            </div>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
-              style={{
-                display: 'flex',
-                'align-items': 'center',
-                'justify-content': 'space-between',
-                background: 'var(--bg-canvas)',
-                border: '1px solid var(--border)',
-                color: 'var(--fg-muted)',
-                padding: '7px 10px',
-                'border-radius': '8px',
-                'font-size': '11.5px',
-                cursor: 'pointer',
-              }}
-            >
-              <span>Command Palette</span>
-              <span class="kbd">⌘K</span>
-            </button>
-            <div
-              style={{
-                display: 'flex',
-                'align-items': 'center',
-                'justify-content': 'space-between',
-                padding: '2px 4px',
-                'font-size': '11px',
-                color: 'var(--fg-subtle)',
-              }}
-            >
-              <span style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
-                <span
+              >
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+                  aria-label="Open command palette"
+                  title="Command Palette (⌘K)"
                   style={{
-                    width: '7px',
-                    height: '7px',
+                    width: '38px',
+                    height: '34px',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--fg-muted)',
+                    'border-radius': '8px',
+                    'font-size': '11px',
+                    'font-weight': '600',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ⌘K
+                </button>
+                <span
+                  title={props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
+                  style={{
+                    width: '8px',
+                    height: '8px',
                     'border-radius': '50%',
                     background: props.store.state.connected ? 'var(--ok)' : 'var(--danger)',
                   }}
                 />
-                {props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
-              </span>
-              <Show when={uxMode() !== 'beginner'}>
-                <span
-                  class="tabular-nums"
-                  style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px' }}
-                >
-                  {activeAgentsCount() !== null ? `${activeAgentsCount()} agents` : '—'}
+              </div>
+            }
+          >
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                'border-radius': '12px',
+                padding: '10px',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '8px',
+              }}
+            >
+              <UXModeSwitcher compact />
+              <div
+                role="radiogroup"
+                aria-label="Color theme"
+                style={{
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
+                  gap: '3px',
+                  padding: '3px',
+                  background: 'var(--bg-app)',
+                  border: '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                }}
+              >
+                <For each={themeOptions}>
+                  {(opt) => {
+                    const active = () => props.settings.state.theme === opt.id
+                    return (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={active() ? 'true' : 'false'}
+                        onClick={() => props.settings.setTheme(opt.id)}
+                        style={{
+                          padding: '4px 6px',
+                          'border-radius': 'calc(var(--r-md) - 3px)',
+                          border: active()
+                            ? '1px solid var(--accent-border)'
+                            : '1px solid transparent',
+                          background: active() ? 'var(--bg-surface)' : 'transparent',
+                          color: active() ? 'var(--accent)' : 'var(--fg-muted)',
+                          'font-size': 'var(--fs-2xs)',
+                          'font-weight': active() ? '700' : '500',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  }}
+                </For>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'justify-content': 'space-between',
+                  padding: '2px 4px',
+                  'font-size': '11px',
+                  color: 'var(--fg-subtle)',
+                }}
+              >
+                <span style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
+                  <span
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      'border-radius': '50%',
+                      background: props.store.state.connected ? 'var(--ok)' : 'var(--danger)',
+                    }}
+                  />
+                  {props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
                 </span>
-              </Show>
+                <Show when={uxMode() !== 'beginner'}>
+                  <span
+                    class="tabular-nums"
+                    style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px' }}
+                  >
+                    {activeAgentsCount() !== null ? `${activeAgentsCount()} agents` : '—'}
+                  </span>
+                </Show>
+              </div>
             </div>
-          </div>
+          </Show>
         </aside>
       </Show>
 
@@ -1778,15 +1867,15 @@ export function MiraGoldLayout(props: {
         <header
           class="mira-gold-header"
           style={{
-            height: '54px',
+            height: '50px',
             'flex-shrink': '0',
             'border-bottom': '1px solid var(--border)',
             background: 'var(--bg-app)',
             display: 'flex',
             'align-items': 'center',
             'justify-content': 'space-between',
-            padding: isMobileScreen() ? '0 10px' : '0 18px',
-            gap: isMobileScreen() ? '8px' : '12px',
+            padding: isMobileScreen() ? '0 10px' : '0 16px',
+            gap: isMobileScreen() ? '8px' : '10px',
           }}
         >
           {/* Mobile Menu Trigger */}
@@ -1799,8 +1888,8 @@ export function MiraGoldLayout(props: {
               style={{
                 display: 'grid',
                 'place-items': 'center',
-                width: '40px',
-                height: '40px',
+                width: '44px',
+                height: '44px',
                 'border-radius': '10px',
                 background: 'var(--bg-surface)',
                 border: '1px solid var(--border-strong)',
@@ -1813,60 +1902,100 @@ export function MiraGoldLayout(props: {
             </button>
           </Show>
 
-          {/* Search Input */}
+          {/* Search Input + Command Palette Trigger */}
           <div
             style={{
               display: 'flex',
               'align-items': 'center',
               gap: '8px',
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-strong)',
-              'border-radius': '10px',
-              padding: '5px 10px',
               flex: '1',
               'min-width': '0',
-              'max-width': isMobileScreen() ? '100%' : '380px',
-              color: 'var(--fg-muted)',
-              'min-height': '36px',
+              'max-width': isMobileScreen() ? '100%' : '460px',
             }}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-              style={{ 'flex-shrink': '0', opacity: '0.65' }}
-            >
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <input
-              id="mira-global-search"
-              type="search"
-              aria-label="Filter agents, tools, and workspace files"
-              placeholder={
-                isMobileScreen() ? 'Filter files…' : 'Filter agents, tools, files… ( / )'
-              }
-              value={searchQuery()}
-              onInput={(e) => setSearchQuery(e.currentTarget.value)}
+            <div
               style={{
-                background: 'transparent',
-                border: 'none',
-                outline: 'none',
-                color: 'var(--fg)',
-                width: '100%',
-                'font-size': '12.5px',
+                display: 'flex',
+                'align-items': 'center',
+                gap: '8px',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-strong)',
+                'border-radius': '9px',
+                padding: '4px 10px',
+                flex: '1',
+                'min-width': '0',
+                color: 'var(--fg-muted)',
+                'min-height': '34px',
               }}
-            />
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                style={{ 'flex-shrink': '0', opacity: '0.65' }}
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input
+                id="mira-global-search"
+                type="search"
+                aria-label="Filter agents, tools, and workspace files"
+                placeholder={
+                  isMobileScreen() ? 'Filter files…' : 'Filter agents, tools, files… ( / )'
+                }
+                value={searchQuery()}
+                onInput={(e) => setSearchQuery(e.currentTarget.value)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: 'var(--fg)',
+                  width: '100%',
+                  'font-size': '12.5px',
+                }}
+              />
+            </div>
+            <Show when={!isMobileScreen()}>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+                aria-label="Open command palette"
+                title="Command Palette (⌘K)"
+                style={{
+                  display: 'inline-flex',
+                  'align-items': 'center',
+                  gap: '6px',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-strong)',
+                  color: 'var(--fg-muted)',
+                  padding: '5px 10px',
+                  height: '34px',
+                  'border-radius': '9px',
+                  'font-size': '12px',
+                  'font-weight': '600',
+                  cursor: 'pointer',
+                  'flex-shrink': '0',
+                }}
+              >
+                <span>Commands</span>
+                <span class="kbd">⌘K</span>
+              </button>
+            </Show>
           </div>
 
-          {/* Model Selector in Header */}
-          <Show when={!isMobileScreen()}>
+          {/* Model Selector in Header (shown outside Work/Chat to avoid duplicating PromptInput picker) */}
+          <Show
+            when={
+              !isMobileScreen() && !(currentWorkspace() === 'work' && activeSubTab() === 'chat')
+            }
+          >
             <HeaderModelSelector settings={props.settings} />
           </Show>
 

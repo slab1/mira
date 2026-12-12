@@ -55,7 +55,28 @@ export function mountEngineRoutes(
   app.get('/engines/:id/health', async (c) => {
     const id = c.req.param('id')
     const eng = registry.get(id)
-    if (!eng) return c.json({ error: 'not found', id }, 404)
+    if (!eng) {
+      if (id === 'registry') {
+        const health = await registry.healthAll()
+        const count = Object.keys(health).length
+        const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
+        const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
+        return c.json({
+          ok: true,
+          id: 'registry',
+          health: {
+            id: 'registry',
+            version: '1.0.0',
+            status,
+            latencyMs: 0,
+            message: `${count} modular engines governed`,
+            timestamp: Date.now(),
+            capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
+          },
+        })
+      }
+      return c.json({ error: 'not found', id }, 404)
+    }
     const report = await eng.health()
     return c.json({ ok: true, id, health: report })
   })
@@ -133,6 +154,21 @@ export function mountEngineRoutes(
   // GET /engines/health — aggregated healthAll (convenience, not required but useful)
   app.get('/engines/health', async (c) => {
     const health = await registry.healthAll()
-    return c.json({ ok: true, count: Object.keys(health).length, health, timestamp: Date.now() })
+    const count = Object.keys(health).length
+    const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
+    const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
+    const extendedHealth: Record<string, unknown> = {
+      ...health,
+      registry: {
+        id: 'registry',
+        version: '1.0.0',
+        status,
+        latencyMs: 0,
+        message: `${count} modular engines governed`,
+        timestamp: Date.now(),
+        capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
+      },
+    }
+    return c.json({ ok: true, count, health: extendedHealth, timestamp: Date.now() })
   })
 }
