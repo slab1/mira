@@ -6,7 +6,7 @@
  */
 
 import { createSignal, createEffect } from 'solid-js'
-import { createStore } from 'solid-js/store'
+import { createStore, reconcile } from 'solid-js/store'
 import {
   api,
   addPermissionRule,
@@ -179,6 +179,9 @@ export function createAppStore(
   let inFlightLoadWorkspaces: Promise<WorkspaceEntry[]> | null = null
   let inFlightLoadSessions: Promise<void> | null = null
   let inFlightLoadCost: Promise<void> | null = null
+  const inFlightLoadMessages = new Map<string, Promise<void>>()
+  const dirtyLoadMessages = new Set<string>()
+  let inFlightReconcile: Promise<void> | null = null
 
   function setDraftAgent(agent: string) {
     const normalized = agent.trim()
@@ -365,11 +368,20 @@ export function createAppStore(
   // ── WebSocket: GlobalBus subscription ────────────────────────────
   let reconnectAttempts = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectStabilityTimer: ReturnType<typeof setTimeout> | null = null
 
   let socketIntentionallyClosed = false
 
+  function clearReconnectStabilityTimer() {
+    if (reconnectStabilityTimer) {
+      clearTimeout(reconnectStabilityTimer)
+      reconnectStabilityTimer = null
+    }
+  }
+
   // Exponential backoff reconnect (1s → 2s → 4s … capped at 30s) instead of a
-  // fixed 3s interval — avoids thundering-herd reconnect storms on server recovery.
+  // fixed interval — only resets once the socket proves healthy (receives a
+  // server frame or stays open >= 5s) so failed/unauthorized closes cannot spin at 1s.
   function scheduleReconnect() {
     if (socketIntentionallyClosed) return
     if (reconnectTimer) return
@@ -387,11 +399,12 @@ export function createAppStore(
     }, delay)
   }
 
-  async function reconcileCurrentSession(reason?: {
+  function reconcileCurrentSession(reason?: {
     expected?: number
     received?: number
     reset?: boolean
-  }) {
+  }): Promise<void> {
+    if (inFlightReconcile) return inFlightReconcile
     const id = state.currentId
     if (reason?.reset) {
       console.warn('[realtime] server sequence reset detected — reconciling session state')
@@ -400,29 +413,41 @@ export function createAppStore(
         `[realtime] WebSocket sequence gap (expected ${reason.expected}, got ${reason.received}) — reconciling state`,
       )
     }
-    try {
-      await loadSessions?.()
-    } catch {}
-    if (id) {
-      await Promise.all([loadMessages(id), loadTodos(id), loadPendingPermissions(id)])
-    }
+    const run = (async () => {
+      try {
+        await loadSessions?.({ silent: true })
+      } catch {}
+      if (id) {
+        await Promise.all([loadMessages(id), loadTodos(id), loadPendingPermissions(id)])
+      }
+    })().finally(() => {
+      if (inFlightReconcile === run) inFlightReconcile = null
+    })
+    inFlightReconcile = run
+    return run
   }
 
   const rawSocket = socketFactory({
     open: () => {
       setState('connected', true)
-      reconnectAttempts = 0
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
       }
+      clearReconnectStabilityTimer()
+      reconnectStabilityTimer = setTimeout(() => {
+        reconnectStabilityTimer = null
+        reconnectAttempts = 0
+      }, 5000)
       if (state.currentId) void loadPendingPermissions(state.currentId)
     },
     close: () => {
+      clearReconnectStabilityTimer()
       setState('connected', false)
       scheduleReconnect()
     },
     error: () => {
+      clearReconnectStabilityTimer()
       setState('connected', false)
       scheduleReconnect()
     },
@@ -434,7 +459,12 @@ export function createAppStore(
       }
       void reconcileCurrentSession(info)
     },
-    event: (e: BusEvent) => handleBusEvent(e),
+    event: (e: BusEvent) => {
+      // Server proved healthy by delivering a live frame — reset backoff
+      clearReconnectStabilityTimer()
+      reconnectAttempts = 0
+      handleBusEvent(e)
+    },
   })
 
   const socket = {
@@ -451,6 +481,7 @@ export function createAppStore(
     },
     disconnect() {
       socketIntentionallyClosed = true
+      clearReconnectStabilityTimer()
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
@@ -459,6 +490,8 @@ export function createAppStore(
     },
     reconnect() {
       socketIntentionallyClosed = false
+      clearReconnectStabilityTimer()
+      reconnectAttempts = 0
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
@@ -700,14 +733,15 @@ export function createAppStore(
   }
 
   // ── REST actions ─────────────────────────────────────────────────
-  function loadSessions(): Promise<void> {
+  function loadSessions(opts?: { silent?: boolean }): Promise<void> {
     if (inFlightLoadSessions) return inFlightLoadSessions
+    const showLoading = !opts?.silent && state.sessions.length === 0
     const run = (async () => {
-      setState('loading', true)
+      if (showLoading) setState('loading', true)
       setState('error', null)
       try {
         const sessions: Session[] = await apiClient.listSessions()
-        setState('sessions', sessions)
+        setState('sessions', reconcile(sessions, { key: 'id' }))
         // Restore previously selected session if still present; stay in lazy draft
         // mode when no sessions exist yet or when user explicitly opened a new draft.
         const currentValid = !!state.currentId && sessions.some((s) => s.id === state.currentId)
@@ -722,7 +756,7 @@ export function createAppStore(
       } catch (e) {
         setState('error', (e as Error).message)
       } finally {
-        setState('loading', false)
+        if (showLoading || state.loading) setState('loading', false)
       }
     })().finally(() => {
       if (inFlightLoadSessions === run) inFlightLoadSessions = null
@@ -895,56 +929,78 @@ export function createAppStore(
     }
   }
 
-  async function loadMessages(id: string, expectedSeq?: number) {
-    try {
-      const msgs = await apiClient.getMessages(id)
-      if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
-      if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
-        let next = normalizeMessages(msgs)
-        const active = streams.get(id)
-        if (active) {
-          const lastIdx = next.length - 1
-          const last = next[lastIdx]
-          if (last && last.role === 'assistant') {
-            active.assistantId = last.id
-            const existingText =
-              last.content ||
-              (last.parts ?? [])
-                .filter((p) => p.type === 'text')
-                .map((p) => p.text || '')
-                .join('')
-            if (active.text.length > existingText.length) {
-              next = next.map((m, idx) => (idx === lastIdx ? { ...m, content: active.text } : m))
+  function loadMessages(id: string, expectedSeq?: number): Promise<void> {
+    const existing = expectedSeq === undefined ? inFlightLoadMessages.get(id) : undefined
+    if (existing) {
+      dirtyLoadMessages.add(id)
+      return existing
+    }
+    const run = (async () => {
+      try {
+        const msgs = await apiClient.getMessages(id)
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
+          let next = normalizeMessages(msgs)
+          const active = streams.get(id)
+          if (active) {
+            const lastIdx = next.length - 1
+            const last = next[lastIdx]
+            if (last && last.role === 'assistant') {
+              active.assistantId = last.id
+              const existingText =
+                last.content ||
+                (last.parts ?? [])
+                  .filter((p) => p.type === 'text')
+                  .map((p) => p.text || '')
+                  .join('')
+              if (active.text.length > existingText.length) {
+                next = next.map((m, idx) => (idx === lastIdx ? { ...m, content: active.text } : m))
+              }
+            } else if (next.length > 0) {
+              next = [
+                ...next,
+                {
+                  id: active.assistantId,
+                  sessionId: id,
+                  role: 'assistant',
+                  content: active.text,
+                  createdAt: new Date().toISOString(),
+                },
+              ]
             }
-          } else if (next.length > 0) {
-            next = [
-              ...next,
-              {
-                id: active.assistantId,
-                sessionId: id,
-                role: 'assistant',
-                content: active.text,
-                createdAt: new Date().toISOString(),
-              },
-            ]
+          }
+          if (next.length > 0 || state.messages.length > 0) {
+            setState('messages', reconcile(next, { key: 'id' }))
           }
         }
-        setState('messages', next)
+        // Reconcile queue with server truth (queued items drain as chained turns)
+        try {
+          const q = await apiClient.getQueue(id)
+          if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
+            return
+          if (q.length !== state.queued.length || q.some((item, i) => item !== state.queued[i])) {
+            setState('queued', q)
+          }
+        } catch {}
+      } catch (e) {
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        // 404 = new session, ignore
+        if (!String((e as Error).message).includes('404')) {
+          setState('error', (e as Error).message)
+        }
       }
-      // Reconcile queue with server truth (queued items drain as chained turns)
-      try {
-        const q = await apiClient.getQueue(id)
-        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
-          return
-        setState('queued', q)
-      } catch {}
-    } catch (e) {
-      if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
-      // 404 = new session, ignore
-      if (!String((e as Error).message).includes('404')) {
-        setState('error', (e as Error).message)
+    })().finally(() => {
+      if (inFlightLoadMessages.get(id) === run) {
+        inFlightLoadMessages.delete(id)
       }
+      if (dirtyLoadMessages.delete(id) && state.currentId === id && expectedSeq === undefined) {
+        void loadMessages(id)
+      }
+    })
+    if (expectedSeq === undefined) {
+      inFlightLoadMessages.set(id, run)
     }
+    return run
   }
 
   /** Refresh live spend from the gateway (called on mount, after turns, + interval) */

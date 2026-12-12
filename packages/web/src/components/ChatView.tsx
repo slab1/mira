@@ -15,6 +15,7 @@ import { api, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList, deriveLiveStage } from './SessionTurn'
+import { resolveScrollPinState } from './scrollHelpers'
 import { PromptInput, type FilePill } from './PromptInput'
 import { PreviewModal, type PreviewResource } from './PreviewModal'
 import { uxMode } from '../stores/uxMode'
@@ -221,15 +222,22 @@ function PermissionGateCard(props: {
     canUndo?: boolean
     expiresAt?: number
   }
-  nowMs: number
   onAllowOnce: () => void
   onAlwaysAllow: () => void
   onDeny: () => void
 }) {
   const [showRaw, setShowRaw] = createSignal(false)
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  let timer: number | undefined
+  onMount(() => {
+    timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    onCleanup(() => {
+      if (timer) clearInterval(timer)
+    })
+  })
   const summary = createMemo(() => describePermissionAction(props.perm.tool, props.perm.args))
   const remainingSec = () =>
-    props.perm.expiresAt ? Math.max(0, Math.ceil((props.perm.expiresAt - props.nowMs) / 1000)) : null
+    props.perm.expiresAt ? Math.max(0, Math.ceil((props.perm.expiresAt - nowMs()) / 1000)) : null
   const riskLabel = () => {
     const r = props.perm.risk
     if (!r) return null
@@ -424,6 +432,7 @@ export function ChatView(props: {
     return s().sessions.filter((sess) => sessionParentId(sess) === id)
   })
   let scrollRef: HTMLDivElement | undefined
+  let scrollContentRef: HTMLDivElement | undefined
   let inputRef: HTMLTextAreaElement | undefined
 
   // Pinned messages
@@ -717,23 +726,7 @@ export function ChatView(props: {
       .catch(() => {})
   })
 
-  // Live 1s ticker while waiting on any tool approval gate
-  const [nowMs, setNowMs] = createSignal(Date.now())
-  let permTimer: number | undefined
-  onCleanup(() => {
-    if (permTimer) clearInterval(permTimer)
-  })
-  createEffect(() => {
-    const hasPending = s().pendingPermissions.length > 0
-    if (permTimer) {
-      clearInterval(permTimer)
-      permTimer = undefined
-    }
-    if (hasPending) {
-      setNowMs(Date.now())
-      permTimer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    }
-  })
+
   const currentCwd = createMemo(() => {
     const sess = s().sessions.find((sess) => sess.id === s().currentId) as
       { cwd?: string | null } | undefined
@@ -823,19 +816,81 @@ export function ChatView(props: {
   })
   const runningJobs = () => (jobs() ?? []).filter((j: Job) => j.status === 'running')
 
+  let isProgrammaticScroll = false
+  let programmaticTimer: number | undefined
+  let programmaticRaf: number | undefined
+  let lastScrollTop = 0
+
   const scrollToBottom = (smooth: boolean) => {
     const el = scrollRef
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    isProgrammaticScroll = true
+    if (programmaticTimer) {
+      clearTimeout(programmaticTimer)
+      programmaticTimer = undefined
+    }
+    if (programmaticRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(programmaticRaf)
+      programmaticRaf = undefined
+    }
+    if (smooth && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      lastScrollTop = el.scrollTop
+      programmaticTimer = window.setTimeout(() => {
+        isProgrammaticScroll = false
+        programmaticTimer = undefined
+        if (scrollRef) lastScrollTop = scrollRef.scrollTop
+      }, 450)
+      return
+    }
+    el.scrollTop = el.scrollHeight
+    lastScrollTop = el.scrollTop
+    if (typeof requestAnimationFrame === 'function') {
+      programmaticRaf = requestAnimationFrame(() => {
+        programmaticRaf = undefined
+        if (scrollRef && pinned()) {
+          scrollRef.scrollTop = scrollRef.scrollHeight
+          lastScrollTop = scrollRef.scrollTop
+        }
+        isProgrammaticScroll = false
+      })
+    } else {
+      isProgrammaticScroll = false
+    }
+  }
+
+  const followLatest = () => {
+    if (!pinned()) return
+    queueMicrotask(() => {
+      if (pinned()) scrollToBottom(false)
+    })
   }
 
   createEffect(() => {
-    void s().messages.length
-    if (pinned()) queueMicrotask(() => scrollToBottom(true))
+    const msgs = s().messages
+    void msgs.length
+    const last = msgs[msgs.length - 1]
+    if (last) {
+      void last.id
+      void last.content
+      void last.parts?.length
+      const lastPart = last.parts?.[last.parts.length - 1]
+      if (lastPart) {
+        void lastPart.text
+        void lastPart.output
+      }
+    }
+    followLatest()
   })
   createEffect(() => {
     void s().streamText
-    if (pinned()) queueMicrotask(() => scrollToBottom(false))
+    const streaming = !!s().streaming
+    if (streaming) setPinned(true)
+    void s().liveStreamEvents.length
+    void s().error
+    void s().pendingQuestion
+    void s().pendingPermissions.length
+    followLatest()
   })
   createEffect(() => {
     const r = activeResearchRun()
@@ -843,7 +898,23 @@ export function ChatView(props: {
     void r.status
     void r.steps?.length
     void r.reportMarkdown
-    if (pinned() && !researchDismissed()) queueMicrotask(() => scrollToBottom(false))
+    if (!researchDismissed()) followLatest()
+  })
+
+  onMount(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (pinned()) scrollToBottom(false)
+    })
+    if (scrollRef) ro.observe(scrollRef)
+    if (scrollContentRef) ro.observe(scrollContentRef)
+    onCleanup(() => {
+      ro.disconnect()
+      if (programmaticTimer) clearTimeout(programmaticTimer)
+      if (programmaticRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(programmaticRaf)
+      }
+    })
   })
 
   // Screen readers: announce only the start and end of a response, not every streamed token.
@@ -856,10 +927,29 @@ export function ChatView(props: {
     wasStreaming = streaming
   })
 
+  const markManualScroll = () => {
+    if (isProgrammaticScroll) {
+      isProgrammaticScroll = false
+      if (programmaticTimer) {
+        clearTimeout(programmaticTimer)
+        programmaticTimer = undefined
+      }
+    }
+  }
+
   const onScroll = () => {
     const el = scrollRef
     if (!el) return
-    setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80)
+    const next = resolveScrollPinState({
+      currentlyPinned: pinned(),
+      isProgrammaticScroll,
+      scrollTop: el.scrollTop,
+      lastScrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    })
+    lastScrollTop = next.nextLastScrollTop
+    if (next.pinned !== pinned()) setPinned(next.pinned)
   }
 
   onMount(() => inputRef?.focus())
@@ -880,6 +970,8 @@ export function ChatView(props: {
       const effectiveText = buildEffectivePrompt(props.store.input().trim(), pills)
       if (!effectiveText && attachments.length === 0) return
       setFilePills([])
+      setPinned(true)
+      scrollToBottom(false)
       void props.store.sendPrompt(
         effectiveText,
         selectedModel() || undefined,
@@ -1001,6 +1093,8 @@ export function ChatView(props: {
       text: effectiveText,
       attachments: attachments.length > 0 ? attachments : undefined,
     })
+    setPinned(true)
+    scrollToBottom(false)
     void props.store.sendPrompt(
       effectiveText,
       selectedModel() || undefined,
@@ -1572,9 +1666,22 @@ export function ChatView(props: {
           class="scroll"
           ref={scrollRef}
           onScroll={onScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              markManualScroll()
+              if (scrollRef && scrollRef.scrollHeight > scrollRef.clientHeight + 8) {
+                setPinned(false)
+              }
+            }
+          }}
+          onTouchStart={markManualScroll}
+          onPointerDown={(e) => {
+            if (e.target === scrollRef) markManualScroll()
+          }}
           style={{ position: 'absolute', inset: '0' }}
         >
           <div
+            ref={scrollContentRef}
             style={{
               'max-width': 'calc(68ch + 48px)',
               margin: '0 auto',
@@ -2165,7 +2272,6 @@ export function ChatView(props: {
                 {(perm) => (
                   <PermissionGateCard
                     perm={perm}
-                    nowMs={nowMs()}
                     onAllowOnce={() =>
                       void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
                     }
@@ -2458,6 +2564,8 @@ export function ChatView(props: {
                   text: effectiveText,
                   attachments: attachments.length > 0 ? attachments : undefined,
                 })
+                setPinned(true)
+                scrollToBottom(false)
                 void props.store.sendPrompt(
                   effectiveText,
                   selectedModel() || undefined,

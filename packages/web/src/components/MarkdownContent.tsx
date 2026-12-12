@@ -1,4 +1,4 @@
-import { For } from 'solid-js'
+import { Index, Match, Switch, createMemo } from 'solid-js'
 import {
   parseInlineMarkdown,
   parseMarkdownBlocks,
@@ -21,81 +21,93 @@ export {
 export type { MarkdownBlock, InlineNode }
 
 function InlineMarkdown(props: { text: string }) {
+  const nodes = createMemo(() => parseInlineMarkdown(props.text))
   return (
-    <For each={parseInlineMarkdown(props.text)}>
-      {(node) => {
-        if (node.type === 'text') return node.value
-        if (node.type === 'break') return <br />
-        if (node.type === 'code') return <code class="chat-markdown-inline-code">{node.value}</code>
-        if (node.type === 'strong') return <strong>{node.value}</strong>
-        if (node.type === 'em') return <em>{node.value}</em>
-        if (node.type === 'del') return <del>{node.value}</del>
-        return (
-          <a href={node.href} target="_blank" rel="noopener noreferrer">
-            {node.value}
-          </a>
-        )
-      }}
-    </For>
+    <Index each={nodes()}>
+      {(node) => (
+        <Switch
+          fallback={
+            <a href={(node() as Extract<InlineNode, { type: 'link' }>).href} target="_blank" rel="noopener noreferrer">
+              {(node() as Extract<InlineNode, { type: 'link' }>).value}
+            </a>
+          }
+        >
+          <Match when={node().type === 'text'}>{(node() as Extract<InlineNode, { type: 'text' }>).value}</Match>
+          <Match when={node().type === 'break'}><br /></Match>
+          <Match when={node().type === 'code'}>
+            <code class="chat-markdown-inline-code">{(node() as Extract<InlineNode, { type: 'code' }>).value}</code>
+          </Match>
+          <Match when={node().type === 'strong'}>
+            <strong>{(node() as Extract<InlineNode, { type: 'strong' }>).value}</strong>
+          </Match>
+          <Match when={node().type === 'em'}>
+            <em>{(node() as Extract<InlineNode, { type: 'em' }>).value}</em>
+          </Match>
+          <Match when={node().type === 'del'}>
+            <del>{(node() as Extract<InlineNode, { type: 'del' }>).value}</del>
+          </Match>
+        </Switch>
+      )}
+    </Index>
   )
 }
 
 function MarkdownBlocks(props: { text: string }) {
+  const blocks = createMemo(() => parseMarkdownBlocks(props.text))
   return (
-    <For each={parseMarkdownBlocks(props.text)}>
-      {(block) => {
-        if (block.type === 'paragraph') {
-          return (
+    <Index each={blocks()}>
+      {(block) => (
+        <Switch fallback={<hr class="chat-markdown-rule" />}>
+          <Match when={block().type === 'paragraph'}>
             <p class="chat-markdown-paragraph">
-              <InlineMarkdown text={block.value} />
+              <InlineMarkdown text={(block() as Extract<MarkdownBlock, { type: 'paragraph' }>).value} />
             </p>
-          )
-        }
-        if (block.type === 'heading') {
-          return (
+          </Match>
+          <Match when={block().type === 'heading'}>
             <div
               class="chat-markdown-heading"
               role="heading"
-              aria-level={block.level}
-              data-level={block.level}
+              aria-level={(block() as Extract<MarkdownBlock, { type: 'heading' }>).level}
+              data-level={(block() as Extract<MarkdownBlock, { type: 'heading' }>).level}
             >
-              <InlineMarkdown text={block.value} />
+              <InlineMarkdown text={(block() as Extract<MarkdownBlock, { type: 'heading' }>).value} />
             </div>
-          )
-        }
-        if (block.type === 'list') {
-          return block.ordered ? (
-            <ol class="chat-markdown-list">
-              <For each={block.items}>
-                {(item) => (
-                  <li>
-                    <InlineMarkdown text={item} />
-                  </li>
-                )}
-              </For>
-            </ol>
-          ) : (
-            <ul class="chat-markdown-list">
-              <For each={block.items}>
-                {(item) => (
-                  <li>
-                    <InlineMarkdown text={item} />
-                  </li>
-                )}
-              </For>
-            </ul>
-          )
-        }
-        if (block.type === 'quote') {
-          return (
+          </Match>
+          <Match when={block().type === 'list'}>
+            <Switch
+              fallback={
+                <ul class="chat-markdown-list">
+                  <Index each={(block() as Extract<MarkdownBlock, { type: 'list' }>).items}>
+                    {(item) => (
+                      <li>
+                        <InlineMarkdown text={item()} />
+                      </li>
+                    )}
+                  </Index>
+                </ul>
+              }
+            >
+              <Match when={(block() as Extract<MarkdownBlock, { type: 'list' }>).ordered}>
+                <ol class="chat-markdown-list">
+                  <Index each={(block() as Extract<MarkdownBlock, { type: 'list' }>).items}>
+                    {(item) => (
+                      <li>
+                        <InlineMarkdown text={item()} />
+                      </li>
+                    )}
+                  </Index>
+                </ol>
+              </Match>
+            </Switch>
+          </Match>
+          <Match when={block().type === 'quote'}>
             <blockquote class="chat-markdown-quote">
-              <MarkdownBlocks text={block.value} />
+              <MarkdownBlocks text={(block() as Extract<MarkdownBlock, { type: 'quote' }>).value} />
             </blockquote>
-          )
-        }
-        return <hr class="chat-markdown-rule" />
-      }}
-    </For>
+          </Match>
+        </Switch>
+      )}
+    </Index>
   )
 }
 
