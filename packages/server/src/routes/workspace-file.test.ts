@@ -147,18 +147,14 @@ describe('Workspace file & git-status routes', () => {
   })
 
   test('GET /workspace/git-status returns structured status on git and non-git dirs', async () => {
-    const nonGitRes = await fetch(
-      `${BASE}/workspace/git-status?cwd=${encodeURIComponent(workDir)}`,
-    )
+    const nonGitRes = await fetch(`${BASE}/workspace/git-status?cwd=${encodeURIComponent(workDir)}`)
     expect(nonGitRes.status).toBe(200)
     const nonGit = (await nonGitRes.json()) as any
     expect(nonGit.isGitRepo).toBe(false)
     expect(nonGit.files).toEqual({})
 
     Bun.spawnSync(['git', 'init'], { cwd: workDir })
-    const gitRes = await fetch(
-      `${BASE}/workspace/git-status?cwd=${encodeURIComponent(workDir)}`,
-    )
+    const gitRes = await fetch(`${BASE}/workspace/git-status?cwd=${encodeURIComponent(workDir)}`)
     expect(gitRes.status).toBe(200)
     const gitBody = (await gitRes.json()) as any
     expect(gitBody.isGitRepo).toBe(true)
