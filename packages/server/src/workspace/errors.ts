@@ -19,6 +19,20 @@ const BLOCKED_WORKSPACE_PREFIXES = [
   '/lib64',
   '/usr',
   '/var/run',
+  '/var/lib',
+  '/var/log',
+  '/var/spool',
+]
+
+/** Credential directories that must never be a workspace root or sit inside one. */
+const BLOCKED_CREDENTIAL_DIRS = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.kube',
+  '.docker',
+  '.azure',
+  '.config/gcloud',
 ]
 
 export function isBlockedWorkspaceRoot(absPath: string): boolean {
@@ -26,6 +40,8 @@ export function isBlockedWorkspaceRoot(absPath: string): boolean {
   if (norm === '/' || norm === sep) return true
   const lower = norm.toLowerCase()
   if (lower.includes('/.ssh') || lower.includes('/.aws')) return true
+  const withSlash = lower + '/'
+  if (BLOCKED_CREDENTIAL_DIRS.some((d) => withSlash.includes('/' + d + '/'))) return true
   return BLOCKED_WORKSPACE_PREFIXES.some(
     (prefix) => norm === prefix || norm.startsWith(prefix + sep),
   )
