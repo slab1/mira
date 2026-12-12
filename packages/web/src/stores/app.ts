@@ -668,9 +668,12 @@ export function createAppStore(
       }
       case 'message.created':
       case 'message.updated': {
-        // server can push new parts incrementally
-        // fall back to reload messages for simplicity
-        if (e.sessionID === state.currentId) void loadMessages(state.currentId!)
+        // The active local stream already renders deltas live and reloads once on
+        // completion, so skip per-event reloads for it. Otherwise coalesce bursts of
+        // events into one trailing reload instead of refetching on every event.
+        if (e.sessionID === state.currentId && !streams.get(e.sessionID)) {
+          scheduleMessagesReload(e.sessionID)
+        }
         break
       }
       case 'server.error': {
@@ -929,6 +932,18 @@ export function createAppStore(
     }
   }
 
+  const reloadTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  function scheduleMessagesReload(id: string) {
+    if (reloadTimers.has(id)) return
+    reloadTimers.set(
+      id,
+      setTimeout(() => {
+        reloadTimers.delete(id)
+        if (state.currentId === id) void loadMessages(id)
+      }, 750),
+    )
+  }
+
   function loadMessages(id: string, expectedSeq?: number): Promise<void> {
     const existing = expectedSeq === undefined ? inFlightLoadMessages.get(id) : undefined
     if (existing) {
@@ -938,7 +953,8 @@ export function createAppStore(
     const run = (async () => {
       try {
         const msgs = await apiClient.getMessages(id)
-        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
+          return
         if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
           let next = normalizeMessages(msgs)
           const active = streams.get(id)
@@ -983,7 +999,8 @@ export function createAppStore(
           }
         } catch {}
       } catch (e) {
-        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq)) return
+        if (state.currentId !== id || (expectedSeq !== undefined && expectedSeq !== selectSeq))
+          return
         // 404 = new session, ignore
         if (!String((e as Error).message).includes('404')) {
           setState('error', (e as Error).message)
