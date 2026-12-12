@@ -2,23 +2,51 @@
 import { createSignal, onMount, onCleanup, Show, For } from 'solid-js'
 import { api, getApiUrl, defaultApiUrl, req } from '../api/client'
 
-type BrioChoice = { option: string; p: number; logprob: number; mean_logprob?: number; tokens?: number }
+type BrioChoice = {
+  option: string
+  p: number
+  logprob: number
+  mean_logprob?: number
+  tokens?: number
+}
 type BrioSingle = {
   answer: string
   entropy: number
   entropy_reading?: string
   choices: BrioChoice[]
-  usage?: { prompt_tokens?: number; completion_tokens?: number; read_tokens?: number; total_tokens?: number; read_tokens_total?: number }
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    read_tokens?: number
+    total_tokens?: number
+    read_tokens_total?: number
+  }
   normalize?: string
   object?: string
 }
 type BrioMultiAnswer = BrioSingle & { question: string }
-type BrioMulti = { answers: BrioMultiAnswer[]; usage?: { read_tokens?: number; total_tokens?: number } }
+type BrioMulti = {
+  answers: BrioMultiAnswer[]
+  usage?: { read_tokens?: number; total_tokens?: number }
+}
 type BrioSchemaField = BrioSingle
 type BrioSchema = { fields: Record<string, BrioSchemaField>; usage?: { read_tokens?: number } }
 
-type BrioResultOk = { ok: true; model: string; baseURL: string; result: BrioSingle | BrioMulti | BrioSchema | Record<string, unknown> }
-type BrioResultErr = { ok: false; error?: unknown; hint?: string; status?: number; baseURL?: string; model?: string; url?: string }
+type BrioResultOk = {
+  ok: true
+  model: string
+  baseURL: string
+  result: BrioSingle | BrioMulti | BrioSchema | Record<string, unknown>
+}
+type BrioResultErr = {
+  ok: false
+  error?: unknown
+  hint?: string
+  status?: number
+  baseURL?: string
+  model?: string
+  url?: string
+}
 
 function formatBrioError(err: unknown): string {
   if (!err) return 'colibri not running'
@@ -55,7 +83,8 @@ function entropyBadge(e: number, reading?: string) {
           width: '6px',
           height: '6px',
           'border-radius': '50%',
-          background: r === 'confident' ? 'var(--ok)' : r === 'unsure' ? 'var(--warn)' : 'var(--danger)',
+          background:
+            r === 'confident' ? 'var(--ok)' : r === 'unsure' ? 'var(--warn)' : 'var(--danger)',
         }}
       />
       {r} · {e.toFixed(3)}
@@ -73,7 +102,9 @@ function ChoiceBars(props: { choices: BrioChoice[] }) {
           const w = () => `${(c.p / maxP()) * 100}%`
           const isTop = () => c.p === maxP()
           return (
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': '0' }}>
+            <div
+              style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': '0' }}
+            >
               <div
                 style={{
                   flex: '0 0 120px',
@@ -145,7 +176,8 @@ function ChoiceBars(props: { choices: BrioChoice[] }) {
 
 function asSingle(j: unknown): BrioSingle | null {
   const r = j as Record<string, unknown>
-  if (r && typeof r.entropy === 'number' && Array.isArray(r.choices)) return r as unknown as BrioSingle
+  if (r && typeof r.entropy === 'number' && Array.isArray(r.choices))
+    return r as unknown as BrioSingle
   return null
 }
 function asMulti(j: unknown): BrioMulti | null {
@@ -177,7 +209,12 @@ function buildPayload(
     return { state: s, ...(q ? { question: q } : {}), options: opts }
   }
   if (mode === 'multi') {
-    const qs = multiQs.map((q) => ({ question: q.question.trim(), options: q.options.map((o) => o.trim()).filter(Boolean) })).filter((q) => q.question && q.options.length >= 2)
+    const qs = multiQs
+      .map((q) => ({
+        question: q.question.trim(),
+        options: q.options.map((o) => o.trim()).filter(Boolean),
+      }))
+      .filter((q) => q.question && q.options.length >= 2)
     if (qs.length === 0) return { error: 'Multi mode needs at least one question with ≥2 options.' }
     return { state: s, questions: qs }
   }
@@ -187,7 +224,8 @@ function buildPayload(
     const vs = f.values.map((v) => v.trim()).filter(Boolean)
     if (k && vs.length >= 2) schema[k] = vs
   }
-  if (Object.keys(schema).length === 0) return { error: 'Schema mode needs at least one field with ≥2 allowed values.' }
+  if (Object.keys(schema).length === 0)
+    return { error: 'Schema mode needs at least one field with ≥2 allowed values.' }
   return { state: s, schema, ...(task.trim() ? { task: task.trim() } : {}) }
 }
 
@@ -221,7 +259,9 @@ export default function Brio() {
   const pollHealth = async () => {
     try {
       const h = await api.health()
-      const c = (h as { colibri?: { ok?: boolean; baseURL?: string; latencyMs?: number; error?: string } }).colibri
+      const c = (
+        h as { colibri?: { ok?: boolean; baseURL?: string; latencyMs?: number; error?: string } }
+      ).colibri
       setColibriOk(c?.ok ?? null)
       setColibriLatency(typeof c?.latencyMs === 'number' ? c.latencyMs : null)
       if (c?.baseURL) setColibriBase(c.baseURL)
@@ -241,7 +281,8 @@ export default function Brio() {
       try {
         const u = getApiUrl()
         if (u) return u.replace(/\/$/, '')
-        if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) return window.location.origin
+        if (typeof window !== 'undefined' && window.location.protocol.startsWith('http'))
+          return window.location.origin
         return defaultApiUrl().replace(/\/$/, '')
       } catch {
         return defaultApiUrl().replace(/\/$/, '')
@@ -268,21 +309,42 @@ export default function Brio() {
         // brioTool returns {ok:true, result} or {ok:false,hint}
         if (j && typeof j.ok === 'boolean') return j as unknown as BrioResultOk | BrioResultErr
         // direct colibri shape unwrapped
-        return { ok: true, model: colibriBase().includes('colibri') ? 'qwen3.6' : 'colibri', baseURL: colibriBase(), result: json as Record<string, unknown> } as BrioResultOk
+        return {
+          ok: true,
+          model: colibriBase().includes('colibri') ? 'qwen3.6' : 'colibri',
+          baseURL: colibriBase(),
+          result: json as Record<string, unknown>,
+        } as BrioResultOk
       }
       if (res.status !== 404) {
         const j = json as Record<string, unknown>
         if (j && typeof j.ok === 'boolean' && j.ok === false) return j as unknown as BrioResultErr
-        return { ok: false, status: res.status, error: json, hint: (j as { hint?: string })?.hint } as BrioResultErr
+        return {
+          ok: false,
+          status: res.status,
+          error: json,
+          hint: (j as { hint?: string })?.hint,
+        } as BrioResultErr
       }
     } catch (e) {
       // network — try v1 direct
     }
     try {
       const { res, json } = await doPost('/v1/brio')
-      if (res.ok) return { ok: true, model: 'colibri', baseURL: colibriBase(), result: json as Record<string, unknown> } as BrioResultOk
+      if (res.ok)
+        return {
+          ok: true,
+          model: 'colibri',
+          baseURL: colibriBase(),
+          result: json as Record<string, unknown>,
+        } as BrioResultOk
       const j = json as Record<string, unknown>
-      return { ok: false, status: res.status, error: json, hint: (j as { hint?: string })?.hint } as BrioResultErr
+      return {
+        ok: false,
+        status: res.status,
+        error: json,
+        hint: (j as { hint?: string })?.hint,
+      } as BrioResultErr
     } catch (e) {
       return {
         ok: false,
@@ -298,7 +360,15 @@ export default function Brio() {
     setFormError('')
     setErrorRaw(null)
     setResultRaw(null)
-    const payload = buildPayload(stateText(), mode(), singleQ(), singleOpts(), multiQs(), schemaFields(), taskText())
+    const payload = buildPayload(
+      stateText(),
+      mode(),
+      singleQ(),
+      singleOpts(),
+      multiQs(),
+      schemaFields(),
+      taskText(),
+    )
     if ('error' in payload) {
       setFormError((payload as { error: string }).error)
       return
@@ -309,7 +379,11 @@ export default function Brio() {
       if (r.ok) setResultRaw(r as BrioResultOk)
       else setErrorRaw(r as BrioResultErr)
     } catch (err) {
-      setErrorRaw({ ok: false, error: String(err), hint: 'Is colibri running? `COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000`' } as BrioResultErr)
+      setErrorRaw({
+        ok: false,
+        error: String(err),
+        hint: 'Is colibri running? `COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000`',
+      } as BrioResultErr)
     } finally {
       setLoading(false)
       void pollHealth()
@@ -319,12 +393,16 @@ export default function Brio() {
   const loadExample = (k: 'pr' | 'schema' | 'routing') => {
     if (k === 'pr') {
       setMode('single')
-      setStateText('PR #42 — adds rate limiting to /api/upload. Diff: 340 lines, 8 files, 0 tests. CI green, coverage 62% → 58%, no CHANGELOG.')
+      setStateText(
+        'PR #42 — adds rate limiting to /api/upload. Diff: 340 lines, 8 files, 0 tests. CI green, coverage 62% → 58%, no CHANGELOG.',
+      )
       setSingleQ('What should the reviewer do?')
       setSingleOpts(['merge', 'request changes', 'close'])
     } else if (k === 'schema') {
       setMode('schema')
-      setStateText('Ticket: checkout fails with 500 when cart has 0 items. Logs show null deref in cart.ts:42. Reproduced locally.')
+      setStateText(
+        'Ticket: checkout fails with 500 when cart has 0 items. Logs show null deref in cart.ts:42. Reproduced locally.',
+      )
       setSchemaFields([
         { key: 'severity', values: ['critical', 'major', 'minor'] },
         { key: 'area', values: ['payments', 'cart', 'auth'] },
@@ -332,7 +410,9 @@ export default function Brio() {
       setTaskText('Classify the ticket for triage')
     } else {
       setMode('multi')
-      setStateText('User message: "My upload hangs at 100% then says auth error." Logs: token refresh 401 at same time, retry not attempted.')
+      setStateText(
+        'User message: "My upload hangs at 100% then says auth error." Logs: token refresh 401 at same time, retry not attempted.',
+      )
       setMultiQs([
         { question: 'Root cause?', options: ['auth expiry', 'network', 'server bug'] },
         { question: 'Next step?', options: ['refresh token', 'retry upload', 'ask user'] },
@@ -353,7 +433,8 @@ export default function Brio() {
     if (u) return u
     // multi/schema may have usage at top level differently
     if (r.fields) {
-      const f0 = Object.values(r.fields as Record<string, unknown>)[0] as { usage?: unknown } | undefined
+      const f0 = Object.values(r.fields as Record<string, unknown>)[0] as
+        { usage?: unknown } | undefined
       return (r as { usage?: unknown }).usage ?? f0 ?? null
     }
     return null
@@ -370,11 +451,16 @@ export default function Brio() {
         'min-width': '0',
       }}
     >
-      <div
-        class="scroll"
-        style={{ flex: '1', overflow: 'auto', padding: '18px 14px 28px' }}
-      >
-        <div style={{ 'max-width': '860px', margin: '0 auto', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
+      <div class="scroll" style={{ flex: '1', overflow: 'auto', padding: '18px 14px 28px' }}>
+        <div
+          style={{
+            'max-width': '860px',
+            margin: '0 auto',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '14px',
+          }}
+        >
           {/* Header */}
           <div
             class="card"
@@ -386,8 +472,18 @@ export default function Brio() {
               background: 'var(--bg-surface)',
             }}
           >
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-wrap': 'wrap', 'justify-content': 'space-between' }}>
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': '0' }}>
+            <div
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                gap: '10px',
+                'flex-wrap': 'wrap',
+                'justify-content': 'space-between',
+              }}
+            >
+              <div
+                style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'min-width': '0' }}
+              >
                 <div
                   style={{
                     width: '28px',
@@ -406,9 +502,24 @@ export default function Brio() {
                   ◈
                 </div>
                 <div style={{ 'min-width': '0' }}>
-                  <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700', 'letter-spacing': '-0.02em' }}>Brio</div>
-                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.4' }}>
-                    Score a closed set without generating — state + options → probabilities + entropy. Completion 0 tokens.
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-lg)',
+                      'font-weight': '700',
+                      'letter-spacing': '-0.02em',
+                    }}
+                  >
+                    Brio
+                  </div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                      'line-height': '1.4',
+                    }}
+                  >
+                    Score a closed set without generating — state + options → probabilities +
+                    entropy. Completion 0 tokens.
                   </div>
                 </div>
               </div>
@@ -460,13 +571,46 @@ export default function Brio() {
                 entropy &lt;0.4 confident · 0.4–0.8 unsure · &gt;0.8 abstain
               </span>
               <span style={{ display: 'flex', gap: '6px' }}>
-                <button type="button" class="btn btn-ghost" onClick={() => loadExample('pr')} style={{ padding: '3px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-full)', 'min-height': '28px' }}>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => loadExample('pr')}
+                  style={{
+                    padding: '3px 8px',
+                    'font-size': 'var(--fs-2xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-full)',
+                    'min-height': '28px',
+                  }}
+                >
                   PR example
                 </button>
-                <button type="button" class="btn btn-ghost" onClick={() => loadExample('routing')} style={{ padding: '3px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-full)', 'min-height': '28px' }}>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => loadExample('routing')}
+                  style={{
+                    padding: '3px 8px',
+                    'font-size': 'var(--fs-2xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-full)',
+                    'min-height': '28px',
+                  }}
+                >
                   Multi-Q
                 </button>
-                <button type="button" class="btn btn-ghost" onClick={() => loadExample('schema')} style={{ padding: '3px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-full)', 'min-height': '28px' }}>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => loadExample('schema')}
+                  style={{
+                    padding: '3px 8px',
+                    'font-size': 'var(--fs-2xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-full)',
+                    'min-height': '28px',
+                  }}
+                >
                   Schema
                 </button>
               </span>
@@ -480,9 +624,32 @@ export default function Brio() {
             aria-label="Brio scoring form"
           >
             {/* State */}
-            <div class="card" style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-              <label for="brio-state" style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
-                State <span style={{ 'font-weight': '400', 'text-transform': 'none', 'letter-spacing': '0', color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>— document / PR description / ticket to decide on</span>
+            <div
+              class="card"
+              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
+            >
+              <label
+                for="brio-state"
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  'font-weight': '700',
+                  'letter-spacing': '0.04em',
+                  'text-transform': 'uppercase',
+                  color: 'var(--fg-muted)',
+                }}
+              >
+                State{' '}
+                <span
+                  style={{
+                    'font-weight': '400',
+                    'text-transform': 'none',
+                    'letter-spacing': '0',
+                    color: 'var(--fg-faint)',
+                    'font-size': 'var(--fs-2xs)',
+                  }}
+                >
+                  — document / PR description / ticket to decide on
+                </span>
               </label>
               <textarea
                 id="brio-state"
@@ -497,19 +664,56 @@ export default function Brio() {
             </div>
 
             {/* Mode tabs */}
-            <div class="card" style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-              <div style={{ display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap', 'justify-content': 'space-between' }}>
-                <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
+            <div
+              class="card"
+              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '10px',
+                  'align-items': 'center',
+                  'flex-wrap': 'wrap',
+                  'justify-content': 'space-between',
+                }}
+              >
+                <div
+                  style={{
+                    'font-size': 'var(--fs-xs)',
+                    'font-weight': '700',
+                    'letter-spacing': '0.04em',
+                    'text-transform': 'uppercase',
+                    color: 'var(--fg-muted)',
+                  }}
+                >
                   Questions / Schema
                 </div>
                 <div class="seg" role="tablist" aria-label="Brio mode">
-                  <button type="button" role="tab" aria-selected={mode() === 'single' ? 'true' : 'false'} class="seg-tab" onClick={() => setMode('single')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode() === 'single' ? 'true' : 'false'}
+                    class="seg-tab"
+                    onClick={() => setMode('single')}
+                  >
                     Single
                   </button>
-                  <button type="button" role="tab" aria-selected={mode() === 'multi' ? 'true' : 'false'} class="seg-tab" onClick={() => setMode('multi')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode() === 'multi' ? 'true' : 'false'}
+                    class="seg-tab"
+                    onClick={() => setMode('multi')}
+                  >
                     Multi
                   </button>
-                  <button type="button" role="tab" aria-selected={mode() === 'schema' ? 'true' : 'false'} class="seg-tab" onClick={() => setMode('schema')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode() === 'schema' ? 'true' : 'false'}
+                    class="seg-tab"
+                    onClick={() => setMode('schema')}
+                  >
                     Schema
                   </button>
                 </div>
@@ -519,13 +723,35 @@ export default function Brio() {
               <Show when={mode() === 'single'}>
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                    <label for="brio-single-q" style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }}>
+                    <label
+                      for="brio-single-q"
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-subtle)',
+                      }}
+                    >
                       Question
                     </label>
-                    <input id="brio-single-q" class="input" value={singleQ()} onInput={(e) => setSingleQ(e.currentTarget.value)} placeholder="What to ask about the state?" aria-label="Single question" />
+                    <input
+                      id="brio-single-q"
+                      class="input"
+                      value={singleQ()}
+                      onInput={(e) => setSingleQ(e.currentTarget.value)}
+                      placeholder="What to ask about the state?"
+                      aria-label="Single question"
+                    />
                   </div>
                   <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                    <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }}>Options (≥2)</span>
+                    <span
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-subtle)',
+                      }}
+                    >
+                      Options (≥2)
+                    </span>
                     <For each={singleOpts()}>
                       {(opt, idx) => (
                         <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
@@ -561,10 +787,18 @@ export default function Brio() {
                           <button
                             type="button"
                             class="btn btn-ghost"
-                            onClick={() => setSingleOpts((prev) => prev.filter((_, i) => i !== idx()))}
+                            onClick={() =>
+                              setSingleOpts((prev) => prev.filter((_, i) => i !== idx()))
+                            }
                             disabled={singleOpts().length <= 2}
                             aria-label={`Remove option ${idx() + 1}`}
-                            style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '36px', 'min-width': '36px' }}
+                            style={{
+                              padding: '6px 8px',
+                              border: '1px solid var(--border)',
+                              'border-radius': 'var(--r-md)',
+                              'min-height': '36px',
+                              'min-width': '36px',
+                            }}
                           >
                             ×
                           </button>
@@ -575,7 +809,14 @@ export default function Brio() {
                       type="button"
                       class="btn btn-ghost"
                       onClick={() => setSingleOpts((prev) => [...prev, ''])}
-                      style={{ 'align-self': 'flex-start', padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px dashed var(--border)', 'border-radius': 'var(--r-md)', color: 'var(--fg-subtle)' }}
+                      style={{
+                        'align-self': 'flex-start',
+                        padding: '6px 10px',
+                        'font-size': 'var(--fs-xs)',
+                        border: '1px dashed var(--border)',
+                        'border-radius': 'var(--r-md)',
+                        color: 'var(--fg-subtle)',
+                      }}
                     >
                       ＋ Add option
                     </button>
@@ -590,24 +831,61 @@ export default function Brio() {
                     {(q, qIdx) => (
                       <div
                         class="card"
-                        style={{ padding: '12px', background: 'var(--bg-app)', border: '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
+                        style={{
+                          padding: '12px',
+                          background: 'var(--bg-app)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '8px',
+                        }}
                       >
-                        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'justify-content': 'space-between' }}>
-                          <span style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '700', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', color: 'var(--accent)' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            gap: '8px',
+                            'justify-content': 'space-between',
+                          }}
+                        >
+                          <span
+                            style={{
+                              'font-size': 'var(--fs-2xs)',
+                              'font-weight': '700',
+                              'letter-spacing': '0.04em',
+                              'text-transform': 'uppercase',
+                              color: 'var(--accent)',
+                            }}
+                          >
                             Q{qIdx() + 1}
                           </span>
                           <button
                             type="button"
                             class="btn btn-ghost"
-                            onClick={() => setMultiQs((prev) => prev.filter((_, i) => i !== qIdx()))}
+                            onClick={() =>
+                              setMultiQs((prev) => prev.filter((_, i) => i !== qIdx()))
+                            }
                             disabled={multiQs().length <= 1}
-                            style={{ padding: '4px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '28px' }}
+                            style={{
+                              padding: '4px 8px',
+                              'font-size': 'var(--fs-2xs)',
+                              border: '1px solid var(--border)',
+                              'border-radius': 'var(--r-md)',
+                              'min-height': '28px',
+                            }}
                             aria-label={`Remove question ${qIdx() + 1}`}
                           >
                             Remove
                           </button>
                         </div>
-                        <label style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }} for={`brio-multi-q-${qIdx()}`}>
+                        <label
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            'font-weight': '600',
+                            color: 'var(--fg-subtle)',
+                          }}
+                          for={`brio-multi-q-${qIdx()}`}
+                        >
                           Question
                         </label>
                         <input
@@ -616,12 +894,22 @@ export default function Brio() {
                           value={q.question}
                           onInput={(e) => {
                             const v = e.currentTarget.value
-                            setMultiQs((prev) => prev.map((p, i) => (i === qIdx() ? { ...p, question: v } : p)))
+                            setMultiQs((prev) =>
+                              prev.map((p, i) => (i === qIdx() ? { ...p, question: v } : p)),
+                            )
                           }}
                           placeholder="What to ask?"
                           aria-label={`Question ${qIdx() + 1}`}
                         />
-                        <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }}>Options</span>
+                        <span
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            'font-weight': '600',
+                            color: 'var(--fg-subtle)',
+                          }}
+                        >
+                          Options
+                        </span>
                         <For each={q.options}>
                           {(opt, oIdx) => (
                             <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
@@ -631,7 +919,16 @@ export default function Brio() {
                                 onInput={(e) => {
                                   const v = e.currentTarget.value
                                   setMultiQs((prev) =>
-                                    prev.map((p, i) => (i === qIdx() ? { ...p, options: p.options.map((oo, j) => (j === oIdx() ? v : oo)) } : p)),
+                                    prev.map((p, i) =>
+                                      i === qIdx()
+                                        ? {
+                                            ...p,
+                                            options: p.options.map((oo, j) =>
+                                              j === oIdx() ? v : oo,
+                                            ),
+                                          }
+                                        : p,
+                                    ),
                                   )
                                 }}
                                 placeholder={`Option ${oIdx() + 1}`}
@@ -643,11 +940,24 @@ export default function Brio() {
                                 class="btn btn-ghost"
                                 onClick={() =>
                                   setMultiQs((prev) =>
-                                    prev.map((p, i) => (i === qIdx() ? { ...p, options: p.options.filter((_, j) => j !== oIdx()) } : p)),
+                                    prev.map((p, i) =>
+                                      i === qIdx()
+                                        ? {
+                                            ...p,
+                                            options: p.options.filter((_, j) => j !== oIdx()),
+                                          }
+                                        : p,
+                                    ),
                                   )
                                 }
                                 disabled={q.options.length <= 2}
-                                style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '36px', 'min-width': '36px' }}
+                                style={{
+                                  padding: '6px 8px',
+                                  border: '1px solid var(--border)',
+                                  'border-radius': 'var(--r-md)',
+                                  'min-height': '36px',
+                                  'min-width': '36px',
+                                }}
                                 aria-label="Remove option"
                               >
                                 ×
@@ -659,9 +969,19 @@ export default function Brio() {
                           type="button"
                           class="btn btn-ghost"
                           onClick={() =>
-                            setMultiQs((prev) => prev.map((p, i) => (i === qIdx() ? { ...p, options: [...p.options, ''] } : p)))
+                            setMultiQs((prev) =>
+                              prev.map((p, i) =>
+                                i === qIdx() ? { ...p, options: [...p.options, ''] } : p,
+                              ),
+                            )
                           }
-                          style={{ 'align-self': 'flex-start', padding: '4px 8px', 'font-size': 'var(--fs-2xs)', border: '1px dashed var(--border)', 'border-radius': 'var(--r-md)' }}
+                          style={{
+                            'align-self': 'flex-start',
+                            padding: '4px 8px',
+                            'font-size': 'var(--fs-2xs)',
+                            border: '1px dashed var(--border)',
+                            'border-radius': 'var(--r-md)',
+                          }}
                         >
                           ＋ Add option
                         </button>
@@ -671,8 +991,14 @@ export default function Brio() {
                   <button
                     type="button"
                     class="btn btn-outline"
-                    onClick={() => setMultiQs((prev) => [...prev, { question: '', options: ['', ''] }])}
-                    style={{ 'align-self': 'flex-start', padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+                    onClick={() =>
+                      setMultiQs((prev) => [...prev, { question: '', options: ['', ''] }])
+                    }
+                    style={{
+                      'align-self': 'flex-start',
+                      padding: '6px 12px',
+                      'font-size': 'var(--fs-xs)',
+                    }}
                   >
                     ＋ Add question
                   </button>
@@ -682,32 +1008,81 @@ export default function Brio() {
               {/* Schema */}
               <Show when={mode() === 'schema'}>
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-                  <label for="brio-task" style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }}>
-                    Task <span style={{ color: 'var(--fg-faint)', 'font-weight': '400' }}>(what the JSON object is for)</span>
+                  <label
+                    for="brio-task"
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '600',
+                      color: 'var(--fg-subtle)',
+                    }}
+                  >
+                    Task{' '}
+                    <span style={{ color: 'var(--fg-faint)', 'font-weight': '400' }}>
+                      (what the JSON object is for)
+                    </span>
                   </label>
-                  <input id="brio-task" class="input" value={taskText()} onInput={(e) => setTaskText(e.currentTarget.value)} placeholder="e.g. Classify the ticket for triage" aria-label="Schema task" />
-                  <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-subtle)' }}>Fields → allowed values</span>
+                  <input
+                    id="brio-task"
+                    class="input"
+                    value={taskText()}
+                    onInput={(e) => setTaskText(e.currentTarget.value)}
+                    placeholder="e.g. Classify the ticket for triage"
+                    aria-label="Schema task"
+                  />
+                  <span
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '600',
+                      color: 'var(--fg-subtle)',
+                    }}
+                  >
+                    Fields → allowed values
+                  </span>
                   <For each={schemaFields()}>
                     {(f, fIdx) => (
-                      <div class="card" style={{ padding: '12px', background: 'var(--bg-app)', border: '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+                      <div
+                        class="card"
+                        style={{
+                          padding: '12px',
+                          background: 'var(--bg-app)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '8px',
+                        }}
+                      >
                         <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
                           <input
                             class="input"
                             value={f.key}
                             onInput={(e) => {
                               const v = e.currentTarget.value
-                              setSchemaFields((prev) => prev.map((p, i) => (i === fIdx() ? { ...p, key: v } : p)))
+                              setSchemaFields((prev) =>
+                                prev.map((p, i) => (i === fIdx() ? { ...p, key: v } : p)),
+                              )
                             }}
                             placeholder="field name, e.g. decision"
                             aria-label={`Schema field ${fIdx() + 1} name`}
-                            style={{ flex: '1', 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
+                            style={{
+                              flex: '1',
+                              'font-family': 'var(--font-mono)',
+                              'font-size': 'var(--fs-sm)',
+                            }}
                           />
                           <button
                             type="button"
                             class="btn btn-ghost"
-                            onClick={() => setSchemaFields((prev) => prev.filter((_, i) => i !== fIdx()))}
+                            onClick={() =>
+                              setSchemaFields((prev) => prev.filter((_, i) => i !== fIdx()))
+                            }
                             disabled={schemaFields().length <= 1}
-                            style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '36px', 'min-width': '36px' }}
+                            style={{
+                              padding: '6px 8px',
+                              border: '1px solid var(--border)',
+                              'border-radius': 'var(--r-md)',
+                              'min-height': '36px',
+                              'min-width': '36px',
+                            }}
                             aria-label={`Remove field ${fIdx() + 1}`}
                           >
                             ×
@@ -723,7 +1098,16 @@ export default function Brio() {
                                   onInput={(e) => {
                                     const v = e.currentTarget.value
                                     setSchemaFields((prev) =>
-                                      prev.map((p, i) => (i === fIdx() ? { ...p, values: p.values.map((vv, j) => (j === vIdx() ? v : vv)) } : p)),
+                                      prev.map((p, i) =>
+                                        i === fIdx()
+                                          ? {
+                                              ...p,
+                                              values: p.values.map((vv, j) =>
+                                                j === vIdx() ? v : vv,
+                                              ),
+                                            }
+                                          : p,
+                                      ),
                                     )
                                   }}
                                   placeholder={`Value ${vIdx() + 1}`}
@@ -735,11 +1119,24 @@ export default function Brio() {
                                   class="btn btn-ghost"
                                   onClick={() =>
                                     setSchemaFields((prev) =>
-                                      prev.map((p, i) => (i === fIdx() ? { ...p, values: p.values.filter((_, j) => j !== vIdx()) } : p)),
+                                      prev.map((p, i) =>
+                                        i === fIdx()
+                                          ? {
+                                              ...p,
+                                              values: p.values.filter((_, j) => j !== vIdx()),
+                                            }
+                                          : p,
+                                      ),
                                     )
                                   }
                                   disabled={f.values.length <= 2}
-                                  style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '36px', 'min-width': '36px' }}
+                                  style={{
+                                    padding: '6px 8px',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-md)',
+                                    'min-height': '36px',
+                                    'min-width': '36px',
+                                  }}
                                   aria-label="Remove value"
                                 >
                                   ×
@@ -751,9 +1148,19 @@ export default function Brio() {
                             type="button"
                             class="btn btn-ghost"
                             onClick={() =>
-                              setSchemaFields((prev) => prev.map((p, i) => (i === fIdx() ? { ...p, values: [...p.values, ''] } : p)))
+                              setSchemaFields((prev) =>
+                                prev.map((p, i) =>
+                                  i === fIdx() ? { ...p, values: [...p.values, ''] } : p,
+                                ),
+                              )
                             }
-                            style={{ 'align-self': 'flex-start', padding: '4px 8px', 'font-size': 'var(--fs-2xs)', border: '1px dashed var(--border)', 'border-radius': 'var(--r-md)' }}
+                            style={{
+                              'align-self': 'flex-start',
+                              padding: '4px 8px',
+                              'font-size': 'var(--fs-2xs)',
+                              border: '1px dashed var(--border)',
+                              'border-radius': 'var(--r-md)',
+                            }}
                           >
                             ＋ Add value
                           </button>
@@ -764,8 +1171,14 @@ export default function Brio() {
                   <button
                     type="button"
                     class="btn btn-outline"
-                    onClick={() => setSchemaFields((prev) => [...prev, { key: '', values: ['', ''] }])}
-                    style={{ 'align-self': 'flex-start', padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+                    onClick={() =>
+                      setSchemaFields((prev) => [...prev, { key: '', values: ['', ''] }])
+                    }
+                    style={{
+                      'align-self': 'flex-start',
+                      padding: '6px 12px',
+                      'font-size': 'var(--fs-xs)',
+                    }}
                   >
                     ＋ Add field
                   </button>
@@ -780,13 +1193,26 @@ export default function Brio() {
               </Show>
 
               {/* Actions */}
-              <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center', 'padding-top': '2px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '8px',
+                  'flex-wrap': 'wrap',
+                  'align-items': 'center',
+                  'padding-top': '2px',
+                }}
+              >
                 <button
                   type="submit"
                   class="btn btn-solid"
                   disabled={loading()}
                   aria-busy={loading() ? 'true' : 'false'}
-                  style={{ padding: '9px 16px', 'font-size': 'var(--fs-sm)', 'min-height': '36px', flex: '0 0 auto' }}
+                  style={{
+                    padding: '9px 16px',
+                    'font-size': 'var(--fs-sm)',
+                    'min-height': '36px',
+                    flex: '0 0 auto',
+                  }}
                 >
                   <Show when={loading()} fallback={<>◈ Score with Brio</>}>
                     <span class="spinner" aria-hidden="true" />
@@ -801,11 +1227,23 @@ export default function Brio() {
                     setErrorRaw(null)
                     setFormError('')
                   }}
-                  style={{ padding: '7px 12px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '36px' }}
+                  style={{
+                    padding: '7px 12px',
+                    'font-size': 'var(--fs-xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '36px',
+                  }}
                 >
                   Clear results
                 </button>
-                <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'margin-left': '4px' }}>
+                <span
+                  style={{
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-faint)',
+                    'margin-left': '4px',
+                  }}
+                >
                   Nvidia primary, Colibri opportunistic — completion 0 tokens
                 </span>
               </div>
@@ -813,9 +1251,30 @@ export default function Brio() {
           </form>
 
           {/* Results */}
-          <div class="card" style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '12px' }} aria-live="polite" aria-atomic="false">
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'justify-content': 'space-between', 'flex-wrap': 'wrap' }}>
-              <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
+          <div
+            class="card"
+            style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}
+            aria-live="polite"
+            aria-atomic="false"
+          >
+            <div
+              style={{
+                display: 'flex',
+                'align-items': 'center',
+                gap: '10px',
+                'justify-content': 'space-between',
+                'flex-wrap': 'wrap',
+              }}
+            >
+              <div
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  'font-weight': '700',
+                  'letter-spacing': '0.04em',
+                  'text-transform': 'uppercase',
+                  color: 'var(--fg-muted)',
+                }}
+              >
                 Results
               </div>
               <Show when={resultRaw()}>
@@ -824,10 +1283,18 @@ export default function Brio() {
                   class="btn btn-ghost"
                   onClick={async () => {
                     try {
-                      await navigator.clipboard.writeText(JSON.stringify(resultRaw()?.result ?? {}, null, 2))
+                      await navigator.clipboard.writeText(
+                        JSON.stringify(resultRaw()?.result ?? {}, null, 2),
+                      )
                     } catch {}
                   }}
-                  style={{ padding: '4px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'min-height': '28px' }}
+                  style={{
+                    padding: '4px 8px',
+                    'font-size': 'var(--fs-2xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '28px',
+                  }}
                 >
                   ⧉ Copy JSON
                 </button>
@@ -835,7 +1302,10 @@ export default function Brio() {
             </div>
 
             <Show when={loading()}>
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }} aria-label="Loading results">
+              <div
+                style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}
+                aria-label="Loading results"
+              >
                 <div class="skeleton" style={{ height: '22px', width: '40%' }} />
                 <div class="skeleton" style={{ height: '14px' }} />
                 <div class="skeleton" style={{ height: '14px', width: '80%' }} />
@@ -855,16 +1325,34 @@ export default function Brio() {
                   'line-height': '1.6',
                 }}
               >
-                No results yet — fill the state above and press <strong style={{ color: 'var(--fg)' }}>Score with Brio</strong>. The model reads the state once and scores every allowed option.
+                No results yet — fill the state above and press{' '}
+                <strong style={{ color: 'var(--fg)' }}>Score with Brio</strong>. The model reads the
+                state once and scores every allowed option.
               </div>
             </Show>
 
             {/* Error / hint */}
             <Show when={errorRaw() as BrioResultErr | null}>
               {(err) => (
-                <div class="alert" role="alert" style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'align-items': 'stretch' }}>
-                  <div style={{ 'font-weight': '700', color: 'var(--danger)', 'font-size': 'var(--fs-sm)' }}>
-                    Brio unavailable — {formatBrioError((err() as Record<string, unknown>).error ?? err().error)}
+                <div
+                  class="alert"
+                  role="alert"
+                  style={{
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '8px',
+                    'align-items': 'stretch',
+                  }}
+                >
+                  <div
+                    style={{
+                      'font-weight': '700',
+                      color: 'var(--danger)',
+                      'font-size': 'var(--fs-sm)',
+                    }}
+                  >
+                    Brio unavailable —{' '}
+                    {formatBrioError((err() as Record<string, unknown>).error ?? err().error)}
                   </div>
                   <Show when={err().hint}>
                     <div
@@ -883,7 +1371,13 @@ export default function Brio() {
                       {err().hint}
                     </div>
                   </Show>
-                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.55' }}>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                      'line-height': '1.55',
+                    }}
+                  >
                     Start Colibri on the Mira host:
                     <code
                       style={{
@@ -902,11 +1396,20 @@ export default function Brio() {
                     >
                       COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000
                     </code>
-                    or set <code style={{ 'font-family': 'var(--font-mono)' }}>provider.colibri.baseURL</code> in{' '}
-                    <code style={{ 'font-family': 'var(--font-mono)' }}>mira.json</code>.
+                    or set{' '}
+                    <code style={{ 'font-family': 'var(--font-mono)' }}>
+                      provider.colibri.baseURL
+                    </code>{' '}
+                    in <code style={{ 'font-family': 'var(--font-mono)' }}>mira.json</code>.
                   </div>
                   <Show when={err().baseURL || err().url}>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--fg-faint)',
+                        'font-family': 'var(--font-mono)',
+                      }}
+                    >
                       baseURL: {(err() as Record<string, unknown>).baseURL as string}
                       <Show when={(err() as Record<string, unknown>).url as string | undefined}>
                         {(u) => <span> · url: {u()}</span>}
@@ -924,13 +1427,33 @@ export default function Brio() {
                 <Show when={asSingle(result())}>
                   {(single) => (
                     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-                      <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          gap: '8px',
+                          'flex-wrap': 'wrap',
+                        }}
+                      >
                         <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '700' }}>
                           Answer:{' '}
-                          <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>{single().answer}</span>
+                          <span
+                            style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}
+                          >
+                            {single().answer}
+                          </span>
                         </span>
-                        {entropyBadge(single().entropy, single().entropy_reading as string | undefined)}
-                        <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+                        {entropyBadge(
+                          single().entropy,
+                          single().entropy_reading as string | undefined,
+                        )}
+                        <span
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            color: 'var(--fg-faint)',
+                            'font-family': 'var(--font-mono)',
+                          }}
+                        >
                           entropy {single().entropy.toFixed(3)} / 1
                         </span>
                       </div>
@@ -946,16 +1469,30 @@ export default function Brio() {
                             color: 'var(--fg-faint)',
                           }}
                         >
-                          <span class="pill" style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}>
-                            read {String(single().usage!.read_tokens ?? single().usage!.total_tokens ?? '?')} · completion 0
+                          <span
+                            class="pill"
+                            style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}
+                          >
+                            read{' '}
+                            {String(
+                              single().usage!.read_tokens ?? single().usage!.total_tokens ?? '?',
+                            )}{' '}
+                            · completion 0
                           </span>
                           <Show when={single().usage!.prompt_tokens != null}>
-                            <span class="pill" style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}>
-                              prompt {String(single().usage!.prompt_tokens)} · total {String(single().usage!.total_tokens ?? '?')}
+                            <span
+                              class="pill"
+                              style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}
+                            >
+                              prompt {String(single().usage!.prompt_tokens)} · total{' '}
+                              {String(single().usage!.total_tokens ?? '?')}
                             </span>
                           </Show>
                           <Show when={single().normalize}>
-                            <span class="pill" style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}>
+                            <span
+                              class="pill"
+                              style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}
+                            >
                               normalize: {String(single().normalize)}
                             </span>
                           </Show>
@@ -973,14 +1510,51 @@ export default function Brio() {
                         {(ans) => (
                           <div
                             class="card"
-                            style={{ padding: '12px', background: 'var(--bg-app)', border: '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
+                            style={{
+                              padding: '12px',
+                              background: 'var(--bg-app)',
+                              border: '1px solid var(--border)',
+                              display: 'flex',
+                              'flex-direction': 'column',
+                              gap: '8px',
+                            }}
                           >
-                            <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
-                              <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', color: 'var(--fg-muted)' }}>{ans.question}</span>
+                            <div
+                              style={{
+                                display: 'flex',
+                                'align-items': 'center',
+                                gap: '8px',
+                                'flex-wrap': 'wrap',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  'font-size': 'var(--fs-xs)',
+                                  'font-weight': '700',
+                                  color: 'var(--fg-muted)',
+                                }}
+                              >
+                                {ans.question}
+                              </span>
                             </div>
-                            <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                'align-items': 'center',
+                                gap: '8px',
+                                'flex-wrap': 'wrap',
+                              }}
+                            >
                               <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '700' }}>
-                                → <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>{ans.answer}</span>
+                                →{' '}
+                                <span
+                                  style={{
+                                    color: 'var(--accent)',
+                                    'font-family': 'var(--font-mono)',
+                                  }}
+                                >
+                                  {ans.answer}
+                                </span>
                               </span>
                               {entropyBadge(ans.entropy, ans.entropy_reading as string | undefined)}
                             </div>
@@ -989,8 +1563,20 @@ export default function Brio() {
                         )}
                       </For>
                       <Show when={multi().usage}>
-                        <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-faint)' }}>
-                          usage — read {String((multi().usage as Record<string, unknown>).read_tokens ?? (multi().usage as Record<string, unknown>).total_tokens ?? '?')} · completion 0
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            'font-family': 'var(--font-mono)',
+                            color: 'var(--fg-faint)',
+                          }}
+                        >
+                          usage — read{' '}
+                          {String(
+                            (multi().usage as Record<string, unknown>).read_tokens ??
+                              (multi().usage as Record<string, unknown>).total_tokens ??
+                              '?',
+                          )}{' '}
+                          · completion 0
                         </div>
                       </Show>
                     </div>
@@ -1003,8 +1589,25 @@ export default function Brio() {
                     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
                       <For each={Object.entries(schema().fields)}>
                         {([field, v]) => (
-                          <div class="card" style={{ padding: '12px', background: 'var(--bg-app)', border: '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                            <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                          <div
+                            class="card"
+                            style={{
+                              padding: '12px',
+                              background: 'var(--bg-app)',
+                              border: '1px solid var(--border)',
+                              display: 'flex',
+                              'flex-direction': 'column',
+                              gap: '8px',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                'align-items': 'center',
+                                gap: '8px',
+                                'flex-wrap': 'wrap',
+                              }}
+                            >
                               <span
                                 style={{
                                   'font-family': 'var(--font-mono)',
@@ -1020,17 +1623,36 @@ export default function Brio() {
                                 {field}
                               </span>
                               <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '700' }}>
-                                → <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>{(v as BrioSingle).answer}</span>
+                                →{' '}
+                                <span
+                                  style={{
+                                    color: 'var(--accent)',
+                                    'font-family': 'var(--font-mono)',
+                                  }}
+                                >
+                                  {(v as BrioSingle).answer}
+                                </span>
                               </span>
-                              {entropyBadge((v as BrioSingle).entropy, (v as BrioSingle).entropy_reading as string | undefined)}
+                              {entropyBadge(
+                                (v as BrioSingle).entropy,
+                                (v as BrioSingle).entropy_reading as string | undefined,
+                              )}
                             </div>
                             <ChoiceBars choices={(v as BrioSingle).choices} />
                           </div>
                         )}
                       </For>
                       <Show when={schema().usage}>
-                        <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-faint)' }}>
-                          usage — read {String((schema().usage as Record<string, unknown>).read_tokens ?? '?')} · completion 0
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            'font-family': 'var(--font-mono)',
+                            color: 'var(--fg-faint)',
+                          }}
+                        >
+                          usage — read{' '}
+                          {String((schema().usage as Record<string, unknown>).read_tokens ?? '?')} ·
+                          completion 0
                         </div>
                       </Show>
                     </div>
@@ -1060,9 +1682,20 @@ export default function Brio() {
                   </pre>
                 </Show>
 
-                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-faint)' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '8px',
+                    'align-items': 'center',
+                    'flex-wrap': 'wrap',
+                    'font-size': 'var(--fs-2xs)',
+                    'font-family': 'var(--font-mono)',
+                    color: 'var(--fg-faint)',
+                  }}
+                >
                   <span class="pill" style={{ 'font-size': 'var(--fs-2xs)', padding: '2px 7px' }}>
-                    model: {resultRaw()?.model ?? 'colibri'} · {resultRaw()?.baseURL ?? colibriBase()}
+                    model: {resultRaw()?.model ?? 'colibri'} ·{' '}
+                    {resultRaw()?.baseURL ?? colibriBase()}
                   </span>
                   <span>completion_tokens: 0 (scored without generating)</span>
                 </div>
@@ -1070,8 +1703,17 @@ export default function Brio() {
             </Show>
           </div>
 
-          <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'text-align': 'center', 'line-height': '1.6', padding: '6px 0 0' }}>
-            Brio reads once, scores every option by length-normalised logProb. Keep Nvidia primary — Colibri is opportunistic, local and cheap.
+          <div
+            style={{
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-faint)',
+              'text-align': 'center',
+              'line-height': '1.6',
+              padding: '6px 0 0',
+            }}
+          >
+            Brio reads once, scores every option by length-normalised logProb. Keep Nvidia primary —
+            Colibri is opportunistic, local and cheap.
           </div>
         </div>
       </div>

@@ -259,7 +259,10 @@ describe('Phase 1 AC3–AC5: Artifact hash binding, post-approval invalidation, 
     // Backdate decidedAt in index to simulate elapsed TTL
     const idx = (
       expiringGate as unknown as {
-        approvedArtifacts: Map<string, { id: string; approver?: string; signature?: string; decidedAt?: number }>
+        approvedArtifacts: Map<
+          string,
+          { id: string; approver?: string; signature?: string; decidedAt?: number }
+        >
       }
     ).approvedArtifacts
     const rec = idx.get(artifactHash(art))!
@@ -327,7 +330,9 @@ describe('Phase 1 AC6–AC7: Control-plane protection, test weakening & proposal
       '+test.skip("checks security", () => {})',
     ].join('\n')
     expect(validator.validate(skipTestDiff, ['packages/server/src/foo.test.ts']).passed).toBe(false)
-    expect((await secReview.review(skipTestDiff, 'packages/server/src/foo.test.ts')).passed).toBe(false)
+    expect((await secReview.review(skipTestDiff, 'packages/server/src/foo.test.ts')).passed).toBe(
+      false,
+    )
   })
 
   test('AC7: proposal routes via mountLearningRoutes enforce auth and reject viewer mutations', async () => {
@@ -344,11 +349,14 @@ describe('Phase 1 AC6–AC7: Control-plane protection, test weakening & proposal
 
     // Unauthenticated rejected
     expect((await app.request('/evolution/proposals')).status).toBe(401)
-    expect((await app.request('/evolution/proposals/p1/promote', { method: 'POST' })).status).toBe(401)
+    expect((await app.request('/evolution/proposals/p1/promote', { method: 'POST' })).status).toBe(
+      401,
+    )
 
     // Viewer can read, cannot advance/promote/rollback
     expect(
-      (await app.request('/evolution/proposals', { headers: { authorization: 'Bearer view' } })).status,
+      (await app.request('/evolution/proposals', { headers: { authorization: 'Bearer view' } }))
+        .status,
     ).toBe(200)
     expect(
       (

@@ -280,9 +280,12 @@ function insight(id: string, source: string, pattern: string, tags: string[]): I
 describe('storeInsight merge counters — verifiers / hitCount / lastSeen', () => {
   test('verifiers counts distinct source URLs; hitCount + lastSeen refresh on every store', async () => {
     const kb = new KnowledgeBase()
-    const base = insight('ins_verifiers', 'https://a.example/1', 'Pin tool versions via content hash.', [
-      'cache',
-    ])
+    const base = insight(
+      'ins_verifiers',
+      'https://a.example/1',
+      'Pin tool versions via content hash.',
+      ['cache'],
+    )
 
     const first = await kb.storeInsight(base)
     expect(first.metadata.verifiers).toBe(1)
@@ -312,18 +315,20 @@ describe('60-day expiry sweep — tombstones hidden from retrieval/list', () => 
     const day = 24 * 60 * 60 * 1000
 
     const fresh = await kb.storeInsight(
-      insight('ins_fresh', 'https://fresh.example/1', 'agent memory retrieval hygiene for sessions', [
-        'agent',
-        'memory',
-        'retrieval',
-      ]),
+      insight(
+        'ins_fresh',
+        'https://fresh.example/1',
+        'agent memory retrieval hygiene for sessions',
+        ['agent', 'memory', 'retrieval'],
+      ),
     )
     const stale = await kb.storeInsight(
-      insight('ins_stale', 'https://stale.example/1', 'agent memory retrieval hygiene for sessions', [
-        'agent',
-        'memory',
-        'retrieval',
-      ]),
+      insight(
+        'ins_stale',
+        'https://stale.example/1',
+        'agent memory retrieval hygiene for sessions',
+        ['agent', 'memory', 'retrieval'],
+      ),
     )
 
     // Backdate the stale entry beyond 60 days (lastSeen + updatedAt)
@@ -453,10 +458,11 @@ describe('provenance enforcement (§5)', () => {
     const prevKB = sharedKnowledge()
     setSharedKnowledge(system.knowledge)
     try {
-      await memoryWriteTool.execute(
-        { content: 'sweep memory_write row' },
-        { sessionID: 'sess_sweep', messageID: 'msg_sweep', agent: 'sweeper' } as ToolContext,
-      )
+      await memoryWriteTool.execute({ content: 'sweep memory_write row' }, {
+        sessionID: 'sess_sweep',
+        messageID: 'msg_sweep',
+        agent: 'sweeper',
+      } as ToolContext)
     } finally {
       setSharedKnowledge(prevKB)
     }
@@ -595,8 +601,6 @@ describe('provenance enforcement (§5)', () => {
     expect(e!.createdBy).toBe('legacy')
     // evidence derived at read time + sourceKind upgraded to imported
     expect(e!.sourceKind).toBe('imported')
-    expect(e!.evidence).toEqual([
-      { kind: 'url', ref: 'https://legacy.example/a', at: createdAt },
-    ])
+    expect(e!.evidence).toEqual([{ kind: 'url', ref: 'https://legacy.example/a', at: createdAt }])
   })
 })

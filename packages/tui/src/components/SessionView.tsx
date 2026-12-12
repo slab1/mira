@@ -110,12 +110,10 @@ function renderTextWithCodeBlocks(raw: string) {
 
 function PartView(props: { part: Part }) {
   const p = () => props.part
-  const isTool = () => p().type === 'tool-call' || p().type === 'tool-result' || (p().type as string) === 'tool_call'
+  const isTool = () =>
+    p().type === 'tool-call' || p().type === 'tool-result' || (p().type as string) === 'tool_call'
   return (
-    <Show
-      when={!isTool()}
-      fallback={<ToolCallView part={p()} />}
-    >
+    <Show when={!isTool()} fallback={<ToolCallView part={p()} />}>
       <Show
         when={p().type === 'reasoning'}
         fallback={
@@ -135,10 +133,26 @@ function PartView(props: { part: Part }) {
               </div>
             }
           >
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '4px 0' }}>
+            <div
+              style={{ display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '4px 0' }}
+            >
               <For each={renderTextWithCodeBlocks(p().text ?? '')}>
                 {(seg) => (
-                  <Show when={seg.kind === 'code'} fallback={<div style={{ 'white-space': 'pre-wrap', 'word-break': 'break-word', padding: '4px 10px', 'line-height': '1.6' }}>{seg.content}</div>}>
+                  <Show
+                    when={seg.kind === 'code'}
+                    fallback={
+                      <div
+                        style={{
+                          'white-space': 'pre-wrap',
+                          'word-break': 'break-word',
+                          padding: '4px 10px',
+                          'line-height': '1.6',
+                        }}
+                      >
+                        {seg.content}
+                      </div>
+                    }
+                  >
                     <CodeBlock code={seg.content} lang={seg.lang} />
                   </Show>
                 )}
@@ -236,7 +250,9 @@ function MessageView(props: {
       </div>
       <For each={parts()}>{(part) => <PartView part={part} />}</For>
       <Show when={parts().length === 0}>
-        <span style={{ opacity: '0.4', 'font-style': 'italic', 'font-size': text.base }}>(no content)</span>
+        <span style={{ opacity: '0.4', 'font-style': 'italic', 'font-size': text.base }}>
+          (no content)
+        </span>
       </Show>
       <Show when={props.showCaret}>
         <span
@@ -263,7 +279,12 @@ function MessageView(props: {
 
 function ActivityTimeline(props: { messages: Message[] }) {
   const toolParts = createMemo(() => {
-    const out: Array<{ tool: string; status: 'running' | 'done' | 'error'; elapsed?: number; id: string }> = []
+    const out: Array<{
+      tool: string
+      status: 'running' | 'done' | 'error'
+      elapsed?: number
+      id: string
+    }> = []
     for (const msg of props.messages) {
       for (const p of msg.parts ?? []) {
         if (p.type === 'tool-call' || (p.type as string) === 'tool_call') {
@@ -296,26 +317,46 @@ function ActivityTimeline(props: { messages: Message[] }) {
         role="log"
         aria-label="Activity timeline"
       >
-        <span style={{ 'font-size': '10px', 'font-weight': '700', color: '#9ca3af', 'letter-spacing': '0.05em' }}>
+        <span
+          style={{
+            'font-size': '10px',
+            'font-weight': '700',
+            color: '#9ca3af',
+            'letter-spacing': '0.05em',
+          }}
+        >
           ACTIVITY · {toolParts().length} tool calls
         </span>
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '3px' }}>
           <For each={toolParts()}>
             {(t) => (
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '6px',
+                  'font-size': '11px',
+                }}
+              >
                 <span
                   style={{
                     width: '6px',
                     height: '6px',
                     'border-radius': '50%',
                     background:
-                      t.status === 'running' ? '#fbbf24' : t.status === 'error' ? '#f87171' : '#34d399',
+                      t.status === 'running'
+                        ? '#fbbf24'
+                        : t.status === 'error'
+                          ? '#f87171'
+                          : '#34d399',
                     display: 'inline-block',
                     flex: 'none',
                   }}
                   aria-label={t.status}
                 />
-                <span style={{ 'font-family': font.mono, color: '#e5e7eb', 'font-weight': '600' }}>{t.tool}</span>
+                <span style={{ 'font-family': font.mono, color: '#e5e7eb', 'font-weight': '600' }}>
+                  {t.tool}
+                </span>
                 <span
                   style={{
                     'font-size': '10px',
@@ -327,14 +368,21 @@ function ActivityTimeline(props: { messages: Message[] }) {
                         : t.status === 'error'
                           ? 'rgba(239,68,68,0.15)'
                           : 'rgba(16,185,129,0.15)',
-                    color: t.status === 'running' ? '#fcd34d' : t.status === 'error' ? '#fca5a5' : '#6ee7b7',
+                    color:
+                      t.status === 'running'
+                        ? '#fcd34d'
+                        : t.status === 'error'
+                          ? '#fca5a5'
+                          : '#6ee7b7',
                     border: '1px solid rgba(255,255,255,0.08)',
                   }}
                 >
                   {t.status}
                 </span>
                 <Show when={t.elapsed !== undefined}>
-                  <span style={{ 'font-size': '10px', color: '#6b7280', 'font-family': font.mono }}>{t.elapsed}ms</span>
+                  <span style={{ 'font-size': '10px', color: '#6b7280', 'font-family': font.mono }}>
+                    {t.elapsed}ms
+                  </span>
                 </Show>
               </div>
             )}
@@ -373,7 +421,10 @@ export default function SessionView(props: Props) {
     const q = msgSearch().trim().toLowerCase()
     if (!q) return props.messages
     return props.messages.filter((m) => {
-      const text = (m.parts ?? []).map((p) => p.text ?? p.tool ?? '').join(' ').toLowerCase()
+      const text = (m.parts ?? [])
+        .map((p) => p.text ?? p.tool ?? '')
+        .join(' ')
+        .toLowerCase()
       return text.includes(q) || m.role.toLowerCase().includes(q)
     })
   })
@@ -508,12 +559,16 @@ export default function SessionView(props: Props) {
       e.preventDefault()
       const next = Math.min(msgFocusedIdx() + 1, len - 1)
       setMsgFocusedIdx(next)
-      document.querySelector<HTMLElement>(`[data-msg-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+      document
+        .querySelector<HTMLElement>(`[data-msg-idx="${next}"]`)
+        ?.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'ArrowUp' || e.key === 'k') {
       e.preventDefault()
       const next = Math.max(msgFocusedIdx() - 1, 0)
       setMsgFocusedIdx(next)
-      document.querySelector<HTMLElement>(`[data-msg-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+      document
+        .querySelector<HTMLElement>(`[data-msg-idx="${next}"]`)
+        ?.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'G' || e.key === 'End') {
       e.preventDefault()
       setMsgFocusedIdx(len - 1)
@@ -558,7 +613,7 @@ export default function SessionView(props: Props) {
     const center = focus > 0 ? focus : msgs.length - 1
     const half = Math.floor(VIRTUAL_WINDOW / 2)
     let start = Math.max(0, center - half)
-    let end = Math.min(msgs.length, start + VIRTUAL_WINDOW)
+    const end = Math.min(msgs.length, start + VIRTUAL_WINDOW)
     if (end - start < VIRTUAL_WINDOW) start = Math.max(0, end - VIRTUAL_WINDOW)
     return { slice: msgs.slice(start, end), offset: start, total: msgs.length }
   })
@@ -585,7 +640,9 @@ export default function SessionView(props: Props) {
           display: 'flex',
           'flex-direction': 'column',
           gap: space.sm,
-          border: isActive('sidebar') ? '1px solid rgba(99,102,241,0.45)' : `1px solid ${surface.border}`,
+          border: isActive('sidebar')
+            ? '1px solid rgba(99,102,241,0.45)'
+            : `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
           background: isActive('sidebar') ? 'rgba(99,102,241,0.06)' : surface.card,
@@ -797,7 +854,18 @@ export default function SessionView(props: Props) {
           </Show>
           <Show when={props.sessions.length === 0}>
             <span style={{ opacity: '0.45', 'font-size': text.base, padding: '8px' }}>
-              No sessions yet — press <kbd style={{ padding: '1px 4px', 'border-radius': '3px', background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.1)' }}>n</kbd> to create one.
+              No sessions yet — press{' '}
+              <kbd
+                style={{
+                  padding: '1px 4px',
+                  'border-radius': '3px',
+                  background: 'rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                n
+              </kbd>{' '}
+              to create one.
             </span>
           </Show>
         </div>
@@ -904,7 +972,9 @@ export default function SessionView(props: Props) {
           display: 'flex',
           'flex-direction': 'column',
           gap: '4px',
-          border: isActive('messages') ? '1px solid rgba(99,102,241,0.45)' : `1px solid ${surface.border}`,
+          border: isActive('messages')
+            ? '1px solid rgba(99,102,241,0.45)'
+            : `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
           background: isActive('messages') ? 'rgba(99,102,241,0.04)' : surface.card,
@@ -932,11 +1002,28 @@ export default function SessionView(props: Props) {
           <span style={{ 'font-weight': '600', 'font-size': text.md }}>
             {current()?.title ?? (props.currentId ? 'Session' : 'No session selected')}
           </span>
-          <span style={{ 'font-size': text.sm, opacity: '0.5', display: 'flex', gap: '8px', 'align-items': 'center' }}>
+          <span
+            style={{
+              'font-size': text.sm,
+              opacity: '0.5',
+              display: 'flex',
+              gap: '8px',
+              'align-items': 'center',
+            }}
+          >
             <span>{filteredMessages().length} messages</span>
             <Show when={virtualSlice().total > VIRTUAL_THRESHOLD}>
-              <span style={{ 'font-size': '10px', padding: '1px 5px', 'border-radius': '999px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
-                virtual {virtualSlice().offset + 1}–{virtualSlice().offset + virtualSlice().slice.length} of {virtualSlice().total}
+              <span
+                style={{
+                  'font-size': '10px',
+                  padding: '1px 5px',
+                  'border-radius': '999px',
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                }}
+              >
+                virtual {virtualSlice().offset + 1}–
+                {virtualSlice().offset + virtualSlice().slice.length} of {virtualSlice().total}
               </span>
             </Show>
             <Show when={props.streaming}>
@@ -1012,7 +1099,14 @@ export default function SessionView(props: Props) {
           aria-live="polite"
         >
           <Show when={virtualSlice().offset > 0}>
-            <div style={{ padding: '6px', 'text-align': 'center', 'font-size': '11px', opacity: '0.4' }}>
+            <div
+              style={{
+                padding: '6px',
+                'text-align': 'center',
+                'font-size': '11px',
+                opacity: '0.4',
+              }}
+            >
               ↑ {virtualSlice().offset} earlier messages hidden — scroll or press g to jump to top
             </div>
           </Show>
@@ -1039,12 +1133,27 @@ export default function SessionView(props: Props) {
             }}
           </For>
           <Show when={virtualSlice().offset + virtualSlice().slice.length < virtualSlice().total}>
-            <div style={{ padding: '6px', 'text-align': 'center', 'font-size': '11px', opacity: '0.4' }}>
-              ↓ {virtualSlice().total - virtualSlice().offset - virtualSlice().slice.length} more messages — press G to jump to latest
+            <div
+              style={{
+                padding: '6px',
+                'text-align': 'center',
+                'font-size': '11px',
+                opacity: '0.4',
+              }}
+            >
+              ↓ {virtualSlice().total - virtualSlice().offset - virtualSlice().slice.length} more
+              messages — press G to jump to latest
             </div>
           </Show>
           <Show when={filteredMessages().length === 0 && props.messages.length > 0}>
-            <div style={{ padding: '16px', 'text-align': 'center', opacity: '0.5', 'font-size': text.md }}>
+            <div
+              style={{
+                padding: '16px',
+                'text-align': 'center',
+                opacity: '0.5',
+                'font-size': text.md,
+              }}
+            >
               No messages match “{msgSearch()}”
             </div>
           </Show>
@@ -1070,9 +1179,30 @@ export default function SessionView(props: Props) {
               style={{ display: 'flex', gap: '4px', padding: '8px 0 0 8px' }}
               aria-label="Mira is responding"
             >
-              <span style={{ width: '6px', height: '6px', 'border-radius': '999px', background: '#a5b4fc' }} />
-              <span style={{ width: '6px', height: '6px', 'border-radius': '999px', background: '#a5b4fc' }} />
-              <span style={{ width: '6px', height: '6px', 'border-radius': '999px', background: '#a5b4fc' }} />
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  'border-radius': '999px',
+                  background: '#a5b4fc',
+                }}
+              />
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  'border-radius': '999px',
+                  background: '#a5b4fc',
+                }}
+              />
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  'border-radius': '999px',
+                  background: '#a5b4fc',
+                }}
+              />
             </div>
           </Show>
           <Show when={props.streaming && !typingDots()}>
@@ -1164,7 +1294,14 @@ export default function SessionView(props: Props) {
             aria-label="Queued prompts"
           >
             <div style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
-              <span style={{ 'font-size': text.sm, 'font-weight': '700', color: '#a5b4fc', 'letter-spacing': '0.04em' }}>
+              <span
+                style={{
+                  'font-size': text.sm,
+                  'font-weight': '700',
+                  color: '#a5b4fc',
+                  'letter-spacing': '0.04em',
+                }}
+              >
                 ⏳ Queued · {(props.queued ?? []).length}
               </span>
               <span style={{ 'font-size': '10px', color: '#6b7280' }}>
@@ -1174,8 +1311,22 @@ export default function SessionView(props: Props) {
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
               <For each={(props.queued ?? []).slice(0, 3)}>
                 {(q, i) => (
-                  <div style={{ display: 'flex', gap: '6px', 'align-items': 'center', 'font-size': text.sm }}>
-                    <span style={{ color: '#6b7280', 'font-family': font.mono, 'font-size': '10px', flex: 'none' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '6px',
+                      'align-items': 'center',
+                      'font-size': text.sm,
+                    }}
+                  >
+                    <span
+                      style={{
+                        color: '#6b7280',
+                        'font-family': font.mono,
+                        'font-size': '10px',
+                        flex: 'none',
+                      }}
+                    >
                       {i() + 1}.
                     </span>
                     <span

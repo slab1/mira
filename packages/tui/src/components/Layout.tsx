@@ -85,12 +85,18 @@ export function Header(props: {
             padding: '3px 8px',
             'border-radius': '999px',
             background: props.connected ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.12)',
-            border: props.connected ? '1px solid rgba(16,185,129,0.25)' : '1px solid rgba(239,68,68,0.25)',
+            border: props.connected
+              ? '1px solid rgba(16,185,129,0.25)'
+              : '1px solid rgba(239,68,68,0.25)',
             color: props.connected ? '#6ee7b7' : '#fca5a5',
             'font-size': '11px',
             'font-weight': '600',
           }}
-          title={props.connected ? 'WebSocket connected (GlobalBus)' : 'WebSocket disconnected — reconnecting…'}
+          title={
+            props.connected
+              ? 'WebSocket connected (GlobalBus)'
+              : 'WebSocket disconnected — reconnecting…'
+          }
           role="status"
           aria-live="polite"
         >
@@ -98,7 +104,15 @@ export function Header(props: {
         </span>
       </div>
 
-      <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'font-size': '11px', 'flex-wrap': 'wrap' }}>
+      <div
+        style={{
+          display: 'flex',
+          'align-items': 'center',
+          gap: '10px',
+          'font-size': '11px',
+          'flex-wrap': 'wrap',
+        }}
+      >
         <Show when={(props.queued ?? 0) > 0}>
           <span style={{ color: '#c4b5fd', 'font-weight': '600' }} role="status">
             <Text>⏳ {props.queued} queued</Text>
@@ -136,7 +150,12 @@ export function Header(props: {
                   : (props.score ?? 0) >= 60
                     ? 'rgba(251,191,36,0.15)'
                     : 'rgba(248,113,113,0.15)',
-              color: (props.score ?? 0) >= 80 ? '#6ee7b7' : (props.score ?? 0) >= 60 ? '#fbbf24' : '#fca5a5',
+              color:
+                (props.score ?? 0) >= 80
+                  ? '#6ee7b7'
+                  : (props.score ?? 0) >= 60
+                    ? '#fbbf24'
+                    : '#fca5a5',
               'font-size': '11px',
               'font-weight': '700',
               'font-family': font.mono,
@@ -165,7 +184,9 @@ export function Header(props: {
                   padding: cap != null ? '3px 6px 3px 8px' : '3px 8px',
                   'border-radius': '999px',
                   background: over ? 'rgba(239,68,68,0.15)' : 'rgba(59,130,246,0.15)',
-                  border: over ? '1px solid rgba(239,68,68,0.35)' : '1px solid rgba(59,130,246,0.25)',
+                  border: over
+                    ? '1px solid rgba(239,68,68,0.35)'
+                    : '1px solid rgba(59,130,246,0.25)',
                   color: over ? '#fca5a5' : '#93c5fd',
                   'font-family': font.mono,
                   'font-weight': '600',
@@ -174,15 +195,54 @@ export function Header(props: {
                   gap: '6px',
                 }}
               >
-                <Text>${cost.toFixed(4)}{over ? ' ⚠' : ''}</Text>
+                <Text>
+                  ${cost.toFixed(4)}
+                  {over ? ' ⚠' : ''}
+                </Text>
                 <Show when={cap != null}>
-                  <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '4px', 'font-size': '10px', opacity: '0.9' }}>
-                    <span style={{ width: '32px', height: '4px', background: 'rgba(255,255,255,0.15)', 'border-radius': '2px', overflow: 'hidden', display: 'inline-block' }}>
-                      <span style={{ display: 'block', height: '100%', width: `${pct}%`, background: over ? '#f87171' : pct > 80 ? '#fbbf24' : '#60a5fa', 'border-radius': '2px' }} />
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      'align-items': 'center',
+                      gap: '4px',
+                      'font-size': '10px',
+                      opacity: '0.9',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '32px',
+                        height: '4px',
+                        background: 'rgba(255,255,255,0.15)',
+                        'border-radius': '2px',
+                        overflow: 'hidden',
+                        display: 'inline-block',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'block',
+                          height: '100%',
+                          width: `${pct}%`,
+                          background: over ? '#f87171' : pct > 80 ? '#fbbf24' : '#60a5fa',
+                          'border-radius': '2px',
+                        }}
+                      />
                     </span>
                     <Show when={points.length}>
-                      <svg width={sparkW} height={sparkH} viewBox={`0 0 ${sparkW} ${sparkH}`} style={{ display: 'block' }} aria-hidden="true">
-                        <polyline fill="none" stroke={over ? '#f87171' : '#60a5fa'} stroke-width="1.2" points={points.join(' ')} />
+                      <svg
+                        width={sparkW}
+                        height={sparkH}
+                        viewBox={`0 0 ${sparkW} ${sparkH}`}
+                        style={{ display: 'block' }}
+                        aria-hidden="true"
+                      >
+                        <polyline
+                          fill="none"
+                          stroke={over ? '#f87171' : '#60a5fa'}
+                          stroke-width="1.2"
+                          points={points.join(' ')}
+                        />
                       </svg>
                     </Show>
                     <Text>{over ? '⚠' : `${pct.toFixed(0)}%`}</Text>
@@ -194,7 +254,9 @@ export function Header(props: {
         </Show>
         <Show when={props.version}>
           <span style={{ opacity: '0.7' }}>
-            <Text>v{props.version} · {props.tools ?? 0} tools</Text>
+            <Text>
+              v{props.version} · {props.tools ?? 0} tools
+            </Text>
           </span>
         </Show>
         <Show when={props.model}>
@@ -252,11 +314,7 @@ export function Sidebar(props: {
 }
 
 // ── Main ────────────────────────────────────────────────────────
-export function Main(props: {
-  focused: boolean
-  children: JSX.Element
-  label?: string
-}) {
+export function Main(props: { focused: boolean; children: JSX.Element; label?: string }) {
   return (
     <Box
       style={{
@@ -322,10 +380,7 @@ export function StatusBar(props: {
 }
 
 // ── Input Bar ───────────────────────────────────────────────────
-export function InputBar(props: {
-  focused: boolean
-  children: JSX.Element
-}) {
+export function InputBar(props: { focused: boolean; children: JSX.Element }) {
   return (
     <Box
       style={{
@@ -353,10 +408,7 @@ export function InputBar(props: {
 }
 
 // ── Shell — 12-col grid wrapper with responsive handling ────────
-export function Shell(props: {
-  narrow?: boolean
-  children: JSX.Element
-}) {
+export function Shell(props: { narrow?: boolean; children: JSX.Element }) {
   return (
     <div
       style={{
@@ -438,11 +490,23 @@ export function Banner(props: {
   onDismiss?: () => void
 }) {
   const bg =
-    props.kind === 'error' ? semantic.danger.bg : props.kind === 'warn' ? semantic.warn.bg : semantic.info.bg
+    props.kind === 'error'
+      ? semantic.danger.bg
+      : props.kind === 'warn'
+        ? semantic.warn.bg
+        : semantic.info.bg
   const borderColor =
-    props.kind === 'error' ? semantic.danger.border : props.kind === 'warn' ? semantic.warn.border : semantic.info.border
+    props.kind === 'error'
+      ? semantic.danger.border
+      : props.kind === 'warn'
+        ? semantic.warn.border
+        : semantic.info.border
   const fg =
-    props.kind === 'error' ? semantic.danger.fg : props.kind === 'warn' ? semantic.warn.fg : semantic.info.fg
+    props.kind === 'error'
+      ? semantic.danger.fg
+      : props.kind === 'warn'
+        ? semantic.warn.fg
+        : semantic.info.fg
   return (
     <div
       style={{
@@ -461,7 +525,10 @@ export function Banner(props: {
       role={props.kind === 'error' ? 'alert' : 'status'}
     >
       <span>
-        <Text>{props.kind === 'error' ? '✗ ' : props.kind === 'warn' ? '⚠ ' : 'ℹ '}{props.message}</Text>
+        <Text>
+          {props.kind === 'error' ? '✗ ' : props.kind === 'warn' ? '⚠ ' : 'ℹ '}
+          {props.message}
+        </Text>
       </span>
       <Show when={props.onDismiss}>
         <button

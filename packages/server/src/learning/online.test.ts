@@ -377,7 +377,8 @@ describe('keyless search tier-4 — DuckDuckGo HTML fallback', () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       seen.push(url)
-      if (url.includes('hn.algolia.com')) return new Response(JSON.stringify({ hits: [] }), { status: 200 })
+      if (url.includes('hn.algolia.com'))
+        return new Response(JSON.stringify({ hits: [] }), { status: 200 })
       if (url.includes('html.duckduckgo.com')) return new Response(DDG_FIXTURE, { status: 200 })
       if (url.includes('ddg-target.example')) {
         return new Response(
@@ -509,6 +510,8 @@ describe('extractPattern — code-fenced snippet candidates', () => {
       },
     ])
     expect(insights).toHaveLength(1)
-    expect(insights[0].pattern).toBe('Use content hashes for every agent tool cache key in the loop.')
+    expect(insights[0].pattern).toBe(
+      'Use content hashes for every agent tool cache key in the loop.',
+    )
   })
 })

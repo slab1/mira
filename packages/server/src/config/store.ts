@@ -141,9 +141,12 @@ export async function loadConfig(cwd = process.cwd()): Promise<MiraConfig> {
           ...DEFAULT_CONFIG,
           ...validated,
           permission:
-            mergeSection(DEFAULT_CONFIG.permission, validated.permission) ?? DEFAULT_CONFIG.permission,
+            mergeSection(DEFAULT_CONFIG.permission, validated.permission) ??
+            DEFAULT_CONFIG.permission,
           mcp: mergeSection(DEFAULT_CONFIG.mcp, validated.mcp) ?? DEFAULT_CONFIG.mcp,
-          provider: mergeSection(DEFAULT_CONFIG.provider, validated.provider as any) ?? DEFAULT_CONFIG.provider,
+          provider:
+            mergeSection(DEFAULT_CONFIG.provider, validated.provider as any) ??
+            DEFAULT_CONFIG.provider,
           routing: mergeSection(
             DEFAULT_CONFIG.routing,
             validated.routing as typeof DEFAULT_CONFIG.routing,
@@ -206,10 +209,12 @@ export function getConfig(cwd?: string): MiraConfig {
             ...DEFAULT_CONFIG,
             ...validated,
             permission:
-              mergeSection(DEFAULT_CONFIG.permission, validated.permission) ?? DEFAULT_CONFIG.permission,
+              mergeSection(DEFAULT_CONFIG.permission, validated.permission) ??
+              DEFAULT_CONFIG.permission,
             mcp: mergeSection(DEFAULT_CONFIG.mcp, validated.mcp) ?? DEFAULT_CONFIG.mcp,
             provider:
-              mergeSection(DEFAULT_CONFIG.provider, validated.provider as any) ?? DEFAULT_CONFIG.provider,
+              mergeSection(DEFAULT_CONFIG.provider, validated.provider as any) ??
+              DEFAULT_CONFIG.provider,
             routing: mergeSection(
               DEFAULT_CONFIG.routing,
               validated.routing as typeof DEFAULT_CONFIG.routing,
@@ -262,10 +267,7 @@ function isRedactionSentinel(v: unknown): boolean {
   )
 }
 
-function stripRedactedSentinels(
-  obj: PartialMiraConfig,
-  parentKey?: string,
-): PartialMiraConfig {
+function stripRedactedSentinels(obj: PartialMiraConfig, parentKey?: string): PartialMiraConfig {
   if (!isPlainObject(obj)) return obj
   const out: PartialMiraConfig = {}
   for (const [k, v] of Object.entries(obj)) {
@@ -273,10 +275,7 @@ function stripRedactedSentinels(
     if (k === 'apiKey' && isRedactionSentinel(v)) continue
     if (parentKey === 'headers' && typeof v === 'string' && /^\*+$/.test(v.trim())) continue
     if (isPlainObject(v as PartialMiraConfig)) {
-      out[k as keyof PartialMiraConfig] = stripRedactedSentinels(
-        v as PartialMiraConfig,
-        k,
-      ) as never
+      out[k as keyof PartialMiraConfig] = stripRedactedSentinels(v as PartialMiraConfig, k) as never
     } else {
       out[k as keyof PartialMiraConfig] = v as never
     }

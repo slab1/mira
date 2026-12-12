@@ -278,7 +278,9 @@ export default function TerminalView(props: Props) {
                 padding: '10px 12px',
                 'border-radius': '8px',
                 background: error() ? 'rgba(239,68,68,0.12)' : 'rgba(245,158,11,0.12)',
-                border: error() ? '1px solid rgba(239,68,68,0.25)' : '1px solid rgba(245,158,11,0.25)',
+                border: error()
+                  ? '1px solid rgba(239,68,68,0.25)'
+                  : '1px solid rgba(245,158,11,0.25)',
                 color: error() ? '#fecaca' : '#fde68a',
                 'font-size': '12px',
                 display: 'flex',
@@ -292,7 +294,9 @@ export default function TerminalView(props: Props) {
                   {error() ? `⚠ ${error()}` : '⚠ Terminal offline / disconnected'}
                 </span>
                 <div style={{ 'font-size': '11px', opacity: '0.85', 'margin-top': '2px' }}>
-                  {error() ? 'Check server health and token configuration.' : 'WebSocket connection to /terminal is closed.'}
+                  {error()
+                    ? 'Check server health and token configuration.'
+                    : 'WebSocket connection to /terminal is closed.'}
                 </div>
               </div>
               <button

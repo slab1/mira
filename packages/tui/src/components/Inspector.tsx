@@ -1047,7 +1047,9 @@ export default function Inspector(props: {
                                       'text-transform': 'uppercase',
                                     }}
                                   >
-                                    {group.messageID ? `msg ${group.messageID.slice(0, 8)}` : 'no message'}
+                                    {group.messageID
+                                      ? `msg ${group.messageID.slice(0, 8)}`
+                                      : 'no message'}
                                   </span>
                                   <span
                                     style={{
@@ -1056,8 +1058,10 @@ export default function Inspector(props: {
                                       'font-family': 'ui-monospace, monospace',
                                     }}
                                   >
-                                    {new Date(Math.min(...group.snaps.map((s) => s.createdAt))).toLocaleTimeString()} ·{' '}
-                                    {group.snaps.length} file{group.snaps.length === 1 ? '' : 's'}
+                                    {new Date(
+                                      Math.min(...group.snaps.map((s) => s.createdAt)),
+                                    ).toLocaleTimeString()}{' '}
+                                    · {group.snaps.length} file{group.snaps.length === 1 ? '' : 's'}
                                   </span>
                                   <button
                                     type="button"
@@ -1139,7 +1143,13 @@ export default function Inspector(props: {
                                           gap: '6px',
                                         }}
                                       >
-                                        <div style={{ display: 'flex', gap: '9px', 'align-items': 'center' }}>
+                                        <div
+                                          style={{
+                                            display: 'flex',
+                                            gap: '9px',
+                                            'align-items': 'center',
+                                          }}
+                                        >
                                           <div style={{ flex: '1', 'min-width': '0' }}>
                                             <div
                                               style={{
@@ -1207,8 +1217,10 @@ export default function Inspector(props: {
                                               (d().snapshotContent ?? '').split('\n').length
                                             const currLines = () =>
                                               (d().currentContent ?? '').split('\n').length
-                                            const added = () => Math.max(0, currLines() - snapLines())
-                                            const removed = () => Math.max(0, snapLines() - currLines())
+                                            const added = () =>
+                                              Math.max(0, currLines() - snapLines())
+                                            const removed = () =>
+                                              Math.max(0, snapLines() - currLines())
                                             return (
                                               <div
                                                 data-slot="snapshot-diff"
@@ -1230,7 +1242,12 @@ export default function Inspector(props: {
                                                     'font-family': 'ui-monospace, monospace',
                                                   }}
                                                 >
-                                                  <span style={{ 'font-weight': '600', color: '#e5e7eb' }}>
+                                                  <span
+                                                    style={{
+                                                      'font-weight': '600',
+                                                      color: '#e5e7eb',
+                                                    }}
+                                                  >
                                                     {d().path}
                                                   </span>
                                                   <span
@@ -1241,12 +1258,22 @@ export default function Inspector(props: {
                                                     }}
                                                   >
                                                     <Show when={added() > 0}>
-                                                      <span style={{ color: '#34d399', 'font-weight': '600' }}>
+                                                      <span
+                                                        style={{
+                                                          color: '#34d399',
+                                                          'font-weight': '600',
+                                                        }}
+                                                      >
                                                         +{added()} lines
                                                       </span>
                                                     </Show>
                                                     <Show when={removed() > 0}>
-                                                      <span style={{ color: '#f87171', 'font-weight': '600' }}>
+                                                      <span
+                                                        style={{
+                                                          color: '#f87171',
+                                                          'font-weight': '600',
+                                                        }}
+                                                      >
                                                         -{removed()} lines
                                                       </span>
                                                     </Show>
@@ -1270,7 +1297,8 @@ export default function Inspector(props: {
                                                   }}
                                                 >
                                                   <div style={{ color: '#9ca3af' }}>
-                                                    Snapshot ({d().existedBefore ? 'edit' : 'new file'}):
+                                                    Snapshot (
+                                                    {d().existedBefore ? 'edit' : 'new file'}):
                                                   </div>
                                                   <pre
                                                     style={{

@@ -555,11 +555,21 @@ export default function SettingsView(props: {
       }
 
       // Arrow keys to cycle tabs when tablist is focused or body
-      if (!isTyping && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      if (
+        !isTyping &&
+        (e.key === 'ArrowRight' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp')
+      ) {
         const tablist = dialogRef?.querySelector('[role="tablist"]')
         const activeInsideTablist = tablist?.contains(document.activeElement)
         const activeIsBody = document.activeElement === document.body
-        if (activeInsideTablist || activeIsBody || dialogRef?.contains(document.activeElement) && !isTyping) {
+        if (
+          activeInsideTablist ||
+          activeIsBody ||
+          (dialogRef?.contains(document.activeElement) && !isTyping)
+        ) {
           // Only cycle if focus is on tablist or no input focused
           const focusedTab = document.activeElement?.getAttribute('role') === 'tab'
           if (focusedTab || activeIsBody || activeInsideTablist) {
@@ -1170,20 +1180,30 @@ export default function SettingsView(props: {
                         e.preventDefault()
                         const next = (i() + 1) % TABS.length
                         setTab(TABS[next].id)
-                        queueMicrotask(() => document.getElementById(`settings-tab-${TABS[next].id}`)?.focus())
+                        queueMicrotask(() =>
+                          document.getElementById(`settings-tab-${TABS[next].id}`)?.focus(),
+                        )
                       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
                         e.preventDefault()
                         const prev = (i() - 1 + TABS.length) % TABS.length
                         setTab(TABS[prev].id)
-                        queueMicrotask(() => document.getElementById(`settings-tab-${TABS[prev].id}`)?.focus())
+                        queueMicrotask(() =>
+                          document.getElementById(`settings-tab-${TABS[prev].id}`)?.focus(),
+                        )
                       } else if (e.key === 'Home') {
                         e.preventDefault()
                         setTab(TABS[0].id)
-                        queueMicrotask(() => document.getElementById(`settings-tab-${TABS[0].id}`)?.focus())
+                        queueMicrotask(() =>
+                          document.getElementById(`settings-tab-${TABS[0].id}`)?.focus(),
+                        )
                       } else if (e.key === 'End') {
                         e.preventDefault()
                         setTab(TABS[TABS.length - 1].id)
-                        queueMicrotask(() => document.getElementById(`settings-tab-${TABS[TABS.length - 1].id}`)?.focus())
+                        queueMicrotask(() =>
+                          document
+                            .getElementById(`settings-tab-${TABS[TABS.length - 1].id}`)
+                            ?.focus(),
+                        )
                       }
                     }}
                     style={{

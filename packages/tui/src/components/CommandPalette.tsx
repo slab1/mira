@@ -75,7 +75,11 @@ const FALLBACK_COMMANDS: CommandEntry[] = [
   { name: '/jobs', description: 'List background jobs', source: 'command' },
   { name: '/fork', description: 'Fork current session', source: 'command' },
   { name: '/export', description: 'Export session transcript', source: 'command' },
-  { name: '/autopilot', description: 'Autopilot — scheduler, eval delta, patches', source: 'command' },
+  {
+    name: '/autopilot',
+    description: 'Autopilot — scheduler, eval delta, patches',
+    source: 'command',
+  },
 ]
 
 export default function CommandPalette(props: Props) {
@@ -239,7 +243,11 @@ export default function CommandPalette(props: Props) {
       // : opens palette when not typing
       if (!props.open && e.key === ':' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const tag = (e.target as HTMLElement)?.tagName?.toLowerCase()
-        const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target as HTMLElement)?.isContentEditable
+        const isTyping =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          (e.target as HTMLElement)?.isContentEditable
         if (!isTyping) {
           e.preventDefault()
           window.dispatchEvent(new CustomEvent('mira:open-palette'))
@@ -295,7 +303,9 @@ export default function CommandPalette(props: Props) {
               background: 'rgba(255,255,255,0.02)',
             }}
           >
-            <span style={{ 'font-size': '16px' }} aria-hidden="true">⌘</span>
+            <span style={{ 'font-size': '16px' }} aria-hidden="true">
+              ⌘
+            </span>
             <input
               ref={inputRef}
               value={query()}
@@ -331,12 +341,27 @@ export default function CommandPalette(props: Props) {
                 <Show
                   when={props.settings?.state.loading}
                   fallback={
-                    <div style={{ padding: '20px', 'text-align': 'center', opacity: '0.5', 'font-size': '13px' }}>
-                      No commands match “{query()}” — try <code style={{ 'font-family': 'ui-monospace' }}>/</code> to see all.
+                    <div
+                      style={{
+                        padding: '20px',
+                        'text-align': 'center',
+                        opacity: '0.5',
+                        'font-size': '13px',
+                      }}
+                    >
+                      No commands match “{query()}” — try{' '}
+                      <code style={{ 'font-family': 'ui-monospace' }}>/</code> to see all.
                     </div>
                   }
                 >
-                  <div style={{ padding: '20px', 'text-align': 'center', opacity: '0.5', 'font-size': '13px' }}>
+                  <div
+                    style={{
+                      padding: '20px',
+                      'text-align': 'center',
+                      opacity: '0.5',
+                      'font-size': '13px',
+                    }}
+                  >
                     Loading commands…
                   </div>
                 </Show>
@@ -361,16 +386,34 @@ export default function CommandPalette(props: Props) {
                         'border-radius': '8px',
                         cursor: 'pointer',
                         background: active() ? 'rgba(99,102,241,0.18)' : 'transparent',
-                        border: active() ? '1px solid rgba(99,102,241,0.35)' : '1px solid transparent',
+                        border: active()
+                          ? '1px solid rgba(99,102,241,0.35)'
+                          : '1px solid transparent',
                         outline: 'none',
                       }}
                     >
-                      <span style={{ display: 'flex', 'flex-direction': 'column', gap: '2px', flex: '1', 'min-width': '0' }}>
-                        <span style={{ 'font-family': 'ui-monospace, monospace', 'font-weight': '700', color: '#a5b4fc' }}>
+                      <span
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '2px',
+                          flex: '1',
+                          'min-width': '0',
+                        }}
+                      >
+                        <span
+                          style={{
+                            'font-family': 'ui-monospace, monospace',
+                            'font-weight': '700',
+                            color: '#a5b4fc',
+                          }}
+                        >
                           {cmd.name}
                         </span>
                         <Show when={cmd.description}>
-                          <span style={{ 'font-size': '12px', opacity: '0.7' }}>{cmd.description}</span>
+                          <span style={{ 'font-size': '12px', opacity: '0.7' }}>
+                            {cmd.description}
+                          </span>
                         </Show>
                       </span>
                       <span
@@ -385,7 +428,13 @@ export default function CommandPalette(props: Props) {
                       >
                         {cmd.source}
                       </span>
-                      <span style={{ 'font-size': '11px', opacity: '0.45', 'font-family': 'ui-monospace' }}>
+                      <span
+                        style={{
+                          'font-size': '11px',
+                          opacity: '0.45',
+                          'font-family': 'ui-monospace',
+                        }}
+                      >
                         {i() + 1}
                       </span>
                     </div>
@@ -446,11 +495,27 @@ export function SlashAutocomplete(props: {
           'z-index': '20',
         }}
       >
-        <div style={{ display: 'flex', 'flex-direction': 'column', padding: '6px', gap: '2px', 'max-height': '280px', overflow: 'auto' }}>
+        <div
+          style={{
+            display: 'flex',
+            'flex-direction': 'column',
+            padding: '6px',
+            gap: '2px',
+            'max-height': '280px',
+            overflow: 'auto',
+          }}
+        >
           <Show
             when={filtered().length > 0}
             fallback={
-              <div style={{ padding: '12px', 'text-align': 'center', opacity: '0.5', 'font-size': '12px' }}>
+              <div
+                style={{
+                  padding: '12px',
+                  'text-align': 'center',
+                  opacity: '0.5',
+                  'font-size': '12px',
+                }}
+              >
                 Loading commands…
               </div>
             }
@@ -468,19 +533,47 @@ export function SlashAutocomplete(props: {
                     gap: '10px',
                     padding: '8px 10px',
                     'border-radius': '8px',
-                    border: selected() === i() ? '1px solid rgba(99,102,241,0.35)' : '1px solid transparent',
+                    border:
+                      selected() === i()
+                        ? '1px solid rgba(99,102,241,0.35)'
+                        : '1px solid transparent',
                     background: selected() === i() ? 'rgba(99,102,241,0.18)' : 'transparent',
                     cursor: 'pointer',
                     'text-align': 'left',
                     width: '100%',
                   }}
                 >
-                  <span style={{ display: 'flex', 'flex-direction': 'column', gap: '1px', 'min-width': '0', flex: '1', 'text-align': 'left' }}>
-                    <span style={{ 'font-family': 'ui-monospace, monospace', 'font-size': '13px', 'font-weight': '600', color: '#a5b4fc' }}>
+                  <span
+                    style={{
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '1px',
+                      'min-width': '0',
+                      flex: '1',
+                      'text-align': 'left',
+                    }}
+                  >
+                    <span
+                      style={{
+                        'font-family': 'ui-monospace, monospace',
+                        'font-size': '13px',
+                        'font-weight': '600',
+                        color: '#a5b4fc',
+                      }}
+                    >
                       {cmd.name}
                     </span>
                     <Show when={cmd.description}>
-                      <span style={{ 'font-size': '11px', color: 'rgba(229,231,235,0.6)', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis', 'max-width': '36ch' }}>
+                      <span
+                        style={{
+                          'font-size': '11px',
+                          color: 'rgba(229,231,235,0.6)',
+                          'white-space': 'nowrap',
+                          overflow: 'hidden',
+                          'text-overflow': 'ellipsis',
+                          'max-width': '36ch',
+                        }}
+                      >
                         {cmd.description}
                       </span>
                     </Show>
@@ -503,7 +596,16 @@ export function SlashAutocomplete(props: {
             </For>
           </Show>
         </div>
-        <div style={{ padding: '6px 10px', 'border-top': '1px solid rgba(255,255,255,0.06)', 'font-size': '10px', color: 'rgba(229,231,235,0.45)', display: 'flex', gap: '6px' }}>
+        <div
+          style={{
+            padding: '6px 10px',
+            'border-top': '1px solid rgba(255,255,255,0.06)',
+            'font-size': '10px',
+            color: 'rgba(229,231,235,0.45)',
+            display: 'flex',
+            gap: '6px',
+          }}
+        >
           <span>↑↓ nav</span>
           <span>·</span>
           <span>Tab complete</span>

@@ -141,7 +141,11 @@ export async function liveOpenAIStream(ctx: {
       let recovered = false
       try {
         const parsed = JSON.parse(contentStr) as unknown
-        const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : []
+        const items = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object'
+            ? [parsed]
+            : []
         for (const item of items) {
           if (!item || typeof item !== 'object') continue
           const rec = item as Record<string, unknown>
@@ -155,8 +159,7 @@ export async function liveOpenAIStream(ctx: {
             wireMessages.push({
               role: 'tool',
               tool_call_id: cid,
-              content:
-                'result' in rec ? JSON.stringify(rec.result ?? null) : JSON.stringify(rec),
+              content: 'result' in rec ? JSON.stringify(rec.result ?? null) : JSON.stringify(rec),
             })
             recovered = true
           }
@@ -353,9 +356,7 @@ export async function liveOpenAIStream(ctx: {
             | undefined
           if (!choice) return
           const reasoningDelta =
-            choice.delta?.reasoning_content ??
-            choice.delta?.reasoning ??
-            choice.delta?.thought
+            choice.delta?.reasoning_content ?? choice.delta?.reasoning ?? choice.delta?.thought
           if (reasoningDelta) {
             accumulatedReasoning += reasoningDelta
             pendingChunks.push({ type: 'reasoning-delta', text: reasoningDelta })
@@ -401,7 +402,11 @@ export async function liveOpenAIStream(ctx: {
             toolCallAccum.clear()
             indexToId.clear()
             // If the model produced purely reasoning and no content at all, promote reasoning to text
-            if (!hasEmittedText && accumulatedReasoning.trim().length > 0 && pendingChunks.filter(c => c.type === 'tool-call').length === 0) {
+            if (
+              !hasEmittedText &&
+              accumulatedReasoning.trim().length > 0 &&
+              pendingChunks.filter((c) => c.type === 'tool-call').length === 0
+            ) {
               hasEmittedText = true
               pendingChunks.push({ type: 'text-delta', text: accumulatedReasoning })
             }

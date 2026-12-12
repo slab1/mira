@@ -25,7 +25,10 @@ export default function HelpOverlay(props: Props) {
     const q = query().trim().toLowerCase()
     if (!q) return KEYBINDINGS
     return KEYBINDINGS.filter(
-      (k) => k.key.toLowerCase().includes(q) || k.desc.toLowerCase().includes(q) || k.context.toLowerCase().includes(q),
+      (k) =>
+        k.key.toLowerCase().includes(q) ||
+        k.desc.toLowerCase().includes(q) ||
+        k.context.toLowerCase().includes(q),
     )
   })
 
@@ -136,7 +139,9 @@ export default function HelpOverlay(props: Props) {
             <span style={{ 'font-size': '11px', opacity: '0.55' }}>? or Esc to close</span>
           </div>
 
-          <div style={{ padding: '10px 16px', 'border-bottom': '1px solid rgba(255,255,255,0.06)' }}>
+          <div
+            style={{ padding: '10px 16px', 'border-bottom': '1px solid rgba(255,255,255,0.06)' }}
+          >
             <input
               ref={searchRef}
               type="text"
@@ -158,7 +163,16 @@ export default function HelpOverlay(props: Props) {
             />
           </div>
 
-          <div style={{ flex: '1', overflow: 'auto', padding: '12px 16px', display: 'flex', 'flex-direction': 'column', gap: '16px' }}>
+          <div
+            style={{
+              flex: '1',
+              overflow: 'auto',
+              padding: '12px 16px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '16px',
+            }}
+          >
             <For each={Object.entries(grouped())}>
               {([ctx, bindings]) => (
                 <div>
@@ -176,7 +190,13 @@ export default function HelpOverlay(props: Props) {
                   >
                     {ctx}
                   </div>
-                  <div style={{ display: 'grid', 'grid-template-columns': '160px 1fr', gap: '8px 16px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      'grid-template-columns': '160px 1fr',
+                      gap: '8px 16px',
+                    }}
+                  >
                     <For each={bindings}>
                       {(s) => (
                         <div style={{ display: 'contents' }}>
@@ -194,7 +214,16 @@ export default function HelpOverlay(props: Props) {
                           >
                             {s.key}
                           </kbd>
-                          <span style={{ 'font-size': '13px', opacity: '0.85', display: 'flex', 'align-items': 'center' }}>{s.desc}</span>
+                          <span
+                            style={{
+                              'font-size': '13px',
+                              opacity: '0.85',
+                              display: 'flex',
+                              'align-items': 'center',
+                            }}
+                          >
+                            {s.desc}
+                          </span>
                         </div>
                       )}
                     </For>
@@ -203,7 +232,14 @@ export default function HelpOverlay(props: Props) {
               )}
             </For>
             <Show when={filtered().length === 0}>
-              <div style={{ padding: '20px', 'text-align': 'center', opacity: '0.5', 'font-size': '13px' }}>
+              <div
+                style={{
+                  padding: '20px',
+                  'text-align': 'center',
+                  opacity: '0.5',
+                  'font-size': '13px',
+                }}
+              >
                 No keybindings match “{query()}”
               </div>
             </Show>

@@ -245,7 +245,9 @@ export default function ToolCallView(props: Props) {
         onClick={() => setOpen(!open())}
         aria-expanded={open() ? 'true' : 'false'}
         aria-label={`${title()} ${statusLabel()} — ${open() ? 'collapse' : 'expand'}`}
-        title={isCall() ? 'Show tool input (Enter to toggle)' : 'Show tool output (Enter to toggle)'}
+        title={
+          isCall() ? 'Show tool input (Enter to toggle)' : 'Show tool output (Enter to toggle)'
+        }
         style={{
           display: 'flex',
           'align-items': 'center',
@@ -398,8 +400,21 @@ export default function ToolCallView(props: Props) {
             <>
               <Show when={argsText()}>
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-                  <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-                    <span style={{ 'font-size': '10px', opacity: '0.5', 'letter-spacing': '0.04em', 'font-weight': '600' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      'justify-content': 'space-between',
+                      'align-items': 'center',
+                    }}
+                  >
+                    <span
+                      style={{
+                        'font-size': '10px',
+                        opacity: '0.5',
+                        'letter-spacing': '0.04em',
+                        'font-weight': '600',
+                      }}
+                    >
                       ARGS
                     </span>
                     <button
@@ -438,8 +453,21 @@ export default function ToolCallView(props: Props) {
               </Show>
               <Show when={!isCall() && resultText()}>
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-                  <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-                    <span style={{ 'font-size': '10px', opacity: '0.5', 'letter-spacing': '0.04em', 'font-weight': '600' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      'justify-content': 'space-between',
+                      'align-items': 'center',
+                    }}
+                  >
+                    <span
+                      style={{
+                        'font-size': '10px',
+                        opacity: '0.5',
+                        'letter-spacing': '0.04em',
+                        'font-weight': '600',
+                      }}
+                    >
                       {isError() ? 'ERROR' : 'RESULT'}
                     </span>
                     <button
@@ -497,10 +525,20 @@ export default function ToolCallView(props: Props) {
             }}
           >
             <Show when={part().tool === 'edit'}>
-              <div style={{ 'font-size': '10px', color: 'rgba(255,255,255,0.45)', 'margin-bottom': '2px' }}>
+              <div
+                style={{
+                  'font-size': '10px',
+                  color: 'rgba(255,255,255,0.45)',
+                  'margin-bottom': '2px',
+                }}
+              >
                 {String((rawArgs() as Record<string, unknown> | null)?.path ?? '')}
               </div>
-              <Show when={String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').length > 0}>
+              <Show
+                when={
+                  String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').length > 0
+                }
+              >
                 <div
                   style={{
                     background: isNoColor ? 'transparent' : 'rgba(239,68,68,0.12)',
@@ -513,7 +551,10 @@ export default function ToolCallView(props: Props) {
                   }}
                 >
                   −{' '}
-                  {String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').slice(0, 800)}
+                  {String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').slice(
+                    0,
+                    800,
+                  )}
                 </div>
               </Show>
               <div
@@ -528,21 +569,38 @@ export default function ToolCallView(props: Props) {
                 }}
               >
                 +{' '}
-                {String((rawArgs() as Record<string, unknown> | null)?.newString ?? '').slice(0, 800)}
+                {String((rawArgs() as Record<string, unknown> | null)?.newString ?? '').slice(
+                  0,
+                  800,
+                )}
               </div>
               <Show
                 when={
-                  String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').length > 800 ||
-                  String((rawArgs() as Record<string, unknown> | null)?.newString ?? '').length > 800
+                  String((rawArgs() as Record<string, unknown> | null)?.oldString ?? '').length >
+                    800 ||
+                  String((rawArgs() as Record<string, unknown> | null)?.newString ?? '').length >
+                    800
                 }
               >
-                <div style={{ 'font-size': '10px', color: 'rgba(255,255,255,0.35)', 'margin-top': '2px' }}>
+                <div
+                  style={{
+                    'font-size': '10px',
+                    color: 'rgba(255,255,255,0.35)',
+                    'margin-top': '2px',
+                  }}
+                >
                   … truncated, expand JSON for full
                 </div>
               </Show>
             </Show>
             <Show when={part().tool === 'write'}>
-              <div style={{ 'font-size': '10px', color: 'rgba(255,255,255,0.45)', 'margin-bottom': '2px' }}>
+              <div
+                style={{
+                  'font-size': '10px',
+                  color: 'rgba(255,255,255,0.45)',
+                  'margin-bottom': '2px',
+                }}
+              >
                 {String((rawArgs() as Record<string, unknown> | null)?.path ?? '')} · new file
               </div>
               <pre
@@ -557,24 +615,52 @@ export default function ToolCallView(props: Props) {
                   border: '1px solid rgba(255,255,255,0.06)',
                 }}
               >
-                {String((rawArgs() as Record<string, unknown> | null)?.content ?? '').slice(0, 1200)}
+                {String((rawArgs() as Record<string, unknown> | null)?.content ?? '').slice(
+                  0,
+                  1200,
+                )}
               </pre>
-              <Show when={String((rawArgs() as Record<string, unknown> | null)?.content ?? '').length > 1200}>
-                <div style={{ 'font-size': '10px', color: 'rgba(255,255,255,0.35)', 'margin-top': '2px' }}>
+              <Show
+                when={
+                  String((rawArgs() as Record<string, unknown> | null)?.content ?? '').length > 1200
+                }
+              >
+                <div
+                  style={{
+                    'font-size': '10px',
+                    color: 'rgba(255,255,255,0.35)',
+                    'margin-top': '2px',
+                  }}
+                >
                   … truncated
                 </div>
               </Show>
             </Show>
             <Show when={part().tool === 'patch'}>
-              <pre style={{ margin: '0', 'white-space': 'pre', overflow: 'auto', color: '#e5e7eb' }}>
+              <pre
+                style={{ margin: '0', 'white-space': 'pre', overflow: 'auto', color: '#e5e7eb' }}
+              >
                 {String((rawArgs() as Record<string, unknown> | null)?.patch ?? '').slice(0, 2000)}
               </pre>
             </Show>
           </div>
           <Show when={!isCall() && resultText()}>
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-              <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-                <span style={{ 'font-size': '10px', opacity: '0.5', 'letter-spacing': '0.04em', 'font-weight': '600' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  'justify-content': 'space-between',
+                  'align-items': 'center',
+                }}
+              >
+                <span
+                  style={{
+                    'font-size': '10px',
+                    opacity: '0.5',
+                    'letter-spacing': '0.04em',
+                    'font-weight': '600',
+                  }}
+                >
                   {isError() ? 'ERROR' : 'RESULT'}
                 </span>
                 <button

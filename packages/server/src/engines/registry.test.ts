@@ -165,14 +165,14 @@ describe('Remaining engine lifecycle probes', () => {
       new Request('http://x/engines/agent/upgrade', { method: 'POST' }),
     )
     expect(upgradeRes.status).toBe(409)
-    const upgradeJson = await upgradeRes.json() as { ok: boolean }
+    const upgradeJson = (await upgradeRes.json()) as { ok: boolean }
     expect(upgradeJson.ok).toBe(false)
 
     const rollbackRes = await app.fetch(
       new Request('http://x/engines/agent/rollback', { method: 'POST' }),
     )
     expect(rollbackRes.status).toBe(409)
-    const rollbackJson = await rollbackRes.json() as { ok: boolean; rolledBack: boolean }
+    const rollbackJson = (await rollbackRes.json()) as { ok: boolean; rolledBack: boolean }
     expect(rollbackJson.ok).toBe(false)
     expect(rollbackJson.rolledBack).toBe(false)
   })
@@ -200,7 +200,7 @@ describe('Remaining engine lifecycle probes', () => {
       }),
     )
     expect(res.status).toBe(200)
-    const json = await res.json() as { ok: boolean; upgrade: { upgraded: boolean } }
+    const json = (await res.json()) as { ok: boolean; upgrade: { upgraded: boolean } }
     expect(json.ok).toBe(true)
     expect(json.upgrade.upgraded).toBe(true)
   })
@@ -347,7 +347,10 @@ describe('engines registry', () => {
     // GET /engines/registry/health
     res = await app.fetch(new Request('http://x/engines/registry/health'))
     expect(res.status).toBe(200)
-    const rhj = (await res.json()) as { ok: boolean; health: { id: string; status: string; capabilities: string[] } }
+    const rhj = (await res.json()) as {
+      ok: boolean
+      health: { id: string; status: string; capabilities: string[] }
+    }
     expect(rhj.ok).toBe(true)
     expect(rhj.health.id).toBe('registry')
     expect(rhj.health.status).toBe('healthy')
@@ -356,7 +359,11 @@ describe('engines registry', () => {
     // GET /engines/health
     res = await app.fetch(new Request('http://x/engines/health'))
     expect(res.status).toBe(200)
-    const allH = (await res.json()) as { ok: boolean; count: number; health: Record<string, { id: string; status: string }> }
+    const allH = (await res.json()) as {
+      ok: boolean
+      count: number
+      health: Record<string, { id: string; status: string }>
+    }
     expect(allH.ok).toBe(true)
     expect(allH.count).toBe(15)
     expect(allH.health.registry).toBeDefined()
@@ -383,7 +390,7 @@ describe('engines registry', () => {
 
 describe('PatchEngine rollback safety', () => {
   it('refuses cosmetic upgrades and does not restore snapshots without a prior upgrade', async () => {
-    let shouldRestore = false
+    const shouldRestore = false
     const patch = new PatchEngine({
       rollbackLatestSnapshot: async () => shouldRestore,
     })
@@ -496,7 +503,10 @@ describe('LedgerEngine integrity verification', () => {
     const { ImprovementLedger } = await import('../evolution/ledger.js')
     const db = createDatabase(':memory:')
     const bus = new Bus()
-    const realLedger = new ImprovementLedger(db as unknown as import('../storage/db.js').MiraDB, bus)
+    const realLedger = new ImprovementLedger(
+      db as unknown as import('../storage/db.js').MiraDB,
+      bus,
+    )
     realLedger.remember({
       id: 'prop_1',
       proposal: {
@@ -717,8 +727,22 @@ describe('PlanningEngine and ShadowEngine benchmark measurement accuracy', () =>
 
     let currentMeasurements = [
       {
-        baseline: { latencyMs: 100, successRate: 0.9, costPerTask: 0.1, regressionRate: 0.02, securityViolations: 0, securityPassed: true },
-        candidate: { latencyMs: 80, successRate: 0.95, costPerTask: 0.09, regressionRate: 0.01, securityViolations: 0, securityPassed: true },
+        baseline: {
+          latencyMs: 100,
+          successRate: 0.9,
+          costPerTask: 0.1,
+          regressionRate: 0.02,
+          securityViolations: 0,
+          securityPassed: true,
+        },
+        candidate: {
+          latencyMs: 80,
+          successRate: 0.95,
+          costPerTask: 0.09,
+          regressionRate: 0.01,
+          securityViolations: 0,
+          securityPassed: true,
+        },
         latencyMs: 80,
       },
     ]
@@ -734,8 +758,22 @@ describe('PlanningEngine and ShadowEngine benchmark measurement accuracy', () =>
     currentMeasurements = [
       ...currentMeasurements,
       {
-        baseline: { latencyMs: 100, successRate: 0.9, costPerTask: 0.1, regressionRate: 0.02, securityViolations: 0, securityPassed: true },
-        candidate: { latencyMs: 250, successRate: 0.6, costPerTask: 0.25, regressionRate: 0.15, securityViolations: 1, securityPassed: false },
+        baseline: {
+          latencyMs: 100,
+          successRate: 0.9,
+          costPerTask: 0.1,
+          regressionRate: 0.02,
+          securityViolations: 0,
+          securityPassed: true,
+        },
+        candidate: {
+          latencyMs: 250,
+          successRate: 0.6,
+          costPerTask: 0.25,
+          regressionRate: 0.15,
+          securityViolations: 1,
+          securityPassed: false,
+        },
         latencyMs: 250,
       },
     ]
@@ -745,5 +783,3 @@ describe('PlanningEngine and ShadowEngine benchmark measurement accuracy', () =>
     expect(mixedBench.latencyMs).toBe(165)
   })
 })
-
-

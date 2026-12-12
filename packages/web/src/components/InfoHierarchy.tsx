@@ -20,9 +20,7 @@ export interface AlertItem {
   tone?: StatusTone
 }
 
-export function AlertSection(props: {
-  alerts: AlertItem[]
-}) {
+export function AlertSection(props: { alerts: AlertItem[] }) {
   const visible = () => props.alerts.slice(0, 3)
 
   return (
@@ -39,8 +37,18 @@ export function AlertSection(props: {
                 'border-radius': 'var(--r-md)',
                 'font-size': 'var(--fs-sm)',
                 border: `1px solid ${alert.tone === 'error' ? 'var(--danger-border)' : alert.tone === 'warning' ? 'var(--warn-border)' : 'var(--accent-border)'}`,
-                background: alert.tone === 'error' ? 'var(--danger-soft)' : alert.tone === 'warning' ? 'var(--warn-soft)' : 'var(--accent-soft)',
-                color: alert.tone === 'error' ? 'var(--danger)' : alert.tone === 'warning' ? 'var(--warn)' : 'var(--accent)',
+                background:
+                  alert.tone === 'error'
+                    ? 'var(--danger-soft)'
+                    : alert.tone === 'warning'
+                      ? 'var(--warn-soft)'
+                      : 'var(--accent-soft)',
+                color:
+                  alert.tone === 'error'
+                    ? 'var(--danger)'
+                    : alert.tone === 'warning'
+                      ? 'var(--warn)'
+                      : 'var(--accent)',
               }}
             >
               <span aria-hidden="true">●</span>
@@ -62,13 +70,10 @@ export interface KeyMetric {
   tone?: 'default' | 'success' | 'warning' | 'error' | 'info'
 }
 
-export function KeyMetricsSection(props: {
-  metrics: KeyMetric[]
-  maxVisible?: number
-}) {
+export function KeyMetricsSection(props: { metrics: KeyMetric[]; maxVisible?: number }) {
   const [showAll, setShowAll] = createSignal(false)
   const max = () => props.maxVisible ?? 7
-  const visible = () => showAll() ? props.metrics : props.metrics.slice(0, max())
+  const visible = () => (showAll() ? props.metrics : props.metrics.slice(0, max()))
   const hasHidden = () => props.metrics.length > max()
 
   return (
@@ -81,14 +86,7 @@ export function KeyMetricsSection(props: {
         }}
       >
         <For each={visible()}>
-          {(m) => (
-            <MetricCard
-              label={m.label}
-              value={m.value}
-              sub={m.sub}
-              tone={m.tone}
-            />
-          )}
+          {(m) => <MetricCard label={m.label} value={m.value} sub={m.sub} tone={m.tone} />}
         </For>
       </div>
       <Show when={hasHidden()}>
@@ -132,7 +130,12 @@ export function DetailsSection(props: {
         role="button"
         tabindex="0"
         aria-expanded={expanded()}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpanded(!expanded()) } }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setExpanded(!expanded())
+          }
+        }}
         style={{
           display: 'flex',
           'align-items': 'center',
@@ -141,15 +144,35 @@ export function DetailsSection(props: {
           cursor: 'pointer',
           transition: 'background var(--dur-fast) var(--ease)',
         }}
-        onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)' }}
-        onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = '' }}
+        onMouseEnter={(e) => {
+          ;(e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
+        }}
+        onMouseLeave={(e) => {
+          ;(e.currentTarget as HTMLElement).style.background = ''
+        }}
       >
         <div>
-          <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', 'text-transform': 'uppercase', 'letter-spacing': '0.04em', color: 'var(--fg-muted)' }}>
+          <div
+            style={{
+              'font-size': 'var(--fs-xs)',
+              'font-weight': '700',
+              'text-transform': 'uppercase',
+              'letter-spacing': '0.04em',
+              color: 'var(--fg-muted)',
+            }}
+          >
             {props.title}
           </div>
           <Show when={props.sub}>
-            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>{props.sub}</div>
+            <div
+              style={{
+                'font-size': 'var(--fs-xs)',
+                color: 'var(--fg-subtle)',
+                'margin-top': '2px',
+              }}
+            >
+              {props.sub}
+            </div>
           </Show>
         </div>
         <span

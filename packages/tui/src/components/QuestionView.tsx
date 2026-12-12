@@ -46,8 +46,21 @@ export default function QuestionView(props: Props) {
   // Flatten options for keyboard nav
   const flatOptions = () => {
     const req = q()
-    if (!req) return [] as Array<{ header: string; label: string; multiple?: boolean; qIdx: number; oIdx: number }>
-    const out: Array<{ header: string; label: string; multiple?: boolean; qIdx: number; oIdx: number }> = []
+    if (!req)
+      return [] as Array<{
+        header: string
+        label: string
+        multiple?: boolean
+        qIdx: number
+        oIdx: number
+      }>
+    const out: Array<{
+      header: string
+      label: string
+      multiple?: boolean
+      qIdx: number
+      oIdx: number
+    }> = []
     req.questions.forEach((qq, qIdx) => {
       qq.options.forEach((opt, oIdx) => {
         out.push({ header: qq.header, label: opt.label, multiple: qq.multiple, qIdx, oIdx })
@@ -167,8 +180,18 @@ export default function QuestionView(props: Props) {
             'box-shadow': '0 8px 24px rgba(0,0,0,0.35)',
           }}
         >
-          <div id="question-title" style={{ 'font-size': '12px', 'font-weight': '700', color: '#c4b5fd', 'letter-spacing': '0.04em' }}>
-            QUESTION — {req().questions.length} {req().questions.length === 1 ? 'prompt' : 'prompts'} · arrow keys to navigate · Enter/Space to select
+          <div
+            id="question-title"
+            style={{
+              'font-size': '12px',
+              'font-weight': '700',
+              color: '#c4b5fd',
+              'letter-spacing': '0.04em',
+            }}
+          >
+            QUESTION — {req().questions.length}{' '}
+            {req().questions.length === 1 ? 'prompt' : 'prompts'} · arrow keys to navigate ·
+            Enter/Space to select
           </div>
           <For each={req().questions}>
             {(question, qIdx) => (
@@ -190,17 +213,25 @@ export default function QuestionView(props: Props) {
                     {question.question}
                   </span>
                   <Show when={question.multiple}>
-                    <span style={{ 'font-size': '10px', color: '#9ca3af', 'font-style': 'italic' }}>(multi-select)</span>
+                    <span style={{ 'font-size': '10px', color: '#9ca3af', 'font-style': 'italic' }}>
+                      (multi-select)
+                    </span>
                   </Show>
                 </div>
-                <div role="group" aria-label={question.header} style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                <div
+                  role="group"
+                  aria-label={question.header}
+                  style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}
+                >
                   <For each={question.options}>
                     {(opt, oIdx) => {
-                      const selected = () => (selections()[question.header] ?? []).includes(opt.label)
+                      const selected = () =>
+                        (selections()[question.header] ?? []).includes(opt.label)
                       // Compute flat index
                       const flatIdx = () => {
                         let idx = 0
-                        for (let qi = 0; qi < qIdx(); qi++) idx += req().questions[qi].options.length
+                        for (let qi = 0; qi < qIdx(); qi++)
+                          idx += req().questions[qi].options.length
                         return idx + oIdx()
                       }
                       const isFocused = () => focusedOpt() === flatIdx()
@@ -227,7 +258,11 @@ export default function QuestionView(props: Props) {
                               : isFocused()
                                 ? '1px solid rgba(124,58,237,0.45)'
                                 : '1px solid rgba(255,255,255,0.12)',
-                            background: selected() ? '#2e1065' : isFocused() ? 'rgba(124,58,237,0.12)' : 'transparent',
+                            background: selected()
+                              ? '#2e1065'
+                              : isFocused()
+                                ? 'rgba(124,58,237,0.12)'
+                                : 'transparent',
                             'box-shadow': isFocused() ? '0 0 0 1px rgba(124,58,237,0.15)' : 'none',
                             'font-size': '12.5px',
                             color: '#e4e4e7',
