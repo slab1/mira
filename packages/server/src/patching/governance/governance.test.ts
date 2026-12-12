@@ -80,7 +80,7 @@ let events: BusEvent[]
  * fails to promote rather than silently shipping.
  */
 const approvedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({ ok: true })
-const _notApprovedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({
+const notApprovedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({
   ok: false,
   reason: 'not approved',
 })
@@ -287,6 +287,29 @@ describe('GovernanceGate state machine — failure branches', () => {
 })
 
 describe('GovernanceGate promote — enforced lifecycle', () => {
+  test('no human approval → not promoted and the promoter is never called', async () => {
+    let promoterCalls = 0
+    const g = gate({
+      ...EVIDENCED_STAGES,
+      approvalCheck: notApprovedForPromotion,
+      promoter: {
+        promote: async () => {
+          promoterCalls++
+          return { applied: true, prUrl: 'https://github.com/slab1/mira/pull/1' }
+        },
+      },
+    })
+    const p = await g.createProposal(PATCH, VERIFY)
+    await g.advance(p.id)
+    await g.advance(p.id)
+    await g.advance(p.id) // → CANARY_PASSED
+
+    const result = await g.promote(p.id)
+    expect(result).toEqual({ applied: false, reason: 'approval_required:not approved' })
+    expect(promoterCalls).toBe(0)
+    expect((await g.get(p.id))?.state).toBe('CANARY_PASSED')
+  })
+
   test('happy path: auto-derives baseline/candidate from stage metadata → PROMOTED + prUrl + transition', async () => {
     const g = gate({
       ...EVIDENCED_STAGES,

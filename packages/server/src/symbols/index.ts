@@ -138,11 +138,9 @@ export class SymbolIndex {
     const targetLine = lines[line - 1] ?? ''
     // Extract word at character
     const before = targetLine.slice(0, character)
-    const _after = targetLine.slice(character)
+    const after = targetLine.slice(character)
     const wordMatch = before.match(/([A-Za-z0-9_$]+)$/)
-    const word = wordMatch
-      ? wordMatch[1]
-      : targetLine.slice(character).match(/^([A-Za-z0-9_$]+)/)?.[1]
+    const word = wordMatch ? wordMatch[1] : after.match(/^([A-Za-z0-9_$]+)/)?.[1]
     if (!word) return null
     // Find symbol definition in file with matching name
     const sym = symbols.find((s) => s.name === word)

@@ -18,7 +18,7 @@ function scoreColor(score: number): string {
   return '#f87171'
 }
 
-function _scoreBg(score: number): string {
+function scoreBg(score: number): string {
   if (score >= 80) return 'rgba(52,211,153,0.15)'
   if (score >= 60) return 'rgba(251,191,36,0.15)'
   return 'rgba(248,113,113,0.15)'
@@ -324,7 +324,7 @@ export default function TraceView(props: {
                     padding: '12px',
                     border: '1px solid rgba(255,255,255,0.08)',
                     'border-radius': '10px',
-                    background: 'rgba(255,255,255,0.03)',
+                    background: scoreBg(s().score),
                   }}
                 >
                   <div

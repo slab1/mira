@@ -115,12 +115,13 @@ describe('SubgatewayRegistry', () => {
 
   test('syncFromConfig updates existing gateways', () => {
     const reg = new SubgatewayRegistry(makeConfig())
-    const _gwBefore = reg.get('default')
+    const gwBefore = reg.get('default')
     // Sync with same config — should reuse existing gateway (same lane name)
     reg.syncFromConfig(makeConfig())
     const gwAfter = reg.get('default')
     expect(gwAfter).toBeDefined()
     expect(gwAfter!.lane).toBe('default')
+    expect(gwAfter).toBe(gwBefore)
   })
 
   test('clear removes all gateways', () => {
