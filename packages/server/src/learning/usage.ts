@@ -176,11 +176,8 @@ export class UsageLearner {
           }).catch(() => {})
         }
       })
-      // Record session completion via message.created as proxy
-      this.deps.bus.subscribe('message.created', (event) => {
-        // simple heuristic: if message is assistant, we may close session
-        // actual session finish is handled by explicit recordSession call
-      })
+      // Session completion is recorded by explicit recordSession() calls, not inferred
+      // from message events.
     }
   }
 

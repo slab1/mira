@@ -76,7 +76,28 @@ export function EvalBadge(props: Props) {
   }
 
   return (
-    <Show when={percent() != null}>
+    <Show
+      when={percent() != null}
+      fallback={
+        <Show when={loading() || error()}>
+          <span
+            class="pill"
+            aria-busy={loading()}
+            style={{
+              'font-size': 'var(--fs-2xs)',
+              'font-family': 'var(--font-mono)',
+              padding: '2px 8px',
+              color: 'var(--fg-faint)',
+              border: '1px solid var(--border)',
+              'white-space': 'nowrap',
+            }}
+            title={error() ? `Eval unavailable: ${error()}` : 'Loading eval…'}
+          >
+            {error() ? 'Eval n/a' : 'Eval…'}
+          </span>
+        </Show>
+      }
+    >
       <span
         class="pill"
         style={{

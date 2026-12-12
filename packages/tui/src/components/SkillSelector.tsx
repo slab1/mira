@@ -117,6 +117,8 @@ export function AgentPicker(props: {
         onChange={(e) => props.onChange(e.currentTarget.value)}
         title="Agent lane — session template (tools + posture)"
         aria-label="Agent lane"
+        aria-busy={loading()}
+        disabled={loading()}
         style={{
           padding: '4px 8px',
           'font-size': '11px',
@@ -128,7 +130,7 @@ export function AgentPicker(props: {
           'max-width': '140px',
         }}
       >
-        <option value="">general</option>
+        <option value="">{loading() ? 'loading…' : 'general'}</option>
         <For each={agents()}>
           {(a) => (
             <option value={a.name}>

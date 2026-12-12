@@ -249,6 +249,15 @@ export function ProvenancePanel(props: Props) {
             </For>
           </div>
         </Show>
+        <ConfirmDialog
+          open={() => confirmForget() !== null}
+          title="Forget this memory?"
+          message="This removes the memory from Mira's knowledge. It will no longer be used in future answers."
+          confirmLabel="Forget"
+          danger
+          onConfirm={() => void performForget()}
+          onCancel={() => setConfirmForget(null)}
+        />
       </div>
     </Show>
   )

@@ -166,7 +166,7 @@ export function QuestionPrompt(props: { store: AppStore }) {
                   aria-label={qq.header}
                 >
                   <For each={qq.options}>
-                    {(opt, i) => {
+                    {(opt) => {
                       const selected = () => (selections()[qq.header] ?? []).includes(opt.label)
                       return (
                         <button

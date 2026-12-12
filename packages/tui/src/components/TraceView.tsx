@@ -324,7 +324,7 @@ export default function TraceView(props: {
                     padding: '12px',
                     border: '1px solid rgba(255,255,255,0.08)',
                     'border-radius': '10px',
-                    background: 'rgba(255,255,255,0.03)',
+                    background: scoreBg(s().score),
                   }}
                 >
                   <div

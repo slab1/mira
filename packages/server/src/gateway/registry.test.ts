@@ -121,6 +121,7 @@ describe('SubgatewayRegistry', () => {
     const gwAfter = reg.get('default')
     expect(gwAfter).toBeDefined()
     expect(gwAfter!.lane).toBe('default')
+    expect(gwAfter).toBe(gwBefore)
   })
 
   test('clear removes all gateways', () => {

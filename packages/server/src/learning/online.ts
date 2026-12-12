@@ -270,14 +270,14 @@ export class OnlineLearner {
         // Deterministic ID: same (url + pattern) across runs collapses to the
         // same id → INSERT OR IGNORE in persistInsights() dedupes cross-cycle.
         id: `ins_${createHash('sha256')
-          .update(`${doc.url}::${extractPattern(doc.markdown, doc.category)}`)
+          .update(`${doc.url}::${extractPattern(doc.markdown)}`)
           .digest('hex')
           .slice(0, 12)}`,
         source: doc.url,
         sourceTitle: doc.title ?? doc.url,
         category: doc.category,
         summary: summarizeHeuristic(doc.markdown, doc.title),
-        pattern: extractPattern(doc.markdown, doc.category),
+        pattern: extractPattern(doc.markdown),
         relevance,
         tags,
         rawExcerpt: excerpt,
@@ -879,7 +879,7 @@ function scoreRelevance(markdown: string, category: InsightCategory): number {
     other: [],
   }
   const keywords = signals[category] ?? []
-  let hits = keywords.filter((k) => text.includes(k)).length
+  const hits = keywords.filter((k) => text.includes(k)).length
   // Length signal: very short docs are less useful
   const lenScore = Math.min(1, markdown.length / 3000) * 0.2
   return Math.min(1, (hits / Math.max(1, keywords.length)) * 0.8 + lenScore)
@@ -893,7 +893,7 @@ function summarizeHeuristic(markdown: string, title?: string): string {
   return title ? `${title} — ${base}`.slice(0, 300) : base.slice(0, 300)
 }
 
-function extractPattern(markdown: string, category: InsightCategory): string {
+function extractPattern(markdown: string): string {
   const text = markdown.slice(0, 3000)
   // Candidate 1: imperative / pattern-like lines
   const line = text

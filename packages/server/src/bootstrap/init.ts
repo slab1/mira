@@ -4,7 +4,7 @@
  */
 
 import { initOtel } from '../telemetry/langfuse.js'
-import { loadConfig, getConfig } from '../config/index.js'
+import { loadConfig } from '../config/index.js'
 import { createDatabase, migrate, type MiraDB } from '../storage/db.js'
 import { log } from '../util/logger.js'
 import type { MiraConfig } from '../types/index.js'

@@ -109,7 +109,7 @@ export async function clientForFile(
     if (!clients.has(spec.lang)) clients.set(spec.lang, client)
     recordSuccess(spec.lang)
     return client
-  } catch (e) {
+  } catch {
     recordFailure(spec.lang)
     return null
   }

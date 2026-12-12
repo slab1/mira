@@ -36,7 +36,6 @@ import { roleAtLeast, type Role } from '../auth/roles.js'
 import { artifactHash, type ApprovalArtifact } from './artifact-hash.js'
 import {
   SIGNING_KEY_ENV,
-  WARNING_SIGNING_DISABLED,
   signReceipt,
   signingEnabled,
   verifyReceipt,

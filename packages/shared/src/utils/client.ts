@@ -64,7 +64,7 @@ export function createClient(options: ClientOptions) {
       const timer = setTimeout(() => controller.abort(), timeoutMs)
 
       // Combine caller signal + timeout signal
-      let signal: AbortSignal = controller.signal
+      const signal: AbortSignal = controller.signal
       if (init?.signal) {
         const caller = init.signal as AbortSignal
         if (caller.aborted) {

@@ -1,5 +1,5 @@
 import { SymbolInfo, SymbolKind } from './types.js'
-import { SymbolCache, hashContent } from './cache.js'
+import { SymbolCache } from './cache.js'
 
 export class SymbolIndex {
   private cache = new Map<string, SymbolInfo[]>()
@@ -140,9 +140,7 @@ export class SymbolIndex {
     const before = targetLine.slice(0, character)
     const after = targetLine.slice(character)
     const wordMatch = before.match(/([A-Za-z0-9_$]+)$/)
-    const word = wordMatch
-      ? wordMatch[1]
-      : targetLine.slice(character).match(/^([A-Za-z0-9_$]+)/)?.[1]
+    const word = wordMatch ? wordMatch[1] : after.match(/^([A-Za-z0-9_$]+)/)?.[1]
     if (!word) return null
     // Find symbol definition in file with matching name
     const sym = symbols.find((s) => s.name === word)
@@ -219,8 +217,8 @@ export class SymbolIndex {
     let count = 0
     for (const [file, occs] of byFile) {
       const abs = file.startsWith('/') ? file : `${root}/${file}`
-      let content = await this.readFile(file, root)
-      let lines = content.split('\n')
+      const content = await this.readFile(file, root)
+      const lines = content.split('\n')
       // Sort descending by line+char so replacements don't shift earlier offsets on same line
       occs.sort((a, b) => b.line - a.line || b.character - a.character)
       let changed = false

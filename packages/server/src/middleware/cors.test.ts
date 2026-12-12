@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeEach, afterEach } from 'bun:test'
+import { describe, expect, test, afterEach } from 'bun:test'
 
 /**
  * F5 parity test: isOriginAllowed (WS) vs corsOrigin (HTTP) must mirror.
