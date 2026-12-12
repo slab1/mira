@@ -142,3 +142,20 @@ describe('plan agent bash allowlist (P0-1)', () => {
     }
   })
 })
+
+describe('coder personas carry the engineering discipline', () => {
+  test.each(['coder', 'code', 'developer', 'mira-developer', 'general', 'fixer', 'debug'])(
+    '%s includes verification and honesty rules',
+    (name) => {
+      const sys = getAgentTemplates()[name]!.system
+      expect(sys).toContain('Verify before claiming done')
+      expect(sys).toContain('Report honestly')
+    },
+  )
+
+  test('read-only personas are unchanged', () => {
+    for (const name of ['researcher', 'ask', 'plan', 'reviewer']) {
+      expect(getAgentTemplates()[name]!.system).not.toContain('Working method:')
+    }
+  })
+})
