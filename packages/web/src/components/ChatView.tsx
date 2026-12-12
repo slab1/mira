@@ -110,7 +110,9 @@ function ErrorCard(props: {
             Connect API Key
           </button>
         </Show>
-        <Show when={(isMissingKey() || isRateLimit()) && props.onSwitchModel && props.fallbackModel}>
+        <Show
+          when={(isMissingKey() || isRateLimit()) && props.onSwitchModel && props.fallbackModel}
+        >
           <button
             type="button"
             class="btn btn-outline"
@@ -186,11 +188,13 @@ function describePermissionAction(
     return { action: 'Run shell command', target: cmd.slice(0, 240), raw }
   }
   if (t === 'edit' || t === 'patch') {
-    const p = typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
+    const p =
+      typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
     return { action: 'Edit workspace file', target: p || '(unspecified file)', raw }
   }
   if (t === 'write') {
-    const p = typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
+    const p =
+      typeof obj?.path === 'string' ? obj.path : typeof obj?.file === 'string' ? obj.file : ''
     return { action: 'Write workspace file', target: p || '(unspecified file)', raw }
   }
   if (t === 'delete' || t === 'remove' || t === 'rm') {
@@ -198,7 +202,8 @@ function describePermissionAction(
     return { action: 'Delete file', target: p || raw.slice(0, 140), raw }
   }
   if (t === 'webfetch' || t === 'fetch' || t === 'websearch') {
-    const u = typeof obj?.url === 'string' ? obj.url : typeof obj?.query === 'string' ? obj.query : ''
+    const u =
+      typeof obj?.url === 'string' ? obj.url : typeof obj?.query === 'string' ? obj.query : ''
     return { action: 'Access web resource', target: u || '(external URL)', raw }
   }
   const fallbackTarget =
@@ -266,7 +271,14 @@ function PermissionGateCard(props: {
           'flex-wrap': 'wrap',
         }}
       >
-        <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+        <span
+          style={{
+            display: 'inline-flex',
+            'align-items': 'center',
+            gap: '8px',
+            'flex-wrap': 'wrap',
+          }}
+        >
           <span>🛡 Permission required</span>
           <span style={{ 'font-weight': '700', color: 'var(--fg)' }}>{summary().action}</span>
           <Show when={riskLabel()}>
@@ -530,7 +542,10 @@ export function ChatView(props: {
   const activeEffectiveModel = () =>
     selectedModel() || activeSession()?.model || props.settings?.state.config?.model || ''
   const fallbackConfiguredModel = createMemo(() =>
-    pickFirstConfiguredModel(props.settings?.state.providers ?? [], props.settings?.state.config?.model),
+    pickFirstConfiguredModel(
+      props.settings?.state.providers ?? [],
+      props.settings?.state.config?.model,
+    ),
   )
   const missingKeyProvider = createMemo(() => {
     const providers = props.settings?.state.providers ?? []
@@ -546,13 +561,15 @@ export function ChatView(props: {
   // Workspace details popover, preview-first rewind, and last prompt tracking for retry
   const [workspaceDetailsOpen, setWorkspaceDetailsOpen] = createSignal(false)
   const [pendingRewindMsg, setPendingRewindMsg] = createSignal<Message | null>(null)
-  const [skipRewindPreview, setSkipRewindPreview] = createSignal<boolean>((() => {
-    try {
-      return localStorage.getItem('mira.skipRewindPreview') === '1'
-    } catch {
-      return false
-    }
-  })())
+  const [skipRewindPreview, setSkipRewindPreview] = createSignal<boolean>(
+    (() => {
+      try {
+        return localStorage.getItem('mira.skipRewindPreview') === '1'
+      } catch {
+        return false
+      }
+    })(),
+  )
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = createSignal<{
     text: string
     attachments?: AttachmentPayload[]
@@ -725,7 +742,6 @@ export function ChatView(props: {
       })
       .catch(() => {})
   })
-
 
   const currentCwd = createMemo(() => {
     const sess = s().sessions.find((sess) => sess.id === s().currentId) as
@@ -1449,13 +1465,24 @@ export function ChatView(props: {
       </div>
 
       {/* Human-Readable Workspace Context Breadcrumb + Inspectable Details */}
-      <Show when={activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()}>
+      <Show
+        when={activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()}
+      >
         <div
           class="mira-workspace-crumb"
           aria-label="Workspace context"
           style={{ position: 'relative' }}
         >
-          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0', flex: '1', 'flex-wrap': 'wrap' }}>
+          <div
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              gap: '8px',
+              'min-width': '0',
+              flex: '1',
+              'flex-wrap': 'wrap',
+            }}
+          >
             <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
               {workspaceDisplayName() || props.store.selectedProjectId() || 'Workspace'}
             </span>
@@ -1790,205 +1817,203 @@ export function ChatView(props: {
                 </div>
               }
             >
-                <Show when={s().messages.length > 0}>
-                  {/* Pinned messages strip */}
-                  <Show when={pinnedIds().size > 0}>
-                    <div
-                      data-slot="pinned-strip"
-                      style={{
-                        display: 'flex',
-                        gap: '6px',
-                        'flex-wrap': 'wrap',
-                        'align-items': 'center',
-                        padding: '6px 0',
-                        'border-bottom': '1px solid var(--border)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      <span
-                        style={{
-                          'font-size': 'var(--fs-2xs)',
-                          color: 'var(--fg-faint)',
-                          'font-weight': '600',
-                          'letter-spacing': '0.04em',
-                          'text-transform': 'uppercase',
-                        }}
-                      >
-                        Pinned
-                      </span>
-                      <For each={s().messages.filter((m) => pinnedIds().has(m.id))}>
-                        {(m) => (
-                          <span class="msg-pinned-badge">
-                            {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}…
-                            <button
-                              type="button"
-                              onClick={() => togglePin(m.id)}
-                              style={{
-                                background: 'transparent',
-                                border: 'none',
-                                cursor: 'pointer',
-                                color: 'inherit',
-                                'font-size': '10px',
-                                padding: '0 2px',
-                              }}
-                              aria-label="Unpin"
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <TurnList
-                    messages={s().messages}
-                    streaming={s().streaming}
-                    liveStreamEvents={s().liveStreamEvents}
-                    error={s().error}
-                    pinnedIds={pinnedIds()}
-                    onCopy={() => toast.success('Copied')}
-                    onBranch={branchFrom}
-                    onCheckpoint={checkpointAt}
-                    onFanout={() => setBranchesOpen(true)}
-                    onResearchFromTurn={(m) => {
-                      let snippet = contentOf(m).trim().slice(0, 220)
-                      if (snippet.replace(/\s+/g, '').length < 2) {
-                        const msgs = s().messages
-                        const idx = msgs.findIndex((msg) => msg.id === m.id)
-                        const prevSearchable = msgs
-                          .slice(0, idx >= 0 ? idx : msgs.length)
-                          .reverse()
-                          .map((msg) => contentOf(msg).trim())
-                          .find((txt) => txt.replace(/\s+/g, '').length >= 2)
-                        snippet = (prevSearchable ?? '').slice(0, 220)
-                      }
-                      if (!snippet || snippet.replace(/\s+/g, '').length < 2) {
-                        toast.info(
-                          'Turn has no searchable text — enter a topic in the prompt bar to research.',
-                        )
-                        return
-                      }
-                      void launchSessionResearch(snippet, 'quick-grounded')
-                    }}
-                    onRewind={requestRewind}
-                    onPin={togglePin}
-                    onClearError={() => props.store.clearError()}
-                  />
-                </Show>
-
-                {/* Session Research Run Switcher (when > 1 run exists in this session) */}
-                <Show when={!researchDismissed() && sessionResearchRuns().length > 1}>
+              <Show when={s().messages.length > 0}>
+                {/* Pinned messages strip */}
+                <Show when={pinnedIds().size > 0}>
                   <div
-                    data-slot="research-run-switcher"
+                    data-slot="pinned-strip"
                     style={{
                       display: 'flex',
                       gap: '6px',
                       'flex-wrap': 'wrap',
                       'align-items': 'center',
-                      'font-size': 'var(--fs-xs)',
+                      padding: '6px 0',
+                      'border-bottom': '1px solid var(--border)',
+                      'margin-bottom': '4px',
                     }}
                   >
-                    <span style={{ color: 'var(--fg-subtle)', 'font-weight': '600' }}>
-                      Research ({sessionResearchRuns().length}):
+                    <span
+                      style={{
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--fg-faint)',
+                        'font-weight': '600',
+                        'letter-spacing': '0.04em',
+                        'text-transform': 'uppercase',
+                      }}
+                    >
+                      Pinned
                     </span>
-                    <For each={sessionResearchRuns().slice(0, 6)}>
-                      {(r) => (
-                        <button
-                          type="button"
-                          class="btn btn-ghost"
-                          onClick={() => {
-                            setActiveResearchRun(r)
-                            if (
-                              r.status === 'running' ||
-                              r.status === 'planning' ||
-                              r.status === 'awaiting_approval'
-                            ) {
-                              subscribeSessionResearch(r.id)
-                            }
-                          }}
-                          style={{
-                            padding: '3px 9px',
-                            'font-size': 'var(--fs-xs)',
-                            border:
-                              activeResearchRun()?.id === r.id
-                                ? '1px solid var(--accent-border)'
-                                : '1px solid var(--border)',
-                            background:
-                              activeResearchRun()?.id === r.id
-                                ? 'var(--accent-soft)'
-                                : 'var(--bg-surface)',
-                            color:
-                              activeResearchRun()?.id === r.id
-                                ? 'var(--accent)'
-                                : 'var(--fg-muted)',
-                            'border-radius': 'var(--r-sm)',
-                          }}
-                        >
-                          {r.query.slice(0, 28)}
-                          {r.query.length > 28 ? '…' : ''} · {r.status.replace('_', ' ')}
-                        </button>
+                    <For each={s().messages.filter((m) => pinnedIds().has(m.id))}>
+                      {(m) => (
+                        <span class="msg-pinned-badge">
+                          {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}…
+                          <button
+                            type="button"
+                            onClick={() => togglePin(m.id)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              cursor: 'pointer',
+                              color: 'inherit',
+                              'font-size': '10px',
+                              padding: '0 2px',
+                            }}
+                            aria-label="Unpin"
+                          >
+                            ✕
+                          </button>
+                        </span>
                       )}
                     </For>
                   </div>
                 </Show>
 
-                {/* Inline Live Online Research Run card for active session */}
-                <Show when={!researchDismissed() && activeResearchRun()}>
-                  {(run) => (
-                    <ResearchTimeline
-                      run={run()}
-                      onUpdated={(updated) => {
-                        upsertSessionResearchRun(updated)
-                        if (updated.status === 'running' || updated.status === 'planning') {
-                          subscribeSessionResearch(updated.id)
-                        }
-                      }}
-                      onOpenBranch={(id) => void props.store.selectSession(id)}
-                      onRetry={(r) => void launchSessionResearch(r.query, r.mode)}
-                      onInsertToChat={(r) => {
-                        const summary = (r.reportMarkdown || '').slice(0, 1400)
-                        const cites = (r.citations ?? [])
-                          .slice(0, 6)
-                          .map((c) => `[${c.index}] ${c.title || c.url} — ${c.url}`)
-                          .join('\n')
-                        const draft = `Using this verified research on "${r.query}":\n\n${summary}${cites ? `\n\nSources:\n${cites}` : ''}\n\n`
-                        props.store.setInput(draft)
-                        setResearchMode('off')
-                        toast.success('Research summary inserted into prompt')
-                        queueMicrotask(() => {
-                          inputRef?.focus()
-                          autoGrow()
-                        })
-                      }}
-                      onDismiss={() => setResearchDismissed(true)}
-                    />
-                  )}
-                </Show>
+                <TurnList
+                  messages={s().messages}
+                  streaming={s().streaming}
+                  liveStreamEvents={s().liveStreamEvents}
+                  error={s().error}
+                  pinnedIds={pinnedIds()}
+                  onCopy={() => toast.success('Copied')}
+                  onBranch={branchFrom}
+                  onCheckpoint={checkpointAt}
+                  onFanout={() => setBranchesOpen(true)}
+                  onResearchFromTurn={(m) => {
+                    let snippet = contentOf(m).trim().slice(0, 220)
+                    if (snippet.replace(/\s+/g, '').length < 2) {
+                      const msgs = s().messages
+                      const idx = msgs.findIndex((msg) => msg.id === m.id)
+                      const prevSearchable = msgs
+                        .slice(0, idx >= 0 ? idx : msgs.length)
+                        .reverse()
+                        .map((msg) => contentOf(msg).trim())
+                        .find((txt) => txt.replace(/\s+/g, '').length >= 2)
+                      snippet = (prevSearchable ?? '').slice(0, 220)
+                    }
+                    if (!snippet || snippet.replace(/\s+/g, '').length < 2) {
+                      toast.info(
+                        'Turn has no searchable text — enter a topic in the prompt bar to research.',
+                      )
+                      return
+                    }
+                    void launchSessionResearch(snippet, 'quick-grounded')
+                  }}
+                  onRewind={requestRewind}
+                  onPin={togglePin}
+                  onClearError={() => props.store.clearError()}
+                />
+              </Show>
 
-                <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
-                  <div style={{ display: 'flex', 'justify-content': 'flex-end' }}>
-                    <button
-                      type="button"
-                      class="btn btn-ghost"
-                      onClick={() => setResearchDismissed(false)}
-                      style={{
-                        padding: '4px 10px',
-                        'font-size': 'var(--fs-xs)',
-                        border: '1px solid var(--border)',
-                        'border-radius': 'var(--r-sm)',
-                        color: 'var(--accent)',
-                      }}
-                    >
-                      🌐 Show Research ({sessionResearchRuns().length})
-                    </button>
-                  </div>
-                </Show>
-
-                {/* ARIA live region for streaming */}
-                <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">
-                  {liveStatus()}
+              {/* Session Research Run Switcher (when > 1 run exists in this session) */}
+              <Show when={!researchDismissed() && sessionResearchRuns().length > 1}>
+                <div
+                  data-slot="research-run-switcher"
+                  style={{
+                    display: 'flex',
+                    gap: '6px',
+                    'flex-wrap': 'wrap',
+                    'align-items': 'center',
+                    'font-size': 'var(--fs-xs)',
+                  }}
+                >
+                  <span style={{ color: 'var(--fg-subtle)', 'font-weight': '600' }}>
+                    Research ({sessionResearchRuns().length}):
+                  </span>
+                  <For each={sessionResearchRuns().slice(0, 6)}>
+                    {(r) => (
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        onClick={() => {
+                          setActiveResearchRun(r)
+                          if (
+                            r.status === 'running' ||
+                            r.status === 'planning' ||
+                            r.status === 'awaiting_approval'
+                          ) {
+                            subscribeSessionResearch(r.id)
+                          }
+                        }}
+                        style={{
+                          padding: '3px 9px',
+                          'font-size': 'var(--fs-xs)',
+                          border:
+                            activeResearchRun()?.id === r.id
+                              ? '1px solid var(--accent-border)'
+                              : '1px solid var(--border)',
+                          background:
+                            activeResearchRun()?.id === r.id
+                              ? 'var(--accent-soft)'
+                              : 'var(--bg-surface)',
+                          color:
+                            activeResearchRun()?.id === r.id ? 'var(--accent)' : 'var(--fg-muted)',
+                          'border-radius': 'var(--r-sm)',
+                        }}
+                      >
+                        {r.query.slice(0, 28)}
+                        {r.query.length > 28 ? '…' : ''} · {r.status.replace('_', ' ')}
+                      </button>
+                    )}
+                  </For>
                 </div>
+              </Show>
+
+              {/* Inline Live Online Research Run card for active session */}
+              <Show when={!researchDismissed() && activeResearchRun()}>
+                {(run) => (
+                  <ResearchTimeline
+                    run={run()}
+                    onUpdated={(updated) => {
+                      upsertSessionResearchRun(updated)
+                      if (updated.status === 'running' || updated.status === 'planning') {
+                        subscribeSessionResearch(updated.id)
+                      }
+                    }}
+                    onOpenBranch={(id) => void props.store.selectSession(id)}
+                    onRetry={(r) => void launchSessionResearch(r.query, r.mode)}
+                    onInsertToChat={(r) => {
+                      const summary = (r.reportMarkdown || '').slice(0, 1400)
+                      const cites = (r.citations ?? [])
+                        .slice(0, 6)
+                        .map((c) => `[${c.index}] ${c.title || c.url} — ${c.url}`)
+                        .join('\n')
+                      const draft = `Using this verified research on "${r.query}":\n\n${summary}${cites ? `\n\nSources:\n${cites}` : ''}\n\n`
+                      props.store.setInput(draft)
+                      setResearchMode('off')
+                      toast.success('Research summary inserted into prompt')
+                      queueMicrotask(() => {
+                        inputRef?.focus()
+                        autoGrow()
+                      })
+                    }}
+                    onDismiss={() => setResearchDismissed(true)}
+                  />
+                )}
+              </Show>
+
+              <Show when={researchDismissed() && sessionResearchRuns().length > 0}>
+                <div style={{ display: 'flex', 'justify-content': 'flex-end' }}>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() => setResearchDismissed(false)}
+                    style={{
+                      padding: '4px 10px',
+                      'font-size': 'var(--fs-xs)',
+                      border: '1px solid var(--border)',
+                      'border-radius': 'var(--r-sm)',
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    🌐 Show Research ({sessionResearchRuns().length})
+                  </button>
+                </div>
+              </Show>
+
+              {/* ARIA live region for streaming */}
+              <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">
+                {liveStatus()}
+              </div>
               <div style={{ height: '4px', 'flex-shrink': '0' }} />
             </Show>
           </div>
@@ -2010,165 +2035,86 @@ export function ChatView(props: {
 
       {/* composer — always visible & ready even before a session exists */}
       <div style={{ padding: '0 var(--sp-4) var(--sp-3)' }}>
-          <Show when={runningJobs().length > 0}>
-            <div
-              style={{
-                display: 'flex',
-                'flex-direction': 'column',
-                gap: '6px',
-                'margin-bottom': '8px',
-              }}
-            >
-              <For each={runningJobs()}>
-                {(job) => (
-                  <div
-                    class="card"
-                    style={{
-                      display: 'flex',
-                      'align-items': 'center',
-                      gap: '8px',
-                      padding: '8px 10px',
-                      background: 'var(--warn-soft)',
-                      border: '1px solid var(--warn-border)',
-                    }}
-                  >
-                    <span
-                      class="dot dot-pulse"
-                      style={{
-                        background: 'var(--warn)',
-                        width: '8px',
-                        height: '8px',
-                        flex: 'none',
-                      }}
-                    />
-                    <span
-                      style={{
-                        flex: '1',
-                        'min-width': '0',
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg)',
-                        'white-space': 'nowrap',
-                        overflow: 'hidden',
-                        'text-overflow': 'ellipsis',
-                      }}
-                    >
-                      {job.agent ? `${job.agent}: ` : ''}
-                      {job.prompt.slice(0, 100)}
-                      {job.prompt.length > 100 ? '…' : ''}
-                    </span>
-                    <button
-                      type="button"
-                      class="btn btn-ghost"
-                      onClick={() =>
-                        void api
-                          .cancelJob(job.id)
-                          .then(() => {
-                            void refetchJobs()
-                            toast.success('Job cancelled')
-                          })
-                          .catch((e) => toast.error(`Cancel failed: ${(e as Error).message}`))
-                      }
-                      title="Cancel background job"
-                      aria-label="Cancel background job"
-                      style={{
-                        padding: '3px 8px',
-                        'font-size': 'var(--fs-xs)',
-                        border: '1px solid var(--border)',
-                        'border-radius': 'var(--r-full)',
-                        flex: 'none',
-                        'min-height': '28px',
-                      }}
-                    >
-                      ✕ cancel
-                    </button>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
-          <Show when={s().doomLoop}>
-            {(dl) => {
-              const d = dl()
-              return (
+        <Show when={runningJobs().length > 0}>
+          <div
+            style={{
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '6px',
+              'margin-bottom': '8px',
+            }}
+          >
+            <For each={runningJobs()}>
+              {(job) => (
                 <div
-                  role="alert"
+                  class="card"
                   style={{
                     display: 'flex',
                     'align-items': 'center',
                     gap: '8px',
                     padding: '8px 10px',
-                    'margin-bottom': '8px',
                     background: 'var(--warn-soft)',
                     border: '1px solid var(--warn-border)',
-                    'border-radius': 'var(--r-md)',
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg)',
                   }}
                 >
-                  <span style={{ flex: '1', 'min-width': '0' }}>
-                    ⚠ Doom-loop detected: {d.reason} — tool "{d.tool}"
-                    {d.pattern ? ` · ${d.pattern.slice(0, 3).join(' → ')}` : ''}
+                  <span
+                    class="dot dot-pulse"
+                    style={{
+                      background: 'var(--warn)',
+                      width: '8px',
+                      height: '8px',
+                      flex: 'none',
+                    }}
+                  />
+                  <span
+                    style={{
+                      flex: '1',
+                      'min-width': '0',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg)',
+                      'white-space': 'nowrap',
+                      overflow: 'hidden',
+                      'text-overflow': 'ellipsis',
+                    }}
+                  >
+                    {job.agent ? `${job.agent}: ` : ''}
+                    {job.prompt.slice(0, 100)}
+                    {job.prompt.length > 100 ? '…' : ''}
                   </span>
                   <button
                     type="button"
-                    class="btn btn-warn-ghost"
-                    onClick={() => void props.store.rewindDoomLoop()}
-                    aria-label="Rewind doom-loop"
-                    style={{
-                      padding: '4px 10px',
-                      'font-size': 'var(--fs-xs)',
-                      'border-radius': 'var(--r-md)',
-                      flex: 'none',
-                      'min-height': '28px',
-                    }}
-                  >
-                    ↩ Rewind
-                  </button>
-                  <button
-                    type="button"
                     class="btn btn-ghost"
-                    onClick={async () => {
-                      const tool = d.tool
-                      try {
-                        await addPermissionRule(tool, '*', 'deny')
-                        toast.success(`Will never repeat ${tool}`)
-                        props.store.clearDoomLoop()
-                      } catch (e) {
-                        toast.error(`Failed to add deny rule: ${(e as Error).message}`)
-                      }
-                    }}
+                    onClick={() =>
+                      void api
+                        .cancelJob(job.id)
+                        .then(() => {
+                          void refetchJobs()
+                          toast.success('Job cancelled')
+                        })
+                        .catch((e) => toast.error(`Cancel failed: ${(e as Error).message}`))
+                    }
+                    title="Cancel background job"
+                    aria-label="Cancel background job"
                     style={{
-                      padding: '4px 10px',
+                      padding: '3px 8px',
                       'font-size': 'var(--fs-xs)',
-                      'border-radius': 'var(--r-md)',
-                      flex: 'none',
-                      'min-height': '28px',
-                    }}
-                    title="Never repeat this pattern — add deny rule"
-                    aria-label="Never repeat this tool"
-                  >
-                    ⛔ Never repeat
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    onClick={() => props.store.clearDoomLoop()}
-                    aria-label="Dismiss doom-loop warning"
-                    style={{
-                      padding: '4px 8px',
-                      'font-size': 'var(--fs-xs)',
+                      border: '1px solid var(--border)',
+                      'border-radius': 'var(--r-full)',
                       flex: 'none',
                       'min-height': '28px',
                     }}
                   >
-                    ✕
+                    ✕ cancel
                   </button>
                 </div>
-              )
-            }}
-          </Show>
-          <Show when={s().budgetWarning}>
-            {(msg) => (
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={s().doomLoop}>
+          {(dl) => {
+            const d = dl()
+            return (
               <div
                 role="alert"
                 style={{
@@ -2184,12 +2130,55 @@ export function ChatView(props: {
                   color: 'var(--fg)',
                 }}
               >
-                <span style={{ flex: '1', 'min-width': '0' }}>⚠ {msg()}</span>
+                <span style={{ flex: '1', 'min-width': '0' }}>
+                  ⚠ Doom-loop detected: {d.reason} — tool "{d.tool}"
+                  {d.pattern ? ` · ${d.pattern.slice(0, 3).join(' → ')}` : ''}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-warn-ghost"
+                  onClick={() => void props.store.rewindDoomLoop()}
+                  aria-label="Rewind doom-loop"
+                  style={{
+                    padding: '4px 10px',
+                    'font-size': 'var(--fs-xs)',
+                    'border-radius': 'var(--r-md)',
+                    flex: 'none',
+                    'min-height': '28px',
+                  }}
+                >
+                  ↩ Rewind
+                </button>
                 <button
                   type="button"
                   class="btn btn-ghost"
-                  onClick={() => props.store.clearBudgetWarning()}
-                  aria-label="Dismiss budget warning"
+                  onClick={async () => {
+                    const tool = d.tool
+                    try {
+                      await addPermissionRule(tool, '*', 'deny')
+                      toast.success(`Will never repeat ${tool}`)
+                      props.store.clearDoomLoop()
+                    } catch (e) {
+                      toast.error(`Failed to add deny rule: ${(e as Error).message}`)
+                    }
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    'font-size': 'var(--fs-xs)',
+                    'border-radius': 'var(--r-md)',
+                    flex: 'none',
+                    'min-height': '28px',
+                  }}
+                  title="Never repeat this pattern — add deny rule"
+                  aria-label="Never repeat this tool"
+                >
+                  ⛔ Never repeat
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => props.store.clearDoomLoop()}
+                  aria-label="Dismiss doom-loop warning"
                   style={{
                     padding: '4px 8px',
                     'font-size': 'var(--fs-xs)',
@@ -2200,408 +2189,443 @@ export function ChatView(props: {
                   ✕
                 </button>
               </div>
-            )}
-          </Show>
-          <Show when={s().queued.length > 0}>
+            )
+          }}
+        </Show>
+        <Show when={s().budgetWarning}>
+          {(msg) => (
             <div
-              style={{ padding: '0 2px 6px', 'font-size': 'var(--fs-xs)', color: 'var(--warn)' }}
-              role="status"
-            >
-              ⏳ {s().queued.length} message{s().queued.length === 1 ? '' : 's'} queued — will run
-              after the current turn
-            </div>
-          </Show>
-          {/* live execution stage while streaming before text deltas */}
-          <Show
-            when={
-              s().streaming &&
-              !s().streamText &&
-              !s().error &&
-              !s().messages[s().messages.length - 1]?.content
-            }
-          >
-            <div class="mira-silent-sse" role="status" aria-live="polite">
-              <span
-                class="dot dot-pulse"
-                style={{ background: 'var(--accent)', width: '8px', height: '8px', flex: 'none' }}
-              />
-              <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-                {liveStageInfo().stage}
-              </span>
-              <Show when={liveStageInfo().detail}>
-                <span
-                  style={{
-                    'font-family': 'var(--font-mono)',
-                    'font-size': 'var(--fs-2xs)',
-                    color: 'var(--fg-muted)',
-                    overflow: 'hidden',
-                    'text-overflow': 'ellipsis',
-                    'white-space': 'nowrap',
-                  }}
-                >
-                  {liveStageInfo().detail}
-                </span>
-              </Show>
-              <Show when={liveStageInfo().steps > 0}>
-                <span
-                  class="tabular-nums"
-                  style={{
-                    'margin-left': 'auto',
-                    'font-size': 'var(--fs-2xs)',
-                    color: 'var(--fg-faint)',
-                    'font-family': 'var(--font-mono)',
-                    'flex-shrink': '0',
-                  }}
-                >
-                  Step {liveStageInfo().steps}
-                </span>
-              </Show>
-            </div>
-          </Show>
-          {/* inline tool permission gates */}
-          <Show when={s().pendingPermissions.length > 0}>
-            <div
+              role="alert"
               style={{
                 display: 'flex',
-                'flex-direction': 'column',
+                'align-items': 'center',
                 gap: '8px',
+                padding: '8px 10px',
                 'margin-bottom': '8px',
+                background: 'var(--warn-soft)',
+                border: '1px solid var(--warn-border)',
+                'border-radius': 'var(--r-md)',
+                'font-size': 'var(--fs-xs)',
+                color: 'var(--fg)',
               }}
             >
-              <For each={s().pendingPermissions}>
-                {(perm) => (
-                  <PermissionGateCard
-                    perm={perm}
-                    onAllowOnce={() =>
-                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
-                    }
-                    onAlwaysAllow={() =>
-                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
-                        alwaysAllowTool: perm.tool,
-                      })
-                    }
-                    onDeny={() =>
-                      void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')
-                    }
-                  />
-                )}
-              </For>
-            </div>
-          </Show>
-          {/* inline HITL — same wiring as floating QuestionPrompt, but anchored above composer so mobile keeps it visible */}
-          <Show when={s().pendingQuestion}>
-            {(q) => (
-              <div
-                class="approval-gate"
-                role="dialog"
-                aria-label="Mira needs your input"
-                style={{ 'margin-bottom': '8px' }}
+              <span style={{ flex: '1', 'min-width': '0' }}>⚠ {msg()}</span>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={() => props.store.clearBudgetWarning()}
+                aria-label="Dismiss budget warning"
+                style={{
+                  padding: '4px 8px',
+                  'font-size': 'var(--fs-xs)',
+                  flex: 'none',
+                  'min-height': '28px',
+                }}
               >
-                <div class="approval-gate-title">
-                  ▣ Mira needs your input · {q().questionID.slice(0, 8)}
-                </div>
-                <For each={q().questions}>
-                  {(qq) => (
-                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          gap: '8px',
-                          'align-items': 'baseline',
-                          'flex-wrap': 'wrap',
-                        }}
-                      >
-                        <span
-                          class="pill pill-accent"
-                          style={{ 'font-size': 'var(--fs-2xs)', padding: '1px 7px' }}
-                        >
-                          {qq.header}
-                        </span>
-                        <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
-                          {qq.question}
-                        </span>
-                        <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
-                          {qq.multiple ? 'select all that apply' : 'select one'}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                        <For each={qq.options}>
-                          {(opt) => {
-                            const selected = () =>
-                              (inlineSel()[qq.header] ?? []).includes(opt.label)
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => toggleInline(qq.header, opt.label, !!qq.multiple)}
-                                aria-pressed={selected() ? 'true' : 'false'}
-                                style={{
-                                  display: 'flex',
-                                  gap: '10px',
-                                  'align-items': 'flex-start',
-                                  'text-align': 'left',
-                                  padding: '9px 12px',
-                                  'border-radius': 'var(--r-md)',
-                                  border: selected()
-                                    ? '1px solid var(--accent-border)'
-                                    : '1px solid var(--border-strong)',
-                                  background: selected() ? 'var(--accent-soft)' : 'var(--bg-app)',
-                                  color: 'var(--fg)',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  style={{
-                                    width: '15px',
-                                    height: '15px',
-                                    'border-radius': qq.multiple ? '4px' : '50%',
-                                    border: selected()
-                                      ? '1px solid var(--accent)'
-                                      : '1px solid var(--border-strong)',
-                                    background: selected() ? 'var(--accent)' : 'transparent',
-                                    display: 'grid',
-                                    'place-items': 'center',
-                                    color: 'var(--on-accent)',
-                                    'font-size': '9px',
-                                    flex: 'none',
-                                    'margin-top': '2px',
-                                  }}
-                                >
-                                  {selected() ? '✓' : ''}
-                                </span>
-                                <span style={{ flex: '1' }}>
-                                  <span
-                                    style={{
-                                      display: 'block',
-                                      'font-size': 'var(--fs-sm)',
-                                      'font-weight': '600',
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </span>
-                                  <Show when={opt.description}>
-                                    <span
-                                      style={{
-                                        display: 'block',
-                                        'font-size': 'var(--fs-xs)',
-                                        color: 'var(--fg-subtle)',
-                                        'margin-top': '2px',
-                                      }}
-                                    >
-                                      {opt.description}
-                                    </span>
-                                  </Show>
-                                </span>
-                              </button>
-                            )
-                          }}
-                        </For>
-                      </div>
-                    </div>
-                  )}
-                </For>
-                <button
-                  type="button"
-                  class="btn btn-solid"
-                  onClick={submitInline}
-                  disabled={Object.values(inlineSel()).every((a) => a.length === 0)}
-                  style={{ padding: '9px', 'font-size': 'var(--fs-sm)', 'margin-top': '4px' }}
-                >
-                  Reply →
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show when={!s().error && missingKeyProvider()}>
-            {(mkp) => {
-              const prov = mkp()
-              const providers = () => props.settings?.state.providers ?? []
-              const fallbackModel = () =>
-                pickFirstConfiguredModel(providers(), props.settings?.state.config?.model)
-              return (
-                <div
-                  role="alert"
-                  data-slot="missing-key-model-banner"
-                  style={{
-                    display: 'flex',
-                    'align-items': 'center',
-                    'flex-wrap': 'wrap',
-                    gap: '8px',
-                    padding: '8px 10px',
-                    'margin-bottom': '8px',
-                    background: 'var(--warn-soft)',
-                    border: '1px solid var(--warn-border)',
-                    'border-radius': 'var(--r-md)',
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg)',
-                  }}
-                >
-                  <span style={{ flex: '1', 'min-width': '200px' }}>
-                    ⚠ Model{' '}
-                    <code style={{ 'font-family': 'var(--font-mono)' }}>
-                      {activeEffectiveModel()}
-                    </code>{' '}
-                    has no API key configured for provider <strong>{prov.name || prov.id}</strong>{' '}
-                    on this device.
-                  </span>
-                  <button
-                    type="button"
-                    class="btn btn-solid"
-                    onClick={() => {
-                      window.dispatchEvent(
-                        new CustomEvent('mira:open-connect', {
-                          detail: { provider: prov.id },
-                        }),
-                      )
-                    }}
-                    style={{
-                      padding: '4px 10px',
-                      'font-size': 'var(--fs-xs)',
-                      'border-radius': 'var(--r-md)',
-                      'min-height': '28px',
-                      flex: 'none',
-                    }}
-                  >
-                    Connect {prov.id} Key
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    onClick={() => {
-                      const next = fallbackModel()
-                      setSelectedModel(next)
-                      const sid = s().currentId
-                      if (sid) void props.store.updateSession(sid, { model: next })
-                      toast.info(`Switched model to ${next}`)
-                    }}
-                    style={{
-                      padding: '4px 10px',
-                      'font-size': 'var(--fs-xs)',
-                      border: '1px solid var(--border)',
-                      'border-radius': 'var(--r-md)',
-                      'min-height': '28px',
-                      flex: 'none',
-                    }}
-                  >
-                    Switch to {fallbackModel()}
-                  </button>
-                </div>
-              )
-            }}
-          </Show>
-          <Show when={s().error}>
-            <div style={{ 'margin-bottom': '8px' }}>
-              <ErrorCard
-                message={s().error!}
-                fallbackModel={fallbackConfiguredModel()}
-                onSwitchModel={() => {
-                  const next = fallbackConfiguredModel()
-                  setSelectedModel(next)
-                  const sid = s().currentId
-                  if (sid) void props.store.updateSession(sid, { model: next })
-                  toast.info(`Switched model to ${next}`)
-                }}
-                onResetWorkspace={() => {
-                  props.store.startDraft()
-                  queueMicrotask(() => inputRef?.focus())
-                }}
-                onDismiss={() => props.store.clearError()}
-                onRetry={() => {
-                  props.store.clearError()
-                  const prev = lastSubmittedPrompt()
-                  if (prev) {
-                    void props.store.sendPrompt(
-                      prev.text,
-                      selectedModel() || undefined,
-                      prev.attachments,
-                    )
-                  } else {
-                    queueMicrotask(() => inputRef?.focus())
-                  }
-                }}
-              />
+                ✕
+              </button>
             </div>
-          </Show>
-          <form
-            onSubmit={handleSubmit}
-            class="composer"
-            data-slot="composer"
+          )}
+        </Show>
+        <Show when={s().queued.length > 0}>
+          <div
+            style={{ padding: '0 2px 6px', 'font-size': 'var(--fs-xs)', color: 'var(--warn)' }}
+            role="status"
+          >
+            ⏳ {s().queued.length} message{s().queued.length === 1 ? '' : 's'} queued — will run
+            after the current turn
+          </div>
+        </Show>
+        {/* live execution stage while streaming before text deltas */}
+        <Show
+          when={
+            s().streaming &&
+            !s().streamText &&
+            !s().error &&
+            !s().messages[s().messages.length - 1]?.content
+          }
+        >
+          <div class="mira-silent-sse" role="status" aria-live="polite">
+            <span
+              class="dot dot-pulse"
+              style={{ background: 'var(--accent)', width: '8px', height: '8px', flex: 'none' }}
+            />
+            <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+              {liveStageInfo().stage}
+            </span>
+            <Show when={liveStageInfo().detail}>
+              <span
+                style={{
+                  'font-family': 'var(--font-mono)',
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-muted)',
+                  overflow: 'hidden',
+                  'text-overflow': 'ellipsis',
+                  'white-space': 'nowrap',
+                }}
+              >
+                {liveStageInfo().detail}
+              </span>
+            </Show>
+            <Show when={liveStageInfo().steps > 0}>
+              <span
+                class="tabular-nums"
+                style={{
+                  'margin-left': 'auto',
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                  'font-family': 'var(--font-mono)',
+                  'flex-shrink': '0',
+                }}
+              >
+                Step {liveStageInfo().steps}
+              </span>
+            </Show>
+          </div>
+        </Show>
+        {/* inline tool permission gates */}
+        <Show when={s().pendingPermissions.length > 0}>
+          <div
             style={{
               display: 'flex',
               'flex-direction': 'column',
-              padding: '10px 12px 9px',
               gap: '8px',
-              position: 'relative',
+              'margin-bottom': '8px',
             }}
           >
-            <Show when={slashVisible()}>
-              <SlashAutocomplete
-                query={slashQuery()}
-                commands={slashCommands()}
-                selected={slashIndex()}
-                onSelect={handleSlashSelect}
-                onClose={() => setSlashDismissed(true)}
-              />
-            </Show>
-            <PromptInput
-              value={props.store.input()}
-              onInput={(v) => {
-                props.store.setInput(v)
-                if (v.startsWith('/')) void props.settings?.loadAll()
+            <For each={s().pendingPermissions}>
+              {(perm) => (
+                <PermissionGateCard
+                  perm={perm}
+                  onAllowOnce={() =>
+                    void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow')
+                  }
+                  onAlwaysAllow={() =>
+                    void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
+                      alwaysAllowTool: perm.tool,
+                    })
+                  }
+                  onDeny={() =>
+                    void props.store.answerPermission(perm.toolCallID, perm.nonce, 'deny')
+                  }
+                />
+              )}
+            </For>
+          </div>
+        </Show>
+        {/* inline HITL — same wiring as floating QuestionPrompt, but anchored above composer so mobile keeps it visible */}
+        <Show when={s().pendingQuestion}>
+          {(q) => (
+            <div
+              class="approval-gate"
+              role="dialog"
+              aria-label="Mira needs your input"
+              style={{ 'margin-bottom': '8px' }}
+            >
+              <div class="approval-gate-title">
+                ▣ Mira needs your input · {q().questionID.slice(0, 8)}
+              </div>
+              <For each={q().questions}>
+                {(qq) => (
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: '8px',
+                        'align-items': 'baseline',
+                        'flex-wrap': 'wrap',
+                      }}
+                    >
+                      <span
+                        class="pill pill-accent"
+                        style={{ 'font-size': 'var(--fs-2xs)', padding: '1px 7px' }}
+                      >
+                        {qq.header}
+                      </span>
+                      <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
+                        {qq.question}
+                      </span>
+                      <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                        {qq.multiple ? 'select all that apply' : 'select one'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                      <For each={qq.options}>
+                        {(opt) => {
+                          const selected = () => (inlineSel()[qq.header] ?? []).includes(opt.label)
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => toggleInline(qq.header, opt.label, !!qq.multiple)}
+                              aria-pressed={selected() ? 'true' : 'false'}
+                              style={{
+                                display: 'flex',
+                                gap: '10px',
+                                'align-items': 'flex-start',
+                                'text-align': 'left',
+                                padding: '9px 12px',
+                                'border-radius': 'var(--r-md)',
+                                border: selected()
+                                  ? '1px solid var(--accent-border)'
+                                  : '1px solid var(--border-strong)',
+                                background: selected() ? 'var(--accent-soft)' : 'var(--bg-app)',
+                                color: 'var(--fg)',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: '15px',
+                                  height: '15px',
+                                  'border-radius': qq.multiple ? '4px' : '50%',
+                                  border: selected()
+                                    ? '1px solid var(--accent)'
+                                    : '1px solid var(--border-strong)',
+                                  background: selected() ? 'var(--accent)' : 'transparent',
+                                  display: 'grid',
+                                  'place-items': 'center',
+                                  color: 'var(--on-accent)',
+                                  'font-size': '9px',
+                                  flex: 'none',
+                                  'margin-top': '2px',
+                                }}
+                              >
+                                {selected() ? '✓' : ''}
+                              </span>
+                              <span style={{ flex: '1' }}>
+                                <span
+                                  style={{
+                                    display: 'block',
+                                    'font-size': 'var(--fs-sm)',
+                                    'font-weight': '600',
+                                  }}
+                                >
+                                  {opt.label}
+                                </span>
+                                <Show when={opt.description}>
+                                  <span
+                                    style={{
+                                      display: 'block',
+                                      'font-size': 'var(--fs-xs)',
+                                      color: 'var(--fg-subtle)',
+                                      'margin-top': '2px',
+                                    }}
+                                  >
+                                    {opt.description}
+                                  </span>
+                                </Show>
+                              </span>
+                            </button>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                )}
+              </For>
+              <button
+                type="button"
+                class="btn btn-solid"
+                onClick={submitInline}
+                disabled={Object.values(inlineSel()).every((a) => a.length === 0)}
+                style={{ padding: '9px', 'font-size': 'var(--fs-sm)', 'margin-top': '4px' }}
+              >
+                Reply →
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={!s().error && missingKeyProvider()}>
+          {(mkp) => {
+            const prov = mkp()
+            const providers = () => props.settings?.state.providers ?? []
+            const fallbackModel = () =>
+              pickFirstConfiguredModel(providers(), props.settings?.state.config?.model)
+            return (
+              <div
+                role="alert"
+                data-slot="missing-key-model-banner"
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'flex-wrap': 'wrap',
+                  gap: '8px',
+                  padding: '8px 10px',
+                  'margin-bottom': '8px',
+                  background: 'var(--warn-soft)',
+                  border: '1px solid var(--warn-border)',
+                  'border-radius': 'var(--r-md)',
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg)',
+                }}
+              >
+                <span style={{ flex: '1', 'min-width': '200px' }}>
+                  ⚠ Model{' '}
+                  <code style={{ 'font-family': 'var(--font-mono)' }}>
+                    {activeEffectiveModel()}
+                  </code>{' '}
+                  has no API key configured for provider <strong>{prov.name || prov.id}</strong> on
+                  this device.
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-solid"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent('mira:open-connect', {
+                        detail: { provider: prov.id },
+                      }),
+                    )
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    'font-size': 'var(--fs-xs)',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '28px',
+                    flex: 'none',
+                  }}
+                >
+                  Connect {prov.id} Key
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => {
+                    const next = fallbackModel()
+                    setSelectedModel(next)
+                    const sid = s().currentId
+                    if (sid) void props.store.updateSession(sid, { model: next })
+                    toast.info(`Switched model to ${next}`)
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    'font-size': 'var(--fs-xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '28px',
+                    flex: 'none',
+                  }}
+                >
+                  Switch to {fallbackModel()}
+                </button>
+              </div>
+            )
+          }}
+        </Show>
+        <Show when={s().error}>
+          <div style={{ 'margin-bottom': '8px' }}>
+            <ErrorCard
+              message={s().error!}
+              fallbackModel={fallbackConfiguredModel()}
+              onSwitchModel={() => {
+                const next = fallbackConfiguredModel()
+                setSelectedModel(next)
+                const sid = s().currentId
+                if (sid) void props.store.updateSession(sid, { model: next })
+                toast.info(`Switched model to ${next}`)
               }}
-              onSubmit={() => {
-                if (s().streaming) return
-                submitComposerPrompt()
+              onResetWorkspace={() => {
+                props.store.startDraft()
+                queueMicrotask(() => inputRef?.focus())
               }}
-              onQueue={() => {
-                const raw = props.store.input().trim()
-                const pills = filePills()
-                const attachments = extractAttachmentsPayload(pills)
-                const effectiveText = buildEffectivePrompt(raw, pills)
-                if (!effectiveText && attachments.length === 0) return
-                setFilePills([])
-                setLastSubmittedPrompt({
-                  text: effectiveText,
-                  attachments: attachments.length > 0 ? attachments : undefined,
-                })
-                setPinned(true)
-                scrollToBottom(false)
-                void props.store.sendPrompt(
-                  effectiveText,
-                  selectedModel() || undefined,
-                  attachments.length > 0 ? attachments : undefined,
-                )
+              onDismiss={() => props.store.clearError()}
+              onRetry={() => {
+                props.store.clearError()
+                const prev = lastSubmittedPrompt()
+                if (prev) {
+                  void props.store.sendPrompt(
+                    prev.text,
+                    selectedModel() || undefined,
+                    prev.attachments,
+                  )
+                } else {
+                  queueMicrotask(() => inputRef?.focus())
+                }
               }}
-              onStop={() => props.store.stopStream()}
-              streaming={s().streaming}
-              disabled={s().streaming}
-              settings={props.settings}
-              selectedModel={selectedModel()}
-              onModelSelect={(m) => {
-                setSelectedModel(m)
-                const id = s().currentId
-                if (id) void props.store.updateSession(id, { model: m })
-              }}
-              selectedAgent={
-                s().currentId
-                  ? s().sessions.find((x) => x.id === s().currentId)?.agent || ''
-                  : props.store.draftAgent()
-              }
-              onAgentSelect={(a) => {
-                const id = s().currentId
-                if (id) void props.store.updateSession(id, { agent: a })
-                else props.store.setDraftAgent(a)
-              }}
-              filePills={filePills()}
-              onRemovePill={removeFilePill}
-              onAddPill={addFilePill}
-              slashCommands={slashCommands()}
-              cwd={currentCwd()}
-              researchMode={researchMode()}
-              onResearchModeChange={setResearchMode}
             />
-          </form>
-        </div>
+          </div>
+        </Show>
+        <form
+          onSubmit={handleSubmit}
+          class="composer"
+          data-slot="composer"
+          style={{
+            display: 'flex',
+            'flex-direction': 'column',
+            padding: '10px 12px 9px',
+            gap: '8px',
+            position: 'relative',
+          }}
+        >
+          <Show when={slashVisible()}>
+            <SlashAutocomplete
+              query={slashQuery()}
+              commands={slashCommands()}
+              selected={slashIndex()}
+              onSelect={handleSlashSelect}
+              onClose={() => setSlashDismissed(true)}
+            />
+          </Show>
+          <PromptInput
+            value={props.store.input()}
+            onInput={(v) => {
+              props.store.setInput(v)
+              if (v.startsWith('/')) void props.settings?.loadAll()
+            }}
+            onSubmit={() => {
+              if (s().streaming) return
+              submitComposerPrompt()
+            }}
+            onQueue={() => {
+              const raw = props.store.input().trim()
+              const pills = filePills()
+              const attachments = extractAttachmentsPayload(pills)
+              const effectiveText = buildEffectivePrompt(raw, pills)
+              if (!effectiveText && attachments.length === 0) return
+              setFilePills([])
+              setLastSubmittedPrompt({
+                text: effectiveText,
+                attachments: attachments.length > 0 ? attachments : undefined,
+              })
+              setPinned(true)
+              scrollToBottom(false)
+              void props.store.sendPrompt(
+                effectiveText,
+                selectedModel() || undefined,
+                attachments.length > 0 ? attachments : undefined,
+              )
+            }}
+            onStop={() => props.store.stopStream()}
+            streaming={s().streaming}
+            disabled={s().streaming}
+            settings={props.settings}
+            selectedModel={selectedModel()}
+            onModelSelect={(m) => {
+              setSelectedModel(m)
+              const id = s().currentId
+              if (id) void props.store.updateSession(id, { model: m })
+            }}
+            selectedAgent={
+              s().currentId
+                ? s().sessions.find((x) => x.id === s().currentId)?.agent || ''
+                : props.store.draftAgent()
+            }
+            onAgentSelect={(a) => {
+              const id = s().currentId
+              if (id) void props.store.updateSession(id, { agent: a })
+              else props.store.setDraftAgent(a)
+            }}
+            filePills={filePills()}
+            onRemovePill={removeFilePill}
+            onAddPill={addFilePill}
+            slashCommands={slashCommands()}
+            cwd={currentCwd()}
+            researchMode={researchMode()}
+            onResearchModeChange={setResearchMode}
+          />
+        </form>
+      </div>
 
       <PreviewModal
         open={pendingRewindMsg() !== null}

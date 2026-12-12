@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import type { Job } from '../api/client'
 
 type Props = {
@@ -28,8 +28,17 @@ export function JobRow(props: Props) {
   }
 
   update()
-  const iv = setInterval(update, 1000)
-  onCleanup(() => clearInterval(iv))
+  // Tick only while the job is running; finished rows keep their last value.
+  let iv: ReturnType<typeof setInterval> | undefined
+  createEffect(() => {
+    if (iv) clearInterval(iv)
+    iv = undefined
+    if (props.job.status === 'running') iv = setInterval(update, 1000)
+    else update()
+  })
+  onCleanup(() => {
+    if (iv) clearInterval(iv)
+  })
 
   const job = () => props.job
   const status = () => job().status
