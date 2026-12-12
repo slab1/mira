@@ -18,7 +18,7 @@ function scoreColor(score: number): string {
   return '#f87171'
 }
 
-function scoreBg(score: number): string {
+function _scoreBg(score: number): string {
   if (score >= 80) return 'rgba(52,211,153,0.15)'
   if (score >= 60) return 'rgba(251,191,36,0.15)'
   return 'rgba(248,113,113,0.15)'

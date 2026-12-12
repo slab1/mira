@@ -115,7 +115,7 @@ describe('SubgatewayRegistry', () => {
 
   test('syncFromConfig updates existing gateways', () => {
     const reg = new SubgatewayRegistry(makeConfig())
-    const gwBefore = reg.get('default')
+    const _gwBefore = reg.get('default')
     // Sync with same config — should reuse existing gateway (same lane name)
     reg.syncFromConfig(makeConfig())
     const gwAfter = reg.get('default')

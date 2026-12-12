@@ -99,7 +99,7 @@ export function AgentPicker(props: {
   onCreate?: (agent: string) => void
 }) {
   const [agents, setAgents] = createSignal<AgentEntry[]>([])
-  const [loading, setLoading] = createSignal(false)
+  const [_loading, setLoading] = createSignal(false)
 
   createEffect(() => {
     setLoading(true)

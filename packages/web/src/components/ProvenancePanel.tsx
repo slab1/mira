@@ -2,7 +2,6 @@
 import { createSignal, Show, For } from 'solid-js'
 import type { Message } from '../api/client'
 import { api } from '../api/client'
-import { ConfirmDialog } from './ConfirmDialog'
 import { toast } from './Toast'
 
 type Props = {
@@ -60,7 +59,7 @@ export function ProvenancePanel(props: Props) {
     setConfirmForget(id)
   }
 
-  const performForget = async () => {
+  const _performForget = async () => {
     const id = confirmForget()
     setConfirmForget(null)
     if (!id) return

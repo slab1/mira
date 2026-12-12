@@ -41,9 +41,9 @@ import {
   type FeedbackEntry,
   type DetectorInput,
 } from './detector.js'
-import { Patcher, type Patch, type PatcherConfig } from './patcher.js'
-import { Verifier, type VerifyResult, type VerifierConfig } from './verifier.js'
-import { Applier, type ApplyResult, type ApplierConfig, type ApplierDeps } from './applier.js'
+import { Patcher, type PatcherConfig } from './patcher.js'
+import { Verifier, type VerifierConfig } from './verifier.js'
+import { Applier, type ApplierConfig } from './applier.js'
 import { LatencyTracker, type LatencyStats, type LatencyBudget } from './latency.js'
 import { SecurityScanner, type SecurityScanResult, type SecurityScannerConfig } from './security.js'
 import type { MiraDB } from '../storage/db.js'

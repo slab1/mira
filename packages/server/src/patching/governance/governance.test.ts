@@ -80,7 +80,7 @@ let events: BusEvent[]
  * fails to promote rather than silently shipping.
  */
 const approvedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({ ok: true })
-const notApprovedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({
+const _notApprovedForPromotion: GovernanceGateDeps['approvalCheck'] = () => ({
   ok: false,
   reason: 'not approved',
 })

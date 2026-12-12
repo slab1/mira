@@ -12,8 +12,7 @@
 
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
-import type { PermissionRequest, PermissionAction } from '../types/index.js'
-import type { PermissionDecision } from '../permission/index.js'
+import type { PermissionAction } from '../types/index.js'
 import {
   sanitizePath,
   isPathAllowed,

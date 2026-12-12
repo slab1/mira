@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { createSignal, createEffect, For, Show, onCleanup } from 'solid-js'
+import { createSignal, createEffect, For, Show } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import type { CommandEntry } from '../api/client'
 

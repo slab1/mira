@@ -228,7 +228,7 @@ describe('approvals are bound to the exact artifact', () => {
 
   test('a decision is refused when the artifact is missing but a hash was recorded', () => {
     const g = gateWithApproval(ARTIFACT)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     ;(g.getPending('prop_1') as any).artifact = undefined
     const r = g.approve('prop_1', op)
     expect(r.approved).toBe(false)

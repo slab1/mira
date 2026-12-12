@@ -8,8 +8,8 @@ type Props = {
 
 export function EvalBadge(props: Props) {
   const [data, setData] = createSignal<ModelEval | null>(null)
-  const [loading, setLoading] = createSignal(false)
-  const [error, setError] = createSignal<string | null>(null)
+  const [_loading, setLoading] = createSignal(false)
+  const [_error, setError] = createSignal<string | null>(null)
 
   let abort = false
 

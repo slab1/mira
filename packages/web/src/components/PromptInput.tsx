@@ -1,7 +1,6 @@
 // @ts-nocheck
 import { For, Show, createSignal, createEffect, createMemo, onCleanup, onMount } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
-import { filterCommands } from './CommandPalette'
 import type { CommandEntry } from '../api/client'
 import { providerModelId, api } from '../api/client'
 import { toast } from './Toast'
