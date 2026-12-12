@@ -48,7 +48,7 @@ export default function ExportView(props: Props) {
 
   createEffect(() => {
     // track format() so switching format refetches
-    const _f = format()
+    void format()
     if (props.open && props.sessionId) {
       void fetchExport()
     } else if (!props.open) {

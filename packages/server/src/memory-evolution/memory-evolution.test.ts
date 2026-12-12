@@ -144,7 +144,10 @@ describe('memory-evolution Phase 6 (Target→Implemented)', () => {
       patch: 'increase timeout to 60s',
     })
     expect(corrected).toBe(true)
-    const _afterCorrect = prov.explain(entry.id)!
+    const afterCorrect = prov.explain(entry.id)!
+    // explain() still resolves after a correction and correct() refreshes LastVerified
+    expect(afterCorrect.why).toContain(entry.id)
+    expect(afterCorrect.lastVerified).toBeGreaterThanOrEqual(after.LastVerified)
     expect(
       String(((mem.get(entry.id)?.proposal as Record<string, unknown>)?.['cause'] as string) ?? ''),
     ).toContain('verifier timeout fixed')
