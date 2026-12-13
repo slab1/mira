@@ -9,13 +9,24 @@ import { writeFileSync, rmSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 import { applyEditWithFallback } from '../tools/edit-fallback.js'
 
 export class PatchEngine implements MiraEngine {
   id = 'patch'
   version = '0.1.0'
-  capabilities = ['autonomous-patching', 'ast-diff', 'verification-gates', 'rollback-safety', 'hash-anchored-edits']
+  capabilities = [
+    'autonomous-patching',
+    'ast-diff',
+    'verification-gates',
+    'rollback-safety',
+    'hash-anchored-edits',
+  ]
   private prior: string | null = null
 
   constructor(
@@ -56,7 +67,9 @@ export class PatchEngine implements MiraEngine {
       errMessage = errMessage ? `${errMessage}; ${String(e)}` : String(e)
     } finally {
       if (tmpDir) {
-        try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {}
       }
     }
 
@@ -66,9 +79,10 @@ export class PatchEngine implements MiraEngine {
       version: this.version,
       status: isDegraded || !editEngineWorking ? 'degraded' : 'healthy',
       latencyMs,
-      message: isDegraded || !editEngineWorking
-        ? `degraded: ${errMessage || 'fallback edit engine failure'}`
-        : `patch engine operational, snapshots=${snapshots}`,
+      message:
+        isDegraded || !editEngineWorking
+          ? `degraded: ${errMessage || 'fallback edit engine failure'}`
+          : `patch engine operational, snapshots=${snapshots}`,
       details: {
         snapshots,
         hashAnchoredFallbackLayers: 9,
@@ -93,12 +107,19 @@ export class PatchEngine implements MiraEngine {
       writeFileSync(tmpPath, doc, 'utf-8')
 
       for (let i = 0; i < iterations; i++) {
-        const res = await applyEditWithFallback(tmpPath, `const val_${i} = ${i * 2}`, `const val_${i} = ${i * 2 + 1}`)
+        const res = await applyEditWithFallback(
+          tmpPath,
+          `const val_${i} = ${i * 2}`,
+          `const val_${i} = ${i * 2 + 1}`,
+        )
         if (res.ok) passes++
       }
-    } catch {} finally {
+    } catch {
+    } finally {
       if (tmpDir) {
-        try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {}
       }
     }
 
@@ -119,19 +140,34 @@ export class PatchEngine implements MiraEngine {
       } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'patch',
+    artifactLabel: 'patch engine',
+    scope: ['packages/server/src/patching/', 'packages/server/src/engines/patch.ts'],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return {
-      id: this.id,
-      fromVersion: this.version,
-      toVersion: this.version,
-      upgraded: false,
-      reason: 'refused upgrade: verified patch engine artifact required',
-      timestamp: Date.now(),
-    }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
     if (!this.prior) return
     if (this.deps?.rollbackLatestSnapshot) {
       const restored = await this.deps.rollbackLatestSnapshot()

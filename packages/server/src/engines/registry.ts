@@ -22,6 +22,7 @@
  * | 10 | Known limitations | Implemented | colibri opportunistic 800ms probe; empirical probes verify real runtime capabilities |
  */
 
+import type { ArtifactVerifier } from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export interface HealthReport {
@@ -67,12 +68,18 @@ export interface MiraEngine {
 export class EngineRegistry {
   private engines = new Map<string, MiraEngine>()
   private priorVersion = new Map<string, string>()
+  private artifactVerifier?: ArtifactVerifier
 
   register(engine: MiraEngine): void {
     if (this.engines.has(engine.id)) {
       throw new Error(`Engine ${engine.id} already registered`)
     }
     this.engines.set(engine.id, engine)
+    if (this.artifactVerifier) {
+      ;(
+        engine as unknown as { setArtifactVerifier?: (v: ArtifactVerifier | undefined) => void }
+      ).setArtifactVerifier?.(this.artifactVerifier)
+    }
   }
 
   get(id: string): MiraEngine | undefined {
@@ -128,6 +135,17 @@ export class EngineRegistry {
       }
     }
     return out
+  }
+
+  /** Install one verifier (e.g. governance-backed) on every engine that accepts artifacts. */
+  setArtifactVerifier(verifier: ArtifactVerifier | undefined): void {
+    this.artifactVerifier = verifier
+    for (const eng of this.engines.values()) {
+      const e = eng as unknown as {
+        setArtifactVerifier?: (v: ArtifactVerifier | undefined) => void
+      }
+      e.setArtifactVerifier?.(verifier)
+    }
   }
 
   async upgrade(id: string): Promise<UpgradeResult> {

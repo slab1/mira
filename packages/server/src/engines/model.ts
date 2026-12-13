@@ -20,33 +20,48 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 import { InferenceEngine } from '@mira/inference'
 
 export class ModelEngine implements MiraEngine {
   id = 'model'
   version = '0.1.0'
-  capabilities = ['provider-registry', 'gateway', 'nvidia-primary', 'colibri-opportunistic', 'inference-engine', 'local-routing', 'health']
+  capabilities = [
+    'provider-registry',
+    'gateway',
+    'nvidia-primary',
+    'colibri-opportunistic',
+    'inference-engine',
+    'local-routing',
+    'health',
+  ]
   private prior: string | null = null
   public readonly inference: InferenceEngine
 
-  constructor(private deps?: {
-    providerKeys?: () => string[]
-    hasKey?: (k: string) => boolean
-    healthSnapshot?: () => { lanes: Record<string, unknown>; providers: Record<string, unknown> }
-    primary?: string
-    fallback?: string
-    inferenceEngine?: InferenceEngine
-  }) {
+  constructor(
+    private deps?: {
+      providerKeys?: () => string[]
+      hasKey?: (k: string) => boolean
+      healthSnapshot?: () => { lanes: Record<string, unknown>; providers: Record<string, unknown> }
+      primary?: string
+      fallback?: string
+      inferenceEngine?: InferenceEngine
+    },
+  ) {
     this.inference = deps?.inferenceEngine ?? new InferenceEngine()
   }
 
   async health(): Promise<HealthReport> {
-    const t0=Date.now()
+    const t0 = Date.now()
     const primary = this.deps?.primary ?? 'nvidia'
     const fallback = this.deps?.fallback ?? 'colibri'
-    let details: JsonValue=null
-    let status: HealthReport['status']='healthy'
+    let details: JsonValue = null
+    let status: HealthReport['status'] = 'healthy'
     const message = `primary:${primary} fallback:${fallback} (opportunistic, no local hardware)`
     try {
       const keys = this.deps?.providerKeys ? this.deps.providerKeys() : []
@@ -54,40 +69,84 @@ export class ModelEngine implements MiraEngine {
       const hasKey_colibri = this.deps?.hasKey ? this.deps.hasKey('colibri') : null
       const snap = this.deps?.healthSnapshot ? this.deps.healthSnapshot() : null
       // opportunistic colibri probe — never fails overall health, just reported
-      let colibri: { ok: boolean; latencyMs?: number; error?: string; baseURL?: string } | null = null
+      let colibri: { ok: boolean; latencyMs?: number; error?: string; baseURL?: string } | null =
+        null
       try {
         const base = 'http://127.0.0.1:8000/v1'
-        const url = `${base.replace(/\/v1$/,'')}/v1/models`
+        const url = `${base.replace(/\/v1$/, '')}/v1/models`
         const t0c = Date.now()
         const ctl = new AbortController()
-        const to = setTimeout(()=> ctl.abort(), 800)
-        const r = await fetch(url, { signal: ctl.signal }).catch((e)=> { const msg=String(e); return { ok:false, status:0, error: msg.includes('abort')?'timeout':'unreachable'} as unknown as Response })
+        const to = setTimeout(() => ctl.abort(), 800)
+        const r = await fetch(url, { signal: ctl.signal }).catch((e) => {
+          const msg = String(e)
+          return {
+            ok: false,
+            status: 0,
+            error: msg.includes('abort') ? 'timeout' : 'unreachable',
+          } as unknown as Response
+        })
         clearTimeout(to)
         if (r && typeof (r as Response).ok === 'boolean') {
           const resp = r as Response
-          colibri = { ok: resp.ok, baseURL: base, latencyMs: Date.now()-t0c, ...(resp.ok?{}:{error: String((resp as unknown as {status:number}).status ?? 'unreachable')}) }
+          colibri = {
+            ok: resp.ok,
+            baseURL: base,
+            latencyMs: Date.now() - t0c,
+            ...(resp.ok
+              ? {}
+              : { error: String((resp as unknown as { status: number }).status ?? 'unreachable') }),
+          }
           // normalize error case from catch
-          if ((r as unknown as {error?:string}).error) colibri = { ok:false, baseURL: base, error: (r as unknown as {error:string}).error }
+          if ((r as unknown as { error?: string }).error)
+            colibri = { ok: false, baseURL: base, error: (r as unknown as { error: string }).error }
         }
       } catch {}
-      details = { primary, fallback, providerKeys: keys, hasKey: { nvidia: hasKey_nvidia, colibri: hasKey_colibri }, lanes: snap?.lanes ? Object.keys(snap.lanes) : null, providers: snap?.providers ? Object.keys(snap.providers) : null, colibri, nvidiaPrimary: primary === 'nvidia', note: 'colibri opportunistic 800ms, never fails health' } as unknown as JsonValue
-      if (primary !== 'nvidia') { status='degraded'; }
-      else if (hasKey_nvidia === false) { status='degraded'; }
-    } catch(e){ status='degraded'; details={ error: String(e).slice(0,200), primary, fallback } as unknown as JsonValue }
-    return { id:this.id, version:this.version, status, latencyMs: Date.now()-t0, message, details, timestamp: Date.now(), capabilities:this.capabilities }
+      details = {
+        primary,
+        fallback,
+        providerKeys: keys,
+        hasKey: { nvidia: hasKey_nvidia, colibri: hasKey_colibri },
+        lanes: snap?.lanes ? Object.keys(snap.lanes) : null,
+        providers: snap?.providers ? Object.keys(snap.providers) : null,
+        colibri,
+        nvidiaPrimary: primary === 'nvidia',
+        note: 'colibri opportunistic 800ms, never fails health',
+      } as unknown as JsonValue
+      if (primary !== 'nvidia') {
+        status = 'degraded'
+      } else if (hasKey_nvidia === false) {
+        status = 'degraded'
+      }
+    } catch (e) {
+      status = 'degraded'
+      details = { error: String(e).slice(0, 200), primary, fallback } as unknown as JsonValue
+    }
+    return {
+      id: this.id,
+      version: this.version,
+      status,
+      latencyMs: Date.now() - t0,
+      message,
+      details,
+      timestamp: Date.now(),
+      capabilities: this.capabilities,
+    }
   }
 
   async benchmark(): Promise<BenchmarkReport> {
     const t0 = Date.now()
     const h = await this.health()
     const details = h.details as Record<string, unknown>
-    const hasKey = (details.hasKey as Record<string, unknown> | undefined)
+    const hasKey = details.hasKey as Record<string, unknown> | undefined
     const providerReady = hasKey?.nvidia === true
     const primaryReady = details.nvidiaPrimary === true
     const checks = [
       { name: 'nvidia_primary', passed: primaryReady },
       { name: 'nvidia_credential', passed: providerReady },
-      { name: 'provider_snapshot', passed: Array.isArray(details.providers) || details.providers !== undefined },
+      {
+        name: 'provider_snapshot',
+        passed: Array.isArray(details.providers) || details.providers !== undefined,
+      },
     ]
     const passed = checks.filter((check) => check.passed).length
     return {
@@ -106,6 +165,39 @@ export class ModelEngine implements MiraEngine {
       } as unknown as JsonValue,
     }
   }
-  async upgrade(): Promise<UpgradeResult> { return { id:this.id, fromVersion:this.version, toVersion:this.version, upgraded:false, reason:'refused upgrade: verified engine artifact required', timestamp: Date.now()} }
-  async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'model',
+    scope: [
+      'packages/server/src/gateway/',
+      'packages/server/src/providers/',
+      'packages/server/src/engines/model.ts',
+    ],
+  })
+
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
+  }
+  async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
+    if (this.prior) {
+      this.version = this.prior
+      this.prior = null
+    }
+  }
 }

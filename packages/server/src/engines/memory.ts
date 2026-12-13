@@ -20,6 +20,11 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export class MemoryEngine implements MiraEngine {
@@ -56,7 +61,16 @@ export class MemoryEngine implements MiraEngine {
       message = String(e).slice(0, 200)
       details = { error: message } as unknown as JsonValue
     }
-    return { id: this.id, version: this.version, status, latencyMs: Date.now() - t0, message, details, timestamp: Date.now(), capabilities: this.capabilities }
+    return {
+      id: this.id,
+      version: this.version,
+      status,
+      latencyMs: Date.now() - t0,
+      message,
+      details,
+      timestamp: Date.now(),
+      capabilities: this.capabilities,
+    }
   }
 
   async benchmark(): Promise<BenchmarkReport> {
@@ -70,7 +84,12 @@ export class MemoryEngine implements MiraEngine {
         successRate: 0,
         costDelta: 0,
         timestamp: Date.now(),
-        details: { status: h.status, measured: false, unavailable: true, reason: h.message } as unknown as JsonValue,
+        details: {
+          status: h.status,
+          measured: false,
+          unavailable: true,
+          reason: h.message,
+        } as unknown as JsonValue,
       }
     }
     let experiences = 0
@@ -99,12 +118,41 @@ export class MemoryEngine implements MiraEngine {
       details: { status: h.status, measured: true, experiences } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'memory',
+    scope: [
+      'packages/server/src/memory/',
+      'packages/server/src/memory-evolution/',
+      'packages/server/src/learning/knowledge.ts',
+      'packages/server/src/engines/memory.ts',
+    ],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return { id: this.id, fromVersion: this.version, toVersion: this.version, upgraded: false, reason: 'refused upgrade: verified engine artifact required', timestamp: Date.now() }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
-    if (this.prior) { this.version = this.prior; this.prior = null }
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
+    if (this.prior) {
+      this.version = this.prior
+      this.prior = null
+    }
   }
 }

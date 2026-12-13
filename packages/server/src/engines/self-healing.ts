@@ -6,13 +6,24 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 import { diagnose } from '../evolution/diagnosis.js'
 
 export class SelfHealingEngine implements MiraEngine {
   id = 'self-healing'
   version = '0.1.0'
-  capabilities = ['anomaly-detection', 'autonomous-debugging', 'self-recovery', 'diagnosis-taxonomy', 'circuit-recovery']
+  capabilities = [
+    'anomaly-detection',
+    'autonomous-debugging',
+    'self-recovery',
+    'diagnosis-taxonomy',
+    'circuit-recovery',
+  ]
   private prior: string | null = null
 
   constructor(
@@ -102,19 +113,33 @@ export class SelfHealingEngine implements MiraEngine {
       } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'self-healing',
+    scope: ['packages/server/src/health/', 'packages/server/src/engines/self-healing.ts'],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return {
-      id: this.id,
-      fromVersion: this.version,
-      toVersion: this.version,
-      upgraded: false,
-      reason: 'refused upgrade: verified engine artifact required',
-      timestamp: Date.now(),
-    }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
     if (this.prior) {
       this.version = this.prior
       this.prior = null

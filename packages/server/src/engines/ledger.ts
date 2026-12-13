@@ -6,12 +6,23 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export class LedgerEngine implements MiraEngine {
   id = 'ledger'
   version = '0.1.0'
-  capabilities = ['audit-trail', 'append-only', 'hash-chaining', 'merkle-verification', 'verdict-recording']
+  capabilities = [
+    'audit-trail',
+    'append-only',
+    'hash-chaining',
+    'merkle-verification',
+    'verdict-recording',
+  ]
   private prior: string | null = null
 
   constructor(
@@ -88,7 +99,7 @@ export class LedgerEngine implements MiraEngine {
         if (this.deps?.entryCount) {
           await this.deps.entryCount()
         }
-        if (!this.deps?.integrityOk || await this.deps.integrityOk()) {
+        if (!this.deps?.integrityOk || (await this.deps.integrityOk())) {
           successes++
           integrityChecks++
         }
@@ -115,19 +126,33 @@ export class LedgerEngine implements MiraEngine {
       } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'ledger',
+    scope: ['packages/server/src/evolution/ledger.ts', 'packages/server/src/engines/ledger.ts'],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return {
-      id: this.id,
-      fromVersion: this.version,
-      toVersion: this.version,
-      upgraded: false,
-      reason: 'refused upgrade: verified engine artifact required',
-      timestamp: Date.now(),
-    }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
     if (this.prior) {
       this.version = this.prior
       this.prior = null

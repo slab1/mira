@@ -117,6 +117,7 @@ import { mountCoordinationRoutes } from '../routes/coordination.js'
 import { CoordinationHub, createSqliteCoordinationStore } from '../agents/coordination.js'
 import { ShadowMira } from '../shadow/shadow.js'
 import { mountEngineRoutes } from '../routes/engines.js'
+import { createGovernanceArtifactVerifier } from '../engines/governance-verifier.js'
 import { CanaryManager } from '../canary/canary.js'
 import { mountCanaryRoutes } from '../routes/canary.js'
 import { OnlineResearchService } from '../research/online-research.js'
@@ -1288,6 +1289,10 @@ async function main() {
     engineRegistry.register(new PatchEngine())
     engineRegistry.register(new SelfHealingEngine())
 
+    if (learning.governance) {
+      // Engine upgrades are only accepted for artifacts the governance gate actually promoted.
+      engineRegistry.setArtifactVerifier(createGovernanceArtifactVerifier(learning.governance))
+    }
     mountEngineRoutes(app, { registry: engineRegistry })
     // expose for tests/routes that may import it dynamically (optional)
     ;(globalThis as unknown as Record<string, unknown>).__miraEngineRegistry = engineRegistry
