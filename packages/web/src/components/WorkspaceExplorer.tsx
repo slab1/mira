@@ -194,6 +194,12 @@ export function WorkspaceExplorer(props: {
   const [newFileOpen, setNewFileOpen] = createSignal(false)
   const [newFilePath, setNewFilePath] = createSignal('')
   const [creatingFile, setCreatingFile] = createSignal(false)
+  const [focusedTreePath, setFocusedTreePath] = createSignal<string | null>(null)
+
+  let newFileBtnRef: HTMLButtonElement | undefined
+  let newFileInputRef: HTMLInputElement | undefined
+  let treeContainerRef: HTMLDivElement | undefined
+  let editBtnRef: HTMLButtonElement | undefined
 
   const effectiveQuery = createMemo(() => {
     const local = localFilter().trim()
@@ -289,6 +295,18 @@ export function WorkspaceExplorer(props: {
   })
 
   const treeNodes = createMemo(() => buildTree(filteredEntries()))
+  const firstTreeNodePath = createMemo(() => treeNodes()[0]?.path ?? null)
+  const rovingTreePath = createMemo(() => focusedTreePath() ?? selectedPath() ?? firstTreeNodePath())
+
+  const syncActiveFolderForItem = (path: string, isDir: boolean) => {
+    setFocusedTreePath(path)
+    if (isDir) {
+      setActiveFolder(path)
+    } else {
+      const slash = path.lastIndexOf('/')
+      setActiveFolder(slash > 0 ? path.slice(0, slash) : '')
+    }
+  }
 
   // Auto-expand ancestor directories when searching
   const visibleExpanded = createMemo(() => {
@@ -376,6 +394,7 @@ export function WorkspaceExplorer(props: {
     setIsEditing(false)
     setEditDraft('')
     setPendingSwitchPath(null)
+    queueMicrotask(() => editBtnRef?.focus())
   }
 
   const handleSaveFile = async () => {
@@ -402,6 +421,9 @@ export function WorkspaceExplorer(props: {
       toast.success(`Saved ${relPath}${res.snapshotId ? ' (snapshot recorded in Changes)' : ''}`)
       void fetchTreeAndGit()
       props.onTreeChanged?.()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mira:workspace-tree-changed'))
+      }
     } catch (e) {
       toast.error(`Save failed: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -413,13 +435,22 @@ export function WorkspaceExplorer(props: {
     const prefix = activeFolder() ? `${activeFolder()}/` : ''
     setNewFilePath(prefix)
     setNewFileOpen(true)
+    queueMicrotask(() => {
+      if (newFileInputRef) {
+        newFileInputRef.focus()
+        const len = newFileInputRef.value.length
+        newFileInputRef.setSelectionRange?.(len, len)
+      }
+    })
   }
 
   const handleCreateFile = async (e: Event) => {
     e.preventDefault()
+    if (creatingFile()) return
     const raw = newFilePath().trim().replace(/^\/+/, '').replace(/^\.\//, '')
     if (!raw || raw.endsWith('/')) {
       toast.error('Enter a valid file path (for example: src/helper.ts)')
+      queueMicrotask(() => newFileInputRef?.focus())
       return
     }
     setCreatingFile(true)
@@ -433,6 +464,7 @@ export function WorkspaceExplorer(props: {
       })
       setNewFileOpen(false)
       setNewFilePath('')
+      setFocusedTreePath(raw)
       const parts = raw.split('/')
       if (parts.length > 1) {
         setExpandedDirs((prev) => {
@@ -447,8 +479,12 @@ export function WorkspaceExplorer(props: {
       await loadFile(raw, true)
       toast.success(`Created ${raw}`)
       props.onTreeChanged?.()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mira:workspace-tree-changed'))
+      }
     } catch (err) {
       toast.error(`Create failed: ${err instanceof Error ? err.message : String(err)}`)
+      queueMicrotask(() => newFileInputRef?.focus())
     } finally {
       setCreatingFile(false)
     }
@@ -479,6 +515,73 @@ export function WorkspaceExplorer(props: {
     return c.split('\n')
   })
 
+  const focusTreeEl = (el: HTMLElement | undefined) => {
+    if (!el) return
+    const p = el.dataset.treePath || ''
+    const d = el.dataset.treeDir === 'true'
+    if (p) syncActiveFolderForItem(p, d)
+    el.focus()
+  }
+
+  const handleTreeKeyDown = (e: KeyboardEvent) => {
+    const container = treeContainerRef
+    if (!container) return
+    const items = Array.from(container.querySelectorAll<HTMLElement>('[role="treeitem"]'))
+    if (items.length === 0) return
+    const current = (e.target as HTMLElement | null)?.closest?.('[role="treeitem"]') as HTMLElement | null
+    const idx = current ? items.indexOf(current) : -1
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      focusTreeEl(items[idx < items.length - 1 ? idx + 1 : 0])
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      focusTreeEl(items[idx > 0 ? idx - 1 : items.length - 1])
+      return
+    }
+    if (e.key === 'Home') {
+      e.preventDefault()
+      focusTreeEl(items[0])
+      return
+    }
+    if (e.key === 'End') {
+      e.preventDefault()
+      focusTreeEl(items[items.length - 1])
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault()
+      if (current?.dataset.treePath) {
+        syncActiveFolderForItem(current.dataset.treePath, current.dataset.treeDir === 'true')
+      }
+      openNewFilePrompt()
+      return
+    }
+    if (!current) return
+    const path = current.dataset.treePath || ''
+    const isDir = current.dataset.treeDir === 'true'
+    if (e.key === 'ArrowRight' && isDir) {
+      e.preventDefault()
+      if (!visibleExpanded().has(path)) {
+        toggleDir(path)
+      } else if (idx >= 0 && idx + 1 < items.length) {
+        focusTreeEl(items[idx + 1])
+      }
+      return
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      if (isDir && visibleExpanded().has(path)) {
+        toggleDir(path)
+      } else if (path.includes('/')) {
+        const parentPath = path.slice(0, path.lastIndexOf('/'))
+        const parentEl = items.find((el) => el.dataset.treePath === parentPath)
+        focusTreeEl(parentEl)
+      }
+    }
+  }
+
   const renderTreeRows = (nodes: TreeNode[], depth: number): any => (
     <For each={nodes}>
       {(node) => {
@@ -491,7 +594,17 @@ export function WorkspaceExplorer(props: {
           <>
             <button
               type="button"
-              onClick={() => (node.isDir ? toggleDir(node.path) : selectFile(node.path))}
+              role="treeitem"
+              tabIndex={rovingTreePath() === node.path ? 0 : -1}
+              data-tree-path={node.path}
+              data-tree-dir={node.isDir ? 'true' : 'false'}
+              aria-selected={isSelected() ? 'true' : 'false'}
+              onFocus={() => syncActiveFolderForItem(node.path, node.isDir)}
+              onClick={() => {
+                syncActiveFolderForItem(node.path, node.isDir)
+                if (node.isDir) toggleDir(node.path)
+                else selectFile(node.path)
+              }}
               aria-expanded={node.isDir ? (isExpanded() ? 'true' : 'false') : undefined}
               title={node.path}
               style={{
@@ -707,6 +820,7 @@ export function WorkspaceExplorer(props: {
             }}
           />
           <button
+            ref={newFileBtnRef}
             type="button"
             class="btn btn-outline"
             onClick={openNewFilePrompt}
@@ -736,6 +850,14 @@ export function WorkspaceExplorer(props: {
       <Show when={newFileOpen()}>
         <form
           onSubmit={(e) => void handleCreateFile(e)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setNewFileOpen(false)
+              queueMicrotask(() => newFileBtnRef?.focus())
+            }
+          }}
           style={{
             display: 'flex',
             'align-items': 'center',
@@ -754,11 +876,20 @@ export function WorkspaceExplorer(props: {
             New file path
           </label>
           <input
+            ref={(el) => {
+              newFileInputRef = el
+              queueMicrotask(() => {
+                el.focus()
+                const len = el.value.length
+                el.setSelectionRange?.(len, len)
+              })
+            }}
             id="new-workspace-file-input"
             type="text"
             class="input"
-            autofocus
             value={newFilePath()}
+            readOnly={creatingFile()}
+            aria-busy={creatingFile() ? 'true' : 'false'}
             onInput={(e) => setNewFilePath(e.currentTarget.value)}
             placeholder="src/components/Example.tsx"
             style={{
@@ -771,7 +902,7 @@ export function WorkspaceExplorer(props: {
           />
           <button
             type="submit"
-            class="btn btn-primary"
+            class="btn btn-solid"
             disabled={creatingFile() || !newFilePath().trim()}
             style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
           >
@@ -780,7 +911,10 @@ export function WorkspaceExplorer(props: {
           <button
             type="button"
             class="btn btn-ghost"
-            onClick={() => setNewFileOpen(false)}
+            onClick={() => {
+              setNewFileOpen(false)
+              queueMicrotask(() => newFileBtnRef?.focus())
+            }}
             style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
           >
             Cancel
@@ -813,7 +947,13 @@ export function WorkspaceExplorer(props: {
             background: 'var(--bg-app)',
           }}
         >
-          <div style={{ flex: '1', overflow: 'auto' }} role="tree" aria-label="Workspace file tree">
+          <div
+            ref={treeContainerRef}
+            onKeyDown={handleTreeKeyDown}
+            style={{ flex: '1', overflow: 'auto' }}
+            role="tree"
+            aria-label="Workspace file tree"
+          >
             <Show when={treeLoading() && entries().length === 0}>
               <div style={{ padding: '12px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
                 <div class="skeleton" style={{ height: '24px' }} />
@@ -1007,8 +1147,9 @@ export function WorkspaceExplorer(props: {
 
                     <Show when={!isEditing() && fileContent() !== null && !fileMeta()?.binary && !fileMeta()?.tooLarge}>
                       <button
+                        ref={editBtnRef}
                         type="button"
-                        class="btn btn-primary"
+                        class="btn btn-solid"
                         onClick={handleStartEdit}
                         style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
                       >
@@ -1034,7 +1175,7 @@ export function WorkspaceExplorer(props: {
                       </button>
                       <button
                         type="button"
-                        class="btn btn-primary"
+                        class="btn btn-solid"
                         onClick={() => void handleSaveFile()}
                         disabled={saving() || !isDirty()}
                         style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
@@ -1116,9 +1257,22 @@ export function WorkspaceExplorer(props: {
 
                   <Show when={!fileLoading() && !fileError() && isEditing()}>
                     <textarea
+                      ref={(el) => {
+                        queueMicrotask(() => el.focus())
+                      }}
                       aria-label={`Editing ${currentPath()}`}
                       value={editDraft()}
                       onInput={(e) => setEditDraft(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                          e.preventDefault()
+                          if (isDirty() && !saving()) void handleSaveFile()
+                        } else if (e.key === 'Escape' && !isDirty()) {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          handleCancelEdit()
+                        }
+                      }}
                       spellcheck={false}
                       style={{
                         width: '100%',

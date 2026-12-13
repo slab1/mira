@@ -10,6 +10,7 @@ import {
 } from './workspace-registry-file.js'
 export type { EnrichedWorkspaceEntry, WorkspaceEntry } from './workspace-registry-file.js'
 import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isPathAllowed, sanitizePath } from '../guardrails/index.js'
 import { isAbsolute, join } from 'node:path'
 import type { MiraDB } from '../storage/db.js'
@@ -182,11 +183,18 @@ export function mountWorkspaceRoutes(
     const rawPath = body.path?.trim()
     if (!rawPath) return c.json({ error: 'path required' }, 400)
 
-    const sanitized = sanitizePath(rawPath)
+    const expandedPath =
+      rawPath === '~'
+        ? homedir()
+        : rawPath.startsWith('~/')
+          ? join(homedir(), rawPath.slice(2))
+          : rawPath
+
+    const sanitized = sanitizePath(expandedPath)
     if (!sanitized.ok) {
       return c.json({ error: `invalid path: ${sanitized.reason}` }, 400)
     }
-    let absPath = sanitized.sanitized ?? rawPath
+    let absPath = sanitized.sanitized ?? expandedPath
     if (!isAbsolute(absPath)) absPath = join(process.cwd(), absPath)
     absPath = absPath.replace(/\/+/g, '/').replace(/\/$/, '') || '/'
 

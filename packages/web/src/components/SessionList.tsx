@@ -251,7 +251,10 @@ export function SessionList(props: {
   const workspaceLoading = () => props.store.workspacesLoading()
   const [showAddWorkspace, setShowAddWorkspace] = createSignal(false)
   const [newWorkspacePath, setNewWorkspacePath] = createSignal('')
+  const [registeringWorkspace, setRegisteringWorkspace] = createSignal(false)
   let projectSelectRef: HTMLSelectElement | undefined
+  let addWorkspaceInputRef: HTMLInputElement | undefined
+  let registerProjectBtnRef: HTMLButtonElement | undefined
 
   const loadWorkspaces = () => props.store.loadWorkspaces()
   onMount(() => {
@@ -282,14 +285,24 @@ export function SessionList(props: {
 
   const handleAddWorkspace = async () => {
     const p = newWorkspacePath().trim()
-    if (!p) return
+    if (registeringWorkspace()) return
+    if (!p) {
+      toast.error('Enter a project folder path')
+      queueMicrotask(() => addWorkspaceInputRef?.focus())
+      return
+    }
+    setRegisteringWorkspace(true)
     try {
       const res = await props.store.registerWorkspace(p)
       setNewWorkspacePath('')
       setShowAddWorkspace(false)
       toast.success(`Project registered: ${res.workspace.name}`)
+      queueMicrotask(() => projectSelectRef?.focus())
     } catch (e) {
       toast.error(`Register project failed: ${(e as Error).message}`)
+      queueMicrotask(() => addWorkspaceInputRef?.focus())
+    } finally {
+      setRegisteringWorkspace(false)
     }
   }
 
@@ -592,15 +605,37 @@ export function SessionList(props: {
             />
           </Show>
           <Show when={showAddWorkspace()}>
-            <div style={{ display: 'flex', gap: '4px' }}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void handleAddWorkspace()
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setShowAddWorkspace(false)
+                  queueMicrotask(() => registerProjectBtnRef?.focus())
+                }
+              }}
+              style={{ display: 'flex', gap: '4px' }}
+            >
               <input
+                ref={(el) => {
+                  addWorkspaceInputRef = el
+                  queueMicrotask(() => el.focus())
+                }}
                 type="text"
                 placeholder="/path/to/repo"
                 value={newWorkspacePath()}
+                readOnly={registeringWorkspace()}
+                aria-busy={registeringWorkspace() ? 'true' : 'false'}
                 onInput={(e) => setNewWorkspacePath(e.currentTarget.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleAddWorkspace()
-                  if (e.key === 'Escape') setShowAddWorkspace(false)
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleAddWorkspace()
+                  }
                 }}
                 aria-label="New project path"
                 style={{
@@ -614,28 +649,36 @@ export function SessionList(props: {
                 }}
               />
               <button
-                type="button"
+                type="submit"
                 class="btn btn-solid"
-                onClick={() => void handleAddWorkspace()}
+                disabled={registeringWorkspace() || !newWorkspacePath().trim()}
                 style={{ padding: '4px 8px', 'font-size': 'var(--fs-xs)' }}
               >
-                Add
+                {registeringWorkspace() ? '…' : 'Add'}
               </button>
               <button
                 type="button"
                 class="btn btn-ghost"
-                onClick={() => setShowAddWorkspace(false)}
+                aria-label="Cancel registering project"
+                onClick={() => {
+                  setShowAddWorkspace(false)
+                  queueMicrotask(() => registerProjectBtnRef?.focus())
+                }}
                 style={{ padding: '4px 6px', 'font-size': 'var(--fs-xs)' }}
               >
                 ✕
               </button>
-            </div>
+            </form>
           </Show>
           <Show when={!showAddWorkspace()}>
             <button
+              ref={registerProjectBtnRef}
               type="button"
               class="btn btn-ghost"
-              onClick={() => setShowAddWorkspace(true)}
+              onClick={() => {
+                setShowAddWorkspace(true)
+                queueMicrotask(() => addWorkspaceInputRef?.focus())
+              }}
               style={{
                 padding: '4px 8px',
                 'font-size': 'var(--fs-2xs)',

@@ -381,3 +381,34 @@ export function pickFirstConfiguredModel(
   }
   return 'auto'
 }
+
+export function detectAtMention(text: string, cursorPos: number): string | null {
+  const before = text.slice(0, cursorPos)
+  const atIdx = before.lastIndexOf('@')
+  if (atIdx === -1) return null
+  if (atIdx > 0 && !/\s/.test(before[atIdx - 1])) return null
+  const after = before.slice(atIdx + 1)
+  if (after.includes(' ') || after.includes('\n')) return null
+  return after
+}
+
+export function filterAtFiles(query: string, files: string[]): string[] {
+  const q = query.toLowerCase().trim()
+  if (!q) return files.slice(0, 8)
+  return files.filter((f) => f.toLowerCase().includes(q)).slice(0, 8)
+}
+
+export function extractSlashTokenQuery(input: string): string {
+  const trimmed = input.trimStart()
+  if (!trimmed.startsWith('/')) return ''
+  return /\s/.test(trimmed) ? '' : trimmed
+}
+
+export function normalizeCwdCacheKey(propCwd?: string | null, storedCwd?: string | null): string {
+  const explicit = propCwd?.trim()
+  if (explicit) return explicit
+  const stored = storedCwd?.trim()
+  if (stored) return stored
+  return '__default__'
+}
+

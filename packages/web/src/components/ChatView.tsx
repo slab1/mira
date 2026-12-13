@@ -21,6 +21,7 @@ import { PreviewModal, type PreviewResource } from './PreviewModal'
 import { uxMode } from '../stores/uxMode'
 import {
   extractMessageDisplayText,
+  extractSlashTokenQuery,
   findMissingKeyProvider,
   pickFirstConfiguredModel,
 } from './promptHelpers'
@@ -751,11 +752,8 @@ export function ChatView(props: {
     return props.store.selectedWorkspacePath().trim() || null
   })
 
-  // Slash autocomplete
-  const slashQuery = () => {
-    const v = props.store.input()
-    return v.startsWith('/') ? v : ''
-  }
+  // Slash autocomplete (leading command token only — closes once whitespace begins)
+  const slashQuery = () => extractSlashTokenQuery(props.store.input())
   const slashCommands = () => {
     const base = props.settings?.allCommands() ?? []
     const extras = [
@@ -797,8 +795,10 @@ export function ChatView(props: {
   })
   const handleSlashSelect = (name: string) => {
     props.store.setInput(name + ' ')
-    inputRef?.focus()
-    autoGrow()
+    queueMicrotask(() => {
+      inputRef?.focus()
+      autoGrow()
+    })
   }
 
   // Auto-scroll pinning
@@ -2549,6 +2549,32 @@ export function ChatView(props: {
         </Show>
         <form
           onSubmit={handleSubmit}
+          onKeyDownCapture={(e) => {
+            if (!slashVisible()) return
+            const target = e.target as HTMLElement | null
+            if (target?.dataset?.slot !== 'prompt-textarea') return
+            const list = slashFiltered().slice(0, 8)
+            if (e.key === 'ArrowDown' && list.length > 0) {
+              e.preventDefault()
+              e.stopPropagation()
+              setSlashIndex((i) => Math.min(i + 1, list.length - 1))
+            } else if (e.key === 'ArrowUp' && list.length > 0) {
+              e.preventDefault()
+              e.stopPropagation()
+              setSlashIndex((i) => Math.max(i - 1, 0))
+            } else if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && list.length > 0) {
+              const pick = list[slashIndex()]
+              if (pick) {
+                e.preventDefault()
+                e.stopPropagation()
+                handleSlashSelect(pick.name)
+              }
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setSlashDismissed(true)
+            }
+          }}
           class="composer"
           data-slot="composer"
           style={{
@@ -2624,6 +2650,9 @@ export function ChatView(props: {
             cwd={currentCwd()}
             researchMode={researchMode()}
             onResearchModeChange={setResearchMode}
+            onTextareaRef={(el) => {
+              inputRef = el
+            }}
           />
         </form>
       </div>

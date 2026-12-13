@@ -21,6 +21,9 @@ import {
   computeSpeechTranscriptUpdate,
   isProviderConfigured,
   findMissingKeyProvider,
+  detectAtMention,
+  filterAtFiles,
+  normalizeCwdCacheKey,
 } from './promptHelpers'
 
 // ── File pill ────────────────────────────────────────────────────────
@@ -114,11 +117,7 @@ function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
 
 // ── @ mention autocomplete ───────────────────────────────────────────
 
-function filterFiles(query: string, files: string[]): string[] {
-  const q = query.toLowerCase().trim()
-  if (!q) return files.slice(0, 8)
-  return files.filter((f) => f.toLowerCase().includes(q)).slice(0, 8)
-}
+const filterFiles = filterAtFiles
 
 function AtMentionAutocomplete(props: {
   query: string
@@ -128,6 +127,12 @@ function AtMentionAutocomplete(props: {
   onClose: () => void
 }) {
   const filtered = createMemo(() => filterFiles(props.query, props.files))
+  let listRef: HTMLDivElement | undefined
+  createEffect(() => {
+    const idx = props.selected
+    const el = listRef?.querySelector(`[data-at-idx="${idx}"]`) as HTMLElement | null
+    el?.scrollIntoView?.({ block: 'nearest' })
+  })
   return (
     <Show when={filtered().length > 0}>
       <div
@@ -164,6 +169,7 @@ function AtMentionAutocomplete(props: {
           Files · @{props.query || '…'}
         </div>
         <div
+          ref={listRef}
           style={{
             overflow: 'auto',
             padding: '4px',
@@ -177,6 +183,7 @@ function AtMentionAutocomplete(props: {
               <button
                 type="button"
                 role="option"
+                data-at-idx={i()}
                 aria-selected={props.selected === i() ? 'true' : 'false'}
                 onClick={() => props.onSelect(file)}
                 style={{
@@ -755,6 +762,7 @@ export function PromptInput(props: {
   cwd?: string | null
   researchMode?: 'off' | 'quick-grounded' | 'deep-investigation'
   onResearchModeChange?: (mode: 'off' | 'quick-grounded' | 'deep-investigation') => void
+  onTextareaRef?: (el: HTMLTextAreaElement) => void
 }) {
   let textareaRef: HTMLTextAreaElement | undefined
   let fileInputRef: HTMLInputElement | undefined
@@ -1355,27 +1363,33 @@ export function PromptInput(props: {
   const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([])
   let workspaceFetchedForCwd: string | null = null
   let workspaceFetching: Promise<void> | null = null
-  const resolveCwd = () => {
-    if (props.cwd) return props.cwd
+  const readStoredWorkspace = () => {
     try {
-      const v = localStorage.getItem('mira.selectedWorkspace')
-      if (v) return v
-    } catch {}
-    return undefined
+      return localStorage.getItem('mira.selectedWorkspace') || undefined
+    } catch {
+      return undefined
+    }
   }
-  const fetchWorkspaceFiles = (forceCwd?: string | null) => {
-    const cwd = forceCwd !== undefined ? (forceCwd ?? undefined) : resolveCwd()
+  const resolveCwd = () => {
+    if (props.cwd?.trim()) return props.cwd.trim()
+    return readStoredWorkspace()
+  }
+  const effectiveCwdKey = () => normalizeCwdCacheKey(props.cwd, readStoredWorkspace())
+  const fetchWorkspaceFiles = (forceCwd?: string | null, forceRefresh = false) => {
+    const cwd = forceCwd !== undefined ? (forceCwd?.trim() || undefined) : resolveCwd()
     const cacheKey = cwd ?? '__default__'
-    if (workspaceFetchedForCwd === cacheKey || workspaceFetching)
-      return workspaceFetching ?? Promise.resolve()
+    if (!forceRefresh && workspaceFetchedForCwd === cacheKey && workspaceFiles().length > 0) {
+      return Promise.resolve()
+    }
+    if (workspaceFetching) return workspaceFetching
     workspaceFetching = api
       .getWorkspaceTree(cwd)
       .then((files) => {
-        if (files.length > 0) setWorkspaceFiles(files)
-        workspaceFetchedForCwd = cacheKey
+        setWorkspaceFiles(files)
+        workspaceFetchedForCwd = files.length > 0 ? cacheKey : null
       })
       .catch(() => {
-        workspaceFetchedForCwd = cacheKey
+        workspaceFetchedForCwd = null
       })
       .finally(() => {
         workspaceFetching = null
@@ -1384,34 +1398,45 @@ export function PromptInput(props: {
   }
   onMount(() => {
     void fetchWorkspaceFiles()
+    const onTreeChanged = () => {
+      workspaceFetchedForCwd = null
+      void fetchWorkspaceFiles(undefined, true)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mira:workspace-tree-changed', onTreeChanged)
+      onCleanup(() => window.removeEventListener('mira:workspace-tree-changed', onTreeChanged))
+    }
   })
   createEffect(() => {
     if (atVisible()) void fetchWorkspaceFiles()
   })
   createEffect(() => {
-    const cwd = props.cwd ?? null
-    if (cwd !== workspaceFetchedForCwd && workspaceFetchedForCwd !== null) {
+    const nextKey = effectiveCwdKey()
+    if (nextKey !== workspaceFetchedForCwd && workspaceFetchedForCwd !== null) {
       workspaceFetchedForCwd = null
-      void fetchWorkspaceFiles(cwd)
+      void fetchWorkspaceFiles(nextKey === '__default__' ? undefined : nextKey, true)
     }
   })
 
-  // Detect @ mention in progress
-  const detectAtMention = (text: string, cursorPos: number): string | null => {
-    const before = text.slice(0, cursorPos)
-    const atIdx = before.lastIndexOf('@')
-    if (atIdx === -1) return null
-    // Must be at start or after whitespace, and no space after @
-    if (atIdx > 0 && !/\s/.test(before[atIdx - 1])) return null
-    const after = before.slice(atIdx + 1)
-    if (after.includes(' ') || after.includes('\n')) return null
-    return after
+  const syncAtFromSelection = () => {
+    const el = textareaRef
+    if (!el) return
+    const val = el.value
+    const cursor = el.selectionStart ?? val.length
+    const at = detectAtMention(val, cursor)
+    if (at !== null && !atDismissed()) {
+      setAtQuery(at)
+      setAtVisible(true)
+      setAtIndex(0)
+    } else if (at === null) {
+      setAtVisible(false)
+    }
   }
 
   const handleInput = (e: InputEvent & { currentTarget: HTMLTextAreaElement }) => {
     const val = e.currentTarget.value
-    props.onInput(val)
     const cursor = e.currentTarget.selectionStart ?? val.length
+    props.onInput(val)
     const at = detectAtMention(val, cursor)
     if (at !== null && !atDismissed()) {
       setAtQuery(at)
@@ -1434,21 +1459,31 @@ export function PromptInput(props: {
     const cursor = textareaRef?.selectionStart ?? val.length
     const before = val.slice(0, cursor)
     const atIdx = before.lastIndexOf('@')
+    let nextCursor: number | null = null
     if (atIdx !== -1) {
       const after = val.slice(cursor)
-      const next = before.slice(0, atIdx) + `@${path} ` + after
+      const inserted = `@${path} `
+      const next = before.slice(0, atIdx) + inserted + after
+      nextCursor = atIdx + inserted.length
       props.onInput(next)
     }
     props.onAddPill?.(path)
     setAtVisible(false)
     setAtDismissed(false)
     textareaRef?.focus()
-    queueMicrotask(autoGrow)
+    queueMicrotask(() => {
+      autoGrow()
+      if (nextCursor !== null && textareaRef) {
+        textareaRef.setSelectionRange?.(nextCursor, nextCursor)
+      }
+    })
   }
 
   const atFiltered = createMemo(() => filterFiles(atQuery(), workspaceFiles()))
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return
+
     if (atVisible() && atFiltered().length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -1482,7 +1517,7 @@ export function PromptInput(props: {
       props.onSubmit()
       return
     }
-    if (e.key === 'Enter' && !e.shiftKey && !atVisible()) {
+    if (e.key === 'Enter' && !e.shiftKey && !(atVisible() && atFiltered().length > 0)) {
       const v = props.value.trimStart()
       if (!v.startsWith('/') || v.includes(' ')) {
         e.preventDefault()
@@ -1542,11 +1577,25 @@ export function PromptInput(props: {
 
       {/* Textarea */}
       <textarea
-        ref={textareaRef}
+        ref={(el) => {
+          textareaRef = el
+          props.onTextareaRef?.(el)
+        }}
         data-slot="prompt-textarea"
         value={props.value}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
+        onKeyUp={(e) => {
+          if (
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'Home' ||
+            e.key === 'End'
+          ) {
+            syncAtFromSelection()
+          }
+        }}
+        onClick={syncAtFromSelection}
         onPaste={handlePaste}
         onFocus={() => fetchWorkspaceFiles()}
         placeholder={
@@ -1667,7 +1716,8 @@ export function PromptInput(props: {
             ref={fileInputRef}
             type="file"
             multiple
-            aria-label="Attach files"
+            tabIndex={-1}
+            aria-label="Choose files to attach"
             style={{ display: 'none' }}
             onChange={handleFileUpload}
           />

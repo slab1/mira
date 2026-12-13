@@ -483,7 +483,13 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
         aria-expanded={open() ? 'true' : 'false'}
         aria-controls={listboxId()}
         aria-haspopup="listbox"
-        title={currentModel() ? `Model: ${currentModel()} (Ctrl+M)` : 'Select model (Ctrl+M)'}
+        title={
+          currentMissingKey()
+            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
+            : currentModel()
+              ? `Model: ${currentModel()} (Ctrl+M)`
+              : 'Select model (Ctrl+M)'
+        }
         onClick={() => {
           if (open()) close()
           else {
@@ -503,11 +509,6 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
           }
         }}
         class="btn btn-ghost"
-        title={
-          currentMissingKey()
-            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
-            : undefined
-        }
         style={{
           padding: '4px 8px',
           'font-size': 'var(--fs-xs)',
@@ -1162,13 +1163,6 @@ export function HeaderAgentSelector(props: {
     onCleanup(() => window.removeEventListener('keydown', onKey))
   })
 
-  const cycleAgent = (dir: 1 | -1) => {
-    const opts = allOptions()
-    const cur = currentIndex()
-    const next = (cur + dir + opts.length) % opts.length
-    props.onChange(opts[next].name)
-  }
-
   return (
     <div ref={(el) => (wrapperRef = el)} style={{ position: 'relative' }}>
       <button
@@ -1180,7 +1174,7 @@ export function HeaderAgentSelector(props: {
         title={
           currentDesc()
             ? `${currentLabel()} — ${currentDesc()} (Ctrl+G)`
-            : `${currentLabel()} (Ctrl+G) — Tab to cycle`
+            : `${currentLabel()} (Ctrl+G)`
         }
         onClick={() => {
           if (open()) close()
@@ -1200,18 +1194,6 @@ export function HeaderAgentSelector(props: {
             e.preventDefault()
             setOpen(true)
             setHighlight(currentIndex())
-            return
-          }
-          if (e.key === 'Tab' && !open()) {
-            // Tab cycling when closed: Tab → next agent, Shift+Tab → prev
-            // But we must not break normal Tab navigation — only cycle if user holds Tab without leaving?
-            // Spec: "Add Tab key to cycle through agents (Tab focuses next, Shift+Tab previous)"
-            // Interpret as: when agent selector is focused, Tab cycles agents instead of moving focus.
-            // We implement: Tab cycles, but allow Escape to exit cycling.
-            // To keep a11y, we still allow Tab to move focus if user presses Tab twice quickly?
-            // Simpler: Tab cycles agents, Shift+Tab reverse, and we prevent default focus move.
-            e.preventDefault()
-            cycleAgent(e.shiftKey ? -1 : 1)
             return
           }
           if (e.key === 'Enter' && !open()) {
