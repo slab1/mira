@@ -69,7 +69,8 @@ export class InferenceEngine {
             try {
               const cloudResponse = await this.executeWithRetry(
                 this.cloud,
-                request,
+                // The local model name means nothing to the cloud API.
+                { ...request, model: request.fallbackModel ?? request.model },
                 policy.maxRetries,
               )
               this.metrics.record({
@@ -95,7 +96,11 @@ export class InferenceEngine {
       if (!validatePrivacyPolicy(policy, 'cloud-fallback')) {
         throw new Error('Privacy policy violation: local_only cannot route to cloud provider')
       }
-      const response = await this.executeWithRetry(provider, request, policy.maxRetries)
+      const response = await this.executeWithRetry(
+        provider,
+        { ...request, model: request.fallbackModel ?? request.model },
+        policy.maxRetries,
+      )
       this.metrics.record({
         model: request.model,
         provider: 'cloud-fallback',

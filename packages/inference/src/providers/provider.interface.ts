@@ -1,5 +1,7 @@
 export interface InferenceRequest {
   model: string
+  /** Model to use if the request falls back to the cloud provider. */
+  fallbackModel?: string
   prompt?: string
   messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>
   maxTokens?: number
