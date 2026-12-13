@@ -1,11 +1,12 @@
 /**
  * Mira Session Types
- * 
+ *
  * Type definitions for the session and prompt system.
  */
 
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
+import type { MemoryScope } from '../memory/scope.js'
 import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
@@ -81,10 +82,13 @@ export interface SessionPromptDeps {
   workspaceManager?: WorkspaceManager
   /** shared hierarchical memory (injected from learning system) */
   knowledge?: {
-    retrieve(opts: {
-      query: string
-      limit?: number
-    }): Promise<Array<{ id: string; title: string; content: string }>>
+    retrieve(
+      opts: {
+        query: string
+        limit?: number
+      },
+      scope?: MemoryScope,
+    ): Promise<Array<{ id: string; title: string; content: string }>>
     /** utility feedback loop: id \u2208 [insight.id from online, parse id] */
     bumpUtility?: (id: string, delta: number) => void
   }

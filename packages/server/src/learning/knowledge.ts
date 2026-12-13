@@ -28,7 +28,12 @@ import type { Bus } from '../bus/index.js'
 import type { Insight } from './online.js'
 import type { UsageAnalysis } from './usage.js'
 import type { MiraDB } from '../storage/db.js'
-import type { MemoryScope } from '../memory/scope.js'
+import {
+  canReadMemory,
+  validateMemoryVisibility,
+  type MemoryScope,
+  type MemoryVisibility,
+} from '../memory/scope.js'
 import type { JsonValue } from '../types/index.js'
 import {
   backfillEvidence,
@@ -198,6 +203,46 @@ export interface KnowledgeGraph {
 }
 
 // ── KnowledgeBase ────────────────────────────────────────────────────
+
+const SCOPE_KEY = '__scope'
+const VISIBILITIES = new Set(['session', 'workspace', 'project', 'owner', 'org', 'system'])
+
+/**
+ * Entries written with a scope carry it in metadata. Entries without a stamp
+ * are legacy/global (written before scoping or by system jobs) and stay
+ * readable by everyone, so enabling scoping never hides existing memory.
+ */
+function stampOf(e: { metadata: Record<string, JsonValue> }): {
+  scope: MemoryScope
+  visibility: MemoryVisibility
+} | null {
+  const s = e.metadata?.[SCOPE_KEY] as
+    { scope?: MemoryScope; visibility?: MemoryVisibility } | undefined
+  return s?.scope && s.visibility ? { scope: s.scope, visibility: s.visibility } : null
+}
+
+/** True when `reader` may see `e`. No reader means an unscoped (global) caller. */
+export function entryReadableBy(
+  e: { metadata: Record<string, JsonValue> },
+  reader: MemoryScope | undefined,
+): boolean {
+  if (!reader) return true
+  const st = stampOf(e)
+  if (!st) return true
+  return canReadMemory({ ...st.scope, visibility: st.visibility }, reader)
+}
+
+function stampScope(input: StoreInput, scope?: MemoryScope): Record<string, JsonValue> {
+  const meta = { ...(input.metadata ?? {}) }
+  delete meta[SCOPE_KEY] // callers cannot forge a stamp through metadata
+  const owner = input.scope ?? scope
+  if (!owner) return meta
+  const visibility = (input.visibility ?? 'owner') as MemoryVisibility
+  if (!VISIBILITIES.has(visibility)) throw new Error(`invalid memory visibility: ${visibility}`)
+  validateMemoryVisibility(owner, visibility)
+  meta[SCOPE_KEY] = { scope: owner, visibility } as unknown as JsonValue
+  return meta
+}
 
 export class KnowledgeBase {
   /** in-memory index (always available; DB is durability) */
@@ -375,7 +420,7 @@ export class KnowledgeBase {
       tags: (input.tags ?? []).slice(0, 8),
       graphLinks: (input.links ?? []).slice(0, 12),
       embedding: embedKeyword(input.title + ' ' + input.content),
-      metadata: input.metadata ?? {},
+      metadata: stampScope(input, scope),
       ...provenance,
       createdAt: now,
       updatedAt: now,
@@ -571,6 +616,7 @@ export class KnowledgeBase {
     for (const e of this.entries.values()) {
       if (opts.tier && e.tier !== opts.tier) continue
       if (e.metadata.tombstone === 1) continue // expired — hidden from retrieval
+      if (!entryReadableBy(e, opts.scope ?? scope)) continue
       // §4 optional provenance gate — unset by default (flag, don't hide)
       if (opts.minConfidence !== undefined && effectiveConfidence(e, now) < opts.minConfidence)
         continue
@@ -690,6 +736,7 @@ export class KnowledgeBase {
   remove(id: string, scope?: MemoryScope): boolean {
     const e = this.entries.get(id)
     if (!e) return false
+    if (!entryReadableBy(e, scope)) return false
     e.metadata = { ...e.metadata, tombstone: 1 }
     e.updatedAt = Date.now()
     this.persist(e).catch(() => {})
@@ -711,6 +758,7 @@ export class KnowledgeBase {
     await this.load()
     const e = this.entries.get(id)
     if (!e || e.metadata.tombstone === 1) return null
+    if (!entryReadableBy(e, scope)) return null
     if (patch.title !== undefined) e.title = patch.title.slice(0, 200)
     if (patch.content !== undefined) {
       e.content = patch.content.slice(0, 4000)
@@ -764,6 +812,7 @@ export class KnowledgeBase {
             accessCount: r.access_count ?? 0,
             entities: safeJsonParse<string[]>(r.entities, []),
           }
+          if (!entryReadableBy(entry, scope)) return null
           this.entries.set(entry.id, entry)
           this.indexEntry(entry)
           await this.persist(entry).catch(() => {})
@@ -773,6 +822,7 @@ export class KnowledgeBase {
     }
     const existing = this.entries.get(id)
     if (!existing) return null
+    if (!entryReadableBy(existing, scope)) return null
     if (existing.metadata.tombstone === 1) {
       const nextMeta = { ...existing.metadata }
       delete nextMeta.tombstone

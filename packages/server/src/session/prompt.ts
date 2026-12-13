@@ -31,6 +31,7 @@ import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
 import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
+import { sessionScopeFromDb } from '../memory/scope.js'
 import { DoomLoopDetector } from './doom-loop-detector.js'
 import { needsCompaction, compactMessages } from './compaction.js'
 import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
@@ -3722,7 +3723,10 @@ export class SessionPrompt {
     if (lastUserText) {
       try {
         const docs = this.deps.knowledge
-          ? await this.deps.knowledge.retrieve({ query: lastUserText, limit: 3 })
+          ? await this.deps.knowledge.retrieve(
+              { query: lastUserText, limit: 3 },
+              sessionScopeFromDb(this.deps.db, sessionID),
+            )
           : await searchKnowledge(lastUserText, 3)
         if (docs.length) {
           // Phase 4 utility-feedback: remember which memory rows entered the
