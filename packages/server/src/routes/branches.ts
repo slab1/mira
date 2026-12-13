@@ -4,6 +4,7 @@
  * Transforms basic session forks into a first-class multi-hypothesis
  * engineering and online research branching workflow.
  */
+import { createOwnerMemoryScope } from '../memory/scope.js'
 import type { Hono, Context } from 'hono'
 import { z } from 'zod'
 import { desc, eq } from 'drizzle-orm'
@@ -55,8 +56,7 @@ export function mountBranchRoutes(
   const summarizeSessionMetrics = async (session: SessionRowFull) => {
     const msgs = await deps.prompt.getMessages(session.id)
     const runs = await deps.research.listRuns({ sessionID: session.id, limit: 5 })
-    const latestRun =
-      runs.find((r) => r.branchSessionID === session.id) ?? runs[0] ?? null
+    const latestRun = runs.find((r) => r.branchSessionID === session.id) ?? runs[0] ?? null
     const snapshots = await deps.db.query.fileSnapshots
       .findMany({
         where: eq(deps.db.schema.fileSnapshots.sessionID, session.id),
@@ -121,7 +121,7 @@ export function mountBranchRoutes(
         sharedParentID:
           leftSess.parentID && leftSess.parentID === rightSess.parentID
             ? leftSess.parentID
-            : leftSess.parentID ?? rightSess.parentID ?? null,
+            : (leftSess.parentID ?? rightSess.parentID ?? null),
         leftForkedFromMessageId: leftSess.forkedFromMessageId ?? null,
         rightForkedFromMessageId: rightSess.forkedFromMessageId ?? null,
       },
@@ -319,7 +319,9 @@ export function mountBranchRoutes(
     if (!branch) return c.json({ error: 'Branch session not found' }, 404)
 
     const parsed = mergeSchema.safeParse(await c.req.json().catch(() => ({})))
-    const targetId = parsed.success ? parsed.data.targetSessionId ?? branch.parentID : branch.parentID
+    const targetId = parsed.success
+      ? (parsed.data.targetSessionId ?? branch.parentID)
+      : branch.parentID
     if (!targetId) {
       return c.json({ error: 'Branch has no parent session to merge into' }, 400)
     }
@@ -402,20 +404,24 @@ export function mountBranchRoutes(
     } catch {}
 
     let memoryEntryId: string | null = null
+    const mergeOwner = deps.resolveOwner(deps.bearerOf(c.req.header('Authorization')))
     if (parsed.success && parsed.data.promoteToMemory && deps.knowledge) {
       try {
-        const entry = await deps.knowledge.store({
-          tier: 'semantic',
-          source: 'user',
-          title: `Branch Decision: ${branch.hypothesisLabel || branch.title}`,
-          content: mergeMarkdown.slice(0, 4000),
-          tags: ['branch-merge', ...(citations.slice(0, 3).map((ct) => ct.domain))],
-          provenance: 'human-verified',
-          sourceKind: 'user-stated',
-          sourceRef: `session:${branch.id}`,
-          createdBy: 'user',
-          evidence: citations.slice(0, 6).map((ct) => ({ kind: 'url', ref: ct.url, at: now })),
-        })
+        const entry = await deps.knowledge.store(
+          {
+            tier: 'semantic',
+            source: 'user',
+            title: `Branch Decision: ${branch.hypothesisLabel || branch.title}`,
+            content: mergeMarkdown.slice(0, 4000),
+            tags: ['branch-merge', ...citations.slice(0, 3).map((ct) => ct.domain)],
+            provenance: 'human-verified',
+            sourceKind: 'user-stated',
+            sourceRef: `session:${branch.id}`,
+            createdBy: 'user',
+            evidence: citations.slice(0, 6).map((ct) => ({ kind: 'url', ref: ct.url, at: now })),
+          },
+          mergeOwner ? createOwnerMemoryScope(mergeOwner) : undefined,
+        )
         memoryEntryId = entry.id
       } catch {}
     }
