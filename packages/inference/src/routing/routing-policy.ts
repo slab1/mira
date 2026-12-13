@@ -8,7 +8,10 @@ export const DEFAULT_INFERENCE_POLICY: InferencePolicy = {
   timeoutMs: 120000,
 }
 
-export function evaluateRouting(policy: InferencePolicy, localAvailable: boolean): { provider: 'ollama' | 'cloud'; reason: string } {
+export function evaluateRouting(
+  policy: InferencePolicy,
+  localAvailable: boolean,
+): { provider: 'ollama' | 'cloud'; reason: string } {
   if (policy.privacy === 'local_only') {
     return { provider: 'ollama', reason: 'privacy policy mandates local execution (local_only)' }
   }

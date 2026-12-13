@@ -19,19 +19,41 @@ describe('ConcurrencyManager', () => {
 
 describe('RoutingPolicy', () => {
   test('local_only policy always selects ollama', () => {
-    const routing = evaluateRouting({ privacy: 'local_only', localFirst: true, allowCloudFallback: true, maxRetries: 1, timeoutMs: 1000 }, false)
+    const routing = evaluateRouting(
+      {
+        privacy: 'local_only',
+        localFirst: true,
+        allowCloudFallback: true,
+        maxRetries: 1,
+        timeoutMs: 1000,
+      },
+      false,
+    )
     expect(routing.provider).toBe('ollama')
   })
 
   test('cloud_allowed selects cloud when local unavailable and fallback allowed', () => {
-    const routing = evaluateRouting({ privacy: 'cloud_allowed', localFirst: true, allowCloudFallback: true, maxRetries: 1, timeoutMs: 1000 }, false)
+    const routing = evaluateRouting(
+      {
+        privacy: 'cloud_allowed',
+        localFirst: true,
+        allowCloudFallback: true,
+        maxRetries: 1,
+        timeoutMs: 1000,
+      },
+      false,
+    )
     expect(routing.provider).toBe('cloud')
   })
 })
 
 describe('InferenceEngine Cloud Fallback & Retry', () => {
   test('respects local_only privacy policy when local fails', async () => {
-    const engine = new InferenceEngine({ privacy: 'local_only', allowCloudFallback: true, maxRetries: 0 })
+    const engine = new InferenceEngine({
+      privacy: 'local_only',
+      allowCloudFallback: true,
+      maxRetries: 0,
+    })
     let thrown = false
     try {
       await engine.execute({ model: 'qwen2.5', prompt: 'hello' })
@@ -45,13 +67,25 @@ describe('InferenceEngine Cloud Fallback & Retry', () => {
 
 describe('InferenceEngine Privacy & Fallback Mock Tests', () => {
   test('validatePrivacyPolicy isolates local_only from cloud providers', () => {
-    const policy = { privacy: 'local_only' as const, localFirst: true, allowCloudFallback: true, maxRetries: 1, timeoutMs: 1000 }
+    const policy = {
+      privacy: 'local_only' as const,
+      localFirst: true,
+      allowCloudFallback: true,
+      maxRetries: 1,
+      timeoutMs: 1000,
+    }
     expect(validatePrivacyPolicy(policy, 'ollama')).toBe(true)
     expect(validatePrivacyPolicy(policy, 'cloud-fallback')).toBe(false)
   })
 
   test('validatePrivacyPolicy permits cloud when cloud_allowed', () => {
-    const policy = { privacy: 'cloud_allowed' as const, localFirst: true, allowCloudFallback: true, maxRetries: 1, timeoutMs: 1000 }
+    const policy = {
+      privacy: 'cloud_allowed' as const,
+      localFirst: true,
+      allowCloudFallback: true,
+      maxRetries: 1,
+      timeoutMs: 1000,
+    }
     expect(validatePrivacyPolicy(policy, 'cloud-fallback')).toBe(true)
   })
 })
