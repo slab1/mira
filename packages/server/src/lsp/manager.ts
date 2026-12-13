@@ -3,7 +3,7 @@
  */
 
 import { LSPClient } from './client.js'
-import { serverCommandFor, binaryExists } from './servers.js'
+import { serverCommandFor, resolveServerBinary } from './servers.js'
 import { LSPError } from './transport.js'
 
 interface CircuitState {
@@ -100,10 +100,11 @@ export async function clientForFile(
   }
 
   // Only spawn when binary actually exists — avoids noisy failures
-  if (!binaryExists(spec.cmd[0])) return null
+  const resolvedBin = resolveServerBinary(spec.cmd[0])
+  if (!resolvedBin) return null
 
   try {
-    const client = await LSPClient.spawn(spec.cmd, spec.cmd.slice(1), rootPath, spec.name)
+    const client = await LSPClient.spawn([resolvedBin], spec.cmd.slice(1), rootPath, spec.name)
     clients.set(key, client)
     // Also keep legacy key for backward compat
     if (!clients.has(spec.lang)) clients.set(spec.lang, client)

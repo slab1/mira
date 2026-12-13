@@ -172,7 +172,7 @@ interface CheckSpec {
  * actually resolvable; otherwise the check is skipped (never a pass).
  */
 function resolveTsc(variantDir?: string): string[] | null {
-  const roots = [process.cwd(), ...(variantDir ? [variantDir] : [])]
+  const roots = [process.cwd(), ...(variantDir ? [variantDir] : []), import.meta.dir]
   const seen = new Set<string>()
   for (const root of roots) {
     let dir = root

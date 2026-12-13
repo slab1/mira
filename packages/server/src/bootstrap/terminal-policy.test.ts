@@ -5,8 +5,8 @@ const env = (o: Record<string, string> = {}) => o as NodeJS.ProcessEnv
 
 describe('terminal policy', () => {
   test('sandbox is on by default outside dev/test, off in dev-like mode', () => {
-    expect(terminalSandboxed(env(), undefined, false)).toBe(true)
-    expect(terminalSandboxed(env(), undefined, true)).toBe(false)
+    expect(terminalSandboxed(env(), {}, false)).toBe(true)
+    expect(terminalSandboxed(env(), {}, true)).toBe(false)
   })
 
   test('env override beats config, config beats the default', () => {

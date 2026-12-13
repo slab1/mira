@@ -35,6 +35,7 @@
         "mira": "./dist/cli.js",
       },
       "dependencies": {
+        "@mira/server": "0.1.0",
         "@mira/shared": "workspace:*",
       },
       "devDependencies": {
@@ -81,6 +82,9 @@
         "hono": "^4.7.0",
         "js-tiktoken": "^1.0.21",
         "pg": "^8.23.1",
+        "playwright": "^1.63.0",
+        "typescript": "^5.8.0",
+        "typescript-language-server": "^6.1.0",
         "ws": "^8.18.0",
         "zod": "^4.1.0",
       },
@@ -89,7 +93,6 @@
         "@types/ws": "^8.5.0",
         "bun-types": "1.4.0",
         "drizzle-kit": "^0.31.0",
-        "typescript": "^5.8.0",
       },
     },
     "packages/shared": {
@@ -1860,6 +1863,8 @@
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
     "typescript-eslint": ["typescript-eslint@8.74.0", "", { "dependencies": { "@typescript-eslint/eslint-plugin": "8.74.0", "@typescript-eslint/parser": "8.74.0", "@typescript-eslint/typescript-estree": "8.74.0", "@typescript-eslint/utils": "8.74.0" }, "peerDependencies": { "eslint": "^8.57.0 || ^9.0.0 || ^10.0.0", "typescript": ">=4.8.4 <6.1.0" } }, "sha512-OsWQlsedt1ZpZXfZZMNK3m4SoQONFFcy4h/uRznsCeRfVuEic3gh4KGUs2pJJ5o0Jj0Jr7keUHQGN1Ns9aDw7Q=="],
+
+    "typescript-language-server": ["typescript-language-server@6.1.0", "", { "bin": { "typescript-language-server": "lib/cli.mjs" } }, "sha512-/O/dr2CbvDS1W9jKJcBQxk4WagUQ97oBb8k/eq9cOslsbtAuC2BDPpkcULxE2SEZiPIJvVNLeNjLZe9hQl1zCQ=="],
 
     "uglify-js": ["uglify-js@3.19.3", "", { "bin": { "uglifyjs": "bin/uglifyjs" } }, "sha512-v3Xu+yuwBXisp6QYTcH4UbH+xYJXqnq2m/LtQVWKWzYc1iehYnLixoQDN9FH6/j9/oybfd6W9Ghwkl8+UMKTKQ=="],
 

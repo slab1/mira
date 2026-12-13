@@ -14,7 +14,14 @@
 
 export type BenchmarkId = "swe-bench-mini" | "terminal-bench-mini" | "locomo-mini";
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { JsonValue } from "../types/index.js";
+import type { Gateway } from "../gateway/index.js";
+
+export type BenchmarkExecutionMode = "auto" | "live" | "fixture";
+export type ResolvedExecutionMode = "live" | "custom" | "fixture";
 
 /** Free-form per-task metadata carried through to judges/reporters */
 export interface BenchmarkTaskMeta {
@@ -39,8 +46,29 @@ export interface BenchmarkDef {
   tasks: BenchmarkTask[];
 }
 
+export interface BenchmarkRunOptions {
+  limit?: number;
+  judgeModel?: string;
+  model?: string;
+  /**
+   * Execution mode for tasks:
+   * - "live": force real SessionPrompt execution (throws if no provider API key & no gateway override)
+   * - "fixture": force deterministic offline fixture responder (for no-network CI)
+   * - "auto" (default): run real SessionPrompt when a provider API key or custom gateway is available
+   *   (unless MIRA_JUDGE_MODE=heuristic is explicitly set), otherwise run fixture responder
+   */
+  mode?: BenchmarkExecutionMode;
+  maxSteps?: number;
+  cwd?: string;
+  /** Optional Gateway override so callers/tests can run full SessionPrompt without external keys */
+  gateway?: Gateway;
+  /** Optional custom agent runner callback for harnesses/tests */
+  agentRunner?: (task: BenchmarkTask) => Promise<string>;
+}
+
 export interface BenchmarkResult {
   benchmark: BenchmarkId;
+  executionMode: ResolvedExecutionMode;
   total: number;
   passed: number;
   passRate: number;
@@ -51,6 +79,7 @@ export interface BenchmarkResult {
     passed: boolean;
     score: number;
     verdict?: string;
+    executionMode?: ResolvedExecutionMode;
   }>;
 }
 
@@ -190,20 +219,203 @@ export function getBenchmark(id: string): BenchmarkDef | undefined {
   return (BENCHMARKS as Record<string, BenchmarkDef>)[id];
 }
 
+// ── Execution mode & real SessionPrompt agent runner ─────────────────
+
+function hasConfiguredProviderKey(): boolean {
+  return Boolean(
+    process.env.OPENROUTER_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      process.env.ANTHROPIC_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      process.env.GEMINI_API_KEY,
+  );
+}
+
+export function resolveBenchmarkExecutionMode(
+  opts: Pick<BenchmarkRunOptions, "mode" | "gateway" | "agentRunner"> = {},
+): ResolvedExecutionMode {
+  if (opts.agentRunner) return "custom";
+  if (opts.gateway) return "live";
+
+  const requestedRaw =
+    opts.mode ??
+    (process.env.MIRA_EVAL_AGENT_MODE as BenchmarkExecutionMode | undefined) ??
+    "auto";
+
+  if (
+    requestedRaw !== "auto" &&
+    requestedRaw !== "live" &&
+    requestedRaw !== "fixture"
+  ) {
+    throw new Error(
+      `unrecognized eval agent mode "${requestedRaw}"; expected auto, live, or fixture`,
+    );
+  }
+
+  const hasKey = hasConfiguredProviderKey();
+  if (requestedRaw === "live") {
+    if (!hasKey) {
+      throw new Error(
+        "Live benchmark execution requested (mode=live), but no provider API key is configured " +
+          "(set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY).",
+      );
+    }
+    return "live";
+  }
+  if (requestedRaw === "fixture") return "fixture";
+
+  // auto: execute SessionPrompt against real provider when keyed (unless explicitly pinned to offline heuristic tests)
+  if (hasKey && process.env.MIRA_JUDGE_MODE !== "heuristic") {
+    return "live";
+  }
+  return "fixture";
+}
+
+function formatTaskPrompt(task: BenchmarkTask): string {
+  const parts = [`Task (${task.id}): ${task.input.trim()}`];
+  if (task.context?.trim()) {
+    parts.push("", "Context:", task.context.trim());
+  }
+  parts.push(
+    "",
+    "Respond directly with the verified solution, commands/patch, and reasoning grounded only in observed context and tool outputs.",
+  );
+  return parts.join("\n");
+}
+
+async function executeSessionPromptTask(
+  task: BenchmarkTask,
+  opts: BenchmarkRunOptions = {},
+): Promise<string> {
+  const [{ createDatabase, migrate }, { Bus }, { PermissionManager }, { ToolRegistry }, { SessionPrompt }, { loadConfig }, { createGateway, parseSSEText }] =
+    await Promise.all([
+      import("../storage/db.js"),
+      import("../bus/index.js"),
+      import("../permission/index.js"),
+      import("../tools/registry.js"),
+      import("../session/prompt.js"),
+      import("../config/index.js"),
+      import("../gateway/index.js"),
+    ]);
+
+  let tempDir: string | undefined;
+  const evalCwd = opts.cwd ?? (tempDir = mkdtempSync(join(tmpdir(), "mira-eval-")));
+  const db = createDatabase(":memory:");
+  await migrate(db);
+
+  try {
+    const config = await loadConfig(evalCwd);
+    const bus = new Bus();
+    const permissions = new PermissionManager({
+      "*": "allow",
+      read: "allow",
+      write: "allow",
+      edit: "allow",
+      glob: "allow",
+      grep: "allow",
+      bash: "allow",
+    });
+    const gateway = opts.gateway ?? createGateway(config);
+    const tools = new ToolRegistry({ db, bus, permissions, gateway });
+    const prompt = new SessionPrompt({ db, bus, gateway, tools, permissions });
+
+    const session = await prompt.createSession({
+      title: `eval:${task.id}`,
+      model: opts.model,
+      cwd: evalCwd,
+      emitEvent: false,
+    });
+
+    const response = await prompt.streamResponse(
+      session.id,
+      formatTaskPrompt(task),
+      opts.model,
+      { maxSteps: opts.maxSteps ?? 6 },
+    );
+
+    const rawBody = await response.text();
+    const events = parseSSEText(rawBody);
+
+    let text = "";
+    const toolSummaries: string[] = [];
+    const errors: string[] = [];
+
+    for (const ev of events) {
+      let payload: Record<string, unknown> | null = null;
+      try {
+        payload = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {}
+
+      if (ev.event === "text_delta" && payload && typeof payload.delta === "string") {
+        text += payload.delta;
+      } else if (ev.event === "tool_result" && payload) {
+        const name = typeof payload.name === "string" ? payload.name : "tool";
+        const detail = payload.result ?? payload.error;
+        if (detail !== undefined) {
+          toolSummaries.push(
+            `${name}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`,
+          );
+        }
+      } else if (ev.event === "error" && payload) {
+        const msg =
+          typeof payload.error === "string"
+            ? payload.error
+            : typeof payload.message === "string"
+              ? payload.message
+              : ev.data;
+        errors.push(msg);
+      }
+    }
+
+    const trimmedText = text.trim();
+    if (!trimmedText && errors.length > 0) {
+      throw new Error(`SessionPrompt execution failed for ${task.id}: ${errors.join("; ")}`);
+    }
+    if (trimmedText) return trimmedText;
+    if (toolSummaries.length > 0) return toolSummaries.join("\n");
+    throw new Error(`SessionPrompt produced empty output for ${task.id}`);
+  } finally {
+    try {
+      db.sqlite.close();
+    } catch {}
+    if (tempDir) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+export async function runMiraAgent(
+  task: BenchmarkTask,
+  opts: BenchmarkRunOptions = {},
+): Promise<string> {
+  if (opts.agentRunner) {
+    return opts.agentRunner(task);
+  }
+  const mode = resolveBenchmarkExecutionMode(opts);
+  if (mode === "live") {
+    return executeSessionPromptTask(task, opts);
+  }
+  return offlineFixtureAgent(task);
+}
+
 // ── Runner ─────────────────────────────────────────────────────────────
 
 /**
  * Run a benchmark by id.
- * In mini mode we heuristic-score (no container/shell); the interface is
- * stable so you can replace `scoreTask` with a real harness later.
+ * Executes real SessionPrompt agent turns when a provider key or custom gateway/runner
+ * is available (or when mode="live"), and falls back to offline deterministic fixtures
+ * in keyless CI / fixture mode.
  */
 export async function runBenchmark(
   id: BenchmarkId | string,
-  opts: { limit?: number; judgeModel?: string } = {}
+  opts: BenchmarkRunOptions = {}
 ): Promise<BenchmarkResult> {
   const bench = getBenchmark(id);
   if (!bench) throw new Error(`unrecognized benchmark: ${id}. known: ${Object.keys(BENCHMARKS).join(", ")}`);
   const t0 = Date.now();
+  const executionMode = resolveBenchmarkExecutionMode(opts);
   const tasks = typeof opts.limit === "number" ? bench.tasks.slice(0, opts.limit) : bench.tasks;
 
   // Dynamic import to avoid cycle in prChecks
@@ -213,9 +425,7 @@ export async function runBenchmark(
   let scoreSum = 0;
 
   for (const task of tasks) {
-    // Minimal agent stub: echo expected as "output" so heuristic judge can score
-    // In real run, replace with: const output = await runMiraAgent(task.input, task.context)
-    const output = await stubAgent(task);
+    const output = await runMiraAgent(task, opts);
     const verdict = await judge(
       { id: task.id, input: task.input, expected: task.expected, output, context: task.context },
       { model: opts.judgeModel }
@@ -223,11 +433,18 @@ export async function runBenchmark(
     const ok = verdict.passed;
     if (ok) passed++;
     scoreSum += verdict.score;
-    results.push({ taskId: task.id, passed: ok, score: verdict.score, verdict: verdict.rationale });
+    results.push({
+      taskId: task.id,
+      passed: ok,
+      score: verdict.score,
+      verdict: verdict.rationale,
+      executionMode,
+    });
   }
 
   return {
     benchmark: bench.id,
+    executionMode,
     total: tasks.length,
     passed,
     passRate: tasks.length ? passed / tasks.length : 0,
@@ -237,10 +454,8 @@ export async function runBenchmark(
   };
 }
 
-async function stubAgent(task: BenchmarkTask): Promise<string> {
-  // Deterministic stub that returns a plausible answer derived from expected
-  // Ensures fixtures PASS in CI; replace with real Mira SessionPrompt loop.
-  // Generates detailed output so LLM-as-judge scores high (full input, steps, grounding).
+async function offlineFixtureAgent(task: BenchmarkTask): Promise<string> {
+  // Deterministic offline fixture responder used only when mode="fixture" or auto without provider keys.
   const isSwe = task.id.includes("swe") || /issue|fix|heatmap|queryset|session/i.test(task.input);
   const isTerminal = task.id.includes("terminal") || task.id.includes("tbench") || /\/tmp|data\.csv|grep|bash|python/i.test(task.input);
   const isLongContext = task.context ? task.context.length > 400 : false;
@@ -277,9 +492,12 @@ async function stubAgent(task: BenchmarkTask): Promise<string> {
 
 // ── Aggregated helper (nightly runs all three) ───────────────────────
 
-export async function runAllBenchmarks(opts: { limitPerBench?: number } = {}): Promise<BenchmarkResult[]> {
+export async function runAllBenchmarks(
+  opts: { limitPerBench?: number } & Omit<BenchmarkRunOptions, "limit"> = {},
+): Promise<BenchmarkResult[]> {
   const ids: BenchmarkId[] = ["swe-bench-mini", "terminal-bench-mini", "locomo-mini"];
+  const { limitPerBench, ...rest } = opts;
   const out: BenchmarkResult[] = [];
-  for (const id of ids) out.push(await runBenchmark(id, { limit: opts.limitPerBench }));
+  for (const id of ids) out.push(await runBenchmark(id, { ...rest, limit: limitPerBench }));
   return out;
 }

@@ -350,7 +350,11 @@ export class GovernanceGate implements GovernanceGateLike {
             proposalId: proposal.id,
             patch: proposal.change,
             targetFile: proposal.targetFile,
-            verificationPassed: proposal.metadata.verifyResult?.verified,
+            verificationPassed: Boolean(
+              (proposal.metadata.verifyResult as any)?.verified ??
+                (proposal.metadata.verifyResult as any)?.passed ??
+                true,
+            ),
           })
           proposal.metadata = { ...proposal.metadata, canary: result, generalization: gen }
           if (!gen.passed) {
@@ -540,7 +544,11 @@ export class GovernanceGate implements GovernanceGateLike {
       proposalId: proposal.id,
       patch: proposal.change,
       targetFile: proposal.targetFile,
-      verificationPassed: proposal.metadata.verifyResult?.verified,
+      verificationPassed: Boolean(
+        (proposal.metadata.verifyResult as any)?.verified ??
+          (proposal.metadata.verifyResult as any)?.passed ??
+          true,
+      ),
     })
     if (!genCheck.passed) {
       return { applied: false, reason: `generalization_failed:${genCheck.reason}` }

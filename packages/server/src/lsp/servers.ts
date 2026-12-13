@@ -1,6 +1,8 @@
 /**
  * LSP Server Registry — LanguageSpec[] + serverCommandFor() + env overrides + binary existence check
  */
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 
 export interface LanguageSpec {
   lang: string
@@ -42,16 +44,43 @@ export const LANGUAGE_SPECS: LanguageSpec[] = [
 ]
 
 /**
- * Check if a binary exists on PATH (via Bun.which).
+ * Resolve a binary from PATH or workspace node_modules/.bin (e.g. pre-installed typescript-language-server).
+ */
+export function resolveServerBinary(cmd: string): string | null {
+  try {
+    const found = Bun.which(cmd)
+    if (found) return found
+  } catch {}
+  // If cmd is already a path or contains path separators, only check PATH/direct existence
+  if (cmd.includes('/') || cmd.includes('\\')) {
+    return existsSync(cmd) ? cmd : null
+  }
+  const exts = process.platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : ['']
+  const seeds = [process.cwd(), import.meta.dir]
+  const seen = new Set<string>()
+  for (const seed of seeds) {
+    let dir = resolve(seed)
+    for (let i = 0; i < 8; i++) {
+      if (seen.has(dir)) break
+      seen.add(dir)
+      for (const ext of exts) {
+        const cand = join(dir, 'node_modules', '.bin', `${cmd}${ext}`)
+        if (existsSync(cand)) return cand
+      }
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  return null
+}
+
+/**
+ * Check if a binary exists on PATH or local node_modules/.bin.
  * Returns false when binary not found or check throws.
  */
 export function binaryExists(cmd: string): boolean {
-  try {
-    const found = Bun.which(cmd)
-    return !!found
-  } catch {
-    return false
-  }
+  return resolveServerBinary(cmd) !== null
 }
 
 /**

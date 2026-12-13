@@ -34,11 +34,15 @@ export function AutopilotPanel() {
     load()
   })
 
-  const approve = async (id: string) => {
-    setApproving(id)
+  const approve = async (patch: Patch) => {
+    setApproving(patch.id)
+    setError(null)
     try {
-      await api.approvePatch(id)
-      setPatches((ps) => ps.filter((p) => p.id !== id))
+      await api.approvePatch(patch.id, {
+        expectedHash: patch.expectedHash,
+        source: patch.source,
+      })
+      setPatches((ps) => ps.filter((p) => p.id !== patch.id))
     } catch (e: any) {
       setError(e?.message ?? 'Failed to approve patch')
     } finally {
@@ -119,7 +123,7 @@ export function AutopilotPanel() {
                     <button
                       class="btn btn-primary"
                       aria-busy={approving() === p.id}
-                      onClick={() => approve(p.id)}
+                      onClick={() => approve(p)}
                     >
                       {approving() === p.id ? 'Approving…' : 'Approve'}
                     </button>

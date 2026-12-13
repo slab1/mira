@@ -21,6 +21,7 @@ export interface ContextBudgetOptions {
   budgetTokens?: number
   maxRecentFull?: number
   deadEndSignatures?: string[]
+  siblingFailures?: AncestorContextItem[]
 }
 
 export interface CompactedAncestor {
@@ -75,7 +76,7 @@ export class BoundedLoopContextManager {
   }
 
   /**
-   * Compact an ordered ancestor chain (oldest -> newest) strictly within budgetTokens.
+   * Compact an ordered ancestor chain (oldest -> newest) + sibling dead-ends strictly within budgetTokens.
    */
   compact(
     ancestors: AncestorContextItem[],
@@ -89,13 +90,48 @@ export class BoundedLoopContextManager {
       typeof opts.maxRecentFull === 'number' && opts.maxRecentFull >= 1
         ? Math.floor(opts.maxRecentFull)
         : this.defaultMaxRecentFull
-    const deadEnds = (opts.deadEndSignatures ?? []).slice(0, 12)
 
-    // Reserve small header/dead-end budget first
-    const deadEndLine =
-      deadEnds.length > 0
-        ? `Avoid dead-ends: ${deadEnds.map((d) => clipText(d, 48)).join(' | ')}`
-        : ''
+    const sigEntries = (opts.deadEndSignatures ?? []).slice(0, 6).map((s) => clipText(s, 48))
+    const siblingEntries = (opts.siblingFailures ?? [])
+      .slice(0, 6)
+      .map(
+        (s) =>
+          `${s.strategyArm}@G${s.depth}[${s.rewardHackingScore >= 0.4 ? 'hacking' : s.status}]: ${clipText(s.summary, 42)}`,
+      )
+
+    // Reserve at most 30% of budgetTokens for dead-end/sibling avoidance cues so
+    // cues never overflow budgetTokens by themselves.
+    const maxDeadEndTokens = Math.max(16, Math.floor(budgetTokens * 0.3))
+    const acceptedDeadEnds: string[] = []
+    const acceptedSiblings: string[] = []
+    const formatCueLine = (d: string[], sib: string[]): string => {
+      const parts: string[] = []
+      if (d.length > 0) parts.push(`Avoid dead-ends: ${d.join(' | ')}`)
+      if (sib.length > 0) parts.push(`Sibling dead-ends: ${sib.join(' | ')}`)
+      return parts.join('\n')
+    }
+    let deadEndLine = ''
+    for (const sig of sigEntries) {
+      const next = [...acceptedDeadEnds, sig]
+      const line = formatCueLine(next, acceptedSiblings)
+      if (estimateTokens(line) <= maxDeadEndTokens) {
+        acceptedDeadEnds.push(sig)
+        deadEndLine = line
+      } else {
+        break
+      }
+    }
+    for (const sib of siblingEntries) {
+      const next = [...acceptedSiblings, sib]
+      const line = formatCueLine(acceptedDeadEnds, next)
+      if (estimateTokens(line) <= maxDeadEndTokens) {
+        acceptedSiblings.push(sib)
+        deadEndLine = line
+      } else {
+        break
+      }
+    }
+
     let usedTokens = estimateTokens(deadEndLine)
 
     // Walk newest -> oldest so the active base and immediate parents get priority
@@ -128,7 +164,6 @@ export class BoundedLoopContextManager {
         if (isRecent && !isFlagged) retainedCount++
         else compactedCount++
       } else {
-        // Attempt ultra-compact one-line form if room remains for at least 16 tokens
         const micro = `G${node.depth}:${node.strategyArm}=${node.heldOutScore.toFixed(2)}`
         const microCost = estimateTokens(micro)
         if (usedTokens + microCost <= budgetTokens) {
@@ -151,9 +186,21 @@ export class BoundedLoopContextManager {
     // Restore chronological order (oldest -> active base) for readable prompt/UI rendering
     selected.sort((a, b) => a.depth - b.depth)
 
-    const digestLines = [...selected.map((s) => s.digest), ...(deadEndLine ? [deadEndLine] : [])]
-    const compactedDigest = digestLines.join('\n')
-    const finalTokens = Math.min(budgetTokens, estimateTokens(compactedDigest))
+    // Guarantee final joined digest strictly fits budgetTokens
+    let digestLines = [...selected.map((s) => s.digest), ...(deadEndLine ? [deadEndLine] : [])]
+    let compactedDigest = digestLines.join('\n')
+    while (estimateTokens(compactedDigest) > budgetTokens && selected.length > 0) {
+      // Drop oldest compacted entry first
+      selected.shift()
+      truncatedCount++
+      digestLines = [...selected.map((s) => s.digest), ...(deadEndLine ? [deadEndLine] : [])]
+      compactedDigest = digestLines.join('\n')
+    }
+    if (estimateTokens(compactedDigest) > budgetTokens) {
+      compactedDigest = compactedDigest.slice(0, Math.max(0, budgetTokens * CHARS_PER_TOKEN))
+    }
+
+    const finalTokens = estimateTokens(compactedDigest)
 
     return {
       budgetTokens,
@@ -162,7 +209,7 @@ export class BoundedLoopContextManager {
       retainedCount,
       compactedCount,
       truncatedCount,
-      prunedDeadEnds: deadEnds.length,
+      prunedDeadEnds: acceptedDeadEnds.length + acceptedSiblings.length,
       ancestorChain: selected,
       compactedDigest,
     }

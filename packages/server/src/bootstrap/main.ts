@@ -994,6 +994,7 @@ async function main() {
   })
   mountWorkspacesRoutes(app, {
     db,
+    bus,
     // P3.3 tenancy: file snapshots are scoped to the caller's sessions
     resolveOwner,
     bearerOf,
@@ -1131,12 +1132,12 @@ async function main() {
     // Output is validated (suspected files only, no control-plane paths, size cap)
     // and still passes every gate, shadow verification and governance below.
     if (process.env.MIRA_EVOLUTION_SYNTHESIZE === '1') {
-      evolutionMount.coordinator.setCandidateSynthesizer(
-        createLlmCandidateSynthesizer({
-          gateway,
-          model: process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
-        }),
-      )
+      const synth = createLlmCandidateSynthesizer({
+        gateway,
+        model: process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
+      })
+      evolutionMount.coordinator.setCandidateSynthesizer(synth)
+      evolutionMount.banditSearch?.setCandidateSynthesizer(synth)
       log('evolution candidate synthesizer enabled (MIRA_EVOLUTION_SYNTHESIZE=1)')
     }
 

@@ -15,6 +15,7 @@ export default tseslint.config(
       '**/*.d.ts',
       '**/shim/**',
       '*.config.js',
+      '*.config.mjs',
       '*.config.ts',
       '**/drizzle.config.ts',
       'fix-vite-bin.js',

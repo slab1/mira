@@ -5,8 +5,8 @@ ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=4096
 
-# Install system deps for healthcheck and tool operations (e.g. patch)
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates patch git && rm -rf /var/lib/apt/lists/*
+# Install system deps for healthcheck, search, git worktrees, python helpers, and namespace isolation
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates patch git ripgrep python3 bubblewrap && rm -rf /var/lib/apt/lists/*
 
 # Dependencies stage (all deps — needed for build)
 FROM base AS deps
@@ -45,6 +45,8 @@ RUN test -f packages/server/dist/index.js && test -f packages/web/dist/index.htm
 
 # Runner stage
 FROM base AS runner
+ARG MIRA_INSTALL_BROWSERS=0
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN groupadd -r -g 1001 mira && useradd -r -u 1001 -g mira mira
 WORKDIR /app
 
@@ -54,11 +56,17 @@ COPY --from=builder /app/packages/server ./packages/server
 COPY --from=builder /app/packages/shared ./packages/shared
 COPY --from=builder /app/packages/inference ./packages/inference
 COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/packages/server/node_modules ./packages/server/node_modules
 COPY --from=builder /app/packages/server/dist ./packages/server/dist
 COPY --from=builder /app/packages/web/dist ./packages/web/dist
 
+# Optional Chromium browser install for full browser tool capability (pass --build-arg MIRA_INSTALL_BROWSERS=1)
+RUN if [ "$MIRA_INSTALL_BROWSERS" = "1" ] && [ -x ./node_modules/.bin/playwright ]; then \
+      ./node_modules/.bin/playwright install --with-deps chromium; \
+    fi
+
 # Data volume
-RUN mkdir -p /app/data && chown -R mira:mira /app
+RUN mkdir -p /app/data /ms-playwright && chown -R mira:mira /app /ms-playwright
 
 USER mira
 EXPOSE 4096

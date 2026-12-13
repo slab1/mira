@@ -331,6 +331,20 @@ export class LoopGuard {
     }
   }
 
+  listActiveIncidents(limit = 6, now = Date.now()): Array<{ fingerprint: string; attempts: number; escalated: boolean }> {
+    const out: Array<{ fingerprint: string; attempts: number; escalated: boolean }> = []
+    for (const [fp, rec] of this.records) {
+      const recent = rec.attempts.filter((t) => now - t < this.cooldownMs)
+      const escalated = rec.escalatedAt !== undefined && now - rec.escalatedAt < this.cooldownMs
+      if (escalated || recent.length > 0) {
+        out.push({ fingerprint: fp, attempts: recent.length, escalated })
+      }
+    }
+    return out
+      .sort((a, b) => Number(b.escalated) - Number(a.escalated) || b.attempts - a.attempts)
+      .slice(0, limit)
+  }
+
   stats(now = Date.now()): {
     tracked: number
     escalated: number

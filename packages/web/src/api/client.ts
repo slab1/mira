@@ -153,6 +153,34 @@ export type Snapshot = {
   createdAt: number
 }
 
+export type ChangeEntry = {
+  id: string
+  type: 'create' | 'update' | string
+  path: string
+  diff: string
+  agent: string | null
+  tools: string[] | null
+  before: string
+  after: string | null
+  tests: string | null
+  verification: string | null
+  snapshot: string | null
+  rollback: string | null
+  approval: string | null
+  sessionId?: string | null
+  messageId?: string | null
+  createdAt: number
+}
+
+export type RevertChangeResult = {
+  ok: boolean
+  id: string
+  sessionId: string
+  path: string
+  existedBefore: boolean
+  action: 'restored' | 'deleted'
+}
+
 /** GET /session/:id/cost — live gateway spend + persisted totals (routes/session.ts). */
 export type SessionCost = {
   sessionID: string
@@ -289,6 +317,9 @@ export type GenerationNodeDTO = {
   parentId: string | null
   depth: number
   proposalId: string | null
+  governanceProposalId?: string | null
+  cycleId?: string | null
+  appliedToWorkspace?: boolean
   strategyArm: string
   title: string
   targetFile: string | null
@@ -333,6 +364,8 @@ export type BanditArmDTO = {
   lastUcbScore: number
   avgHeldOutDelta: number
   hackingBlockedCount: number
+  consecutiveHackingBlocks?: number
+  cooldownUntilPull?: number
   updatedAt: number
 }
 
@@ -359,6 +392,7 @@ export type LineageResponseDTO = {
     pendingApprovalCount: number
     promotedCount: number
     rejectedCount: number
+    prunedCount?: number
     hackingBlockedCount: number
     activeBaseId: string
     activeBaseDepth: number
@@ -1639,6 +1673,37 @@ export const api = {
       existedBefore: boolean
     }>(`/session/${id}/snapshots/${snapshotId}`),
 
+  /** GET /changes — workspace-wide file snapshots with real unified diffs and post-change content */
+  listChanges: (
+    params: { limit?: number; sessionId?: string; type?: 'create' | 'update'; q?: string } = {},
+  ) => {
+    const q = new URLSearchParams()
+    if (params.limit) q.set('limit', String(params.limit))
+    if (params.sessionId) q.set('sessionId', params.sessionId)
+    if (params.type) q.set('type', params.type)
+    if (params.q) q.set('q', params.q)
+    const qs = q.toString() ? `?${q}` : ''
+    return req<ChangeEntry[] | { changes?: ChangeEntry[]; items?: ChangeEntry[] }>(`/changes${qs}`).then(
+      (r) =>
+        Array.isArray(r)
+          ? r
+          : Array.isArray(r?.changes)
+            ? r.changes
+            : Array.isArray(r?.items)
+              ? r.items
+              : [],
+    )
+  },
+
+  /** GET /changes/:id — inspect a single file change snapshot */
+  getChange: (id: string) => req<ChangeEntry>(`/changes/${encodeURIComponent(id)}`),
+
+  /** POST /changes/:id/revert — rewind a single file snapshot */
+  revertChange: (id: string) =>
+    req<RevertChangeResult>(`/changes/${encodeURIComponent(id)}/revert`, {
+      method: 'POST',
+    }),
+
   listFindings: (params: { status?: string; limit?: number } = {}) => {
     const q = new URLSearchParams()
     if (params.status) q.set('status', params.status)
@@ -2425,11 +2490,145 @@ export const api = {
     return progress
   },
 
-  // Stubs for autopilot / eval / queue features
-  getLearningSchedulerStatus: () => Promise.resolve({ status: 'idle' }),
-  getLearningLastEvalDelta: () => Promise.resolve({ delta: 0, sessionID: '' }),
-  listPendingPatches: () => Promise.resolve([]),
-  approvePatch: (id: string) => Promise.resolve({ ok: true, id }),
+  // Autopilot / learning / pending approval endpoints
+  getLearningSchedulerStatus: async (): Promise<SchedulerStatus> => {
+    const raw = await req<{
+      status?: string
+      nextRunAt?: string | null
+      lastRunAt?: string | null
+      scheduler?: {
+        started?: boolean
+        running?: string[]
+        lastRun?: Record<string, number | null>
+        intervals?: Record<string, number>
+      }
+    }>('/learning/status')
+    const s = raw.scheduler
+    if (!s) {
+      return {
+        status: raw.status ?? 'idle',
+        nextRunAt: raw.nextRunAt ?? undefined,
+        lastRunAt: raw.lastRunAt ?? undefined,
+      }
+    }
+    const status = s.started ? (s.running && s.running.length > 0 ? 'running' : 'idle') : 'stopped'
+    const lastTimestamps = Object.values(s.lastRun ?? {}).filter(
+      (v): v is number => typeof v === 'number' && v > 0,
+    )
+    const lastMs = lastTimestamps.length ? Math.max(...lastTimestamps) : null
+    const patchLast = s.lastRun?.patching ?? s.lastRun?.improvement ?? s.lastRun?.online ?? null
+    const patchInterval =
+      s.intervals?.patchingMs ?? s.intervals?.improvementMs ?? s.intervals?.onlineMs ?? null
+    const nextMs = patchLast && patchInterval ? patchLast + patchInterval : null
+    return {
+      status,
+      started: s.started,
+      running: s.running,
+      lastRunAt: raw.lastRunAt ?? (lastMs ? new Date(lastMs).toISOString() : undefined),
+      nextRunAt: raw.nextRunAt ?? (nextMs ? new Date(nextMs).toISOString() : undefined),
+    }
+  },
+  getLearningLastEvalDelta: async (): Promise<EvalDelta> => {
+    const r = await req<{
+      delta?: number
+      score?: number
+      previousScore?: number
+      sessionID?: string
+    }>('/learning/score')
+    return {
+      delta: typeof r.delta === 'number' ? r.delta : 0,
+      sessionID: r.sessionID ?? '',
+      previousScore: typeof r.previousScore === 'number' ? r.previousScore : undefined,
+      currentScore: typeof r.score === 'number' ? r.score : undefined,
+    }
+  },
+  listPendingPatches: async (): Promise<Patch[]> => {
+    const [approvalsRes, lineageRes] = await Promise.allSettled([
+      req<{
+        pending?: Array<{
+          id: string
+          title?: string
+          cause?: string
+          painPointId?: string
+          affectedEngine?: string
+          targetFile?: string | null
+          change?: string
+          artifactHash?: string | null
+        }>
+      }>('/evolution/approvals'),
+      req<{
+        generations?: Array<{
+          id: string
+          strategyArm: string
+          title: string
+          summary: string
+          targetFile: string | null
+          patch: string
+          patchHash: string
+        }>
+      }>('/evolution/lineage?status=promoted_pending_approval'),
+    ])
+    const out: Patch[] = []
+    const seen = new Set<string>()
+    if (lineageRes.status === 'fulfilled') {
+      for (const g of lineageRes.value.generations ?? []) {
+        seen.add(g.id)
+        out.push({
+          id: g.id,
+          painPointId: g.strategyArm || 'lineage',
+          reason: g.summary || g.title,
+          change: g.patch || '',
+          targetFile: g.targetFile,
+          expectedHash: g.patchHash,
+          source: 'generation',
+        })
+      }
+    }
+    if (approvalsRes.status === 'fulfilled') {
+      for (const p of approvalsRes.value.pending ?? []) {
+        if (seen.has(p.id)) continue
+        out.push({
+          id: p.id,
+          painPointId: p.painPointId ?? p.affectedEngine ?? 'evolution',
+          reason: p.title || p.cause || p.id,
+          change: p.change ?? '',
+          targetFile: p.targetFile ?? null,
+          expectedHash: p.artifactHash ?? undefined,
+          source: 'approval',
+        })
+      }
+    }
+    return out
+  },
+  approvePatch: async (
+    id: string,
+    opts?: { expectedHash?: string | null; source?: 'approval' | 'generation' },
+  ): Promise<{ ok: boolean; id: string }> => {
+    const isGen = opts?.source === 'generation' || id.startsWith('gen_')
+    const bodyPayload = opts?.expectedHash ? { expectedHash: opts.expectedHash } : {}
+    if (isGen) {
+      const res = await req<{ ok: boolean; error?: string }>(
+        `/evolution/generations/${encodeURIComponent(id)}/promote`,
+        {
+          method: 'POST',
+          body: JSON.stringify(bodyPayload),
+        },
+      )
+      if (!res.ok) throw new Error(res.error ?? `Failed to promote generation ${id}`)
+      return { ok: true, id }
+    }
+    const res = await req<{ ok?: boolean; approved?: boolean; reason?: string }>(
+      `/evolution/approve/${encodeURIComponent(id)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(bodyPayload),
+      },
+    )
+    if (res.approved === false) {
+      throw new Error(res.reason ?? `Approval rejected for ${id}`)
+    }
+    return { ok: true, id }
+  },
   getModelEval: (model: string) =>
     req<ModelEval>(`/eval/model/${encodeURIComponent(model)}`).then((d) => ({
       model: d.model,
@@ -2480,22 +2679,30 @@ export const api = {
     ),
 
   runBanditSearchStep: (opts?: { k?: number; budgetTokens?: number; strategyArm?: string }) =>
-    req<LineageResponseDTO & { stepResult: { stepId: string; bestCandidateId: string | null } }>(
-      '/evolution/search/step',
-      {
-        method: 'POST',
-        body: JSON.stringify(opts ?? {}),
-      },
-    ),
+    req<
+      LineageResponseDTO & {
+        stepResult: {
+          stepId: string
+          bestCandidateId: string | null
+          skippedReason?: string
+          candidates?: unknown[]
+        }
+      }
+    >('/evolution/search/step', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
 
   promoteGeneration: (id: string, expectedHash?: string) =>
-    req<{ ok: boolean; generation: GenerationNodeDTO; activeBase: GenerationNodeDTO }>(
-      `/evolution/generations/${encodeURIComponent(id)}/promote`,
-      {
-        method: 'POST',
-        body: JSON.stringify(expectedHash ? { expectedHash } : {}),
-      },
-    ),
+    req<{
+      ok: boolean
+      generation: GenerationNodeDTO
+      activeBase: GenerationNodeDTO
+      appliedToWorkspace?: boolean
+    }>(`/evolution/generations/${encodeURIComponent(id)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify(expectedHash ? { expectedHash } : {}),
+    }),
 
   rejectGeneration: (id: string, reason?: string) =>
     req<{ ok: boolean; generation: GenerationNodeDTO; activeBase: GenerationNodeDTO }>(
@@ -2505,6 +2712,23 @@ export const api = {
         body: JSON.stringify(reason ? { reason } : {}),
       },
     ),
+
+  rollbackGeneration: (id: string, opts?: { targetId?: string; reason?: string }) =>
+    req<{
+      ok: boolean
+      restoredBase: GenerationNodeDTO
+      rolledBackFromId?: string
+      activeBase: GenerationNodeDTO
+    }>(`/evolution/generations/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+
+  pruneGenerations: (opts?: { keepLatest?: number; maxAgeMs?: number }) =>
+    req<{ ok: boolean; prunedCount: number; prunedIds: string[] }>('/evolution/generations/prune', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
 
   // ── Online Deep Research ───────────────────────────────────────────
   researchStatus: () =>
@@ -3112,10 +3336,29 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
   }
 }
 
-// ── Stub types for autopilot / eval / queue features
-export type SchedulerStatus = { status: string; nextRunAt?: string; lastRunAt?: string }
-export type EvalDelta = { delta: number; sessionID: string }
-export type Patch = { id: string; painPointId: string; reason: string; change: string }
+// ── Autopilot / eval types
+export type SchedulerStatus = {
+  status: string
+  nextRunAt?: string
+  lastRunAt?: string
+  started?: boolean
+  running?: string[]
+}
+export type EvalDelta = {
+  delta: number
+  sessionID: string
+  previousScore?: number
+  currentScore?: number
+}
+export type Patch = {
+  id: string
+  painPointId: string
+  reason: string
+  change: string
+  targetFile?: string | null
+  expectedHash?: string | null
+  source?: 'approval' | 'generation'
+}
 export type ModelEval = {
   model: string
   score: number

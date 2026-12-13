@@ -77,7 +77,12 @@ export interface DriftCheckResult {
 // ── In-memory store (fallback + test-friendly) ───────────────────────
 
 const traces: Map<string, Trace> = new Map()
-const metrics: Map<string, number[]> = new Map() // metric → ring of recent values
+interface MetricSample {
+  ts: number
+  value: number
+}
+const MAX_METRIC_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+const metrics: Map<string, MetricSample[]> = new Map() // metric → timestamped samples
 
 function rid(prefix = 'tr'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`
@@ -120,11 +125,11 @@ async function initOtel(): Promise<void> {
     const autoInstr = (await import('@opentelemetry/auto-instrumentations-node' as string).catch(
       () => null,
     )) as { getNodeAutoInstrumentations?: () => Instrumentations } | null
-    if (!autoInstr?.getNodeAutoInstrumentations)
-      throw new Error('auto-instrumentations not installed')
     const sdk = new NodeSDK({
       traceExporter: new OTLPTraceExporter({ url: `${endpoint.replace(/\/$/, '')}/v1/traces` }),
-      instrumentations: autoInstr.getNodeAutoInstrumentations(),
+      instrumentations: autoInstr?.getNodeAutoInstrumentations
+        ? autoInstr.getNodeAutoInstrumentations()
+        : [],
     })
     await sdk.start()
     // get tracer
@@ -268,19 +273,53 @@ export function clearTraces(): void {
 
 // ── Metrics + drift detection (prod tier) ───────────────────────────
 
-export function recordMetric(name: string, value: number): void {
-  if (!metrics.has(name)) metrics.set(name, [])
-  const arr = metrics.get(name)!
-  arr.push(value)
-  if (arr.length > 1000) arr.shift()
-  // also push to OTel gauge if available
+export function parseWindowMs(window: string): number | null {
+  const m = String(window ?? '')
+    .trim()
+    .toLowerCase()
+    .match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/)
+  if (!m) return null
+  const amount = Number(m[1])
+  if (!Number.isFinite(amount) || amount <= 0) return null
+  const unit = m[2]!
+  const mult =
+    unit === 'ms'
+      ? 1
+      : unit === 's'
+        ? 1000
+        : unit === 'm'
+          ? 60_000
+          : unit === 'h'
+            ? 3_600_000
+            : 86_400_000
+  return Math.round(amount * mult)
 }
 
-export function getMetricWindow(name: string, window: string): number[] {
-  // window "1h" / "24h" — stub maps to last N points
+export function recordMetric(name: string, value: number, ts = Date.now()): void {
+  if (!Number.isFinite(value)) return
+  const timestamp = Number.isFinite(ts) ? ts : Date.now()
+  if (!metrics.has(name)) metrics.set(name, [])
+  const arr = metrics.get(name)!
+  arr.push({ ts: timestamp, value })
+  const cutoff = timestamp - MAX_METRIC_RETENTION_MS
+  while (arr.length > 0 && arr[0]!.ts < cutoff) {
+    arr.shift()
+  }
+  while (arr.length > 1000) {
+    arr.shift()
+  }
+}
+
+export function clearMetrics(): void {
+  metrics.clear()
+}
+
+export function getMetricWindow(name: string, window: string, now = Date.now()): number[] {
   const arr = metrics.get(name) ?? []
-  const n = window === '1h' ? 20 : window === '24h' ? 100 : arr.length
-  return arr.slice(-n)
+  const windowMs = parseWindowMs(window)
+  if (windowMs == null) return arr.map((s) => s.value)
+  const cutoff = now - windowMs
+  return arr.filter((s) => s.ts >= cutoff && s.ts <= now).map((s) => s.value)
 }
 
 /**
@@ -290,9 +329,9 @@ export function getMetricWindow(name: string, window: string): number[] {
  */
 export async function checkDrift(
   metric: string,
-  opts: { window: string; threshold: number },
+  opts: { window: string; threshold: number; now?: number },
 ): Promise<DriftCheckResult> {
-  const arr = getMetricWindow(metric, opts.window)
+  const arr = getMetricWindow(metric, opts.window, opts.now)
   if (arr.length < 5) {
     return {
       metric,

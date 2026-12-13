@@ -397,6 +397,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   })
   mountWorkspacesRoutes(app, {
     db,
+    bus,
     resolveOwner,
     bearerOf,
     ownerOfSession,

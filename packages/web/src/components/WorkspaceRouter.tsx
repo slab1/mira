@@ -64,7 +64,7 @@ export function WorkspaceRouter(props: {
         </Match>
 
         <Match when={props.workspace === 'changes'}>
-          <ChangesPage />
+          <ChangesPage store={props.store} />
         </Match>
 
         <Match when={props.workspace === 'system'}>

@@ -9,12 +9,16 @@ import {
   parseSuite,
   parseLimit,
   parseTier,
+  parseMode,
   runSuite,
   runTier,
+  runBenchmark,
+  resolveBenchmarkExecutionMode,
   SUITE_NAMES,
   CURATED_BUDGET_DEFAULT,
   type SuiteName,
 } from './index.js'
+import type { Gateway, GatewayChunk } from '../gateway/index.js'
 
 // Force deterministic heuristic judge regardless of CI secrets
 const savedJudgeMode = process.env.MIRA_JUDGE_MODE
@@ -237,4 +241,90 @@ describe('runSuite', () => {
       expect(r.passedCount).toBeLessThanOrEqual(r.total)
     }
   })
+
+  test('parseMode parses auto/live/fixture flags cleanly', () => {
+    expect(parseMode(['--mode', 'live'])).toBe('live')
+    expect(parseMode(['--mode=fixture'])).toBe('fixture')
+    expect(parseMode(['--mode=bogus'])).toBeUndefined()
+  })
+
+  test('executes real SessionPrompt loop when gateway override is supplied', async () => {
+    let gatewayCalls = 0
+    const fakeGateway: Gateway = {
+      async stream(opts) {
+        gatewayCalls++
+        const last = opts.messages[opts.messages.length - 1]
+        const promptText = typeof last?.content === 'string' ? last.content : ''
+        // Verify prompt carries actual benchmark task + context into SessionPrompt
+        expect(promptText).toContain('Task (')
+        const reply: GatewayChunk[] = [
+          {
+            type: 'text-delta',
+            text: 'Based on conversation context, answer: named Milo and golden retriever.',
+          },
+          {
+            type: 'finish',
+            finishReason: 'stop',
+            usage: { promptTokens: 20, completionTokens: 12 },
+          },
+        ]
+        async function* gen() {
+          for (const chunk of reply) yield chunk
+        }
+        return gen()
+      },
+      async complete() {
+        return { text: '', inputTokens: 0, outputTokens: 0 }
+      },
+      async summarize() {
+        return ''
+      },
+      async listModels() {
+        return []
+      },
+      stats() {
+        return { requests: 0, inputTokens: 0, outputTokens: 0, costUSD: 0, avgLatencyMs: 0, byModel: {} }
+      },
+    }
+
+    const r = await runBenchmark('locomo-mini', {
+      limit: 1,
+      gateway: fakeGateway,
+    })
+    expect(gatewayCalls).toBe(1)
+    expect(r.executionMode).toBe('live')
+    expect(r.total).toBe(1)
+    expect(r.tasks[0]?.executionMode).toBe('live')
+    expect(r.tasks[0]?.verdict).toBeDefined()
+  })
+
+  test('mode=live fails closed when no provider API keys or gateway override exist', async () => {
+    const saved = {
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    }
+    delete process.env.OPENROUTER_API_KEY
+    delete process.env.OPENAI_API_KEY
+    delete process.env.ANTHROPIC_API_KEY
+    delete process.env.GOOGLE_API_KEY
+    delete process.env.GEMINI_API_KEY
+
+    try {
+      expect(() => resolveBenchmarkExecutionMode({ mode: 'live' })).toThrow(
+        'Live benchmark execution requested',
+      )
+      await expect(runBenchmark('locomo-mini', { limit: 1, mode: 'live' })).rejects.toThrow(
+        'Live benchmark execution requested',
+      )
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+  })
 })
+

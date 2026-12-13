@@ -305,6 +305,9 @@ export async function verify(
     provenance,
   }
 
+  const behavioralPassRate =
+    casesRun > 0 && casesSkipped === 0 ? casesPassed / casesRun : 0
+
   const generalization = evaluateGeneralization({
     proposalId: experiment.proposalId,
     patch: experiment.patch,
@@ -312,6 +315,8 @@ export async function verify(
     verificationPassed: verified,
     staticPassed,
     securityPassed,
+    provenance,
+    behavioralPassRate,
   })
 
   const details: JsonValue = {

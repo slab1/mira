@@ -688,6 +688,11 @@ export class EvolutionCoordinator {
     this.synthesizer = fn
   }
 
+  /** Retrieve the currently registered candidate diff synthesizer. */
+  getCandidateSynthesizer(): CandidateSynthesizer | undefined {
+    return this.synthesizer
+  }
+
   /** Automatically invoke the autonomous loop when EvolutionObserver emits observations. */
   attachObserver(observer: EvolutionObserver = this.deps.observer): () => void {
     this.detachObserver()

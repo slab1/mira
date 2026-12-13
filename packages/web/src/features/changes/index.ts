@@ -1,3 +1,9 @@
-// @ts-nocheck
-export { createChangesFeatureStore } from './store'
-export type { ChangesFeatureState } from './types'
+export { createChangesFeatureStore, filterChangesList } from './store'
+export { fetchChanges, fetchChange, revertChange } from './api'
+export type {
+  ChangeEntry,
+  ChangeFilterType,
+  ChangesFeatureState,
+  ChangesFilterOptions,
+  RevertChangeResult,
+} from './types'

@@ -53,9 +53,7 @@
       "dependsOn": [
         "build"
       ],
-      "outputs": [
-        "eval-results/**"
-      ]
+      "cache": false
     }
   }
 }
