@@ -39,10 +39,8 @@ import {
 } from '../orchestration/mission-budget.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
 import { recordIsolationAudit } from '../workspace/isolation-audit.js'
-import {
-  WorkspaceAuthorizationError,
-  WorkspaceLifecycleError,
-} from '../workspace/permissions.js'
+import { assertDelegationIsolation } from '../workspace/delegation-guard.js'
+import { WorkspaceAuthorizationError, WorkspaceLifecycleError } from '../workspace/permissions.js'
 import { isMiraCoreRepository } from '../workspace/project-identity.js'
 import {
   buildAgentProjectContext,
@@ -611,6 +609,20 @@ export const orchestrateTool = {
       const parentWs = ctx.workspaceContext
       const baseRepo = parentWs?.repositoryPath ?? ctx.cwd
       const now = Date.now()
+      // Validate isolation for every task up front so a refusal cannot leave a half-started mission.
+      for (const t of tasks) {
+        assertDelegationIsolation({
+          hasWorkspaceManager: Boolean(ctx.workspaceManager),
+          agent: normalizeAgent(t.agent) ?? t.agent,
+          explicitTarget: Boolean(
+            t.projectId?.trim() ||
+            t.projectName?.trim() ||
+            projectId?.trim() ||
+            projectName?.trim(),
+          ),
+          label: `orchestrate task "${t.id}"`,
+        })
+      }
       for (const t of tasks) {
         const jobID = crypto.randomUUID()
         jobIDs.set(t.id, jobID)
@@ -618,9 +630,8 @@ export const orchestrateTool = {
         let nodeWs: WorkspaceContext | undefined
         if (ctx.workspaceManager) {
           try {
-            const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
-              '../workspace/agent-capabilities.js'
-            )
+            const { clampChildAutonomy, defaultAutonomyForPolicy } =
+              await import('../workspace/agent-capabilities.js')
             const actor = parentWs?.ownerId
               ? { ownerId: parentWs.ownerId, orgId: parentWs.orgId ?? null, ownershipEnabled: true }
               : undefined
@@ -678,8 +689,8 @@ export const orchestrateTool = {
             }
 
             const parentLevel = parentWs
-              ? parentWs.autonomyLevel ??
-                defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+              ? (parentWs.autonomyLevel ??
+                defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev)))
               : 'L2'
             const childLevel = clampChildAutonomy(parentLevel, normalizedAgent, {
               allowL5: !isCrossProject && Boolean(parentWs?.isMiraCoreDev),
