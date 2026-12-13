@@ -24,6 +24,12 @@ describe('stripThinking', () => {
     expect(stripThinking('<think>a</think>X<think>b</think>Y')).toBe('XY')
     expect(stripThinking('plain')).toBe('plain')
   })
+
+  test('stays linear on many unclosed tags', () => {
+    const start = Date.now()
+    expect(stripThinking('<think>'.repeat(200_000))).toBe('')
+    expect(Date.now() - start).toBeLessThan(1000)
+  })
 })
 
 describe('runRegisteredModel', () => {
