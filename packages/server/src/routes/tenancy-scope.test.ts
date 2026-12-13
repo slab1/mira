@@ -37,13 +37,17 @@ const orgOfSession = async (id: string) => SESSIONS[id]?.org ?? null
 const auth = (tok: string) => ({ Authorization: `Bearer ${tok}` })
 
 beforeEach(() => {
-  db.sqlite.exec('DELETE FROM findings; DELETE FROM file_snapshots; DELETE FROM sessions;')
+  db.sqlite.exec(
+    'DELETE FROM jobs; DELETE FROM research_runs; DELETE FROM parts; DELETE FROM messages; DELETE FROM findings; DELETE FROM file_snapshots; DELETE FROM sessions;',
+  )
   const now = Date.now()
   const insSession = db.sqlite.prepare(
-    'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id, org_id) VALUES (?,?,?,?,?,?,?,?)',
+    'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id, org_id, tokens_in, tokens_out, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
   )
-  for (const [id, s] of Object.entries(SESSIONS))
-    insSession.run(id, id, 'm', 'p', now, now, s.owner, s.org)
+  for (const [id, s] of Object.entries(SESSIONS)) {
+    const cost = id === 's-alice' ? 0.5 : id === 's-dave' ? 0.25 : id === 's-legacy' ? 0.1 : 0
+    insSession.run(id, id, 'm', 'p', now, now, s.owner, s.org, 100, 50, cost)
+  }
   const insFinding = db.sqlite.prepare(
     'INSERT INTO findings (id, session_id, source, severity, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)',
   )
@@ -57,8 +61,9 @@ beforeEach(() => {
   insSnap.run('sn-dave', 's-dave', 'src/dave.ts', 'dave content', now)
 })
 
-beforeAll(() => {
+beforeAll(async () => {
   db = createDatabase(':memory:')
+  await migrate(db)
   const app = new Hono<{ Variables: { requestId: string } }>()
   const tenancy = {
     ownerOfSession,
@@ -70,8 +75,6 @@ beforeAll(() => {
   }
   mountFindingRoutes(app, { db, bus: new Bus(), ...tenancy })
   mountWorkspacesRoutes(app, { db, ...tenancy })
-  // migrate is async — run it before serving
-  void migrate(db)
   server = Bun.serve({ port: 0, fetch: app.fetch })
   BASE = `http://127.0.0.1:${server.port}`
 })
@@ -180,3 +183,76 @@ describe('file snapshot tenancy (P3.3)', () => {
     expect(rows.map((r) => r.path)).toContain('src/shared.ts')
   })
 })
+
+describe('workspace summary tenancy (/artifacts, /cost, /missions)', () => {
+  test('/artifacts isolates snapshots & reports by org/owner', async () => {
+    const now = Date.now()
+    db.sqlite
+      .prepare(
+        'INSERT INTO research_runs (id, session_id, mode, query, status, report_markdown, created_at, updated_at, completed_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      )
+      .run('r-alice', 's-alice', 'deep-investigation', 'Alice report', 'completed', '# A', now, now, now)
+    db.sqlite
+      .prepare(
+        'INSERT INTO research_runs (id, session_id, mode, query, status, report_markdown, created_at, updated_at, completed_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      )
+      .run('r-dave', 's-dave', 'deep-investigation', 'Dave report', 'completed', '# D', now, now, now)
+
+    const bobArtifacts = (await (
+      await fetch(`${BASE}/artifacts`, { headers: auth('tok-bob') })
+    ).json()) as Array<{ path: string | null; name: string }>
+    expect(bobArtifacts.some((a) => a.path === 'src/alice.ts')).toBe(true)
+    expect(bobArtifacts.some((a) => a.name === 'Alice report')).toBe(true)
+    expect(bobArtifacts.some((a) => a.path === 'src/dave.ts' || a.name === 'Dave report')).toBe(false)
+
+    const carolArtifacts = (await (
+      await fetch(`${BASE}/artifacts`, { headers: auth('tok-carol') })
+    ).json()) as Array<{ path: string | null; name: string }>
+    expect(carolArtifacts).toEqual([])
+  })
+
+  test('/cost only aggregates caller-visible sessions', async () => {
+    const daveCost = (await (await fetch(`${BASE}/cost`, { headers: auth('tok-dave') })).json()) as {
+      total: number
+      sessions: number
+    }
+    // s-dave (0.25) + s-legacy (0.10) = 0.35
+    expect(daveCost.sessions).toBe(2)
+    expect(daveCost.total).toBeCloseTo(0.35, 5)
+
+    const carolCost = (await (
+      await fetch(`${BASE}/cost`, { headers: auth('tok-carol') })
+    ).json()) as {
+      total: number
+      sessions: number
+    }
+    // orgless carol only sees s-legacy (0.10)
+    expect(carolCost.sessions).toBe(1)
+    expect(carolCost.total).toBeCloseTo(0.1, 5)
+  })
+
+  test('/missions only exposes caller-visible missions', async () => {
+    const now = Date.now()
+    db.sqlite
+      .prepare(
+        'INSERT INTO jobs (id, parent_session_id, prompt, status, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('job-alice', 's-alice', 'Alice mission', 'completed', now, now)
+    db.sqlite
+      .prepare(
+        'INSERT INTO jobs (id, parent_session_id, prompt, status, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('job-dave', 's-dave', 'Dave mission', 'running', now, now)
+
+    const bobMissions = (await (
+      await fetch(`${BASE}/missions`, { headers: auth('tok-bob') })
+    ).json()) as Array<{ id: string }>
+    expect(bobMissions.map((m) => m.id)).toEqual(['s-alice'])
+
+    const carolMissions = (await (
+      await fetch(`${BASE}/missions`, { headers: auth('tok-carol') })
+    ).json()) as Array<{ id: string }>
+    expect(carolMissions).toEqual([])
+  })
+})
+

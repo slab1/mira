@@ -94,7 +94,7 @@ describe('Keyboard file & project registration', () => {
     const chatSrc = readFileSync(join(COMP_DIR, 'ChatView.tsx'), 'utf-8')
     expect(chatSrc).toContain('onTextareaRef={(el) => {')
     expect(chatSrc).toContain('extractSlashTokenQuery')
-    expect(chatSrc).toContain('onKeyDownCapture={(e) => {')
+    expect(chatSrc).toContain("addEventListener('keydown', handleComposerKeyDownCapture, true)")
     expect(chatSrc).toContain('handleSlashSelect(pick.name)')
 
     const headerSrc = readFileSync(join(COMP_DIR, 'HeaderSelectors.tsx'), 'utf-8')

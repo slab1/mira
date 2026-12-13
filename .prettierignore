@@ -1,0 +1,16 @@
+node_modules
+dist
+.turbo
+*.tsbuildinfo
+.aistudio
+.mira
+data
+*.db
+*.db-wal
+*.db-shm
+eval-results
+.tmp_shadow_*
+packages/server/data/memory
+packages/web/public
+bun.lock
+packages/a.txt

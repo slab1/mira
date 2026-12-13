@@ -1,6 +1,8 @@
 import type { Hono } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import { desc } from 'drizzle-orm'
+import { basename } from 'node:path'
+import { getSessionCost } from '../gateway/subgateway.js'
 
 export function mountWorkspacesRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
@@ -96,10 +98,185 @@ export function mountWorkspacesRoutes(
     return c.json(items)
   })
 
-  // GET /artifacts — placeholder: return empty list for now
+  // GET /artifacts — real workspace artifacts (file parts, snapshots, and research reports)
   app.get('/artifacts', async (c) => {
-    // No artifacts table yet; return empty array to satisfy frontend
-    return c.json([])
+    const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '100', 10) || 100, 1), 500)
+    const typeFilter = c.req.query('type')
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions && sessions.length === 0) return c.json([])
+
+    const qs = sessions ? sessions.map(() => '?').join(',') : ''
+    const artifacts: Array<{
+      id: string
+      type: 'file' | 'snapshot' | 'report'
+      kind: string
+      name: string
+      path: string | null
+      mimeType: string
+      size: number
+      sessionId: string | null
+      messageId: string | null
+      createdAt: number
+    }> = []
+
+    if (!typeFilter || typeFilter === 'file') {
+      try {
+        const partRows = (
+          sessions
+            ? db.sqlite
+                .prepare(
+                  `SELECT id, session_id, message_id, text, args, created_at
+                   FROM parts
+                   WHERE type = 'file' AND session_id IN (${qs})
+                   ORDER BY created_at DESC LIMIT ?`,
+                )
+                .all(...sessions, limit)
+            : db.sqlite
+                .prepare(
+                  `SELECT id, session_id, message_id, text, args, created_at
+                   FROM parts
+                   WHERE type = 'file'
+                   ORDER BY created_at DESC LIMIT ?`,
+                )
+                .all(limit)
+        ) as Array<{
+          id: string
+          session_id: string
+          message_id: string
+          text: string | null
+          args: string | null
+          created_at: number
+        }>
+
+        for (const r of partRows) {
+          let meta: Record<string, unknown> = {}
+          try {
+            meta = r.args ? (JSON.parse(r.args) as Record<string, unknown>) : {}
+          } catch {}
+          const name = typeof meta.name === 'string' && meta.name ? meta.name : 'Attachment'
+          const mimeType =
+            typeof meta.mimeType === 'string' && meta.mimeType
+              ? meta.mimeType
+              : 'application/octet-stream'
+          const kind = typeof meta.kind === 'string' && meta.kind ? meta.kind : 'file'
+          const size =
+            typeof meta.size === 'number' && Number.isFinite(meta.size)
+              ? meta.size
+              : r.text
+                ? Buffer.byteLength(r.text, 'utf8')
+                : 0
+          artifacts.push({
+            id: r.id,
+            type: 'file',
+            kind,
+            name,
+            path: typeof meta.path === 'string' ? meta.path : name,
+            mimeType,
+            size,
+            sessionId: r.session_id,
+            messageId: r.message_id,
+            createdAt: r.created_at,
+          })
+        }
+      } catch {}
+    }
+
+    if (!typeFilter || typeFilter === 'snapshot') {
+      try {
+        const snapRows = (
+          sessions
+            ? db.sqlite
+                .prepare(
+                  `SELECT id, session_id, message_id, path, content, created_at
+                   FROM file_snapshots
+                   WHERE session_id IN (${qs})
+                   ORDER BY created_at DESC LIMIT ?`,
+                )
+                .all(...sessions, limit)
+            : db.sqlite
+                .prepare(
+                  `SELECT id, session_id, message_id, path, content, created_at
+                   FROM file_snapshots
+                   ORDER BY created_at DESC LIMIT ?`,
+                )
+                .all(limit)
+        ) as Array<{
+          id: string
+          session_id: string
+          message_id: string | null
+          path: string
+          content: string | null
+          created_at: number
+        }>
+
+        for (const r of snapRows) {
+          artifacts.push({
+            id: r.id,
+            type: 'snapshot',
+            kind: r.content == null ? 'deleted-snapshot' : 'snapshot',
+            name: basename(r.path) || r.path,
+            path: r.path,
+            mimeType: 'text/plain',
+            size: r.content ? Buffer.byteLength(r.content, 'utf8') : 0,
+            sessionId: r.session_id,
+            messageId: r.message_id,
+            createdAt: r.created_at,
+          })
+        }
+      } catch {}
+    }
+
+    if (!typeFilter || typeFilter === 'report') {
+      try {
+        const reportRows = (
+          sessions
+            ? db.sqlite
+                .prepare(
+                  `SELECT id, session_id, branch_session_id, mode, query, report_markdown, created_at, completed_at
+                   FROM research_runs
+                   WHERE report_markdown IS NOT NULL AND report_markdown != ''
+                     AND (session_id IN (${qs}) OR branch_session_id IN (${qs}))
+                   ORDER BY COALESCE(completed_at, created_at) DESC LIMIT ?`,
+                )
+                .all(...sessions, ...sessions, limit)
+            : db.sqlite
+                .prepare(
+                  `SELECT id, session_id, branch_session_id, mode, query, report_markdown, created_at, completed_at
+                   FROM research_runs
+                   WHERE report_markdown IS NOT NULL AND report_markdown != ''
+                   ORDER BY COALESCE(completed_at, created_at) DESC LIMIT ?`,
+                )
+                .all(limit)
+        ) as Array<{
+          id: string
+          session_id: string | null
+          branch_session_id: string | null
+          mode: string | null
+          query: string
+          report_markdown: string
+          created_at: number
+          completed_at: number | null
+        }>
+
+        for (const r of reportRows) {
+          artifacts.push({
+            id: r.id,
+            type: 'report',
+            kind: r.mode ?? 'deep-investigation',
+            name: r.query.trim().slice(0, 120) || 'Research Report',
+            path: null,
+            mimeType: 'text/markdown',
+            size: Buffer.byteLength(r.report_markdown, 'utf8'),
+            sessionId: r.session_id ?? r.branch_session_id,
+            messageId: null,
+            createdAt: r.completed_at ?? r.created_at,
+          })
+        }
+      } catch {}
+    }
+
+    artifacts.sort((a, b) => b.createdAt - a.createdAt)
+    return c.json(artifacts.slice(0, limit))
   })
 
   // GET /changes — list recent file snapshots with simple diff preview
@@ -239,19 +416,325 @@ export function mountWorkspacesRoutes(
     )
   })
 
-  // GET /cost — placeholder cost aggregation
+  // GET /cost — aggregated persisted + live gateway spend and usage breakdown
   app.get('/cost', async (c) => {
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions && sessions.length === 0) {
+      return c.json({
+        total: 0,
+        tokensIn: 0,
+        tokensOut: 0,
+        sessions: 0,
+        missions: 0,
+        breakdown: [],
+      })
+    }
+
+    const qs = sessions ? sessions.map(() => '?').join(',') : ''
+    let sessionRows: Array<{
+      id: string
+      model: string | null
+      provider: string | null
+      tokens_in: number | null
+      tokens_out: number | null
+      cost_usd: number | null
+      parent_id: string | null
+      branch_kind: string | null
+    }> = []
+
+    try {
+      sessionRows = (
+        sessions
+          ? db.sqlite
+              .prepare(
+                `SELECT id, model, provider, tokens_in, tokens_out, cost_usd, parent_id, branch_kind
+                 FROM sessions
+                 WHERE id IN (${qs})`,
+              )
+              .all(...sessions)
+          : db.sqlite
+              .prepare(
+                `SELECT id, model, provider, tokens_in, tokens_out, cost_usd, parent_id, branch_kind
+                 FROM sessions`,
+              )
+              .all()
+      ) as typeof sessionRows
+    } catch {}
+
+    let total = 0
+    let totalTokensIn = 0
+    let totalTokensOut = 0
+    const byModel = new Map<
+      string,
+      {
+        provider: string
+        model: string
+        costUSD: number
+        tokensIn: number
+        tokensOut: number
+        sessions: number
+      }
+    >()
+
+    for (const row of sessionRows) {
+      const live = getSessionCost(row.id)
+      const costUSD = Math.max(Number(row.cost_usd ?? 0) || 0, live.costUSD)
+      const tokensIn = Math.max(Number(row.tokens_in ?? 0) || 0, live.inputTokens)
+      const tokensOut = Math.max(Number(row.tokens_out ?? 0) || 0, live.outputTokens)
+      total += costUSD
+      totalTokensIn += tokensIn
+      totalTokensOut += tokensOut
+
+      const provider = row.provider || 'unknown'
+      const model = row.model || 'unknown'
+      const key = `${provider}::${model}`
+      const cur = byModel.get(key) ?? {
+        provider,
+        model,
+        costUSD: 0,
+        tokensIn: 0,
+        tokensOut: 0,
+        sessions: 0,
+      }
+      cur.costUSD += costUSD
+      cur.tokensIn += tokensIn
+      cur.tokensOut += tokensOut
+      cur.sessions += 1
+      byModel.set(key, cur)
+    }
+
+    let missionCount = 0
+    const trackedChildSessions = new Set<string>()
+    try {
+      const jobRows = (
+        sessions
+          ? db.sqlite
+              .prepare(
+                `SELECT id, child_session_id FROM jobs WHERE parent_session_id IN (${qs})`,
+              )
+              .all(...sessions)
+          : db.sqlite.prepare(`SELECT id, child_session_id FROM jobs`).all()
+      ) as Array<{ id: string; child_session_id: string | null }>
+      missionCount += jobRows.length
+      for (const j of jobRows) {
+        if (j.child_session_id) trackedChildSessions.add(j.child_session_id)
+      }
+    } catch {}
+
+    for (const row of sessionRows) {
+      const isBranchMission =
+        row.parent_id != null || row.branch_kind === 'research' || row.branch_kind === 'fanout'
+      if (isBranchMission && !trackedChildSessions.has(row.id)) {
+        missionCount += 1
+      }
+    }
+
+    const roundUsd = (n: number) => Math.round(n * 1_000_000) / 1_000_000
+    const breakdown = [...byModel.values()]
+      .map((entry) => ({
+        ...entry,
+        costUSD: roundUsd(entry.costUSD),
+      }))
+      .sort((a, b) => b.costUSD - a.costUSD || b.tokensIn + b.tokensOut - (a.tokensIn + a.tokensOut))
+
     return c.json({
-      total: 0,
-      sessions: 0,
-      missions: 0,
-      breakdown: [],
+      total: roundUsd(total),
+      tokensIn: totalTokensIn,
+      tokensOut: totalTokensOut,
+      sessions: sessionRows.length,
+      missions: missionCount,
+      breakdown,
     })
   })
 
-  // GET /missions — placeholder
+  // GET /missions — real multi-agent / subagent / branch mission summaries
   app.get('/missions', async (c) => {
-    return c.json([])
+    const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 200)
+    const statusFilter = c.req.query('status')
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions && sessions.length === 0) return c.json([])
+
+    const qs = sessions ? sessions.map(() => '?').join(',') : ''
+    type SessionMetaRow = {
+      id: string
+      title: string
+      agent: string | null
+      model: string | null
+      provider: string | null
+      parent_id: string | null
+      branch_kind: string | null
+      tokens_in: number | null
+      tokens_out: number | null
+      cost_usd: number | null
+      created_at: number
+      updated_at: number
+    }
+    type JobMetaRow = {
+      id: string
+      parent_session_id: string
+      child_session_id: string | null
+      agent: string | null
+      prompt: string
+      status: string
+      verification_state: string | null
+      created_at: number
+      updated_at: number
+    }
+
+    let sessionRows: SessionMetaRow[] = []
+    let jobRows: JobMetaRow[] = []
+
+    try {
+      sessionRows = (
+        sessions
+          ? db.sqlite
+              .prepare(
+                `SELECT id, title, agent, model, provider, parent_id, branch_kind, tokens_in, tokens_out, cost_usd, created_at, updated_at
+                 FROM sessions
+                 WHERE id IN (${qs})`,
+              )
+              .all(...sessions)
+          : db.sqlite
+              .prepare(
+                `SELECT id, title, agent, model, provider, parent_id, branch_kind, tokens_in, tokens_out, cost_usd, created_at, updated_at
+                 FROM sessions`,
+              )
+              .all()
+      ) as SessionMetaRow[]
+    } catch {}
+
+    try {
+      jobRows = (
+        sessions
+          ? db.sqlite
+              .prepare(
+                `SELECT id, parent_session_id, child_session_id, agent, prompt, status, verification_state, created_at, updated_at
+                 FROM jobs
+                 WHERE parent_session_id IN (${qs})
+                 ORDER BY updated_at DESC`,
+              )
+              .all(...sessions)
+          : db.sqlite
+              .prepare(
+                `SELECT id, parent_session_id, child_session_id, agent, prompt, status, verification_state, created_at, updated_at
+                 FROM jobs
+                 ORDER BY updated_at DESC`,
+              )
+              .all()
+      ) as JobMetaRow[]
+    } catch {}
+
+    const sessionById = new Map(sessionRows.map((s) => [s.id, s]))
+    const jobsByParent = new Map<string, JobMetaRow[]>()
+    for (const j of jobRows) {
+      const list = jobsByParent.get(j.parent_session_id) ?? []
+      list.push(j)
+      jobsByParent.set(j.parent_session_id, list)
+    }
+
+    const childrenByParent = new Map<string, SessionMetaRow[]>()
+    for (const s of sessionRows) {
+      if (!s.parent_id) continue
+      const list = childrenByParent.get(s.parent_id) ?? []
+      list.push(s)
+      childrenByParent.set(s.parent_id, list)
+    }
+
+    const missionRootIDs = new Set<string>()
+    for (const parentId of jobsByParent.keys()) missionRootIDs.add(parentId)
+    for (const parentId of childrenByParent.keys()) missionRootIDs.add(parentId)
+    for (const s of sessionRows) {
+      if (!s.parent_id && (s.branch_kind === 'research' || s.branch_kind === 'fanout')) {
+        missionRootIDs.add(s.id)
+      }
+    }
+
+    const verificationRank: Record<string, number> = {
+      FAILED_VERIFICATION: 3,
+      PARTIALLY_VERIFIED: 2,
+      VERIFIED: 1,
+      UNVERIFIED: 0,
+    }
+    const roundUsd = (n: number) => Math.round(n * 1_000_000) / 1_000_000
+
+    const missions = [...missionRootIDs].map((rootId) => {
+      const root = sessionById.get(rootId)
+      const rootJobs = jobsByParent.get(rootId) ?? []
+      const childSessions = childrenByParent.get(rootId) ?? []
+
+      const childSessionIDs = new Set<string>(childSessions.map((c) => c.id))
+      for (const j of rootJobs) {
+        if (j.child_session_id) childSessionIDs.add(j.child_session_id)
+      }
+
+      const activeJobs = rootJobs.filter((j) => j.status === 'running').length
+      const completedJobs = rootJobs.filter((j) => j.status === 'completed').length
+      const failedJobs = rootJobs.filter((j) => j.status === 'failed').length
+      const cancelledJobs = rootJobs.filter((j) => j.status === 'cancelled').length
+
+      let status: 'running' | 'completed' | 'failed' | 'cancelled' | 'idle' = 'idle'
+      if (activeJobs > 0) status = 'running'
+      else if (failedJobs > 0) status = 'failed'
+      else if (rootJobs.length > 0 && cancelledJobs === rootJobs.length) status = 'cancelled'
+      else if (completedJobs > 0 || rootJobs.length > 0 || childSessionIDs.size > 0)
+        status = 'completed'
+
+      let verification: string | null = null
+      for (const j of rootJobs) {
+        if (!j.verification_state) continue
+        const next = verificationRank[j.verification_state] ?? 0
+        const prev = verificationRank[verification ?? 'UNVERIFIED'] ?? -1
+        if (next > prev) verification = j.verification_state
+      }
+
+      let costUSD = 0
+      let tokensIn = 0
+      let tokensOut = 0
+      const costSessionIDs = new Set<string>([rootId, ...childSessionIDs])
+      for (const sid of costSessionIDs) {
+        const sRow = sessionById.get(sid)
+        const live = getSessionCost(sid)
+        costUSD += Math.max(Number(sRow?.cost_usd ?? 0) || 0, live.costUSD)
+        tokensIn += Math.max(Number(sRow?.tokens_in ?? 0) || 0, live.inputTokens)
+        tokensOut += Math.max(Number(sRow?.tokens_out ?? 0) || 0, live.outputTokens)
+      }
+
+      const timestamps: number[] = []
+      if (root) {
+        timestamps.push(root.created_at, root.updated_at)
+      }
+      for (const j of rootJobs) {
+        timestamps.push(j.created_at, j.updated_at)
+      }
+      for (const child of childSessions) {
+        timestamps.push(child.created_at, child.updated_at)
+      }
+      const createdAt = timestamps.length ? Math.min(...timestamps) : Date.now()
+      const updatedAt = timestamps.length ? Math.max(...timestamps) : createdAt
+
+      return {
+        id: rootId,
+        sessionId: rootId,
+        title: root?.title || rootJobs[0]?.prompt.slice(0, 80) || 'Mission',
+        agent: root?.agent ?? rootJobs[0]?.agent ?? null,
+        status,
+        verification,
+        jobCount: rootJobs.length,
+        activeJobs,
+        completedJobs,
+        failedJobs,
+        childCount: childSessionIDs.size,
+        costUSD: roundUsd(costUSD),
+        tokensIn,
+        tokensOut,
+        createdAt,
+        updatedAt,
+      }
+    })
+
+    const filtered = statusFilter ? missions.filter((m) => m.status === statusFilter) : missions
+    filtered.sort((a, b) => b.updatedAt - a.updatedAt)
+    return c.json(filtered.slice(0, limit))
   })
 
   // GET /memory — real knowledge_entries (was a `return []` placeholder, which

@@ -10,7 +10,7 @@
 
 import type { DriftCheckResult } from './tracing.js'
 import type { JudgeSuiteResult } from './judge.js'
-import type { BenchmarkResult } from './benchmarks.js'
+import type { BenchmarkExecutionMode, BenchmarkResult } from './benchmarks.js'
 
 export type TierName = 'pr' | 'nightly' | 'prod'
 
@@ -275,15 +275,20 @@ export const nightlyChecks: TierCheck[] = [
     id: 'swe-bench-mini',
     label: 'SWE-bench mini (3 tasks)',
     budgetMs: 180_000,
-    run: async () => {
+    run: async (ctx) => {
       const { runBenchmark } = await import('./benchmarks.js')
-      const r = await runBenchmark('swe-bench-mini', { limit: 3 })
+      const r = await runBenchmark('swe-bench-mini', {
+        limit: 3,
+        mode: ctx.env.MIRA_EVAL_AGENT_MODE as BenchmarkExecutionMode | undefined,
+        model: ctx.env.MIRA_EVAL_MODEL,
+        cwd: ctx.cwd,
+      })
       return {
         checkId: 'swe-bench-mini',
         passed: r.passRate >= 0.33,
         score: r.passRate,
         latencyMs: 0,
-        message: `swe-bench ${r.passed}/${r.total} passed`,
+        message: `swe-bench [${r.executionMode}] ${r.passed}/${r.total} passed`,
         details: r,
       }
     },
@@ -292,15 +297,20 @@ export const nightlyChecks: TierCheck[] = [
     id: 'terminal-bench-mini',
     label: 'Terminal-Bench mini (2 tasks)',
     budgetMs: 180_000,
-    run: async () => {
+    run: async (ctx) => {
       const { runBenchmark } = await import('./benchmarks.js')
-      const r = await runBenchmark('terminal-bench-mini', { limit: 2 })
+      const r = await runBenchmark('terminal-bench-mini', {
+        limit: 2,
+        mode: ctx.env.MIRA_EVAL_AGENT_MODE as BenchmarkExecutionMode | undefined,
+        model: ctx.env.MIRA_EVAL_MODEL,
+        cwd: ctx.cwd,
+      })
       return {
         checkId: 'terminal-bench-mini',
         passed: r.passRate >= 0.5,
         score: r.passRate,
         latencyMs: 0,
-        message: `terminal-bench ${r.passed}/${r.total} passed`,
+        message: `terminal-bench [${r.executionMode}] ${r.passed}/${r.total} passed`,
         details: r,
       }
     },
@@ -309,15 +319,20 @@ export const nightlyChecks: TierCheck[] = [
     id: 'locomo-mini',
     label: 'LoCoMo mini (memory QA)',
     budgetMs: 120_000,
-    run: async () => {
+    run: async (ctx) => {
       const { runBenchmark } = await import('./benchmarks.js')
-      const r = await runBenchmark('locomo-mini', { limit: 3 })
+      const r = await runBenchmark('locomo-mini', {
+        limit: 3,
+        mode: ctx.env.MIRA_EVAL_AGENT_MODE as BenchmarkExecutionMode | undefined,
+        model: ctx.env.MIRA_EVAL_MODEL,
+        cwd: ctx.cwd,
+      })
       return {
         checkId: 'locomo-mini',
         passed: r.passRate >= 0.5,
         score: r.passRate,
         latencyMs: 0,
-        message: `locomo ${r.passed}/${r.total} passed`,
+        message: `locomo [${r.executionMode}] ${r.passed}/${r.total} passed`,
         details: r,
       }
     },

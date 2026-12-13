@@ -27,7 +27,12 @@ import {
   exportTraces,
   type ExportedTraces,
 } from './tracing.js'
-import { runBenchmark, type BenchmarkResult } from './benchmarks.js'
+import {
+  runBenchmark,
+  type BenchmarkExecutionMode,
+  type BenchmarkResult,
+  type BenchmarkRunOptions,
+} from './benchmarks.js'
 import { runJudgeSuite, type JudgeSuiteResult } from './judge.js'
 
 export interface EvalReport {
@@ -201,7 +206,13 @@ export interface SuiteReport {
  */
 export async function runSuite(
   suite: SuiteName,
-  opts: { limit?: number } = {},
+  opts: {
+    limit?: number
+    mode?: BenchmarkExecutionMode
+    model?: string
+    gateway?: BenchmarkRunOptions['gateway']
+    agentRunner?: BenchmarkRunOptions['agentRunner']
+  } = {},
 ): Promise<SuiteReport> {
   const t0 = Date.now()
   const threshold = SUITE_THRESHOLDS[suite]
@@ -211,14 +222,20 @@ export async function runSuite(
   let judgeSuite: JudgeSuiteResult | undefined
 
   if (suite === 'judge') {
-    judgeSuite = await runJudgeSuite({ sample: limit })
+    judgeSuite = await runJudgeSuite({ sample: limit, model: opts.model })
   } else if (suite === 'curated') {
     // Shared task budget across benches: consume sequentially until exhausted.
     benchmarks = []
     let budget = limit ?? CURATED_BUDGET_DEFAULT
     for (const id of ['swe-bench-mini', 'terminal-bench-mini', 'locomo-mini'] as const) {
       if (budget <= 0) break
-      const r = await runBenchmark(id, { limit: budget })
+      const r = await runBenchmark(id, {
+        limit: budget,
+        mode: opts.mode,
+        model: opts.model,
+        gateway: opts.gateway,
+        agentRunner: opts.agentRunner,
+      })
       benchmarks.push(r)
       budget -= r.total
     }
@@ -229,7 +246,15 @@ export async function runSuite(
         : suite === 'terminal-bench'
           ? 'terminal-bench-mini'
           : 'locomo-mini'
-    benchmarks = [await runBenchmark(id, { limit })]
+    benchmarks = [
+      await runBenchmark(id, {
+        limit,
+        mode: opts.mode,
+        model: opts.model,
+        gateway: opts.gateway,
+        agentRunner: opts.agentRunner,
+      }),
+    ]
   }
 
   const total = judgeSuite ? judgeSuite.total : (benchmarks ?? []).reduce((s, b) => s + b.total, 0)
@@ -276,6 +301,17 @@ export function parseLimit(argv: string[]): number | undefined {
     return undefined
   }
   return n
+}
+
+/** Parse `--mode=<auto|live|fixture>` / `--mode <auto|live|fixture>`. */
+export function parseMode(argv: string[]): BenchmarkExecutionMode | undefined {
+  const idx = argv.findIndex((a) => a === '--mode')
+  const raw = idx !== -1 ? argv[idx + 1] : argv.find((a) => a.startsWith('--mode='))?.split('=')[1]
+  if (!raw) return undefined
+  const v = raw.toLowerCase()
+  if (v === 'auto' || v === 'live' || v === 'fixture') return v
+  console.warn(`[eval] invalid --mode "${raw}", expected auto|live|fixture`)
+  return undefined
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────
@@ -388,7 +424,16 @@ if (import.meta.main) {
 
   if (suite) {
     // Single-suite mode: one benchmark per CI step (eval.yml)
-    const report = await runSuite(suite, { limit: parseLimit(Bun.argv) })
+    const modelIdx = Bun.argv.indexOf('--model')
+    const cliModel =
+      modelIdx !== -1
+        ? Bun.argv[modelIdx + 1]
+        : Bun.argv.find((a) => a.startsWith('--model='))?.split('=')[1]
+    const report = await runSuite(suite, {
+      limit: parseLimit(Bun.argv),
+      mode: parseMode(Bun.argv),
+      model: cliModel,
+    })
     const icon = report.passed ? '✓' : '✗'
     console.log(
       `[eval] ${icon} suite=${report.suite} ${report.passedCount}/${report.total} ` +
