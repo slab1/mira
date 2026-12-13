@@ -55,12 +55,10 @@ jobs:
       - name: Cache dependencies
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-
+            ${{ runner.os }}-bun-v2-
 
   # Stage 2: Linting and Type Checking
   lint-and-typecheck:
@@ -81,10 +79,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -124,10 +120,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -155,10 +149,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -191,10 +183,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -227,10 +217,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -292,10 +280,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -324,10 +310,8 @@ jobs:
       - name: Restore cache
         uses: actions/cache@v6
         with:
-          path: |
-            node_modules
-            bun.lock
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          path: node_modules
+          key: ${{ runner.os }}-bun-v2-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
