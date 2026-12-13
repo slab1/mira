@@ -11,7 +11,6 @@ import { createSignal, createEffect, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore, ThemeChoice } from '../stores/settings'
 import { rpc } from '../rpc/client'
 import type { MiraConfig, SchedulerStatus, EvalDelta, Patch } from '../rpc/client'
-import { getColorMode } from '../lib/a11y'
 
 type TabId =
   | 'general'
