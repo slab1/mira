@@ -34,6 +34,7 @@ export * from './knowledge.js'
 export * from './improvement.js'
 export * from './scheduler.js'
 
+import { createOwnerMemoryScope } from '../memory/scope.js'
 import { OnlineLearner } from './online.js'
 import { UsageLearner } from './usage.js'
 import { KnowledgeBase, type MemoryTier, type MemorySource } from './knowledge.js'
@@ -547,6 +548,15 @@ export function mountLearningRoutes(
     return c.json({ kind, result })
   })
 
+  // Reader scope for the authenticated caller: their entries plus global ones.
+  // No resolvable owner (single-token mode) stays unscoped, as before.
+  const callerScope = (c: { req: { header: (n: string) => string | undefined } }) => {
+    const raw = c.req.header('Authorization') ?? ''
+    const token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim()
+    const owner = token ? auth?.resolveOwner?.(token) : undefined
+    return owner ? createOwnerMemoryScope(owner) : undefined
+  }
+
   app.get('/learning/insights', async (c) => {
     const url = new URL(c.req.url)
     const tier = url.searchParams.get('tier') as MemoryTier | null
@@ -557,11 +567,15 @@ export function mountLearningRoutes(
         query: q,
         tier: tier ?? undefined,
         limit: 20,
+        scope: callerScope(c),
       })
       return c.json(results)
     }
     return c.json(
-      system.knowledge.list({ tier: tier ?? undefined, source: source ?? undefined, limit: 50 }),
+      system.knowledge.list(
+        { tier: tier ?? undefined, source: source ?? undefined, limit: 50 },
+        callerScope(c),
+      ),
     )
   })
 
@@ -569,7 +583,7 @@ export function mountLearningRoutes(
   app.get('/knowledge/graph', async (c) => {
     const url = new URL(c.req.url)
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '100') || 100, 500)
-    const graph = await system.knowledge.getGraph(limit)
+    const graph = await system.knowledge.getGraph(limit, callerScope(c))
     return c.json(graph)
   })
 
@@ -577,14 +591,14 @@ export function mountLearningRoutes(
   app.get('/learning/graph', async (c) => {
     const url = new URL(c.req.url)
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '100') || 100, 500)
-    const graph = await system.knowledge.getGraph(limit)
+    const graph = await system.knowledge.getGraph(limit, callerScope(c))
     return c.json(graph)
   })
 
   // H3-E: POST /knowledge/:id/touch — bump lastAccessedAt + accessCount
   app.post('/knowledge/:id/touch', async (c) => {
     const id = c.req.param('id')
-    const entry = system.knowledge.get(id)
+    const entry = system.knowledge.get(id, callerScope(c))
     if (!entry) return c.json({ error: 'not found' }, 404)
     system.bus?.publish({
       type: 'job.updated',
@@ -611,17 +625,20 @@ export function mountLearningRoutes(
       return c.json({ error: 'content required (1-4000 chars)' }, 400)
     if (!['episodic', 'semantic', 'procedural'].includes(tier))
       return c.json({ error: 'invalid tier' }, 400)
-    const entry = await system.knowledge.store({
-      tier,
-      source: 'user',
-      title,
-      content,
-      tags,
-      metadata: { seededFrom: 'graph', sessionID },
-      // §6.6: a human asserted this → human-verified (1.0) per §3 mapping
-      sourceKind: 'user-stated',
-      createdBy: 'user',
-    })
+    const entry = await system.knowledge.store(
+      {
+        tier,
+        source: 'user',
+        title,
+        content,
+        tags,
+        metadata: { seededFrom: 'graph', sessionID },
+        // §6.6: a human asserted this → human-verified (1.0) per §3 mapping
+        sourceKind: 'user-stated',
+        createdBy: 'user',
+      },
+      callerScope(c),
+    )
     system.bus?.publish({
       type: 'job.updated',
       payload: { action: 'seeded', id: entry.id },
@@ -633,11 +650,12 @@ export function mountLearningRoutes(
   // H3-E: DELETE /knowledge/:id — remove a knowledge entry
   app.delete('/knowledge/:id', async (c) => {
     const id = c.req.param('id')
-    const entry = system.knowledge.get(id)
+    const scope = callerScope(c)
+    const entry = system.knowledge.get(id, scope)
     if (!entry) return c.json({ error: 'not found' }, 404)
     // Tombstone + persist — the old in-memory-only delete resurrected the row
     // on every restart.
-    if (!system.knowledge.remove(id)) return c.json({ error: 'not found' }, 404)
+    if (!system.knowledge.remove(id, scope)) return c.json({ error: 'not found' }, 404)
     system.bus?.publish({
       type: 'job.updated',
       payload: { action: 'deleted', id },

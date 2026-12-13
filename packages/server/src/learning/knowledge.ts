@@ -833,8 +833,9 @@ export class KnowledgeBase {
     return existing
   }
 
-  get(id: string): MemoryEntry | undefined {
+  get(id: string, scope?: MemoryScope): MemoryEntry | undefined {
     const e = this.entries.get(id)
+    if (e && !entryReadableBy(e, scope)) return undefined
     if (e) {
       e.lastAccessedAt = Date.now()
       e.accessCount = (e.accessCount ?? 0) + 1
@@ -844,9 +845,12 @@ export class KnowledgeBase {
   }
 
   /** List by tier/source (for debugging / TUI) — tombstoned entries excluded */
-  list(filter?: { tier?: MemoryTier; source?: MemorySource; limit?: number }): MemoryEntry[] {
+  list(
+    filter?: { tier?: MemoryTier; source?: MemorySource; limit?: number },
+    scope?: MemoryScope,
+  ): MemoryEntry[] {
     let arr = [...this.entries.values()]
-    arr = arr.filter((e) => e.metadata.tombstone !== 1)
+    arr = arr.filter((e) => e.metadata.tombstone !== 1 && entryReadableBy(e, scope))
     if (filter?.tier) arr = arr.filter((e) => e.tier === filter.tier)
     if (filter?.source) arr = arr.filter((e) => e.source === filter.source)
     arr.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -876,7 +880,7 @@ export class KnowledgeBase {
    * Build graph for MemoryGraph canvas: nodes + edges
    * Read-only, from existing knowledge_entries + findings (if db available)
    */
-  async getGraph(limit = 100): Promise<KnowledgeGraph> {
+  async getGraph(limit = 100, scope?: MemoryScope): Promise<KnowledgeGraph> {
     await this.load()
     const nodes: GraphNode[] = []
     const edges: GraphEdge[] = []
@@ -884,6 +888,7 @@ export class KnowledgeBase {
 
     // Knowledge nodes (most recent first, capped)
     const entries = [...this.entries.values()]
+      .filter((e) => entryReadableBy(e, scope))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit)
 
