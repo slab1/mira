@@ -23,6 +23,7 @@ import { SecurityScanner } from '../patching/security.js'
 import { SecurityReview } from '../patching/governance/security-review.js'
 import { RiskEngine } from './risk.js'
 import { checkSelfModificationGate } from './modification-gate.js'
+import { mountEvolutionProposalRoutes } from '../routes/evolution.js'
 import { createGovernanceGate } from '../patching/governance/index.js'
 import { createLearningSystem, mountLearningRoutes } from '../learning/index.js'
 import type { ImprovementProposal } from './proposal.js'
@@ -394,5 +395,16 @@ describe('Phase 1 AC6–AC7: Control-plane protection, test weakening & proposal
     ).toBe(404)
 
     db.sqlite.close()
+  })
+
+  test('AC9: evolution proposal routes mount and answer for an unknown proposal', async () => {
+    const { Hono } = await import('hono')
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountEvolutionProposalRoutes(app, {
+      governance: createGovernanceGate({ rootDir: process.cwd() }),
+    })
+    const res = await app.request('/evolution/proposals/does-not-exist/promote', { method: 'POST' })
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    expect(res.status).toBeLessThan(500)
   })
 })

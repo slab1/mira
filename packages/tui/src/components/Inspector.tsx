@@ -8,7 +8,7 @@
  */
 
 import { For, Show, createSignal, createEffect, onCleanup, createMemo } from 'solid-js'
-import { rpc, type ToolInfo, type Job, type Finding } from '../rpc/client'
+import { rpc, type Todo, type ToolInfo, type Job, type Finding } from '../rpc/client'
 import type { SessionStore } from '../stores/session'
 import { toast } from './Toast'
 
@@ -141,7 +141,7 @@ export default function Inspector(props: {
     if (tab() === 'jobs') void loadJobs()
   })
 
-  const doneCount = createMemo(() => s().todos.filter((t) => t.status === 'completed').length)
+  const doneCount = createMemo(() => s().todos.filter((t: Todo) => t.status === 'completed').length)
   const progress = createMemo(() =>
     s().todos.length === 0 ? 0 : Math.round((doneCount() / s().todos.length) * 100),
   )

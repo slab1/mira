@@ -22,8 +22,12 @@
  *   3. Return final SSE stream
  */
 
+import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
-import type { GatewayContentPart } from '../gateway/index.js'
+import type { PermissionManager } from '../permission/index.js'
+import type { Gateway, GatewayContentPart } from '../gateway/index.js'
+import type { GatewayRouter } from '../gateway/router.js'
+import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
 import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
@@ -40,12 +44,13 @@ import {
   evaluateMutatingCompletion,
 } from '../verification.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
+import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills, recommendSkills } from '../skills/loader.js'
 import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
-import { buildRegistry } from '../gateway/provider.js'
+import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
@@ -98,11 +103,17 @@ import {
   summarizeToolTraces,
   getRouter,
   getRegistry,
+  isGatewayRouter,
+  isSubgatewayRegistry,
   resolveLane,
   laneCostCap,
+  tierModel,
+  priceForModel,
   estimateCostUSD,
+  getRetiredModels,
   isRetired,
   resolveEffectiveModel,
+  resolveModelViaGateway,
 } from './helpers.js'
 
 const INTRO_NON_NAME_WORDS = new Set([
@@ -369,8 +380,10 @@ export class SessionPrompt {
   /** Queues persist in SQLite (message_queue) — survive restarts */
 
   constructor(private deps: SessionPromptDeps) {
-    this.runInbox = new RunInbox({ db: deps.db, bus: deps.bus })
-    this.followUpQueue = new FollowUpQueue({ db: deps.db, bus: deps.bus })
+    const db: MiraDB = deps.db
+    const bus: Bus = deps.bus
+    this.runInbox = new RunInbox({ db, bus })
+    this.followUpQueue = new FollowUpQueue({ db, bus })
     if (typeof this.deps.bus?.subscribe === 'function') {
       this.deps.bus.subscribe('session.abort', (ev) => {
         if (ev.sessionID) this.abortSession(ev.sessionID)
@@ -929,6 +942,7 @@ export class SessionPrompt {
           originalModel: input.model,
           fallbackModel: effectiveModel,
           reason: 'retired',
+          configuredRetired: getRetiredModels().size,
         },
         timestamp: now,
       })
@@ -1612,10 +1626,16 @@ export class SessionPrompt {
           })
         }
         try {
-          const resolved = reg.resolve(targetModel)
+          const resolved = resolveModel(reg, targetModel)
           if (!reg.hasKey(resolved.providerKey)) {
+            const usableFallbacks = resolveWithFallbacks(reg, targetModel)
+              .filter((r) => reg.hasKey(r.providerKey))
+              .map((r) => `${r.providerKey}/${r.modelID}`)
+            const hint = usableFallbacks.length
+              ? ` Configured fallbacks with keys: ${usableFallbacks.join(', ')}.`
+              : ''
             throw new ProviderError({
-              message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
+              message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.${hint}`,
               code: 'NO_API_KEY',
               provider: resolved.providerKey,
             })
@@ -2294,8 +2314,9 @@ export class SessionPrompt {
               ? { perTask: laneCapNum, perSession: laneCapNum }
               : undefined)
           const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+          const [rateIn, rateOut] = priceForModel(model)
           if (effectiveCap?.perTask !== undefined && curCost > effectiveCap.perTask) {
-            const msg = `Cost cap exceeded: $${curCost.toFixed(4)} > $${effectiveCap.perTask.toFixed(4)} per-task limit (model ${model}, lane ${lane}, step ${step}). Aborting.`
+            const msg = `Cost cap exceeded: $${curCost.toFixed(4)} > $${effectiveCap.perTask.toFixed(4)} per-task limit (model ${model}, lane ${lane}, step ${step}; rates in/out ${rateIn}/${rateOut}). Aborting.`
             turnHadError = true
             send('error', { error: msg })
             this.deps.bus.publish({
@@ -2364,18 +2385,20 @@ export class SessionPrompt {
           }
           send('compaction', { step, tokenEstimate, ratio })
           // Compaction uses cheap lane (oracle: summarize→compaction, compaction uses cheap model)
-          const compactionGateway = (() => {
-            const router = getRouter(this.deps.gateway)
-            if (router) return router.getCompactionGateway()
+          const compactionGateway: Gateway = (() => {
+            const router: GatewayRouter | null = getRouter(this.deps.gateway)
+            if (isGatewayRouter(router)) return router.getCompactionGateway()
             // Fallback: use cheap lane via registry if available
-            const reg = getRegistry(this.deps.gateway)
-            if (reg) return reg.getOrDefault('compaction')
+            const reg: SubgatewayRegistry | null = getRegistry(this.deps.gateway)
+            if (isSubgatewayRegistry(reg)) return reg.getOrDefault('compaction')
             return this.deps.gateway
           })()
+          // Compaction model: per-tier override, then alias resolution (routing.aliases)
+          const compactionModel = resolveModelViaGateway(tierModel('compaction', limits.smallModel))
           let result: Awaited<ReturnType<typeof compactMessages>>
           try {
             result = await compactMessages(compactionGateway, messages, {
-              smallModel: limits.smallModel,
+              smallModel: compactionModel,
               contextLimit,
               threshold,
             })
@@ -2806,7 +2829,7 @@ export class SessionPrompt {
 
           // Per-agent permission profile (roadmap item 3) — enforce lane contracts beyond tool allowlist
           // Feature flag: perAgentPermissionProfiles (default true)
-          let perm: Awaited<ReturnType<typeof this.deps.permissions.check>> | null = null
+          let perm: Awaited<ReturnType<PermissionManager['check']>> | null = null
           if (opts.agent && getConfig().features?.perAgentPermissionProfiles !== false) {
             const tpl = getAgentTemplates()[opts.agent]
             // Template-level bash allowlist (e.g. plan agent: read+bash, no writes).

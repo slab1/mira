@@ -8,7 +8,7 @@
  */
 
 import { Show, For, createSignal, createMemo, createEffect, onCleanup } from 'solid-js'
-import { KEYBINDINGS, type Keybinding } from '../lib/a11y'
+import { KEYBINDINGS, allKeybindingsGrouped, type Keybinding } from '../lib/a11y'
 
 type Props = {
   open: boolean
@@ -32,6 +32,8 @@ export default function HelpOverlay(props: Props) {
   })
 
   const grouped = createMemo(() => {
+    // No filter: the canonical grouping from the keybinding table
+    if (!query().trim()) return allKeybindingsGrouped()
     const groups: Record<string, Keybinding[]> = {}
     for (const kb of filtered()) {
       if (!groups[kb.context]) groups[kb.context] = []

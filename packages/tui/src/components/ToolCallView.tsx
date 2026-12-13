@@ -9,7 +9,7 @@
  * - Copy button for outputs
  */
 
-import { Show, createMemo, createSignal, createEffect } from 'solid-js'
+import { Show, createMemo, createSignal, createEffect, onCleanup } from 'solid-js'
 import type { Part } from '../rpc/client'
 import { rpc } from '../rpc/client'
 import { getColorMode } from '../lib/a11y'
@@ -76,6 +76,15 @@ export default function ToolCallView(props: Props) {
   })
 
   const [copied, setCopied] = createSignal(false)
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined
+  const flashCopied = () => {
+    setCopied(true)
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => setCopied(false), 1500)
+  }
+  onCleanup(() => {
+    if (copiedTimer) clearTimeout(copiedTimer)
+  })
   let containerRef: HTMLDivElement | undefined
 
   const rawArgs = createMemo(() => {
@@ -158,8 +167,7 @@ export default function ToolCallView(props: Props) {
   const handleCopy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      flashCopied()
     } catch {
       // Fallback: select text
       const ta = document.createElement('textarea')
@@ -168,8 +176,7 @@ export default function ToolCallView(props: Props) {
       ta.select()
       try {
         document.execCommand('copy')
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
+        flashCopied()
       } catch {}
       ta.remove()
     }

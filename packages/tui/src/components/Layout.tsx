@@ -12,12 +12,15 @@
 
 import { Show, type JSX } from 'solid-js'
 import { Box, Text } from '../shim/opentui-solid'
-import { surface, space, font, text, semantic } from '../lib/tokens'
+import { surface, space, font, text, focus, grid, semantic } from '../lib/tokens'
 import { getColorMode } from '../lib/a11y'
+import type { FocusGroup } from '../lib/focus'
 import { focusGroupStyle } from '../lib/focus'
 
 // ── Header ──────────────────────────────────────────────────────
 export function Header(props: {
+  /** Active keyboard focus group; the header gets a focus ring when it is 'header'. */
+  focusGroup?: FocusGroup
   connected: boolean
   model?: string
   version?: string
@@ -40,7 +43,8 @@ export function Header(props: {
         'align-items': 'center',
         'justify-content': 'space-between',
         padding: '10px 14px',
-        border: `1px solid ${surface.border}`,
+        border: props.focusGroup === 'header' ? focus.border : `1px solid ${surface.border}`,
+        'box-shadow': props.focusGroup === 'header' ? focus.ring : 'none',
         'border-radius': '10px',
         margin: `${space.xs} ${space.sm} 0 ${space.sm}`,
         background:
@@ -460,7 +464,7 @@ export function DualPane(props: {
         overflow: 'hidden',
         display: 'flex',
         'flex-direction': 'row',
-        gap: space.sm,
+        gap: grid.gap,
         padding: space.sm,
       }}
     >

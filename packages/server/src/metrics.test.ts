@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { MetricsCollector, bucketIndex } from './metrics.js'
+import { DURATION_BUCKETS_SECONDS, MetricsCollector, bucketIndex } from './metrics.js'
 
 describe('bucketIndex', () => {
   test('routes durations into the right bucket (last = +Inf)', () => {
@@ -10,6 +10,18 @@ describe('bucketIndex', () => {
     expect(bucketIndex(1)).toBe(3)
     expect(bucketIndex(5)).toBe(4)
     expect(bucketIndex(99)).toBe(5) // +Inf
+  })
+})
+
+describe('DURATION_BUCKETS_SECONDS', () => {
+  test('is strictly increasing and every boundary lands in its own bucket', () => {
+    DURATION_BUCKETS_SECONDS.forEach((bound, i) => {
+      if (i > 0) expect(bound).toBeGreaterThan(DURATION_BUCKETS_SECONDS[i - 1])
+      expect(bucketIndex(bound)).toBe(i)
+    })
+    expect(bucketIndex(DURATION_BUCKETS_SECONDS[DURATION_BUCKETS_SECONDS.length - 1] + 1)).toBe(
+      DURATION_BUCKETS_SECONDS.length,
+    )
   })
 })
 

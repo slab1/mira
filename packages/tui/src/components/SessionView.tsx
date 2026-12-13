@@ -18,8 +18,8 @@ import ToolCallView from './ToolCallView'
 import ProvenanceView from './ProvenanceView'
 import ConfirmDialog from './ConfirmDialog'
 import { rpc } from '../rpc/client'
-import { surface, space, font, text } from '../lib/tokens'
-import { rovingIndex } from '../lib/focus'
+import { surface, space, font, text, semantic } from '../lib/tokens'
+import { rovingIndex, focusGroupStyle } from '../lib/focus'
 import { getColorMode } from '../lib/a11y'
 import type { FocusGroup } from '../lib/focus'
 
@@ -347,10 +347,10 @@ function ActivityTimeline(props: { messages: Message[] }) {
                         ? 'transparent'
                         : '#e5e7eb'
                       : t.status === 'running'
-                        ? '#fbbf24'
+                        ? semantic.warn.solid
                         : t.status === 'error'
-                          ? '#f87171'
-                          : '#34d399',
+                          ? semantic.danger.solid
+                          : semantic.ok.solid,
                     display: 'inline-block',
                     flex: 'none',
                   }}
@@ -644,14 +644,12 @@ export default function SessionView(props: Props) {
           display: 'flex',
           'flex-direction': 'column',
           gap: space.sm,
-          border: isActive('sidebar')
-            ? '1px solid rgba(99,102,241,0.45)'
-            : `1px solid ${surface.border}`,
+          border: `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
           background: isActive('sidebar') ? 'rgba(99,102,241,0.06)' : surface.card,
           overflow: 'hidden',
-          'box-shadow': isActive('sidebar') ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+          ...focusGroupStyle(isActive('sidebar')),
           transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
         }}
         role="complementary"
@@ -976,15 +974,13 @@ export default function SessionView(props: Props) {
           display: 'flex',
           'flex-direction': 'column',
           gap: '4px',
-          border: isActive('messages')
-            ? '1px solid rgba(99,102,241,0.45)'
-            : `1px solid ${surface.border}`,
+          border: `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
           background: isActive('messages') ? 'rgba(99,102,241,0.04)' : surface.card,
           overflow: 'hidden',
           position: 'relative',
-          'box-shadow': isActive('messages') ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+          ...focusGroupStyle(isActive('messages')),
           transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
         }}
         role="main"

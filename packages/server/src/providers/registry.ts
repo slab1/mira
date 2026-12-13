@@ -16,6 +16,7 @@ import {
 } from './types.js'
 import {
   expandEnv,
+  expandEnvArray,
   expandApiKey,
   expandHeaders,
   KeyRing,
@@ -644,6 +645,21 @@ export class ProviderRegistry {
     const cfg = this.providers.get(providerKey)
     if (!cfg) return false
     return expandApiKey(cfg.options.apiKey as string | string[], providerKey).some(Boolean)
+  }
+
+  /**
+   * Where a provider's key comes from: explicitly in config (including `{env:VAR}`
+   * templates that expand to a value), from the provider's fallback env var, or nowhere.
+   * For diagnostics only; never returns the key itself.
+   */
+  keySource(providerKey: string): 'config' | 'env' | 'none' {
+    const cfg = this.providers.get(providerKey)
+    if (!cfg) return 'none'
+    const explicit = expandEnvArray(cfg.options.apiKey as string | string[] | undefined)
+    if (explicit.some((k) => k.trim())) return 'config'
+    return expandApiKey(cfg.options.apiKey as string | string[], providerKey).some(Boolean)
+      ? 'env'
+      : 'none'
   }
 
   /** Rotate key for provider on 429/401, return new key or null */
