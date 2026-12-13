@@ -13,13 +13,7 @@ export interface MemoryScope {
 
 /** Visibility is explicit; absence of a level never means global access. */
 export type MemoryVisibility =
-  | 'session'
-  | 'workspace'
-  | 'project'
-  | 'owner'
-  | 'org'
-  | 'system'
-  | 'quarantined'
+  'session' | 'workspace' | 'project' | 'owner' | 'org' | 'system' | 'quarantined'
 
 export interface ScopedMemoryIdentity extends MemoryScope {
   visibility: MemoryVisibility
@@ -240,4 +234,37 @@ export function resolveSessionMemoryScope(db: MiraDB | undefined, sessionID: str
     if (membership?.org_id !== scope.orgID) return { ...scope, orgID: null }
   }
   return scope
+}
+
+/**
+ * Reader scope for a persisted session, or undefined when the session has no
+ * owner (legacy/unauthenticated). Callers treat undefined as "unscoped" and
+ * must not fabricate an owner.
+ */
+export function sessionScopeFromDb(
+  db: { sqlite: { prepare(sql: string): { get(...a: unknown[]): unknown } } } | undefined,
+  sessionID: string | undefined,
+): MemoryScope | undefined {
+  if (!db || !sessionID) return undefined
+  try {
+    const row = db.sqlite.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionID) as
+      | {
+          id: string
+          owner_id?: string | null
+          org_id?: string | null
+          project_id?: string | null
+          cwd?: string | null
+        }
+      | undefined
+    if (!row?.owner_id) return undefined
+    return createSessionMemoryScope({
+      id: row.id,
+      ownerID: row.owner_id,
+      orgID: row.org_id ?? null,
+      projectID: row.project_id ?? null,
+      cwd: row.cwd ?? null,
+    })
+  } catch {
+    return undefined
+  }
 }
