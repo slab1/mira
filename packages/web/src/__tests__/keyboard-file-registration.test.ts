@@ -94,13 +94,16 @@ describe('Keyboard file & project registration', () => {
     const chatSrc = readFileSync(join(COMP_DIR, 'ChatView.tsx'), 'utf-8')
     expect(chatSrc).toContain('onTextareaRef={(el) => {')
     expect(chatSrc).toContain('extractSlashTokenQuery')
-    expect(chatSrc).toContain('onKeyDownCapture={(e) => {')
+    expect(chatSrc).toContain('on:keydown={{')
+    expect(chatSrc).toContain('capture: true')
     expect(chatSrc).toContain('handleSlashSelect(pick.name)')
 
     const headerSrc = readFileSync(join(COMP_DIR, 'HeaderSelectors.tsx'), 'utf-8')
     expect(headerSrc).not.toContain('cycleAgent')
     const modelSection = headerSrc.slice(headerSrc.indexOf('export function HeaderModelSelector'))
-    const modelBtnMatch = modelSection.match(/<button[\s\S]*?aria-label="Select model"[\s\S]*?class="btn btn-ghost"/)
+    const modelBtnMatch = modelSection.match(
+      /<button[\s\S]*?aria-label="Select model"[\s\S]*?class="btn btn-ghost"/,
+    )
     expect(modelBtnMatch).not.toBeNull()
     const titleAttrs = modelBtnMatch?.[0].match(/\btitle=/g) ?? []
     expect(titleAttrs).toHaveLength(1)

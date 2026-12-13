@@ -2549,31 +2549,38 @@ export function ChatView(props: {
         </Show>
         <form
           onSubmit={handleSubmit}
-          onKeyDownCapture={(e) => {
-            if (!slashVisible()) return
-            const target = e.target as HTMLElement | null
-            if (target?.dataset?.slot !== 'prompt-textarea') return
-            const list = slashFiltered().slice(0, 8)
-            if (e.key === 'ArrowDown' && list.length > 0) {
-              e.preventDefault()
-              e.stopPropagation()
-              setSlashIndex((i) => Math.min(i + 1, list.length - 1))
-            } else if (e.key === 'ArrowUp' && list.length > 0) {
-              e.preventDefault()
-              e.stopPropagation()
-              setSlashIndex((i) => Math.max(i - 1, 0))
-            } else if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && list.length > 0) {
-              const pick = list[slashIndex()]
-              if (pick) {
+          // Capture phase so slash-menu navigation wins over the textarea's own handlers.
+          on:keydown={{
+            capture: true,
+            handleEvent: (e: KeyboardEvent) => {
+              if (!slashVisible()) return
+              const target = e.target as HTMLElement | null
+              if (target?.dataset?.slot !== 'prompt-textarea') return
+              const list = slashFiltered().slice(0, 8)
+              if (e.key === 'ArrowDown' && list.length > 0) {
                 e.preventDefault()
                 e.stopPropagation()
-                handleSlashSelect(pick.name)
+                setSlashIndex((i) => Math.min(i + 1, list.length - 1))
+              } else if (e.key === 'ArrowUp' && list.length > 0) {
+                e.preventDefault()
+                e.stopPropagation()
+                setSlashIndex((i) => Math.max(i - 1, 0))
+              } else if (
+                (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) &&
+                list.length > 0
+              ) {
+                const pick = list[slashIndex()]
+                if (pick) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  handleSlashSelect(pick.name)
+                }
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setSlashDismissed(true)
               }
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              e.stopPropagation()
-              setSlashDismissed(true)
-            }
+            },
           }}
           class="composer"
           data-slot="composer"

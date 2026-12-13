@@ -126,11 +126,19 @@ describe('Attachments & Multimodal Pipeline', () => {
     const userMsg = sentMessages.find((m) => m.role === 'user')
     expect(userMsg).toBeDefined()
     expect(Array.isArray(userMsg!.content)).toBe(true)
-    const parts = userMsg!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+    const parts = userMsg!.content as Array<{
+      type: string
+      text?: string
+      image_url?: { url: string }
+    }>
     expect(parts.some((p) => p.type === 'text' && p.text?.includes('screenshot.png'))).toBe(true)
-    expect(parts.some((p) => p.type === 'image_url' && p.image_url?.url === TINY_PNG_DATA_URL)).toBe(true)
+    expect(
+      parts.some((p) => p.type === 'image_url' && p.image_url?.url === TINY_PNG_DATA_URL),
+    ).toBe(true)
 
-    const exportRes = await app.fetch(new Request(`http://local/session/${session.id}/export?format=md`))
+    const exportRes = await app.fetch(
+      new Request(`http://local/session/${session.id}/export?format=md`),
+    )
     expect(exportRes.status).toBe(200)
     const md = await exportRes.text()
     expect(md).toContain('📎 Attachment: `screenshot.png`')
@@ -170,7 +178,9 @@ describe('Attachments & Multimodal Pipeline', () => {
 
     const userMsg = capturedStreams[0]!.messages.find((m) => m.role === 'user')
     expect(typeof userMsg?.content).toBe('string')
-    expect(String(userMsg?.content)).toContain('[Attached file: app.json (application/json, 16 bytes)]')
+    expect(String(userMsg?.content)).toContain(
+      '[Attached file: app.json (application/json, 16 bytes)]',
+    )
     expect(String(userMsg?.content)).toContain('<<<UNTRUSTED_ATTACHMENT')
     expect(String(userMsg?.content)).toContain('{"port": 3000}')
   })
@@ -389,7 +399,11 @@ describe('Voice Routes & Audio MIME Normalization', () => {
       new Request('http://local/voice/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioBase64: 'AAAA', mimeType: 'text/plain', filename: 'notes.txt' }),
+        body: JSON.stringify({
+          audioBase64: 'AAAA',
+          mimeType: 'text/plain',
+          filename: 'notes.txt',
+        }),
       }),
     )
     expect(badMime.status).toBe(400)
@@ -402,6 +416,42 @@ describe('Voice Routes & Audio MIME Normalization', () => {
       }),
     )
     expect(badB64.status).toBe(400)
+  })
+
+  test('MIRA_VOICE_MODEL overrides the model list and every failure is reported', async () => {
+    process.env.GEMINI_API_KEY = 'mock-gemini-key-for-testing-12345'
+    process.env.MIRA_VOICE_MODEL = 'model-a, model-b'
+    try {
+      const called: string[] = []
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountVoiceRoutes(app, {
+        createGeminiClient: () => ({
+          models: {
+            generateContent: async (params: unknown) => {
+              called.push((params as { model: string }).model)
+              throw new Error('404 model not found')
+            },
+          },
+        }),
+      })
+      const res = await app.fetch(
+        new Request('http://local/voice/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: Buffer.from('fake-audio-bytes').toString('base64'),
+            mimeType: 'audio/webm',
+          }),
+        }),
+      )
+      expect(res.status).toBe(502)
+      const body = (await res.json()) as { error: string }
+      expect(called).toEqual(['model-a', 'model-b'])
+      expect(body.error).toContain('model-a: 404 model not found')
+      expect(body.error).toContain('model-b: 404 model not found')
+    } finally {
+      delete process.env.MIRA_VOICE_MODEL
+    }
   })
 
   test('Gemini silent transcription returns empty string without falling back to gemini-4-hydrogen', async () => {

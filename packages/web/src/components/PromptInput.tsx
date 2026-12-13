@@ -772,6 +772,10 @@ export function PromptInput(props: {
   const [voiceAvailable, setVoiceAvailable] = createSignal(false)
   const [isDragging, setIsDragging] = createSignal(false)
   let disposed = false
+  // Set when server transcription fails for a non-config reason (quota, model, network);
+  // the next dictation uses browser speech recognition instead of recording into the same failure.
+  let serverVoiceFailed = false
+  let startingVoice = false
   let speechRec: SpeechRecognitionLike | null = null
   let mediaRecorder: MediaRecorder | null = null
   let mediaStream: MediaStream | null = null
@@ -914,6 +918,7 @@ export function PromptInput(props: {
       })
       if (disposed) return
       if (res.ok && res.text?.trim()) {
+        serverVoiceFailed = false
         appendTranscript(res.text)
       } else if (wasSilent) {
         toast.withAction(
@@ -941,7 +946,15 @@ export function PromptInput(props: {
           'Server voice provider unavailable — using browser speech recognition next time.',
         )
       } else {
-        toast.error(`Transcription failed: ${msg}`)
+        // Keep the recording so a transient failure does not lose what the user said.
+        serverVoiceFailed = true
+        toast.withAction(
+          `Transcription failed: ${msg}`,
+          'Retry',
+          () => void transcribeAudioBlob(blob, rawMime, wasSilent, filename),
+          'error',
+          10000,
+        )
       }
     } finally {
       if (!disposed) setIsTranscribing(false)
@@ -1169,10 +1182,18 @@ export function PromptInput(props: {
       return
     }
 
-    const available = voiceAvailable() || (await refreshVoiceStatus())
+    if (startingVoice) return
+    startingVoice = true
+    let available = false
+    try {
+      available = voiceAvailable() || (await refreshVoiceStatus())
+    } finally {
+      startingVoice = false
+    }
     if (disposed) return
     const canRecord =
       available &&
+      !serverVoiceFailed &&
       typeof MediaRecorder !== 'undefined' &&
       typeof navigator !== 'undefined' &&
       !!navigator.mediaDevices?.getUserMedia
@@ -1376,7 +1397,7 @@ export function PromptInput(props: {
   }
   const effectiveCwdKey = () => normalizeCwdCacheKey(props.cwd, readStoredWorkspace())
   const fetchWorkspaceFiles = (forceCwd?: string | null, forceRefresh = false) => {
-    const cwd = forceCwd !== undefined ? (forceCwd?.trim() || undefined) : resolveCwd()
+    const cwd = forceCwd !== undefined ? forceCwd?.trim() || undefined : resolveCwd()
     const cacheKey = cwd ?? '__default__'
     if (!forceRefresh && workspaceFetchedForCwd === cacheKey && workspaceFiles().length > 0) {
       return Promise.resolve()
