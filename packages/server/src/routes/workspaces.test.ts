@@ -1,4 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import { createDatabase, migrate, type MiraDB } from '../storage/db.js'
 import { mountWorkspacesRoutes } from './workspaces.js'
@@ -374,4 +377,116 @@ describe('GET /missions — real multi-agent mission rollups', () => {
     expect(completedOnly).toEqual([])
   })
 })
+
+describe('GET /changes diffs, filters & POST /changes/:id/revert', () => {
+  test('computes real unified diffs and after content across created and updated files', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-changes-'))
+    try {
+      const updatedPath = join(dir, 'mod.ts')
+      const createdPath = join(dir, 'fresh.ts')
+      writeFileSync(updatedPath, 'const a = 1\nconst b = 3\n', 'utf-8')
+      writeFileSync(createdPath, 'export const fresh = true\n', 'utf-8')
+
+      const now = Date.now()
+      db.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model, provider, agent, cwd, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?)`,
+        )
+        .run('s-real', 'Real session', 'm', 'p', 'coder', dir, now, now)
+
+      // 1st edit to mod.ts: v0 -> v1
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-u1', 's-real', 'm1', updatedPath, 'const a = 0\nconst b = 2\n', now)
+      // 2nd edit to mod.ts: v1 -> current on disk
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-u2', 's-real', 'm2', updatedPath, 'const a = 1\nconst b = 2\n', now + 10)
+      // Newly created file
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-c1', 's-real', 'm3', createdPath, null, now + 20)
+
+      const res = await fetch(`${BASE}/changes`)
+      expect(res.status).toBe(200)
+      const items = (await res.json()) as Array<Record<string, unknown>>
+      const u1 = items.find((i) => i.id === 'snap-u1')!
+      const u2 = items.find((i) => i.id === 'snap-u2')!
+      const c1 = items.find((i) => i.id === 'snap-c1')!
+
+      // Chain resolution: u1's after comes from u2's pre-image
+      expect(u1.after).toBe('const a = 1\nconst b = 2\n')
+      expect(String(u1.diff)).toContain('-const a = 0')
+      expect(String(u1.diff)).toContain('+const a = 1')
+
+      // Latest edit: u2's after comes from on-disk current file
+      expect(u2.after).toBe('const a = 1\nconst b = 3\n')
+      expect(String(u2.diff)).toContain('-const b = 2')
+      expect(String(u2.diff)).toContain('+const b = 3')
+
+      // Created file: never falsely marked '- file deleted'
+      expect(c1.type).toBe('create')
+      expect(c1.before).toBe('')
+      expect(c1.after).toBe('export const fresh = true\n')
+      expect(String(c1.diff)).toContain('+export const fresh = true')
+      expect(String(c1.diff)).not.toContain('- file deleted')
+
+      // Query filters work
+      const onlyCreates = (await (await fetch(`${BASE}/changes?type=create`)).json()) as Array<
+        Record<string, unknown>
+      >
+      expect(onlyCreates.map((i) => i.id)).toEqual(['snap-c1'])
+
+      const searchMod = (await (await fetch(`${BASE}/changes?q=mod.ts`)).json()) as Array<
+        Record<string, unknown>
+      >
+      expect(searchMod).toHaveLength(2)
+
+      // Single GET /changes/:id
+      const singleRes = await fetch(`${BASE}/changes/snap-u2`)
+      expect(singleRes.status).toBe(200)
+      const single = (await singleRes.json()) as Record<string, unknown>
+      expect(single.id).toBe('snap-u2')
+      expect(single.after).toBe('const a = 1\nconst b = 3\n')
+
+      // POST /changes/:id/revert restores pre-image for updates and removes created files
+      const revUpdate = await fetch(`${BASE}/changes/snap-u2/revert`, { method: 'POST' })
+      expect(revUpdate.status).toBe(200)
+      const revUpdateBody = (await revUpdate.json()) as Record<string, unknown>
+      expect(revUpdateBody.ok).toBe(true)
+      expect(revUpdateBody.action).toBe('restored')
+      expect(readFileSync(updatedPath, 'utf-8')).toBe('const a = 1\nconst b = 2\n')
+
+      const revCreate = await fetch(`${BASE}/changes/snap-c1/revert`, { method: 'POST' })
+      expect(revCreate.status).toBe(200)
+      const revCreateBody = (await revCreate.json()) as Record<string, unknown>
+      expect(revCreateBody.ok).toBe(true)
+      expect(revCreateBody.action).toBe('deleted')
+      expect(existsSync(createdPath)).toBe(false)
+
+      // Reverted snapshots are removed from /changes
+      const afterRevert = (await (await fetch(`${BASE}/changes`)).json()) as Array<
+        Record<string, unknown>
+      >
+      expect(afterRevert.map((i) => i.id)).toEqual(['snap-u1'])
+
+      // Missing ID returns 404
+      const missingRes = await fetch(`${BASE}/changes/does-not-exist/revert`, { method: 'POST' })
+      expect(missingRes.status).toBe(404)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 

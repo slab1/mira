@@ -360,6 +360,8 @@ export type Patch = {
   reason: string
   change: string
   targetFile?: string | null
+  expectedHash?: string | null
+  source?: 'approval' | 'generation'
   severity?: string
   score?: number
 }
@@ -943,25 +945,61 @@ export const rpc = {
   getTrace: (sessionID: string) =>
     req<TraceData>(`/learning/trace?sessionID=${encodeURIComponent(sessionID)}`),
 
-  // ── Eval Badge (P1-4) — per-model eval (stub; server has no /eval endpoint yet) ──
+  // ── Eval Badge (P1-4) — per-model eval (GET /eval/model/:model) ──
   getModelEval: (model: string): Promise<ModelEval> =>
-    Promise.resolve({ model, score: 0, successRate: 0, sessions: 0 }),
+    req<{
+      model?: string
+      successRate?: number | null
+      sessions?: number
+      lastEvalAt?: string
+    }>(`/eval/model/${encodeURIComponent(model)}`).then((d) => ({
+      model: d.model ?? model,
+      score: d.successRate != null ? Math.round(d.successRate * 100) : 0,
+      successRate: d.successRate ?? undefined,
+      sessions: d.sessions ?? 0,
+      lastEvalAt: d.lastEvalAt ?? undefined,
+    })),
 
   // ── Autopilot (P1-5) — scheduler status, eval delta, pending patches ──
   getLearningSchedulerStatus: (): Promise<SchedulerStatus> =>
     req<{ scheduler?: SchedulerStatus } & SchedulerStatus>('/learning/status')
       .then((r) => {
         const s = (r as { scheduler?: SchedulerStatus }).scheduler
-        if (s && typeof s === 'object') return s as SchedulerStatus
-        return r as SchedulerStatus
+        const src = s && typeof s === 'object' ? s : r
+        const status =
+          typeof src.status === 'string'
+            ? src.status
+            : src.started
+              ? src.running && src.running.length > 0
+                ? 'running'
+                : 'idle'
+              : 'stopped'
+        const lastTimestamps = Object.values(src.lastRun ?? {}).filter(
+          (v): v is number => typeof v === 'number' && v > 0,
+        )
+        const lastMs = lastTimestamps.length ? Math.max(...lastTimestamps) : null
+        const patchLast = src.lastRun?.patching ?? src.lastRun?.improvement ?? src.lastRun?.online ?? null
+        const patchInterval =
+          src.intervals?.patchingMs ?? src.intervals?.improvementMs ?? src.intervals?.onlineMs ?? null
+        const nextMs = patchLast && patchInterval ? patchLast + patchInterval : null
+        return {
+          ...src,
+          status,
+          lastRunAt: src.lastRunAt ?? (lastMs ? new Date(lastMs).toISOString() : null),
+          nextRunAt: src.nextRunAt ?? (nextMs ? new Date(nextMs).toISOString() : null),
+        } as SchedulerStatus
       })
       .catch(() => ({ status: 'idle' })),
 
   getLearningLastEvalDelta: (): Promise<EvalDelta> =>
-    req<EvalDelta & { score?: number; delta?: number }>('/learning/score')
+    req<EvalDelta & { score?: number; previousScore?: number; delta?: number }>('/learning/score')
       .then((r) => ({
         delta: typeof r.delta === 'number' ? r.delta : 0,
         sessionID: (r as { sessionID?: string }).sessionID ?? '',
+        previousScore:
+          typeof (r as { previousScore?: number }).previousScore === 'number'
+            ? (r as { previousScore?: number }).previousScore
+            : undefined,
         currentScore:
           typeof (r as { score?: number }).score === 'number'
             ? (r as { score?: number }).score
@@ -969,19 +1007,94 @@ export const rpc = {
       }))
       .catch(() => ({ delta: 0, sessionID: '' })),
 
-  listPendingPatches: (): Promise<Patch[]> =>
-    req<Patch[]>('/learning/patches').catch(() =>
-      req<Patch[]>('/patching/history').catch(() => [] as Patch[]),
-    ),
+  listPendingPatches: async (): Promise<Patch[]> => {
+    const [approvalsRes, lineageRes] = await Promise.allSettled([
+      req<{
+        pending?: Array<{
+          id: string
+          title?: string
+          cause?: string
+          painPointId?: string
+          affectedEngine?: string
+          targetFile?: string | null
+          change?: string
+          artifactHash?: string | null
+          risk?: string
+          riskScore?: number
+        }>
+      }>('/evolution/approvals'),
+      req<{
+        generations?: Array<{
+          id: string
+          strategyArm: string
+          title: string
+          summary: string
+          targetFile: string | null
+          patch: string
+          patchHash: string
+          heldOutScore?: number
+        }>
+      }>('/evolution/lineage?status=promoted_pending_approval'),
+    ])
+    const out: Patch[] = []
+    const seen = new Set<string>()
+    if (lineageRes.status === 'fulfilled') {
+      for (const g of lineageRes.value.generations ?? []) {
+        seen.add(g.id)
+        out.push({
+          id: g.id,
+          painPointId: g.strategyArm || 'lineage',
+          reason: g.summary || g.title,
+          change: g.patch || '',
+          targetFile: g.targetFile,
+          expectedHash: g.patchHash,
+          source: 'generation',
+          score: g.heldOutScore,
+        })
+      }
+    }
+    if (approvalsRes.status === 'fulfilled') {
+      for (const p of approvalsRes.value.pending ?? []) {
+        if (seen.has(p.id)) continue
+        out.push({
+          id: p.id,
+          painPointId: p.painPointId ?? p.affectedEngine ?? 'evolution',
+          reason: p.title || p.cause || p.id,
+          change: p.change ?? '',
+          targetFile: p.targetFile ?? null,
+          expectedHash: p.artifactHash ?? undefined,
+          source: 'approval',
+          severity: p.risk,
+          score: p.riskScore,
+        })
+      }
+    }
+    return out
+  },
 
-  approvePatch: (id: string): Promise<{ ok: boolean }> =>
-    req<{ ok: boolean }>(`/learning/patches/${encodeURIComponent(id)}/approve`, {
-      method: 'POST',
-    }).catch(() =>
-      req<{ ok: boolean }>(`/patching/${encodeURIComponent(id)}/approve`, { method: 'POST' }).catch(
-        () => ({ ok: true }),
-      ),
-    ),
+  approvePatch: async (
+    id: string,
+    opts?: { expectedHash?: string | null; source?: 'approval' | 'generation' },
+  ): Promise<{ ok: boolean }> => {
+    const isGen = opts?.source === 'generation' || id.startsWith('gen_')
+    const body = JSON.stringify(opts?.expectedHash ? { expectedHash: opts.expectedHash } : {})
+    if (isGen) {
+      const res = await req<{ ok: boolean; error?: string }>(
+        `/evolution/generations/${encodeURIComponent(id)}/promote`,
+        { method: 'POST', body },
+      )
+      if (!res.ok) throw new Error(res.error ?? `Failed to promote generation ${id}`)
+      return { ok: true }
+    }
+    const res = await req<{ ok?: boolean; approved?: boolean; reason?: string }>(
+      `/evolution/approve/${encodeURIComponent(id)}`,
+      { method: 'POST', body },
+    )
+    if (res.approved === false) {
+      throw new Error(res.reason ?? `Approval rejected for ${id}`)
+    }
+    return { ok: true }
+  },
 
   checkGuardrails: (body: { tool: string; args?: Record<string, JsonValue>; sessionID?: string }) =>
     req<{ decision: 'allow' | 'deny' | 'warn'; reason?: string; tool: string; sessionID: string }>(

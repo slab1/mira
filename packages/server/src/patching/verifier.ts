@@ -11,13 +11,15 @@
  *  4. Fallback → syntax check via Bun transpiler
  */
 
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Patch } from './patcher.js'
 import type { EvalReport } from '../eval/index.js'
 import { applyChange } from './apply-change.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import { resolveBunBinary } from '../../../shared/src/utils/paths.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -131,7 +133,8 @@ export class Verifier {
     // TS/JS files: tsc --noEmit on shadow, fallback to syntax check if tsc unavailable
     if (target.endsWith('.ts') || target.endsWith('.js')) {
       try {
-        const proc = Bun.spawn(['npx', 'tsc', '--noEmit', '--skipLibCheck', shadowPath], {
+        const tscCmd = resolveTscCommand(this.config.rootDir ?? process.cwd())
+        const proc = Bun.spawn([...tscCmd, '--noEmit', '--skipLibCheck', shadowPath], {
           cwd: this.config.rootDir,
           stdout: 'pipe',
           stderr: 'pipe',
@@ -224,7 +227,6 @@ export class Verifier {
 
   private async runTests(): Promise<VerifyResult> {
     try {
-      const { resolveBunBinary } = await import('../../../shared/src/utils/paths.js')
       const proc = Bun.spawn([resolveBunBinary(), 'test', '--timeout', '15000'], {
         cwd: this.config.rootDir,
         stdout: 'pipe',
@@ -284,4 +286,32 @@ async function syntaxCheck(path: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+function resolveTscCommand(rootDir: string): string[] {
+  const seeds = [rootDir, process.cwd(), import.meta.dir]
+  const seen = new Set<string>()
+  const bunBin = resolveBunBinary()
+  for (const seed of seeds) {
+    let dir = resolve(seed)
+    for (let i = 0; i < 8; i++) {
+      if (seen.has(dir)) break
+      seen.add(dir)
+      const tscJs = join(dir, 'node_modules', 'typescript', 'bin', 'tsc')
+      if (existsSync(tscJs)) return [bunBin, tscJs]
+      const tscBin = join(
+        dir,
+        'node_modules',
+        '.bin',
+        process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
+      )
+      if (existsSync(tscBin)) return [tscBin]
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  const onPath = Bun.which('tsc')
+  if (onPath) return [onPath]
+  return ['npx', 'tsc']
 }

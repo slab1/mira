@@ -417,7 +417,7 @@ export async function clientForFile(
   rootPath = process.cwd(),
 ): Promise<LSPClient | null> {
   // Delegate to servers.ts for command resolution
-  const { serverCommandFor: scf } = await import('./servers.js')
+  const { serverCommandFor: scf, resolveServerBinary: rsb } = await import('./servers.js')
   const spec = scf(filePath)
   if (!spec) return null
 
@@ -429,16 +429,12 @@ export async function clientForFile(
     clients.delete(spec.lang)
   }
 
-  // Only spawn when binary actually exists — avoids noisy failures
-  try {
-    const proc = Bun.which(spec.cmd[0])
-    if (!proc) return null
-  } catch {
-    return null
-  }
+  // Only spawn when binary actually exists (PATH or local node_modules/.bin) — avoids noisy failures
+  const resolvedBin = rsb(spec.cmd[0])
+  if (!resolvedBin) return null
 
   try {
-    const client = await LSPClient.spawn(spec.cmd, spec.cmd.slice(1), rootPath, spec.name)
+    const client = await LSPClient.spawn([resolvedBin], spec.cmd.slice(1), rootPath, spec.name)
     clients.set(key, client)
     if (!clients.has(spec.lang)) clients.set(spec.lang, client)
     return client

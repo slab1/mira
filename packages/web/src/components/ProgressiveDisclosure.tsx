@@ -140,9 +140,10 @@ export function ProgressiveDisclosure(props: {
   metric: string | number
   badgeLabel?: string
   badgeTone?: StatusTone
+  defaultOpen?: boolean
   children: JSX.Element
 }) {
-  const [expanded, setExpanded] = createSignal(false)
+  const [expanded, setExpanded] = createSignal(Boolean(props.defaultOpen))
 
   return (
     <div>

@@ -30,7 +30,7 @@ import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ShadowMira } from '../shadow/shadow.js'
 import { EvolutionObserver } from '../evolution/observer.js'
-import { investigate } from '../evolution/diagnosis.js'
+import { diagnose, investigate } from '../evolution/diagnosis.js'
 import { propose } from '../evolution/proposal.js'
 import { createExperiment } from '../evolution/experiment.js'
 import { verify } from '../evolution/verifier.js'
@@ -52,6 +52,7 @@ import {
   setActiveApprovalGate,
 } from '../evolution/approval.js'
 import { WARNING_SIGNING_DISABLED, signingEnabled } from '../evolution/approval-signing.js'
+import { artifactHash } from '../evolution/artifact-hash.js'
 import { warn } from '../util/logger.js'
 import type { Role } from '../auth/roles.js'
 import { ResourceLimits } from '../evolution/resources.js'
@@ -75,6 +76,7 @@ import {
   gateByConfidence,
   DEFAULT_CONFIDENCE_THRESHOLD,
 } from '../evolution/modification-gate.js'
+import { Applier } from '../patching/applier.js'
 import { isProposalState, type ProposalState } from '../patching/governance/types.js'
 import { getConfig } from '../config/store.js'
 import type { GovernanceGateLike } from '../patching/governance/index.js'
@@ -82,7 +84,7 @@ import { ShadowComparison } from '../shadow/comparison.js'
 import { GeneralizationGate } from '../evolution/generalization.js'
 import { BoundedLoopContextManager } from '../evolution/context-budget.js'
 import { EvolutionLineageStore, type GenerationStatus } from '../evolution/lineage.js'
-import { BanditSearchEngine, type SearchStepOptions } from '../evolution/bandit.js'
+import { BanditSearchEngine, type SearchCandidateInput, type SearchStepOptions } from '../evolution/bandit.js'
 
 export interface EvolutionRouteDeps {
   db: MiraDB
@@ -455,7 +457,7 @@ export function mountEvolutionRoutes(
   const rollbackManager =
     deps.rollbackManager ??
     new RollbackManager({
-      workspaceRoot: resolveMiraRepoRoot(),
+      workspaceRoot: deps.repoRoot ?? resolveMiraRepoRoot(),
       db,
       bus,
       ledger,
@@ -499,34 +501,19 @@ export function mountEvolutionRoutes(
   }
 
   // ── AIDE² Recursive Self-Improvement subsystems ──────────────────
-  const generalizationGate = new GeneralizationGate()
+  const generalizationGate = (() => {
+    try {
+      return new GeneralizationGate({ db })
+    } catch {
+      return new GeneralizationGate()
+    }
+  })()
   const contextManager = new BoundedLoopContextManager()
   const lineageStore = (() => {
     try {
       return new EvolutionLineageStore(db, bus)
     } catch {
       return new EvolutionLineageStore(null, bus)
-    }
-  })()
-  const banditSearch = (() => {
-    try {
-      return new BanditSearchEngine({
-        db,
-        lineage: lineageStore,
-        generalization: generalizationGate,
-        contextManager,
-        loopGuard,
-        bus,
-      })
-    } catch {
-      return new BanditSearchEngine({
-        db: null,
-        lineage: lineageStore,
-        generalization: generalizationGate,
-        contextManager,
-        loopGuard,
-        bus,
-      })
     }
   })()
 
@@ -561,6 +548,36 @@ export function mountEvolutionRoutes(
       repoRoot: deps.repoRoot,
       candidateSynthesizer: deps.candidateSynthesizer,
     })
+
+  const banditSearch = (() => {
+    try {
+      return new BanditSearchEngine({
+        db,
+        lineage: lineageStore,
+        generalization: generalizationGate,
+        contextManager,
+        loopGuard,
+        bus,
+        coordinator,
+        candidateSynthesizer: deps.candidateSynthesizer,
+        workspaceManager: deps.workspaceManager,
+        repoRoot: deps.repoRoot,
+      })
+    } catch {
+      return new BanditSearchEngine({
+        db: null,
+        lineage: lineageStore,
+        generalization: generalizationGate,
+        contextManager,
+        loopGuard,
+        bus,
+        coordinator,
+        candidateSynthesizer: deps.candidateSynthesizer,
+        workspaceManager: deps.workspaceManager,
+        repoRoot: deps.repoRoot,
+      })
+    }
+  })()
 
   // ── GET /evolution/health ────────────────────────────────────────
   app.get('/evolution/health', (c) => {
@@ -1768,7 +1785,12 @@ export function mountEvolutionRoutes(
       pending: pending.map((p) => ({
         id: p.id,
         title: p.proposal?.title,
+        cause: p.proposal?.cause ?? '',
+        painPointId: p.proposal?.affectedEngine ?? 'evolution',
         affectedEngine: p.proposal?.affectedEngine,
+        targetFile: p.artifact?.targetFile ?? null,
+        change: p.artifact?.change ?? '',
+        artifactHash: p.artifactHash ?? null,
         risk: p.risk?.level,
         riskScore: p.risk?.score,
         riskReasons: p.risk?.reasons,
@@ -1985,6 +2007,36 @@ export function mountEvolutionRoutes(
     })
   })
 
+  const enforceGenerationMutationAuth = (
+    c: {
+      req: { header: (name: string) => string | undefined }
+      json: (body: unknown, status?: number) => Response
+    },
+    reason: string,
+    id?: string,
+  ): { owner: string; role?: Role } | Response => {
+    const authHeader = c.req.header('authorization') ?? ''
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    if (strictAuth || deps.resolveOwner) {
+      const owner = bearer ? deps.resolveOwner?.(bearer) : undefined
+      if (!owner) {
+        return c.json(
+          { ok: false, error: `${reason} requires an authenticated caller`, ...(id ? { id } : {}) },
+          401,
+        )
+      }
+      const role = deps.resolveRole?.(bearer)
+      if (role === 'viewer') {
+        return c.json(
+          { ok: false, error: `viewer role cannot ${reason}`, ...(id ? { id } : {}) },
+          403,
+        )
+      }
+      return { owner, role }
+    }
+    return { owner: 'operator' }
+  }
+
   // ── GET /evolution/lineage — AIDE² generation tree & bandit telemetry ──
   app.get('/evolution/lineage', (c) => {
     const statusParam = c.req.query('status') as GenerationStatus | undefined
@@ -2007,20 +2059,44 @@ export function mountEvolutionRoutes(
 
   // ── POST /evolution/search/step — UCB1 multi-candidate exploration ──
   app.post('/evolution/search/step', async (c) => {
-    const auth = enforceEvolutionAuth(c, true, 'run evolution search step')
+    const auth = enforceGenerationMutationAuth(c, 'run evolution search step')
     if (auth instanceof Response) return auth
+
     let body: SearchStepOptions | null = null
     try {
       body = (await c.req.json()) as unknown as SearchStepOptions
     } catch {
       body = null
     }
-    const stepResult = banditSearch.runSearchStep({
+
+    // Never trust caller-supplied score or verification bypass flags over HTTP.
+    const sanitizedCandidates: SearchCandidateInput[] | undefined = Array.isArray(body?.candidates)
+      ? body.candidates
+          .filter((cand) => cand && typeof cand.patch === 'string' && cand.patch.trim().length > 0)
+          .slice(0, 5)
+          .map((cand) => ({
+            strategyArm: typeof cand.strategyArm === 'string' ? cand.strategyArm : undefined,
+            title: typeof cand.title === 'string' ? cand.title.slice(0, 160) : undefined,
+            targetFile: typeof cand.targetFile === 'string' ? cand.targetFile.slice(0, 300) : undefined,
+            patch: cand.patch.slice(0, 15_000),
+            summary: typeof cand.summary === 'string' ? cand.summary.slice(0, 400) : undefined,
+            trainCaseIds: Array.isArray(cand.trainCaseIds)
+              ? cand.trainCaseIds.filter((x): x is string => typeof x === 'string').slice(0, 50)
+              : undefined,
+            heldOutCaseIds: Array.isArray(cand.heldOutCaseIds)
+              ? cand.heldOutCaseIds.filter((x): x is string => typeof x === 'string').slice(0, 50)
+              : undefined,
+          }))
+      : undefined
+
+    const stepResult = await banditSearch.runVerifiedSearchStep({
       k: typeof body?.k === 'number' ? Math.min(5, Math.max(1, body.k)) : 3,
       budgetTokens:
         typeof body?.budgetTokens === 'number' ? Math.max(128, body.budgetTokens) : undefined,
       strategyArm: typeof body?.strategyArm === 'string' ? body.strategyArm : undefined,
-      candidates: Array.isArray(body?.candidates) ? body.candidates : undefined,
+      epochId: typeof body?.epochId === 'string' ? body.epochId.slice(0, 80) : undefined,
+      candidates: sanitizedCandidates,
+      requireRealExecution: true,
     })
     return c.json({
       ok: true,
@@ -2036,28 +2112,9 @@ export function mountEvolutionRoutes(
   // ── POST /evolution/generations/:id/promote — human-gated baseline step ──
   app.post('/evolution/generations/:id/promote', async (c) => {
     const id = c.req.param('id')
-    const bearer = c.req.header('authorization')?.startsWith('Bearer ')
-      ? c.req.header('authorization')!.slice(7)
-      : ''
-
-    let approver = 'operator'
-    if (strictAuth || deps.resolveOwner) {
-      const owner = deps.resolveOwner?.(bearer)
-      if (!owner) {
-        return c.json(
-          { ok: false, error: 'generation promotion requires an authenticated caller', id },
-          401,
-        )
-      }
-      const role = deps.resolveRole?.(bearer)
-      if (role === 'viewer') {
-        return c.json(
-          { ok: false, error: 'viewer role cannot promote a baseline generation', id },
-          403,
-        )
-      }
-      approver = owner
-    }
+    const auth = enforceGenerationMutationAuth(c, 'promote a baseline generation', id)
+    if (auth instanceof Response) return auth
+    const approver = auth.owner
 
     let body: { expectedHash?: unknown } | null = null
     try {
@@ -2069,16 +2126,119 @@ export function mountEvolutionRoutes(
 
     const existing = lineageStore.get(id)
     if (!existing) return c.json({ ok: false, error: 'generation not found', id }, 404)
+    if (existing.status !== 'promoted_pending_approval') {
+      return c.json(
+        {
+          ok: false,
+          error: `human promotion requires status promoted_pending_approval (got ${existing.status})`,
+          id,
+        },
+        400,
+      )
+    }
+    if (expectedHash && expectedHash !== existing.patchHash) {
+      return c.json(
+        { ok: false, error: 'artifact hash mismatch: candidate changed since approval request', id },
+        400,
+      )
+    }
 
-    const res = lineageStore.promoteGeneration(id, { approver, expectedHash })
+    // Bind human approval through ApprovalGate when configured with operators/signing
+    const promoProp = propose(
+      diagnose({
+        failure: existing.summary || existing.title,
+        evidence: { generationId: existing.id, patchHash: existing.patchHash } as unknown as JsonValue,
+        timestamp: Date.now(),
+        source: 'lineage_promote',
+      }),
+      `lineage:${existing.strategyArm}`,
+    )
+    promoProp.id = existing.proposalId ?? `prop_gen_${existing.id}`
+    const artifact = { targetFile: existing.targetFile, change: existing.patch }
+    approvalGate.requestApproval(
+      promoProp,
+      AutonomyLevels.Suggest,
+      { level: 'high', score: 0.9, reasons: ['recursive baseline promotion requires human approval'] },
+      artifact,
+    )
+    const expectedArtifactDigest = expectedHash ? artifactHash(artifact) : undefined
+    const gateDecision = approvalGate.approve(
+      promoProp.id,
+      {
+        owner: approver,
+        authenticated: Boolean(deps.resolveOwner || strictAuth || approver !== 'operator'),
+        role: auth.role ?? 'operator',
+      },
+      expectedArtifactDigest ? { expectedHash: expectedArtifactDigest } : undefined,
+    )
+    if (!gateDecision.approved) {
+      return c.json({ ok: false, error: gateDecision.reason ?? 'approval gate rejected promotion', id }, 403)
+    }
+
+    let appliedToWorkspace = false
+    if (deps.repoRoot && existing.targetFile && existing.patch) {
+      const built = buildCandidatePatch({
+        proposal: promoProp,
+        change: existing.patch,
+        claimedFiles: [existing.targetFile],
+        repoRoot: deps.repoRoot,
+      })
+      if (!built) {
+        return c.json(
+          { ok: false, error: 'fail-closed: promoted generation diff is not appliable to configured repoRoot', id },
+          400,
+        )
+      }
+      const applier = new Applier({ bus, db }, { rootDir: deps.repoRoot })
+      const applied = await applier.apply(
+        { ...built.patch, id: promoProp.id },
+        { verified: true, reason: `human-promoted generation ${existing.id} by ${approver}` },
+      )
+      if (!applied.applied) {
+        return c.json(
+          { ok: false, error: `workspace apply failed: ${applied.reason}`, id },
+          400,
+        )
+      }
+      appliedToWorkspace = true
+      rollbackManager.createRollbackPoint(promoProp.id, [promoProp.id])
+      try {
+        const snap = systemRollback.capture()
+        systemRollback.recordCandidate(promoProp.id, snap)
+      } catch {}
+    }
+
+    const res = lineageStore.promoteGeneration(id, {
+      approver,
+      expectedHash,
+      appliedToWorkspace,
+    })
     if (!res.ok) {
       return c.json({ ok: false, error: res.reason ?? 'promotion rejected', id }, 400)
     }
+
+    try {
+      ledger.remember({
+        id: promoProp.id,
+        proposal: promoProp,
+        verdict: 'promoted',
+        actor: approver,
+        artifactHash: existing.patchHash,
+        evidence: {
+          generationId: existing.id,
+          previousBaseId: res.previousBaseId,
+          appliedToWorkspace,
+          approvalSignature: gateDecision.signature ?? null,
+        } as unknown as JsonValue,
+      })
+    } catch {}
+    coordinator.markPromoted(existing.proposalId ?? existing.id, { approver })
 
     return c.json({
       ok: true,
       generation: res.node,
       previousBaseId: res.previousBaseId,
+      appliedToWorkspace,
       activeBase: lineageStore.getActiveBase(),
       summary: lineageStore.summary(),
     })
@@ -2087,25 +2247,9 @@ export function mountEvolutionRoutes(
   // ── POST /evolution/generations/:id/reject — reject candidate generation ──
   app.post('/evolution/generations/:id/reject', async (c) => {
     const id = c.req.param('id')
-    const bearer = c.req.header('authorization')?.startsWith('Bearer ')
-      ? c.req.header('authorization')!.slice(7)
-      : ''
-
-    let actor = 'operator'
-    if (strictAuth || deps.resolveOwner) {
-      const owner = deps.resolveOwner?.(bearer)
-      if (!owner) {
-        return c.json(
-          { ok: false, error: 'generation rejection requires an authenticated caller', id },
-          401,
-        )
-      }
-      const role = deps.resolveRole?.(bearer)
-      if (role === 'viewer') {
-        return c.json({ ok: false, error: 'viewer role cannot reject a generation', id }, 403)
-      }
-      actor = owner
-    }
+    const auth = enforceGenerationMutationAuth(c, 'reject a generation', id)
+    if (auth instanceof Response) return auth
+    const actor = auth.owner
 
     let body: { reason?: unknown } | null = null
     try {
@@ -2133,6 +2277,73 @@ export function mountEvolutionRoutes(
     })
   })
 
+  // ── POST /evolution/generations/:id/rollback — roll back active baseline to ancestor ──
+  app.post('/evolution/generations/:id/rollback', async (c) => {
+    const id = c.req.param('id')
+    const auth = enforceGenerationMutationAuth(c, 'roll back a baseline generation', id)
+    if (auth instanceof Response) return auth
+    const actor = auth.owner
+
+    let body: { targetId?: unknown; reason?: unknown } | null = null
+    try {
+      body = (await c.req.json()) as unknown as { targetId?: unknown; reason?: unknown }
+    } catch {
+      body = null
+    }
+
+    const existing = lineageStore.get(id)
+    if (!existing) return c.json({ ok: false, error: 'generation not found', id }, 404)
+    const targetId =
+      typeof body?.targetId === 'string' && body.targetId.trim()
+        ? body.targetId.trim()
+        : (existing.parentId ?? 'gen_0')
+    const reason =
+      typeof body?.reason === 'string' && body.reason.trim()
+        ? body.reason.trim().slice(0, 300)
+        : `Rolled back ${existing.id} by human operator`
+
+    const rollbackTargetPropId = existing.proposalId ?? `prop_gen_${existing.id}`
+    if (existing.appliedToWorkspace && rollbackTargetPropId) {
+      try {
+        await rollbackManager.rollback(rollbackTargetPropId, { owner: actor, verify: false })
+      } catch {}
+    }
+
+    const res = lineageStore.rollbackToGeneration(targetId, { actor, reason })
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.reason ?? 'rollback failed', id }, 400)
+    }
+    coordinator.markRolledBack(existing.proposalId ?? existing.id, reason)
+
+    return c.json({
+      ok: true,
+      restoredBase: res.node,
+      rolledBackFromId: res.rolledBackFromId,
+      activeBase: lineageStore.getActiveBase(),
+      summary: lineageStore.summary(),
+    })
+  })
+
+  // ── POST /evolution/generations/prune — bound lineage tree size ──
+  app.post('/evolution/generations/prune', async (c) => {
+    const auth = enforceGenerationMutationAuth(c, 'prune lineage generations')
+    if (auth instanceof Response) return auth
+    let body: { keepLatest?: unknown; maxAgeMs?: unknown } | null = null
+    try {
+      body = (await c.req.json()) as unknown as { keepLatest?: unknown; maxAgeMs?: unknown }
+    } catch {
+      body = null
+    }
+    const keepLatest = typeof body?.keepLatest === 'number' ? body.keepLatest : 25
+    const maxAgeMs = typeof body?.maxAgeMs === 'number' ? body.maxAgeMs : 0
+    const result = lineageStore.pruneGenerations({ keepLatest, maxAgeMs })
+    return c.json({
+      ok: true,
+      ...result,
+      summary: lineageStore.summary(),
+    })
+  })
+
   // Governance pipeline (patch proposals) — only when a gate was passed in;
   // mountLearningRoutes mounts the same routes with learning's gate instance.
   if (deps.governance)
@@ -2147,9 +2358,8 @@ export function mountEvolutionRoutes(
       resolveRole: deps.resolveRole,
       requireAuth: deps.requireAuth,
     })
-  // Expose the live coordinator so bootstrap can late-bind it into the
-  // governance gate (promotion/rollback lifecycle mirroring).
-  return { coordinator }
+  // Expose the live coordinator + AIDE² subsystems so bootstrap can late-bind synthesizers.
+  return { coordinator, banditSearch, lineageStore }
 }
 
 // ── Governance proposal routes (patching/governance) ────────────────────────

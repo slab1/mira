@@ -752,6 +752,8 @@ export function mountLearningRoutes(
       if (!all.length) {
         const payload = {
           score: 100,
+          delta: 0,
+          previousScore: 100,
           cost: costUSD,
           costUSD,
           doomLoops: 0,
@@ -811,6 +813,9 @@ export function mountLearningRoutes(
         createdAt: latest.createdAt,
         toolMetrics: [],
       }
+      const prev = all.length >= 2 ? all[all.length - 2]! : null
+      const previousScore = prev ? system.usage.computeScore(prev, memoryHits) : payload.score
+      const delta = prev ? Number((payload.score - previousScore).toFixed(2)) : 0
       // Also try to enrich cost from gateway per-model if available
       if (format === 'badge' || format === 'svg') {
         const svg = badgeSvg(payload.score, 'Mira Score')
@@ -823,7 +828,7 @@ export function mountLearningRoutes(
           'Content-Type': 'text/markdown; charset=utf-8',
         })
       }
-      return c.json({ ...payload, requestId })
+      return c.json({ ...payload, previousScore, delta, requestId })
     }
 
     // Per-session
@@ -878,7 +883,12 @@ export function mountLearningRoutes(
     if (format === 'markdown' || format === 'md') {
       return c.text(badgeMarkdown(payload), 200, { 'Content-Type': 'text/markdown; charset=utf-8' })
     }
-    return c.json(payload)
+    const all = system.usage.getAllSessionMetrics()
+    const idx = all.findIndex((s) => s.sessionID === sessionID)
+    const prev = idx > 0 ? all[idx - 1]! : all.length >= 2 ? all[all.length - 2]! : null
+    const previousScore = prev ? system.usage.computeScore(prev, memoryHits) : payload.score
+    const delta = prev ? Number((payload.score - previousScore).toFixed(2)) : 0
+    return c.json({ ...payload, previousScore, delta })
   })
 
   // GET /learning/trace?sessionID=xxx — OTel spans + tool metrics + X-Request-Id

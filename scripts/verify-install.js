@@ -143,6 +143,62 @@ for (const dir of workspaceDirs()) {
   }
 }
 
+const { spawnSync } = require('node:child_process');
+const os = require('node:os');
+
+function findOnPathOrLocal(binName) {
+  const exts = process.platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : [''];
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const localDirs = [
+    path.join(ROOT, 'node_modules', '.bin'),
+    path.join(ROOT, 'packages', 'server', 'node_modules', '.bin'),
+  ];
+  for (const dir of [...localDirs, ...pathDirs]) {
+    for (const ext of exts) {
+      const cand = path.join(dir, `${binName}${ext}`);
+      try {
+        if (fs.statSync(cand).isFile()) return cand;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function hasPlaywrightChromium() {
+  const candidates = [];
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH && process.env.PLAYWRIGHT_BROWSERS_PATH !== '0') {
+    candidates.push(process.env.PLAYWRIGHT_BROWSERS_PATH);
+  }
+  const home = os.homedir();
+  if (process.platform === 'darwin') {
+    candidates.push(path.join(home, 'Library', 'Caches', 'ms-playwright'));
+  } else if (process.platform === 'win32') {
+    candidates.push(path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'ms-playwright'));
+  } else {
+    candidates.push(path.join(home, '.cache', 'ms-playwright'));
+  }
+  // Also check playwright-core's local-browsers folder if installed with PLAYWRIGHT_BROWSERS_PATH=0
+  candidates.push(path.join(ROOT, 'node_modules', 'playwright-core', '.local-browsers'));
+  for (const dir of candidates) {
+    try {
+      const entries = fs.readdirSync(dir);
+      if (entries.some((e) => e.startsWith('chromium'))) return dir;
+    } catch {}
+  }
+  return null;
+}
+
+function commandWorks(cmd, args = ['--version']) {
+  const bin = findOnPathOrLocal(cmd);
+  if (!bin) return false;
+  try {
+    const res = spawnSync(bin, args, { stdio: 'ignore', timeout: 3000 });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
 if (failures.length) {
   console.error(`verify-install: FAIL — ${failures.length} problem(s) across ${checked} deps:`);
   for (const f of failures.slice(0, 30)) console.error(`  - ${f}`);
@@ -152,3 +208,66 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(`verify-install: OK — ${checked} deps resolve with entry files present.`);
+
+// --- Runtime capability readiness matrix ---
+const strictCapabilities = process.argv.includes('--strict');
+const sandboxRuntime = findOnPathOrLocal('docker') || findOnPathOrLocal('podman') || (fs.existsSync('/proc') ? findOnPathOrLocal('bwrap') : null);
+const capabilities = [
+  {
+    name: 'git',
+    ready: Boolean(findOnPathOrLocal('git')),
+    role: 'worktree isolation, checkpoints, secrets diff, autopilot PRs',
+    fix: 'install git via OS package manager',
+  },
+  {
+    name: 'tsc',
+    ready: Boolean(findOnPathOrLocal('tsc')),
+    role: 'patch & candidate variant TypeScript verification',
+    fix: 'run scripts/install.sh (typescript is a server dependency)',
+  },
+  {
+    name: 'typescript-language-server',
+    ready: Boolean(findOnPathOrLocal('typescript-language-server')),
+    role: 'TS/JS LSP diagnostics, definitions, references',
+    fix: 'run scripts/install.sh',
+  },
+  {
+    name: 'ripgrep (rg)',
+    ready: Boolean(findOnPathOrLocal('rg')),
+    role: 'fast .gitignore-aware code search (falls back to grep)',
+    fix: 'install ripgrep (apt/brew install ripgrep) or run scripts/install.sh --with-system',
+  },
+  {
+    name: 'playwright-chromium',
+    ready: Boolean(hasPlaywrightChromium()),
+    role: 'full browser automation (falls back to fetch)',
+    fix: 'bunx playwright install chromium',
+  },
+  {
+    name: 'python3',
+    ready: commandWorks('python3') || (process.platform === 'win32' && commandWorks('python')),
+    role: 'memory/skill recommendation helpers',
+    fix: 'install python3',
+  },
+  {
+    name: 'gh',
+    ready: Boolean(findOnPathOrLocal('gh')),
+    role: 'GitHub PR creation fallback when GITHUB_PAT unset',
+    fix: 'install GitHub CLI (gh)',
+  },
+  {
+    name: 'sandbox (docker/podman/bwrap)',
+    ready: Boolean(sandboxRuntime),
+    role: 'isolated container/namespace command execution',
+    fix: 'install docker, podman, or bubblewrap (bwrap)',
+  },
+];
+
+const degraded = capabilities.filter((c) => !c.ready);
+console.log(`verify-install: capabilities ${capabilities.length - degraded.length}/${capabilities.length} ready.`);
+for (const c of degraded) {
+  console.log(`  [degraded] ${c.name} — ${c.role} (fix: ${c.fix})`);
+}
+if (strictCapabilities && degraded.length > 0) {
+  process.exit(1);
+}

@@ -12,17 +12,22 @@
 # This wrapper: refuses when disk is low, serializes via flock, installs,
 # then verifies integrity with scripts/verify-install.js.
 #
-# Usage: scripts/install.sh [-- <extra bun install args>]
+# Usage: scripts/install.sh [--skip-browsers] [--with-system] [-- <extra bun install args>]
 # Env:   MIRA_BUN_BACKEND (default: symlink — required on Android proot where
 #          copy/hardlink hit EPERM; unset/empty = bun default from bunfig.toml)
-#        MIRA_SKIP_DISK_CHECK=1  (bypass the free-space guard)
+#        MIRA_SKIP_DISK_CHECK=1      (bypass the free-space guard)
 #        MIRA_MIN_FREE_GB (default: 2)
+#        MIRA_SKIP_PLAYWRIGHT=1      (skip Playwright Chromium browser install)
+#        MIRA_INSTALL_SYSTEM_TOOLS=1 (auto-install missing OS binaries via apt/brew)
+#        MIRA_NO_AUTOPROVISION=1     (skip browser/system provisioning)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LOCK_FILE="${TMPDIR:-/tmp}/mira-bun-install.lock"
 MIN_FREE_GB="${MIRA_MIN_FREE_GB:-2}"
 BACKEND="${MIRA_BUN_BACKEND:-symlink}"
+SKIP_BROWSERS="${MIRA_SKIP_PLAYWRIGHT:-0}"
+INSTALL_SYSTEM_TOOLS="${MIRA_INSTALL_SYSTEM_TOOLS:-0}"
 
 # --- single-install guard (flock auto-releases if the holder dies) ---
 exec 9>"$LOCK_FILE"
@@ -48,10 +53,14 @@ if [ "${MIRA_SKIP_DISK_CHECK:-0}" != "1" ]; then
   echo "install.sh: disk ok (${FREE_GB}G free)."
 fi
 
-# --- sanitize npm-style args for Bun ---
+# --- sanitize script & npm-style args for Bun ---
 SANITIZED_ARGS=()
 for arg in "$@"; do
-  if [[ "$arg" == --production=false* ]] || [[ "$arg" == --production=no* ]]; then
+  if [[ "$arg" == "--skip-browsers" ]]; then
+    SKIP_BROWSERS=1
+  elif [[ "$arg" == "--with-system" ]]; then
+    INSTALL_SYSTEM_TOOLS=1
+  elif [[ "$arg" == --production=false* ]] || [[ "$arg" == --production=no* ]]; then
     continue
   elif [[ "$arg" == --production=true* ]] || [[ "$arg" == --production=yes* ]]; then
     SANITIZED_ARGS+=("--production")
@@ -62,6 +71,31 @@ for arg in "$@"; do
   fi
 done
 
+# --- optional system binary bootstrap (ripgrep, git, python3, gh) ---
+if [ "${MIRA_NO_AUTOPROVISION:-0}" != "1" ] && [ "$INSTALL_SYSTEM_TOOLS" = "1" ]; then
+  MISSING_SYS=()
+  command -v git >/dev/null 2>&1 || MISSING_SYS+=("git")
+  command -v rg >/dev/null 2>&1 || MISSING_SYS+=("ripgrep")
+  command -v python3 >/dev/null 2>&1 || MISSING_SYS+=("python3")
+  command -v gh >/dev/null 2>&1 || MISSING_SYS+=("gh")
+  if [ "${#MISSING_SYS[@]}" -gt 0 ]; then
+    echo "install.sh: installing system tools: ${MISSING_SYS[*]}"
+    if command -v apt-get >/dev/null 2>&1; then
+      SUDO=""
+      [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+      $SUDO apt-get update && $SUDO apt-get install -y --no-install-recommends "${MISSING_SYS[@]}" || \
+        echo "install.sh: warning — apt-get install failed for some tools (${MISSING_SYS[*]})." >&2
+    elif command -v brew >/dev/null 2>&1; then
+      brew install "${MISSING_SYS[@]}" || \
+        echo "install.sh: warning — brew install failed for some tools (${MISSING_SYS[*]})." >&2
+    elif command -v pkg >/dev/null 2>&1; then
+      pkg install -y "${MISSING_SYS[@]}" || true
+    else
+      echo "install.sh: no supported package manager (apt-get/brew/pkg) found for: ${MISSING_SYS[*]}" >&2
+    fi
+  fi
+fi
+
 # --- install (exactly one backend flag; sanitized extra args appended) ---
 cd "$REPO_DIR"
 if [ -n "$BACKEND" ]; then
@@ -70,5 +104,21 @@ else
   bun install "${SANITIZED_ARGS[@]}"
 fi
 
-# --- verify integrity (fail fast with actionable errors) ---
+# --- ensure Playwright Chromium is provisioned for browser tool capacity ---
+if [ "${MIRA_NO_AUTOPROVISION:-0}" != "1" ] && [ "${CI:-}" = "" ] && [ "$SKIP_BROWSERS" != "1" ]; then
+  PW_BIN="$REPO_DIR/node_modules/.bin/playwright"
+  if [ -x "$PW_BIN" ]; then
+    PW_CACHE="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+    if ! ls -d "$PW_CACHE"/chromium* >/dev/null 2>&1; then
+      echo "install.sh: installing Playwright Chromium browser binary..."
+      if [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
+        "$PW_BIN" install --with-deps chromium || echo "install.sh: warning — Playwright Chromium install failed (browser tool will use fetch fallback)." >&2
+      else
+        "$PW_BIN" install chromium || echo "install.sh: warning — Playwright Chromium install failed (browser tool will use fetch fallback)." >&2
+      fi
+    fi
+  fi
+fi
+
+# --- verify integrity + runtime readiness matrix ---
 node scripts/verify-install.js

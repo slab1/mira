@@ -94,9 +94,11 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
       setData(res)
       if (res.stepResult?.bestCandidateId) {
         setSelectedId(res.stepResult.bestCandidateId)
-        toast.success(`Search step complete — candidate ${res.stepResult.bestCandidateId} queued for approval`)
+        toast.success(`Search step complete — verified candidate ${res.stepResult.bestCandidateId} queued for approval`)
+      } else if (res.stepResult?.skippedReason) {
+        toast.info(res.stepResult.skippedReason)
       } else {
-        toast.success('Bandit search step evaluated 3 candidates against held-out suites')
+        toast.info('Bandit search step completed — no candidate cleared generalization gates')
       }
       props.onMutated?.()
     } catch (e) {
@@ -130,6 +132,23 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
       props.onMutated?.()
     } catch (e) {
       toast.error(`Rejection failed: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const handleRollback = async (node: GenerationNodeDTO) => {
+    setBusyAction(`rollback:${node.id}`)
+    try {
+      const res = await api.rollbackGeneration(node.id, {
+        reason: `Rolled back ${node.id} by operator during recursive lineage review`,
+      })
+      toast.success(`Rolled back active baseline to ${res.restoredBase.id}`)
+      await loadLineage()
+      setSelectedId(res.restoredBase.id)
+      props.onMutated?.()
+    } catch (e) {
+      toast.error(`Rollback failed: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusyAction(null)
     }
@@ -807,6 +826,31 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                           {busyAction() === `promote:${node().id}`
                             ? 'Promoting…'
                             : 'Approve & Promote Base'}
+                        </button>
+                      </div>
+                    </Show>
+
+                    {/* Active Baseline Rollback Control */}
+                    <Show when={node().isActiveBase && node().depth > 0}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          gap: '8px',
+                          'padding-top': '8px',
+                          'border-top': '1px solid var(--border)',
+                          'justify-content': 'flex-end',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          class="btn btn-danger-ghost"
+                          disabled={busyAction() !== null}
+                          onClick={() => void handleRollback(node())}
+                          style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                        >
+                          {busyAction() === `rollback:${node().id}`
+                            ? 'Rolling Back…'
+                            : `Rollback to ${node().parentId ?? 'gen_0'}`}
                         </button>
                       </div>
                     </Show>

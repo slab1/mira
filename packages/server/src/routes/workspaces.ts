@@ -1,8 +1,14 @@
 import type { Hono } from 'hono'
 import type { MiraDB } from '../storage/db.js'
-import { desc } from 'drizzle-orm'
-import { basename } from 'node:path'
+import type { Bus } from '../bus/index.js'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { getSessionCost } from '../gateway/subgateway.js'
+import { createUnifiedDiff } from '../patching/diff.js'
+import { revertSnapshot } from '../storage/snapshots.js'
+import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+
+const MAX_CHANGE_AFTER_BYTES = 256 * 1024
 
 export function mountWorkspacesRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
@@ -20,6 +26,7 @@ export function mountWorkspacesRoutes(
     orgOfSession?: (id: string) => Promise<string | null>
     orgOfOwner?: (owner: string | null | undefined) => string | undefined
     OWNERSHIP_ENABLED?: boolean | (() => boolean)
+    bus?: Bus
   },
 ) {
   const { db } = deps
@@ -279,100 +286,88 @@ export function mountWorkspacesRoutes(
     return c.json(artifacts.slice(0, limit))
   })
 
-  // GET /changes — list recent file snapshots with simple diff preview
-  app.get('/changes', async (c) => {
-    const limit = Math.min(parseInt(c.req.query('limit') ?? '50', 10) || 50, 500)
-    const sessions = await visibleSnapshotSessions(c)
-    const rows = sessions
-      ? (
-          db.sqlite
-            .prepare(
-              `SELECT id, session_id, message_id, path, content, created_at FROM file_snapshots
-             WHERE session_id IN (${sessions.map(() => '?').join(',') || "''"})
-             ORDER BY created_at DESC LIMIT ?`,
-            )
-            .all(...sessions, limit) as Array<{
-            id: string
-            session_id: string
-            message_id: string | null
-            path: string
-            content: string | null
-            created_at: number
-          }>
-        ).map((s) => ({
-          id: s.id,
-          path: s.path,
-          content: s.content,
-          createdAt: s.created_at,
-          sessionId: s.session_id,
-          messageId: s.message_id,
-        }))
-      : (
-          (await db.query.fileSnapshots.findMany({
-            orderBy: desc(db.schema.fileSnapshots.createdAt),
-            limit,
-          })) as unknown as Array<{
-            id: string
-            sessionID: string
-            messageID: string | null
-            path: string
-            content: string | null
-            createdAt: number
-          }>
-        )
-          // Drizzle returns the schema's own key names (sessionID/messageID);
-          // normalize to the shape the raw-SQL branch above produces.
-          .map((s) => ({
-            id: s.id,
-            path: s.path,
-            content: s.content,
-            createdAt: s.createdAt,
-            sessionId: s.sessionID,
-            messageId: s.messageID,
-          }))
-    const items = rows.map((s) => {
-      const hasContent = s.content !== null && s.content !== undefined
-      const type = hasContent ? 'update' : 'create'
-      // Simple diff preview: show first 200 chars of new content, or deletion marker
-      let diff = ''
-      if (hasContent) {
-        const preview = s.content!.slice(0, 200).replace(/\n/g, '\\n')
-        diff = `+ ${preview}${s.content!.length > 200 ? '…' : ''}`
-      } else {
-        diff = '- file deleted'
-      }
-      return {
-        id: s.id,
-        path: s.path,
-        type,
-        diff,
-        createdAt: s.createdAt,
-        sessionId: s.sessionId,
-        messageId: s.messageId,
-        // Pre-change content: the snapshot IS the "before". A null content means
-        // the file did not exist, so "before" is genuinely empty (created).
-        before: s.content ?? '',
-        after: hasContent ? '' : null,
-        snapshot: s.id,
-      }
-    })
+  type SnapshotChangeRow = {
+    id: string
+    session_id: string
+    message_id: string | null
+    path: string
+    content: string | null
+    created_at: number
+    rowid?: number
+  }
 
-    // Join real session facts so the UI's change entries carry evidence instead
-    // of rendering "undefined". Agent comes from the session; verification state
-    // lives on jobs (VERIFICATION_STATES_DESIGN §2.2), so it is the WORST state
-    // across the session's jobs — a change with any failed verification must not
-    // read as verified.
-    const sessionIDs = [...new Set(items.map((i) => i.sessionId).filter(Boolean))] as string[]
-    const sessionFacts = new Map<string, { agent: string | null; verification: string | null }>()
+  const readConfinedCurrentFile = (
+    rawPath: string,
+    sessionCwd: string | null | undefined,
+    diskCache: Map<string, { status: 'ok'; content: string } | { status: 'deleted' | 'unavailable' }>,
+  ): { status: 'ok'; content: string } | { status: 'deleted' | 'unavailable' } => {
+    const workspace = sessionCwd?.trim() || process.cwd()
+    const candidate = isAbsolute(rawPath) ? rawPath : resolve(workspace, rawPath)
+    const cacheKey = `${workspace}\0${candidate}`
+    const cached = diskCache.get(cacheKey)
+    if (cached) return cached
+
+    const safePath = safeWorkspacePath(candidate, workspace)
+    if (!safePath) {
+      const res = { status: 'unavailable' as const }
+      diskCache.set(cacheKey, res)
+      return res
+    }
+    if (!existsSync(safePath)) {
+      const res = { status: 'deleted' as const }
+      diskCache.set(cacheKey, res)
+      return res
+    }
+    try {
+      const st = statSync(safePath)
+      if (!st.isFile() || st.size > MAX_CHANGE_AFTER_BYTES) {
+        const res = { status: 'unavailable' as const }
+        diskCache.set(cacheKey, res)
+        return res
+      }
+      const buf = readFileSync(safePath)
+      const checkLen = Math.min(buf.length, 4096)
+      for (let i = 0; i < checkLen; i++) {
+        if (buf[i] === 0) {
+          const res = { status: 'unavailable' as const }
+          diskCache.set(cacheKey, res)
+          return res
+        }
+      }
+      const res = { status: 'ok' as const, content: buf.toString('utf-8') }
+      diskCache.set(cacheKey, res)
+      return res
+    } catch {
+      const res = { status: 'unavailable' as const }
+      diskCache.set(cacheKey, res)
+      return res
+    }
+  }
+
+  const hydrateChangeEntries = (rows: SnapshotChangeRow[]) => {
+    if (rows.length === 0) return []
+
+    const sessionIDs = [...new Set(rows.map((r) => r.session_id).filter(Boolean))]
+    const sessionFacts = new Map<
+      string,
+      { agent: string | null; cwd: string | null; verification: string | null }
+    >()
+    const timelineByKey = new Map<
+      string,
+      Array<{ id: string; content: string | null; created_at: number; rowid: number }>
+    >()
+
     if (sessionIDs.length > 0 && db.sqlite) {
       try {
         const qs = sessionIDs.map(() => '?').join(',')
-        const agentRows = db.sqlite
-          .prepare(`SELECT id, agent FROM sessions WHERE id IN (${qs})`)
-          .all(...sessionIDs) as Array<{ id: string; agent: string | null }>
-        for (const r of agentRows) {
-          sessionFacts.set(r.id, { agent: r.agent, verification: null })
+        const sessRows = db.sqlite
+          .prepare(`SELECT id, agent, cwd FROM sessions WHERE id IN (${qs})`)
+          .all(...sessionIDs) as Array<{ id: string; agent: string | null; cwd: string | null }>
+        for (const r of sessRows) {
+          sessionFacts.set(r.id, { agent: r.agent, cwd: r.cwd, verification: null })
         }
+
+        // Load verification state per session (worst-state-wins across jobs)
         const jobRows = db.sqlite
           .prepare(
             `SELECT parent_session_id, verification_state FROM jobs WHERE parent_session_id IN (${qs})`,
@@ -381,7 +376,6 @@ export function mountWorkspacesRoutes(
           parent_session_id: string
           verification_state: string | null
         }>
-        // Worst-state-wins: FAILED beats everything, then PARTIAL, then VERIFIED.
         const rank: Record<string, number> = {
           FAILED_VERIFICATION: 3,
           PARTIALLY_VERIFIED: 2,
@@ -395,25 +389,229 @@ export function mountWorkspacesRoutes(
           const prev = rank[cur.verification ?? 'UNVERIFIED'] ?? 0
           if (next > prev) cur.verification = j.verification_state
         }
+
+        // Load chronological snapshot chains for touched sessions to compute real `after`
+        // when multiple edits happened to the same file.
+        const chainRows = db.sqlite
+          .prepare(
+            `SELECT id, session_id, path, content, created_at, rowid
+             FROM file_snapshots
+             WHERE session_id IN (${qs})
+             ORDER BY created_at ASC, rowid ASC`,
+          )
+          .all(...sessionIDs) as Array<{
+          id: string
+          session_id: string
+          path: string
+          content: string | null
+          created_at: number
+          rowid: number
+        }>
+        for (const cr of chainRows) {
+          const key = `${cr.session_id}\0${cr.path}`
+          let list = timelineByKey.get(key)
+          if (!list) {
+            list = []
+            timelineByKey.set(key, list)
+          }
+          list.push(cr)
+        }
       } catch {}
     }
 
-    return c.json(
-      items.map((i) => {
-        const facts = i.sessionId ? sessionFacts.get(i.sessionId) : undefined
-        return {
-          ...i,
-          agent: facts?.agent ?? null,
-          verification: facts?.verification ?? null,
-          // Not recorded at the snapshot level. Explicitly null so the UI shows
-          // "not recorded" — never a fabricated pass/fail or a fake tool list.
-          tools: null,
-          tests: null,
-          rollback: i.snapshot ? 'available' : null,
-          approval: null,
+    const diskCache = new Map<
+      string,
+      { status: 'ok'; content: string } | { status: 'deleted' | 'unavailable' }
+    >()
+
+    return rows.map((s) => {
+      const hasContent = s.content !== null && s.content !== undefined
+      const type = hasContent ? 'update' : 'create'
+      const before = s.content ?? ''
+      const facts = s.session_id ? sessionFacts.get(s.session_id) : undefined
+
+      // Resolve `after`: prefer next chronological snapshot's pre-image, else current file on disk.
+      let after: string | null = hasContent ? '' : null
+      let afterResolved = false
+      let deletedOnDisk = false
+      const chain = timelineByKey.get(`${s.session_id}\0${s.path}`)
+      if (chain) {
+        const idx = chain.findIndex((entry) => entry.id === s.id)
+        if (idx >= 0 && idx + 1 < chain.length) {
+          const nextSnap = chain[idx + 1]!
+          after = nextSnap.content
+          afterResolved = nextSnap.content !== null
+          if (nextSnap.content === null) deletedOnDisk = true
         }
-      }),
-    )
+      }
+
+      if (!afterResolved && !deletedOnDisk) {
+        const disk = readConfinedCurrentFile(s.path, facts?.cwd, diskCache)
+        if (disk.status === 'ok') {
+          after = disk.content
+          afterResolved = true
+        } else if (disk.status === 'deleted') {
+          deletedOnDisk = true
+          after = null
+        }
+      }
+
+      const cleanPath = s.path.replace(/^\/+/, '') || s.path
+      let diff = ''
+      if (type === 'create') {
+        if (afterResolved && typeof after === 'string') {
+          diff = createUnifiedDiff(s.path, '', after, { isCreation: true })
+        } else if (deletedOnDisk) {
+          diff = `--- /dev/null\n+++ b/${cleanPath}\n(created file was later deleted or reverted)\n`
+        } else {
+          diff = `--- /dev/null\n+++ b/${cleanPath}\n+ new file created\n`
+        }
+      } else {
+        if (afterResolved && typeof after === 'string') {
+          diff =
+            after === before
+              ? `--- a/${cleanPath}\n+++ b/${cleanPath}\n(no net changes vs current file)`
+              : createUnifiedDiff(s.path, before, after)
+        } else if (deletedOnDisk) {
+          diff = createUnifiedDiff(s.path, before, '', { isDeletion: true })
+        } else {
+          const preview = before.slice(0, 200).replace(/\n/g, '\\n')
+          diff = `--- a/${cleanPath} (pre-change snapshot)\n- ${preview}${before.length > 200 ? '…' : ''}`
+        }
+      }
+
+      return {
+        id: s.id,
+        path: s.path,
+        type,
+        diff,
+        createdAt: s.created_at,
+        sessionId: s.session_id,
+        messageId: s.message_id,
+        before,
+        after,
+        snapshot: s.id,
+        agent: facts?.agent ?? null,
+        verification: facts?.verification ?? null,
+        tools: null,
+        tests: null,
+        rollback: s.id ? 'available' : null,
+        approval: null,
+      }
+    })
+  }
+
+  // GET /changes — list recent file snapshots with real unified diffs and post-change content
+  app.get('/changes', async (c) => {
+    const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 500)
+    const sessionFilter = c.req.query('sessionId')?.trim() || null
+    const typeFilter = c.req.query('type')?.trim() || null
+    const searchQuery = c.req.query('q')?.trim().toLowerCase() || null
+
+    const visibleSessions = await visibleSnapshotSessions(c)
+    let scopedSessions: string[] | null = visibleSessions
+    if (sessionFilter) {
+      if (visibleSessions !== null) {
+        scopedSessions = visibleSessions.includes(sessionFilter) ? [sessionFilter] : []
+      } else {
+        scopedSessions = [sessionFilter]
+      }
+    }
+
+    if (scopedSessions && scopedSessions.length === 0) {
+      return c.json([])
+    }
+
+    const clauses: string[] = []
+    const params: Array<string | number> = []
+    if (scopedSessions) {
+      clauses.push(`session_id IN (${scopedSessions.map(() => '?').join(',')})`)
+      params.push(...scopedSessions)
+    }
+    if (typeFilter === 'create') {
+      clauses.push('content IS NULL')
+    } else if (typeFilter === 'update') {
+      clauses.push('content IS NOT NULL')
+    }
+    if (searchQuery) {
+      clauses.push('LOWER(path) LIKE ?')
+      params.push(`%${searchQuery}%`)
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = db.sqlite
+      .prepare(
+        `SELECT id, session_id, message_id, path, content, created_at, rowid
+         FROM file_snapshots
+         ${whereSql}
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(...params, limit) as SnapshotChangeRow[]
+
+    return c.json(hydrateChangeEntries(rows))
+  })
+
+  // GET /changes/:id — inspect a single file snapshot change entry
+  app.get('/changes/:id', async (c) => {
+    const id = c.req.param('id')?.trim()
+    if (!id) return c.json({ error: 'change id required' }, 400)
+    const row = db.sqlite
+      .prepare(
+        `SELECT id, session_id, message_id, path, content, created_at, rowid
+         FROM file_snapshots WHERE id = ?`,
+      )
+      .get(id) as SnapshotChangeRow | undefined
+    if (!row) return c.json({ error: 'change not found' }, 404)
+
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions !== null && !sessions.includes(row.session_id)) {
+      return c.json({ error: 'change not found' }, 404)
+    }
+
+    const hydrated = hydrateChangeEntries([row])
+    return c.json(hydrated[0])
+  })
+
+  // POST /changes/:id/revert — snapshot-scoped rewind (restores pre-image or removes created file)
+  app.post('/changes/:id/revert', async (c) => {
+    const id = c.req.param('id')?.trim()
+    if (!id) return c.json({ ok: false, error: 'change id required' }, 400)
+    const row = db.sqlite
+      .prepare(`SELECT id, session_id, path FROM file_snapshots WHERE id = ?`)
+      .get(id) as { id: string; session_id: string; path: string } | undefined
+    if (!row) return c.json({ ok: false, error: 'change not found' }, 404)
+
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions !== null && !sessions.includes(row.session_id)) {
+      return c.json({ ok: false, error: 'change not found' }, 404)
+    }
+
+    try {
+      const outcome = revertSnapshot(db, row.session_id, { snapshotID: id })
+      if (!outcome.reverted) {
+        return c.json({ ok: false, error: outcome.reason ?? 'revert failed' }, 400)
+      }
+      deps.bus?.publish({
+        type: 'session.updated',
+        sessionID: row.session_id,
+        payload: { revertedSnapshotId: id, path: outcome.reverted.path },
+        timestamp: Date.now(),
+      })
+      return c.json({
+        ok: true,
+        id,
+        sessionId: row.session_id,
+        path: outcome.reverted.path,
+        existedBefore: outcome.reverted.existedBefore,
+        action: outcome.reverted.existedBefore ? 'restored' : 'deleted',
+      })
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      )
+    }
   })
 
   // GET /cost — aggregated persisted + live gateway spend and usage breakdown

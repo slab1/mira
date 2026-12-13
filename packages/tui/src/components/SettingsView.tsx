@@ -61,11 +61,14 @@ function AutopilotInline() {
   createEffect(() => {
     void load()
   })
-  const approve = async (id: string) => {
-    setApproving(id)
+  const approve = async (patch: Patch) => {
+    setApproving(patch.id)
     try {
-      await rpc.approvePatch(id)
-      setPatches((ps) => ps.filter((p) => p.id !== id))
+      await rpc.approvePatch(patch.id, {
+        expectedHash: patch.expectedHash,
+        source: patch.source,
+      })
+      setPatches((ps) => ps.filter((p) => p.id !== patch.id))
     } catch (e) {
       setError((e as Error).message ?? 'Failed to approve patch')
     } finally {
@@ -357,7 +360,7 @@ function AutopilotInline() {
                   <button
                     type="button"
                     disabled={approving() === p.id}
-                    onClick={() => void approve(p.id)}
+                    onClick={() => void approve(p)}
                     style={{
                       padding: '6px 12px',
                       'border-radius': '6px',

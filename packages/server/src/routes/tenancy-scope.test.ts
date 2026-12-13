@@ -160,13 +160,30 @@ describe('file snapshot tenancy (P3.3)', () => {
     expect(rows).toEqual([])
   })
 
-  test('/changes only lists the caller’s own snapshots', async () => {
+  test('/changes only lists the caller’s own snapshots and blocks cross-tenant detail/revert', async () => {
     const rows = (await (
       await fetch(`${BASE}/changes`, { headers: auth('tok-alice') })
     ).json()) as Array<{
       path: string
+      id: string
     }>
     expect(rows.map((r) => r.path)).toEqual(['src/alice.ts'])
+
+    // Passing Dave's sessionId filter as Alice must stay empty
+    const crossSessionRows = (await (
+      await fetch(`${BASE}/changes?sessionId=s-dave`, { headers: auth('tok-alice') })
+    ).json()) as Array<{ path: string }>
+    expect(crossSessionRows).toEqual([])
+
+    // Alice cannot inspect or revert Dave's snapshot sn-dave
+    const getCross = await fetch(`${BASE}/changes/sn-dave`, { headers: auth('tok-alice') })
+    expect(getCross.status).toBe(404)
+
+    const revertCross = await fetch(`${BASE}/changes/sn-dave/revert`, {
+      method: 'POST',
+      headers: auth('tok-alice'),
+    })
+    expect(revertCross.status).toBe(404)
   })
 
   test('legacy (ownerless) sessions remain visible', async () => {

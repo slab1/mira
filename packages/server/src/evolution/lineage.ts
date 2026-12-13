@@ -33,6 +33,9 @@ export interface GenerationNode {
   parentId: string | null
   depth: number
   proposalId: string | null
+  governanceProposalId?: string | null
+  cycleId?: string | null
+  appliedToWorkspace?: boolean
   strategyArm: string
   title: string
   targetFile: string | null
@@ -59,6 +62,8 @@ export interface CreateGenerationInput {
   id?: string
   parentId?: string | null
   proposalId?: string | null
+  governanceProposalId?: string | null
+  cycleId?: string | null
   strategyArm: string
   title: string
   targetFile?: string | null
@@ -72,6 +77,7 @@ export interface CreateGenerationInput {
   hackingFindings?: HackingFinding[]
   suiteBreakdown?: DomainSuiteScore[]
   contextTokensUsed?: number
+  rejectedReason?: string | null
 }
 
 export function computePatchHash(patch: string, targetFile?: string | null): string {
@@ -87,6 +93,9 @@ interface RawRow {
   parent_id: string | null
   depth: number
   proposal_id: string | null
+  governance_proposal_id?: string | null
+  cycle_id?: string | null
+  applied_to_workspace?: number | null
   strategy_arm: string
   title: string
   target_file: string | null
@@ -123,6 +132,9 @@ function rowToNode(r: RawRow): GenerationNode {
     parentId: r.parent_id,
     depth: r.depth,
     proposalId: r.proposal_id,
+    governanceProposalId: r.governance_proposal_id ?? null,
+    cycleId: r.cycle_id ?? null,
+    appliedToWorkspace: r.applied_to_workspace === 1,
     strategyArm: r.strategy_arm,
     title: r.title,
     targetFile: r.target_file,
@@ -146,6 +158,14 @@ function rowToNode(r: RawRow): GenerationNode {
   }
 }
 
+function runImmediate<T>(
+  sqlite: NonNullable<MiraDB['sqlite']>,
+  fn: () => T,
+): T {
+  const tx = sqlite.transaction(fn) as (() => T) & { immediate?: () => T }
+  return typeof tx.immediate === 'function' ? tx.immediate() : tx()
+}
+
 export class EvolutionLineageStore {
   private db: MiraDB | null
   private bus?: Bus
@@ -164,9 +184,12 @@ export class EvolutionLineageStore {
     sqlite.exec(`
       CREATE TABLE IF NOT EXISTS evolution_generations (
         id TEXT PRIMARY KEY,
-        parent_id TEXT,
+        parent_id TEXT REFERENCES evolution_generations(id) ON DELETE SET NULL,
         depth INTEGER NOT NULL DEFAULT 0,
         proposal_id TEXT,
+        governance_proposal_id TEXT,
+        cycle_id TEXT,
+        applied_to_workspace INTEGER NOT NULL DEFAULT 0,
         strategy_arm TEXT NOT NULL,
         title TEXT NOT NULL,
         target_file TEXT,
@@ -192,6 +215,27 @@ export class EvolutionLineageStore {
       CREATE INDEX IF NOT EXISTS evolution_gen_status_idx ON evolution_generations(status);
       CREATE INDEX IF NOT EXISTS evolution_gen_depth_idx ON evolution_generations(depth);
     `)
+    // Additive column upgrades for pre-existing tables
+    const cols = (
+      sqlite.prepare(`PRAGMA table_info(evolution_generations)`).all() as Array<{ name: string }>
+    ).map((c) => c.name)
+    if (!cols.includes('governance_proposal_id')) {
+      sqlite.exec(`ALTER TABLE evolution_generations ADD COLUMN governance_proposal_id TEXT`)
+    }
+    if (!cols.includes('cycle_id')) {
+      sqlite.exec(`ALTER TABLE evolution_generations ADD COLUMN cycle_id TEXT`)
+    }
+    if (!cols.includes('applied_to_workspace')) {
+      sqlite.exec(
+        `ALTER TABLE evolution_generations ADD COLUMN applied_to_workspace INTEGER NOT NULL DEFAULT 0`,
+      )
+    }
+    // Enforce at most one active baseline row at the schema layer
+    try {
+      sqlite.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS evolution_gen_single_active_idx ON evolution_generations(is_active_base) WHERE is_active_base = 1`,
+      )
+    } catch {}
   }
 
   private ensureRootSeed(): void {
@@ -204,6 +248,9 @@ export class EvolutionLineageStore {
       parentId: null,
       depth: 0,
       proposalId: null,
+      governanceProposalId: null,
+      cycleId: null,
+      appliedToWorkspace: true,
       strategyArm: 'baseline',
       title: 'Initial Mira Baseline (Gen 0)',
       targetFile: null,
@@ -242,18 +289,21 @@ export class EvolutionLineageStore {
     sqlite
       .prepare(
         `INSERT OR REPLACE INTO evolution_generations (
-          id, parent_id, depth, proposal_id, strategy_arm, title, target_file,
-          patch, patch_hash, summary, status, is_active_base,
+          id, parent_id, depth, proposal_id, governance_proposal_id, cycle_id, applied_to_workspace,
+          strategy_arm, title, target_file, patch, patch_hash, summary, status, is_active_base,
           train_score, held_out_score, generalization_gap, reward_hacking_score,
           hacking_findings, suite_breakdown, context_tokens_used,
           approved_by, rejected_reason, created_at, updated_at, promoted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         node.id,
         node.parentId,
         node.depth,
         node.proposalId,
+        node.governanceProposalId ?? null,
+        node.cycleId ?? null,
+        node.appliedToWorkspace ? 1 : 0,
         node.strategyArm,
         node.title,
         node.targetFile,
@@ -328,6 +378,22 @@ export class EvolutionLineageStore {
     return rows.map(rowToNode)
   }
 
+  listChildren(parentId: string, limit = 50): GenerationNode[] {
+    const sqlite = this.db?.sqlite
+    if (!sqlite) {
+      return Array.from(this.memory.values())
+        .filter((n) => n.parentId === parentId)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit)
+    }
+    const rows = sqlite
+      .prepare(
+        `SELECT * FROM evolution_generations WHERE parent_id = ? ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(parentId, limit) as RawRow[]
+    return rows.map(rowToNode)
+  }
+
   getAncestors(id: string, maxDepth = 32): GenerationNode[] {
     const chain: GenerationNode[] = []
     let cur = this.get(id)
@@ -342,7 +408,17 @@ export class EvolutionLineageStore {
 
   createCandidate(input: CreateGenerationInput): GenerationNode {
     const activeBase = this.getActiveBase()
-    const parent = input.parentId ? (this.get(input.parentId) ?? activeBase) : activeBase
+    let parent: GenerationNode
+    if (input.parentId !== undefined && input.parentId !== null) {
+      const explicit = this.get(input.parentId)
+      if (!explicit) {
+        throw new Error(`Parent generation '${input.parentId}' not found`)
+      }
+      parent = explicit
+    } else {
+      parent = activeBase
+    }
+
     const now = Date.now()
     const depth = parent.depth + 1
     const id =
@@ -353,6 +429,9 @@ export class EvolutionLineageStore {
       parentId: parent.id,
       depth,
       proposalId: input.proposalId ?? null,
+      governanceProposalId: input.governanceProposalId ?? null,
+      cycleId: input.cycleId ?? null,
+      appliedToWorkspace: false,
       strategyArm: input.strategyArm,
       title: input.title,
       targetFile: input.targetFile ?? null,
@@ -369,7 +448,7 @@ export class EvolutionLineageStore {
       suiteBreakdown: input.suiteBreakdown ?? [],
       contextTokensUsed: input.contextTokensUsed ?? 0,
       approvedBy: null,
-      rejectedReason: null,
+      rejectedReason: input.rejectedReason ?? null,
       createdAt: now,
       updatedAt: now,
       promotedAt: null,
@@ -378,122 +457,374 @@ export class EvolutionLineageStore {
     return node
   }
 
+  markVerifying(id: string): { ok: boolean; node?: GenerationNode; reason?: string } {
+    const sqlite = this.db?.sqlite
+    const now = Date.now()
+    if (!sqlite) {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.status !== 'candidate') {
+        return { ok: false, reason: `cannot mark ${node.status} as verifying` }
+      }
+      const updated = { ...node, status: 'verifying' as const, updatedAt: now }
+      this.memory.set(id, updated)
+      return { ok: true, node: updated }
+    }
+
+    return runImmediate(sqlite, () => {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.status !== 'candidate') {
+        return { ok: false, reason: `cannot mark ${node.status} as verifying` }
+      }
+      const res = sqlite
+        .prepare(
+          `UPDATE evolution_generations SET status = 'verifying', updated_at = ? WHERE id = ? AND status = 'candidate'`,
+        )
+        .run(now, id)
+      if (res.changes !== 1) return { ok: false, reason: 'concurrent state change' }
+      return { ok: true, node: this.get(id)! }
+    })
+  }
+
   submitForApproval(id: string): { ok: boolean; node?: GenerationNode; reason?: string } {
-    const node = this.get(id)
-    if (!node) return { ok: false, reason: 'generation not found' }
-    if (node.rewardHackingScore >= 0.4) {
-      return { ok: false, reason: 'blocked by anti-reward-hacking gate' }
+    const sqlite = this.db?.sqlite
+    const now = Date.now()
+
+    if (!sqlite) {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.rewardHackingScore >= 0.4 || node.hackingFindings.some((f) => f.severity === 'critical')) {
+        return { ok: false, reason: 'blocked by anti-reward-hacking gate' }
+      }
+      if (node.status === 'promoted' || node.status === 'rejected' || node.status === 'pruned') {
+        return { ok: false, reason: `cannot submit terminal state ${node.status}` }
+      }
+      const updated: GenerationNode = {
+        ...node,
+        status: 'promoted_pending_approval',
+        updatedAt: now,
+      }
+      this.saveNode(updated)
+      return { ok: true, node: updated }
     }
-    if (node.status === 'promoted' || node.status === 'rejected') {
-      return { ok: false, reason: `cannot submit terminal state ${node.status}` }
-    }
-    const updated: GenerationNode = {
-      ...node,
-      status: 'promoted_pending_approval',
-      updatedAt: Date.now(),
-    }
-    this.saveNode(updated)
-    return { ok: true, node: updated }
+
+    return runImmediate(sqlite, () => {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.rewardHackingScore >= 0.4 || node.hackingFindings.some((f) => f.severity === 'critical')) {
+        return { ok: false, reason: 'blocked by anti-reward-hacking gate' }
+      }
+      if (node.status === 'promoted' || node.status === 'rejected' || node.status === 'pruned') {
+        return { ok: false, reason: `cannot submit terminal state ${node.status}` }
+      }
+      const res = sqlite
+        .prepare(
+          `UPDATE evolution_generations
+           SET status = 'promoted_pending_approval', updated_at = ?
+           WHERE id = ? AND status IN ('candidate', 'verifying', 'promoted_pending_approval')`,
+        )
+        .run(now, id)
+      if (res.changes !== 1) return { ok: false, reason: 'concurrent state change during submitForApproval' }
+      return { ok: true, node: this.get(id)! }
+    })
   }
 
   /**
-   * Human-gated promotion: advances `isActiveBase` to this generation inside a
-   * transaction so subsequent evolution cycles optimize on top of this rewrite.
+   * Human-gated promotion: atomically validates and advances `isActiveBase`
+   * inside an immediate transaction so concurrent calls cannot double-promote
+   * or bypass approval/hacking invariants.
    */
   promoteGeneration(
     id: string,
-    opts: { approver: string; expectedHash?: string },
+    opts: {
+      approver: string
+      expectedHash?: string
+      appliedToWorkspace?: boolean
+      governanceProposalId?: string | null
+    },
   ): { ok: boolean; node?: GenerationNode; previousBaseId?: string; reason?: string } {
-    const node = this.get(id)
-    if (!node) return { ok: false, reason: 'generation not found' }
-    if (node.status !== 'promoted_pending_approval') {
-      return {
-        ok: false,
-        reason: `human promotion requires status promoted_pending_approval (got ${node.status})`,
-      }
-    }
-    if (node.rewardHackingScore >= 0.4 || node.hackingFindings.some((f) => f.severity === 'critical')) {
-      return {
-        ok: false,
-        reason: 'fail-closed: anti-reward-hacking findings prohibit promotion',
-      }
-    }
-    if (opts.expectedHash && opts.expectedHash !== node.patchHash) {
-      return {
-        ok: false,
-        reason: 'artifact hash mismatch: candidate changed since approval request',
-      }
-    }
-
-    const prevBase = this.getActiveBase()
     const now = Date.now()
     const sqlite = this.db?.sqlite
 
+    let outcome: { ok: boolean; node?: GenerationNode; previousBaseId?: string; reason?: string }
     if (sqlite) {
-      const tx = sqlite.transaction(() => {
+      outcome = runImmediate(sqlite, () => {
+        const node = this.get(id)
+        if (!node) return { ok: false, reason: 'generation not found' }
+        if (node.status !== 'promoted_pending_approval') {
+          return {
+            ok: false,
+            reason: `human promotion requires status promoted_pending_approval (got ${node.status})`,
+          }
+        }
+        if (
+          node.rewardHackingScore >= 0.4 ||
+          node.hackingFindings.some((f) => f.severity === 'critical')
+        ) {
+          return {
+            ok: false,
+            reason: 'fail-closed: anti-reward-hacking findings prohibit promotion',
+          }
+        }
+        if (opts.expectedHash && opts.expectedHash !== node.patchHash) {
+          return {
+            ok: false,
+            reason: 'artifact hash mismatch: candidate changed since approval request',
+          }
+        }
+
+        const prevBase = this.getActiveBase()
         sqlite.prepare(`UPDATE evolution_generations SET is_active_base = 0 WHERE is_active_base = 1`).run()
-        sqlite
+        const upd = sqlite
           .prepare(
             `UPDATE evolution_generations
-             SET status = 'promoted', is_active_base = 1, approved_by = ?, promoted_at = ?, updated_at = ?
-             WHERE id = ?`,
+             SET status = 'promoted',
+                 is_active_base = 1,
+                 approved_by = ?,
+                 promoted_at = ?,
+                 updated_at = ?,
+                 applied_to_workspace = ?,
+                 governance_proposal_id = COALESCE(?, governance_proposal_id)
+             WHERE id = ? AND status = 'promoted_pending_approval'`,
           )
-          .run(opts.approver, now, now, id)
+          .run(
+            opts.approver,
+            now,
+            now,
+            opts.appliedToWorkspace ? 1 : 0,
+            opts.governanceProposalId ?? null,
+            id,
+          )
+        if (upd.changes !== 1) {
+          throw new Error(`concurrent promotion conflict for ${id}`)
+        }
+        return { ok: true, node: this.get(id)!, previousBaseId: prevBase.id }
       })
-      tx()
     } else {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.status !== 'promoted_pending_approval') {
+        return {
+          ok: false,
+          reason: `human promotion requires status promoted_pending_approval (got ${node.status})`,
+        }
+      }
+      if (node.rewardHackingScore >= 0.4 || node.hackingFindings.some((f) => f.severity === 'critical')) {
+        return {
+          ok: false,
+          reason: 'fail-closed: anti-reward-hacking findings prohibit promotion',
+        }
+      }
+      if (opts.expectedHash && opts.expectedHash !== node.patchHash) {
+        return {
+          ok: false,
+          reason: 'artifact hash mismatch: candidate changed since approval request',
+        }
+      }
+      const prevBase = this.getActiveBase()
       for (const [k, v] of this.memory.entries()) {
         if (v.isActiveBase) {
           this.memory.set(k, { ...v, isActiveBase: false, updatedAt: now })
         }
       }
-      this.memory.set(id, {
+      const promotedNode: GenerationNode = {
         ...node,
         status: 'promoted',
         isActiveBase: true,
         approvedBy: opts.approver,
+        appliedToWorkspace: opts.appliedToWorkspace ?? node.appliedToWorkspace,
+        governanceProposalId: opts.governanceProposalId ?? node.governanceProposalId ?? null,
         promotedAt: now,
         updatedAt: now,
-      })
+      }
+      this.memory.set(id, promotedNode)
+      outcome = { ok: true, node: promotedNode, previousBaseId: prevBase.id }
     }
 
-    const promoted = this.get(id)!
+    if (!outcome.ok || !outcome.node) return outcome
+
+    const promoted = outcome.node
     try {
       this.bus?.publish({
         type: 'evolution.generation_promoted' as unknown as import('../types/index.js').BusEventType,
         payload: {
           generationId: promoted.id,
           parentId: promoted.parentId,
-          previousBaseId: prevBase.id,
+          previousBaseId: outcome.previousBaseId,
           depth: promoted.depth,
           approver: opts.approver,
           heldOutScore: promoted.heldOutScore,
+          appliedToWorkspace: promoted.appliedToWorkspace ?? false,
         } as unknown as JsonValue,
         timestamp: now,
       } as unknown as import('../types/index.js').BusEvent)
     } catch {}
 
-    return { ok: true, node: promoted, previousBaseId: prevBase.id }
+    return outcome
+  }
+
+  /**
+   * Roll back the active baseline to an earlier promoted generation (defaulting to activeBase.parentId).
+   */
+  rollbackToGeneration(
+    targetId: string,
+    opts: { actor: string; reason: string; demoteCurrent?: boolean },
+  ): { ok: boolean; node?: GenerationNode; rolledBackFromId?: string; reason?: string } {
+    const now = Date.now()
+    const sqlite = this.db?.sqlite
+    const demoteCurrent = opts.demoteCurrent ?? true
+
+    let outcome: { ok: boolean; node?: GenerationNode; rolledBackFromId?: string; reason?: string }
+    if (sqlite) {
+      outcome = runImmediate(sqlite, () => {
+        const current = this.getActiveBase()
+        const target = this.get(targetId)
+        if (!target) return { ok: false, reason: 'target rollback generation not found' }
+        if (target.id === current.id) {
+          return { ok: false, reason: 'target generation is already the active baseline' }
+        }
+        if (target.status !== 'promoted') {
+          return {
+            ok: false,
+            reason: `can only roll back to a previously promoted generation (got ${target.status})`,
+          }
+        }
+        sqlite.prepare(`UPDATE evolution_generations SET is_active_base = 0 WHERE is_active_base = 1`).run()
+        if (demoteCurrent && current.id !== 'gen_0') {
+          sqlite
+            .prepare(
+              `UPDATE evolution_generations
+               SET status = 'rejected', rejected_reason = ?, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(opts.reason || `Rolled back by ${opts.actor}`, now, current.id)
+        }
+        sqlite
+          .prepare(`UPDATE evolution_generations SET is_active_base = 1, updated_at = ? WHERE id = ?`)
+          .run(now, target.id)
+        return { ok: true, node: this.get(target.id)!, rolledBackFromId: current.id }
+      })
+    } else {
+      const current = this.getActiveBase()
+      const target = this.get(targetId)
+      if (!target) return { ok: false, reason: 'target rollback generation not found' }
+      if (target.id === current.id) {
+        return { ok: false, reason: 'target generation is already the active baseline' }
+      }
+      if (target.status !== 'promoted') {
+        return {
+          ok: false,
+          reason: `can only roll back to a previously promoted generation (got ${target.status})`,
+        }
+      }
+      if (current.id !== 'gen_0') {
+        this.memory.set(current.id, {
+          ...current,
+          isActiveBase: false,
+          status: demoteCurrent ? 'rejected' : current.status,
+          rejectedReason: demoteCurrent ? opts.reason || `Rolled back by ${opts.actor}` : current.rejectedReason,
+          updatedAt: now,
+        })
+      } else {
+        this.memory.set(current.id, { ...current, isActiveBase: false, updatedAt: now })
+      }
+      const restored = { ...target, isActiveBase: true, updatedAt: now }
+      this.memory.set(target.id, restored)
+      outcome = { ok: true, node: restored, rolledBackFromId: current.id }
+    }
+
+    if (outcome.ok && outcome.node) {
+      try {
+        this.bus?.publish({
+          type: 'evolution.generation_rolled_back' as unknown as import('../types/index.js').BusEventType,
+          payload: {
+            restoredBaseId: outcome.node.id,
+            rolledBackFromId: outcome.rolledBackFromId,
+            actor: opts.actor,
+            reason: opts.reason,
+          } as unknown as JsonValue,
+          timestamp: now,
+        } as unknown as import('../types/index.js').BusEvent)
+      } catch {}
+    }
+
+    return outcome
   }
 
   rejectGeneration(
     id: string,
     opts: { reason: string; actor: string },
   ): { ok: boolean; node?: GenerationNode; reason?: string } {
-    const node = this.get(id)
-    if (!node) return { ok: false, reason: 'generation not found' }
-    if (node.isActiveBase) {
-      return { ok: false, reason: 'cannot reject the active baseline generation directly' }
+    const sqlite = this.db?.sqlite
+    const now = Date.now()
+    const rejectReason = opts.reason || `rejected by ${opts.actor}`
+    if (!sqlite) {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.isActiveBase) {
+        return { ok: false, reason: 'cannot reject the active baseline generation directly' }
+      }
+      const updated: GenerationNode = {
+        ...node,
+        status: 'rejected',
+        isActiveBase: false,
+        rejectedReason: rejectReason,
+        updatedAt: now,
+      }
+      this.saveNode(updated)
+      return { ok: true, node: updated }
     }
-    const updated: GenerationNode = {
-      ...node,
-      status: 'rejected',
-      isActiveBase: false,
-      rejectedReason: opts.reason || `rejected by ${opts.actor}`,
-      updatedAt: Date.now(),
+
+    return runImmediate(sqlite, () => {
+      const node = this.get(id)
+      if (!node) return { ok: false, reason: 'generation not found' }
+      if (node.isActiveBase) {
+        return { ok: false, reason: 'cannot reject the active baseline generation directly' }
+      }
+      const res = sqlite
+        .prepare(
+          `UPDATE evolution_generations
+           SET status = 'rejected', is_active_base = 0, rejected_reason = ?, updated_at = ?
+           WHERE id = ? AND is_active_base = 0`,
+        )
+        .run(rejectReason, now, id)
+      if (res.changes !== 1) return { ok: false, reason: 'cannot reject active baseline generation' }
+      return { ok: true, node: this.get(id)! }
+    })
+  }
+
+  /**
+   * Prune stale unpromoted leaf generations (`candidate` or `rejected`) to keep lineage bounded.
+   */
+  pruneGenerations(opts: { keepLatest?: number; maxAgeMs?: number } = {}): { prunedCount: number; prunedIds: string[] } {
+    const keepLatest = Math.max(0, opts.keepLatest ?? 25)
+    const maxAgeMs = opts.maxAgeMs ?? 0
+    const now = Date.now()
+    const all = this.list(1000)
+    const parentIds = new Set(all.map((n) => n.parentId).filter(Boolean) as string[])
+    const prunable = all
+      .filter(
+        (n) =>
+          !n.isActiveBase &&
+          !parentIds.has(n.id) &&
+          (n.status === 'candidate' || n.status === 'rejected') &&
+          (maxAgeMs <= 0 || now - n.createdAt >= maxAgeMs),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(keepLatest)
+
+    const prunedIds: string[] = []
+    for (const node of prunable) {
+      const updated: GenerationNode = {
+        ...node,
+        status: 'pruned',
+        updatedAt: now,
+      }
+      this.saveNode(updated)
+      prunedIds.push(node.id)
     }
-    this.saveNode(updated)
-    return { ok: true, node: updated }
+    return { prunedCount: prunedIds.length, prunedIds }
   }
 
   summary(): {
@@ -502,6 +833,7 @@ export class EvolutionLineageStore {
     pendingApprovalCount: number
     promotedCount: number
     rejectedCount: number
+    prunedCount: number
     hackingBlockedCount: number
     activeBaseId: string
     activeBaseDepth: number
@@ -515,6 +847,7 @@ export class EvolutionLineageStore {
       pendingApprovalCount: all.filter((n) => n.status === 'promoted_pending_approval').length,
       promotedCount: all.filter((n) => n.status === 'promoted').length,
       rejectedCount: all.filter((n) => n.status === 'rejected').length,
+      prunedCount: all.filter((n) => n.status === 'pruned').length,
       hackingBlockedCount: all.filter((n) => n.rewardHackingScore >= 0.4).length,
       activeBaseId: active.id,
       activeBaseDepth: active.depth,

@@ -1,15 +1,22 @@
-import { createSignal, onMount, Show, For } from 'solid-js'
+import { createMemo, createSignal, onCleanup, onMount, Show, For } from 'solid-js'
 import {
   api,
-  req,
+  type ChangeEntry,
   type ReviewCoverageManifest,
   type ReviewDisposition,
   type Session,
 } from '../api/client'
-import { DataStateBadge, type OperationalState } from '../components/DataState'
+import type { AppStore } from '../stores/app'
+import { DataStateBadge } from '../components/DataState'
 import { Card, SectionHeader } from '../components/DesignSystem'
+import { DiffViewer } from '../components/MessagePart'
 import { ProgressiveDisclosure } from '../components/ProgressiveDisclosure'
 import { toast } from '../components/Toast'
+import {
+  createChangesFeatureStore,
+  type ChangeFilterType,
+} from '../features/changes'
+import { parseUrl, updateUrl } from '../routing/deepLinks'
 
 const SECTION_TITLES: Record<string, string> = {
   changed_files: '1. Changed Files',
@@ -21,47 +28,50 @@ const SECTION_TITLES: Record<string, string> = {
   analysis_limitations: '7. Analysis Limitations',
 }
 
+type ManifestSectionId = ReviewCoverageManifest['sections'][number]['id']
+
 function manifestStateColor(st: string): string {
   if (st === 'complete') return 'var(--ok)'
   if (st === 'in_progress') return 'var(--accent)'
   return 'var(--warn)'
 }
 
-interface ChangeEntry {
-  id: string
-  type: string
-  path: string
-  diff: string
-  agent: string
-  tools: string[]
-  before: string
-  after: string
-  tests: string
-  verification: string
-  snapshot: string
-  rollback: string
-  approval: string
-  createdAt: number
-}
-
-function approvalTone(approval: string): 'success' | 'warning' | 'error' | 'info' | 'muted' {
-  if (approval === 'approved' || approval === 'merged') return 'success'
-  if (approval === 'pending' || approval === 'in-progress') return 'warning'
-  if (approval === 'rejected' || approval === 'failed') return 'error'
+function changeBadgeTone(c: ChangeEntry): 'success' | 'warning' | 'error' | 'info' | 'muted' {
+  if (c.approval === 'approved' || c.approval === 'merged') return 'success'
+  if (c.verification === 'FAILED_VERIFICATION') return 'error'
+  if (c.verification === 'PARTIALLY_VERIFIED') return 'warning'
+  if (c.verification === 'VERIFIED') return 'success'
+  if (c.type === 'create') return 'info'
   return 'muted'
 }
 
-export default function ChangesPage() {
-  const [changes, setChanges] = createSignal<ChangeEntry[]>([])
-  const [error, setError] = createSignal<string | null>(null)
-  const [state, setState] = createSignal<OperationalState>('loading')
-  const [showAll, setShowAll] = createSignal(false)
+function changeBadgeLabel(c: ChangeEntry): string {
+  if (c.approval) return c.approval
+  if (c.verification) return c.verification.toLowerCase().replace(/_/g, ' ')
+  return 'unreviewed'
+}
+
+export default function ChangesPage(props: { store?: AppStore }) {
+  const initialLink = typeof window !== 'undefined' ? parseUrl() : { workspace: 'changes', resourceId: null }
+  const initialChangeId =
+    initialLink.workspace === 'changes' && initialLink.resourceId ? initialLink.resourceId : null
+
+  const changesStore = createChangesFeatureStore(initialChangeId)
+  const [confirmRevertId, setConfirmRevertId] = createSignal<string | null>(null)
 
   // Review Completeness Manifest state
   const [sessions, setSessions] = createSignal<Session[]>([])
   const [selectedSessionId, setSelectedSessionId] = createSignal<string>('')
   const [manifest, setManifest] = createSignal<ReviewCoverageManifest | null>(null)
   const [generatingManifest, setGeneratingManifest] = createSignal(false)
+
+  const sessionTitleById = createMemo(() => {
+    const map = new Map<string, string>()
+    for (const s of sessions()) {
+      map.set(s.id, s.title || s.id.slice(0, 8))
+    }
+    return map
+  })
 
   const loadManifestForSession = async (sid: string) => {
     if (!sid) return
@@ -91,7 +101,10 @@ export default function ChangesPage() {
     }
   }
 
-  const handleUpdateSectionDisposition = async (sectionId: any, disposition: ReviewDisposition) => {
+  const handleUpdateSectionDisposition = async (
+    sectionId: ManifestSectionId,
+    disposition: ReviewDisposition,
+  ) => {
     const cur = manifest()
     if (!cur) return
     try {
@@ -104,44 +117,58 @@ export default function ChangesPage() {
     }
   }
 
-  const loadChanges = async () => {
-    setState('loading')
-    setError(null)
+  const refreshAll = async () => {
+    const [, sessList] = await Promise.all([
+      changesStore.loadChanges(100),
+      api.listSessions().catch(() => [] as Session[]),
+    ])
+    setSessions(sessList)
+    if (!selectedSessionId() && sessList.length > 0) {
+      const firstId = sessList[0]!.id
+      setSelectedSessionId(firstId)
+      void loadManifestForSession(firstId)
+    } else if (selectedSessionId()) {
+      void loadManifestForSession(selectedSessionId())
+    }
+  }
+
+  const handleConfirmRevert = async (c: ChangeEntry) => {
+    setConfirmRevertId(null)
     try {
-      const [res, sessList] = await Promise.all([
-        req<any>('/changes'),
-        api.listSessions().catch(() => [] as Session[]),
-      ])
-      setSessions(sessList)
-      if (!selectedSessionId() && sessList.length > 0) {
-        const firstId = sessList[0]!.id
-        setSelectedSessionId(firstId)
-        void loadManifestForSession(firstId)
-      } else if (selectedSessionId()) {
-        void loadManifestForSession(selectedSessionId())
+      const res = await changesStore.revertChangeById(c.id)
+      const msg =
+        res.action === 'deleted'
+          ? `Removed created file ${res.path}`
+          : `Restored ${res.path} to pre-change snapshot`
+      toast.success(msg)
+      if (typeof window !== 'undefined' && changesStore.state().selectedChangeId === null) {
+        const current = parseUrl()
+        if (current.workspace === 'changes' && current.resourceId === c.id) {
+          updateUrl('changes', null)
+        }
       }
-      const list: ChangeEntry[] = Array.isArray(res)
-        ? res
-        : (res && Array.isArray(res.changes)
-            ? res.changes
-            : (res && Array.isArray(res.items)
-                ? res.items
-                : []))
-      setChanges(list)
-      setState(list.length > 0 ? 'live' : 'empty')
     } catch (e) {
-      setError(String(e))
-      setState('error')
+      toast.error(`Rewind failed: ${(e as Error).message}`)
     }
   }
 
   onMount(() => {
-    void loadChanges()
+    void refreshAll()
+    if (props.store) {
+      const unsub = props.store.subscribeBus((ev) => {
+        if (ev.type === 'session.updated' || ev.type === 'file.edited') {
+          void changesStore.loadChanges(100)
+        }
+      })
+      onCleanup(unsub)
+    }
   })
 
-  const safeChanges = (): ChangeEntry[] => (Array.isArray(changes()) ? changes() : [])
-  const visibleChanges = (): ChangeEntry[] => (showAll() ? safeChanges() : safeChanges().slice(0, 5))
-  const hasHidden = (): boolean => safeChanges().length > 5
+  const filterChips: Array<{ id: ChangeFilterType; label: () => string }> = [
+    { id: 'all', label: () => `All (${changesStore.stats().total})` },
+    { id: 'create', label: () => `Created (${changesStore.stats().creates})` },
+    { id: 'update', label: () => `Updated (${changesStore.stats().updates})` },
+  ]
 
   return (
     <div
@@ -184,15 +211,15 @@ export default function ChangesPage() {
           <div style={{ flex: '1', 'min-width': '160px' }}>
             <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>Changes</div>
             <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-              Every autonomous mutation traceable — timeline / diff / rewind
+              Every autonomous mutation traceable — unified diff, snapshot provenance, and file-level rewind
             </div>
           </div>
           <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
             <button
               type="button"
               class="btn btn-ghost"
-              onClick={() => void loadChanges()}
-              disabled={state() === 'loading'}
+              onClick={() => void refreshAll()}
+              disabled={changesStore.operationalState() === 'loading'}
               style={{
                 padding: '5px 10px',
                 'font-size': 'var(--fs-xs)',
@@ -203,17 +230,17 @@ export default function ChangesPage() {
             >
               ↻ Refresh
             </button>
-            <DataStateBadge state={state()} />
+            <DataStateBadge state={changesStore.operationalState()} />
           </div>
         </Card>
 
-        <Show when={error()}>
+        <Show when={changesStore.error()}>
           <div class="card" style={{ padding: '12px 16px', color: 'var(--danger)' }}>
-            Error: {error()}
+            Error: {changesStore.error()}
           </div>
         </Show>
 
-        <Show when={state() === 'loading'}>
+        <Show when={changesStore.operationalState() === 'loading'}>
           <Card padding="16px" style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
             <div class="skeleton" style={{ height: '18px', width: '35%' }} />
             <div class="skeleton" style={{ height: '48px', width: '100%' }} />
@@ -221,7 +248,7 @@ export default function ChangesPage() {
           </Card>
         </Show>
 
-        <Show when={safeChanges().length === 0 && state() !== 'loading'}>
+        <Show when={changesStore.changes().length === 0 && changesStore.operationalState() !== 'loading'}>
           <div class="card" style={{ padding: '20px', color: 'var(--fg-muted)', 'text-align': 'center', 'font-size': 'var(--fs-xs)' }}>
             No file changes recorded in this workspace yet.
           </div>
@@ -374,17 +401,26 @@ export default function ChangesPage() {
           </Show>
         </Card>
 
-        {/* Changes list — Progressive Disclosure */}
-        <Show when={visibleChanges().length > 0}>
+        {/* Changes list — Filter Toolbar + Progressive Disclosure + DiffViewer + Rewind */}
+        <Show when={changesStore.changes().length > 0}>
           <Card padding="0">
-            <div style={{ padding: '12px 16px', 'border-bottom': '1px solid var(--border)' }}>
+            <div
+              style={{
+                padding: '12px 16px',
+                'border-bottom': '1px solid var(--border)',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '10px',
+              }}
+            >
               <SectionHeader
                 title="Change History"
-                sub={`${safeChanges().length} total · showing ${visibleChanges().length}`}
+                sub={`${changesStore.stats().filtered} matching · showing ${changesStore.visibleChanges().length} of ${changesStore.stats().total}`}
                 right={
-                  <Show when={hasHidden()}>
+                  <Show when={changesStore.hasHidden()}>
                     <button
-                      onClick={() => setShowAll(!showAll())}
+                      type="button"
+                      onClick={() => changesStore.toggleShowAll()}
                       style={{
                         padding: '4px 10px',
                         'border-radius': 'var(--r-sm)',
@@ -396,95 +432,256 @@ export default function ChangesPage() {
                         cursor: 'pointer',
                       }}
                     >
-                      {showAll() ? 'Show less' : `Show all ${safeChanges().length}`}
+                      {changesStore.state().showAll
+                        ? 'Show less'
+                        : `Show all ${changesStore.filteredChanges().length}`}
                     </button>
                   </Show>
                 }
               />
-            </div>
-            <For each={visibleChanges()}>
-              {(c) => (
-                <ProgressiveDisclosure
-                  title={c.path}
-                  metric={c.type}
-                  badgeLabel={c.approval || 'unreviewed'}
-                  badgeTone={approvalTone(c.approval || 'unreviewed')}
-                >
-                  <div
+
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '8px',
+                  'flex-wrap': 'wrap',
+                }}
+              >
+                <div style={{ display: 'inline-flex', gap: '4px' }} role="group" aria-label="Filter by change type">
+                  <For each={filterChips}>
+                    {(chip) => {
+                      const active = () => changesStore.state().filterType === chip.id
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => changesStore.setFilter(chip.id)}
+                          aria-pressed={active()}
+                          style={{
+                            padding: '4px 9px',
+                            'border-radius': 'var(--r-sm)',
+                            border: active()
+                              ? '1px solid var(--accent-border)'
+                              : '1px solid var(--border)',
+                            background: active() ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                            color: active() ? 'var(--accent)' : 'var(--fg-muted)',
+                            'font-size': 'var(--fs-xs)',
+                            'font-weight': '600',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {chip.label()}
+                        </button>
+                      )
+                    }}
+                  </For>
+                </div>
+
+                <input
+                  type="search"
+                  value={changesStore.state().searchQuery}
+                  onInput={(e) => changesStore.setSearchQuery(e.currentTarget.value)}
+                  placeholder="Filter by file path or agent…"
+                  aria-label="Filter changes by path or agent"
+                  style={{
+                    flex: '1',
+                    'min-width': '180px',
+                    padding: '5px 9px',
+                    'border-radius': 'var(--r-sm)',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-surface)',
+                    color: 'var(--fg)',
+                    'font-size': 'var(--fs-xs)',
+                  }}
+                />
+
+                <Show when={sessions().length > 0}>
+                  <select
+                    value={changesStore.state().sessionFilter}
+                    onChange={(e) => changesStore.setSessionFilter(e.currentTarget.value)}
+                    aria-label="Filter changes by session"
                     style={{
-                      display: 'flex',
-                      'flex-direction': 'column',
-                      gap: '8px',
+                      padding: '5px 8px',
+                      'border-radius': 'var(--r-sm)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--fg)',
                       'font-size': 'var(--fs-xs)',
+                      'max-width': '200px',
                     }}
                   >
-                    {/* Diff */}
-                    <div
-                      style={{
-                        'font-family': 'var(--font-mono)',
-                        background: 'var(--bg-surface)',
-                        padding: '8px',
-                        'border-radius': 'var(--r-sm)',
-                        'white-space': 'pre-wrap',
-                        'word-break': 'break-word',
-                      }}
+                    <option value="">All sessions</option>
+                    <For each={sessions()}>
+                      {(s) => <option value={s.id}>{s.title || s.id.slice(0, 8)}</option>}
+                    </For>
+                  </select>
+                </Show>
+              </div>
+            </div>
+
+            <Show
+              when={changesStore.visibleChanges().length > 0}
+              fallback={
+                <div
+                  style={{
+                    padding: '18px',
+                    color: 'var(--fg-muted)',
+                    'text-align': 'center',
+                    'font-size': 'var(--fs-xs)',
+                  }}
+                >
+                  No changes match the active filters.
+                </div>
+              }
+            >
+              <For each={changesStore.visibleChanges()}>
+                {(c) => {
+                  const isReverting = () => changesStore.revertingId() === c.id
+                  const isConfirming = () => confirmRevertId() === c.id
+                  const isSelected = () => changesStore.state().selectedChangeId === c.id
+                  return (
+                    <ProgressiveDisclosure
+                      title={c.path}
+                      metric={c.type}
+                      badgeLabel={changeBadgeLabel(c)}
+                      badgeTone={changeBadgeTone(c)}
+                      defaultOpen={isSelected()}
                     >
-                      {c.diff}
-                    </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '10px',
+                          'font-size': 'var(--fs-xs)',
+                        }}
+                      >
+                        <DiffViewer
+                          path={c.path}
+                          diff={c.diff}
+                          before={c.before}
+                          after={c.after ?? undefined}
+                        />
 
-                    {/* Metadata row */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '12px',
-                        'flex-wrap': 'wrap',
-                        color: 'var(--fg-subtle)',
-                      }}
-                    >
-                      <span>Agent: {c.agent ?? 'mira'}</span>
-                      <span>Tools: {Array.isArray(c.tools) && c.tools.length > 0 ? c.tools.join(', ') : 'none'}</span>
-                    </div>
+                        {/* Metadata row — honest values only */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            gap: '14px',
+                            'flex-wrap': 'wrap',
+                            color: 'var(--fg-subtle)',
+                          }}
+                        >
+                          <span>Agent: {c.agent ?? 'not recorded'}</span>
+                          <span>
+                            Session:{' '}
+                            {c.sessionId
+                              ? (sessionTitleById().get(c.sessionId) ?? c.sessionId.slice(0, 8))
+                              : 'not recorded'}
+                          </span>
+                          <span>
+                            Tools:{' '}
+                            {Array.isArray(c.tools) && c.tools.length > 0
+                              ? c.tools.join(', ')
+                              : 'not recorded'}
+                          </span>
+                          <span>Tests: {c.tests ?? 'not recorded'}</span>
+                          <span>Verification: {c.verification ?? 'unverified'}</span>
+                        </div>
 
-                    {/* Before/After */}
-                    <div style={{ display: 'flex', gap: '12px', 'flex-wrap': 'wrap' }}>
-                      <span style={{ color: 'var(--danger)' }}>Before: {c.before ? (c.before.length > 80 ? c.before.slice(0, 80) + '…' : c.before) : '(empty)'}</span>
-                      <span style={{ color: 'var(--ok)' }}>After: {c.after ? (c.after.length > 80 ? c.after.slice(0, 80) + '…' : c.after) : '(modified)'}</span>
-                    </div>
+                        {/* Snapshot, timestamp, and Rewind action */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            'justify-content': 'space-between',
+                            gap: '10px',
+                            'flex-wrap': 'wrap',
+                            'padding-top': '4px',
+                            'border-top': '1px solid var(--border)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              gap: '12px',
+                              'flex-wrap': 'wrap',
+                              color: 'var(--fg-faint)',
+                              'font-family': 'var(--font-mono)',
+                            }}
+                          >
+                            <span>Snapshot: {c.snapshot ?? c.id}</span>
+                            <span>Rollback: {c.rollback ?? 'unavailable'}</span>
+                            <span>{new Date(c.createdAt).toLocaleString()}</span>
+                          </div>
 
-                    {/* Verification */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '12px',
-                        'flex-wrap': 'wrap',
-                        color: 'var(--fg-subtle)',
-                      }}
-                    >
-                      <span>Tests: {c.tests ?? 'none'}</span>
-                      <span>Verification: {c.verification ?? 'unverified'}</span>
-                    </div>
-
-                    {/* Snapshot & Rollback */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '12px',
-                        'flex-wrap': 'wrap',
-                        color: 'var(--fg-faint)',
-                      }}
-                    >
-                      <span>Snapshot: {c.snapshot ?? c.id}</span>
-                      <span>Rollback: {c.rollback ?? 'available'}</span>
-                    </div>
-
-                    {/* Timestamp */}
-                    <div style={{ color: 'var(--fg-faint)' }}>
-                      {new Date(c.createdAt).toLocaleString()}
-                    </div>
-                  </div>
-                </ProgressiveDisclosure>
-              )}
-            </For>
+                          <Show when={c.rollback === 'available'}>
+                            <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
+                              <Show
+                                when={isConfirming()}
+                                fallback={
+                                  <button
+                                    type="button"
+                                    class="btn btn-ghost"
+                                    disabled={isReverting()}
+                                    onClick={() => setConfirmRevertId(c.id)}
+                                    style={{
+                                      padding: '4px 10px',
+                                      'font-size': 'var(--fs-xs)',
+                                      border: '1px solid var(--border-strong)',
+                                      'border-radius': 'var(--r-sm)',
+                                      color: 'var(--warn)',
+                                    }}
+                                  >
+                                    {isReverting()
+                                      ? 'Rewinding…'
+                                      : c.type === 'create'
+                                        ? '↩ Rewind (Delete Created File)'
+                                        : '↩ Rewind to Pre-Change'}
+                                  </button>
+                                }
+                              >
+                                <span style={{ color: 'var(--warn)', 'font-weight': '600' }}>
+                                  {c.type === 'create'
+                                    ? 'Delete this newly created file?'
+                                    : 'Restore pre-change snapshot on disk?'}
+                                </span>
+                                <button
+                                  type="button"
+                                  class="btn btn-solid"
+                                  disabled={isReverting()}
+                                  onClick={() => void handleConfirmRevert(c)}
+                                  style={{
+                                    padding: '4px 10px',
+                                    'font-size': 'var(--fs-xs)',
+                                    background: 'var(--danger)',
+                                    color: '#fff',
+                                  }}
+                                >
+                                  {isReverting() ? 'Rewinding…' : 'Confirm Rewind'}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn-ghost"
+                                  onClick={() => setConfirmRevertId(null)}
+                                  style={{
+                                    padding: '4px 8px',
+                                    'font-size': 'var(--fs-xs)',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
+                      </div>
+                    </ProgressiveDisclosure>
+                  )
+                }}
+              </For>
+            </Show>
           </Card>
         </Show>
       </div>
