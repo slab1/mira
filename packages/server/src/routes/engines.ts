@@ -41,7 +41,8 @@ export function mountEngineRoutes(
     }))
     return c.json({
       ok: true,
-      status: 'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 3 + MIRA_ENGINE_REGISTRY.md',
+      status:
+        'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 3 + MIRA_ENGINE_REGISTRY.md',
       count: engines.length,
       engines,
       primary: 'nvidia',
@@ -96,10 +97,10 @@ export function mountEngineRoutes(
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
     try {
-      if (id === 'evolution') {
-        const body = await c.req.json().catch(() => null) as
-          | { candidate?: Record<string, unknown> }
-          | null
+      if (typeof (eng as unknown as { stageCandidate?: unknown }).stageCandidate === 'function') {
+        const body = (await c.req.json().catch(() => null)) as {
+          candidate?: Record<string, unknown>
+        } | null
         if (body?.candidate) {
           const candidate = body.candidate as {
             proposalId: string
@@ -126,10 +127,7 @@ export function mountEngineRoutes(
         }
       }
       const result = await registry.upgrade(id)
-      return c.json(
-        { ok: result.upgraded, id, upgrade: result },
-        result.upgraded ? 200 : 409,
-      )
+      return c.json({ ok: result.upgraded, id, upgrade: result }, result.upgraded ? 200 : 409)
     } catch (e) {
       return c.json({ error: String(e).slice(0, 500), id }, 500)
     }
@@ -141,7 +139,10 @@ export function mountEngineRoutes(
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
     if (!registry.priorOf(id)) {
-      return c.json({ ok: false, error: 'no successful upgrade to roll back', id, rolledBack: false }, 409)
+      return c.json(
+        { ok: false, error: 'no successful upgrade to roll back', id, rolledBack: false },
+        409,
+      )
     }
     try {
       await registry.rollback(id)

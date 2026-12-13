@@ -19,6 +19,11 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
@@ -34,20 +39,34 @@ export class RetrievalEngine implements MiraEngine {
     let status: HealthReport['status'] = 'healthy'
     let message = 'retrieval ready (TF-IDF cosine + semantic)'
     try {
-      const { MemoryController, probeMemoryStorage } = await import('../memory/memory_controller.js')
+      const { MemoryController, probeMemoryStorage } =
+        await import('../memory/memory_controller.js')
       const probe = probeMemoryStorage()
       if (probe.errors.length > 0) {
         status = 'degraded'
         message = probe.errors.join('; ').slice(0, 200)
-        details = { probeHits: 0, memoryDir: probe.memoryDir, hasEpisodic: probe.hasEpisodic, errors: probe.errors } as unknown as JsonValue
+        details = {
+          probeHits: 0,
+          memoryDir: probe.memoryDir,
+          hasEpisodic: probe.hasEpisodic,
+          errors: probe.errors,
+        } as unknown as JsonValue
       } else if (!probe.hasEpisodic) {
         status = 'degraded'
         message = 'memory store empty (fresh)'
-        details = { probeHits: 0, memoryDir: probe.memoryDir, hasEpisodic: false } as unknown as JsonValue
+        details = {
+          probeHits: 0,
+          memoryDir: probe.memoryDir,
+          hasEpisodic: false,
+        } as unknown as JsonValue
       } else {
         const mc = new MemoryController({ readOnly: true })
         const hits = await mc.retrieve_similar_experiences('health probe', SYSTEM_MEMORY_SCOPE, 1)
-        details = { probeHits: hits.length, memoryDir: mc.memoryDir, hasEpisodic: true } as unknown as JsonValue
+        details = {
+          probeHits: hits.length,
+          memoryDir: mc.memoryDir,
+          hasEpisodic: true,
+        } as unknown as JsonValue
       }
     } catch (e) {
       status = 'degraded'
@@ -77,7 +96,12 @@ export class RetrievalEngine implements MiraEngine {
         successRate: 0,
         costDelta: 0,
         timestamp: Date.now(),
-        details: { status: h.status, measured: false, unavailable: true, reason: h.message } as unknown as JsonValue,
+        details: {
+          status: h.status,
+          measured: false,
+          unavailable: true,
+          reason: h.message,
+        } as unknown as JsonValue,
       }
     }
     return {
@@ -90,19 +114,37 @@ export class RetrievalEngine implements MiraEngine {
       details: { status: h.status, measured: true } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'retrieval',
+    scope: [
+      'packages/server/src/codegraph/',
+      'packages/server/src/symbols/',
+      'packages/server/src/engines/retrieval.ts',
+    ],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return {
-      id: this.id,
-      fromVersion: this.version,
-      toVersion: this.version,
-      upgraded: false,
-      reason: 'refused upgrade: verified engine artifact required',
-      timestamp: Date.now(),
-    }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
     if (this.prior) {
       this.version = this.prior
       this.prior = null

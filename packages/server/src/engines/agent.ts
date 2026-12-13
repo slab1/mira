@@ -20,6 +20,11 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export class AgentEngine implements MiraEngine {
@@ -168,19 +173,33 @@ export class AgentEngine implements MiraEngine {
     }
     return true
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'agent',
+    scope: ['packages/server/src/agents/', 'packages/server/src/engines/agent.ts'],
+  })
 
-  async upgrade(): Promise<UpgradeResult> {
-    return {
-      id: this.id,
-      fromVersion: this.version,
-      toVersion: this.version,
-      upgraded: false,
-      reason: 'refused upgrade: verified engine artifact required',
-      timestamp: Date.now(),
-    }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
   }
 
   async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
     if (this.prior) {
       this.version = this.prior
       this.prior = null

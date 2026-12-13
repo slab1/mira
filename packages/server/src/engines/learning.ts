@@ -19,6 +19,11 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export class LearningEngine implements MiraEngine {
@@ -26,10 +31,12 @@ export class LearningEngine implements MiraEngine {
   version = '0.1.0'
   capabilities = ['scheduler', 'knowledge', 'skill-synthesizer', 'online']
   private prior: string | null = null
-  constructor(private deps?: {
-    schedulerStatus?: () => unknown
-    skillSynthesizerAvailable?: () => boolean
-  }) {}
+  constructor(
+    private deps?: {
+      schedulerStatus?: () => unknown
+      skillSynthesizerAvailable?: () => boolean
+    },
+  ) {}
 
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
@@ -41,10 +48,9 @@ export class LearningEngine implements MiraEngine {
       online: await this.importAvailable('../learning/online.js'),
       usage: await this.importAvailable('../learning/usage.js'),
       improvement: await this.importAvailable('../learning/improvement.js'),
-      skillSynthesizer:
-        this.deps?.skillSynthesizerAvailable
-          ? this.deps.skillSynthesizerAvailable()
-          : await this.importAvailable('../../../../platforms/skill_synthesizer.ts'),
+      skillSynthesizer: this.deps?.skillSynthesizerAvailable
+        ? this.deps.skillSynthesizerAvailable()
+        : await this.importAvailable('../../../../platforms/skill_synthesizer.ts'),
     }
 
     if (this.deps?.schedulerStatus) {
@@ -57,12 +63,10 @@ export class LearningEngine implements MiraEngine {
 
     const statusRecord =
       schedulerStatus && typeof schedulerStatus === 'object'
-        ? schedulerStatus as Record<string, unknown>
+        ? (schedulerStatus as Record<string, unknown>)
         : null
     const schedulerStarted =
-      statusRecord && typeof statusRecord.started === 'boolean'
-        ? statusRecord.started
-        : null
+      statusRecord && typeof statusRecord.started === 'boolean' ? statusRecord.started : null
     const allModulesAvailable =
       checks.scheduler &&
       checks.knowledge &&
@@ -78,9 +82,10 @@ export class LearningEngine implements MiraEngine {
     const missing = Object.entries(checks)
       .filter(([, available]) => !available)
       .map(([name]) => name)
-    const message = status === 'healthy'
-      ? `learning ready; scheduler=${schedulerStarted === null ? 'unknown' : schedulerStarted ? 'started' : 'stopped'}`
-      : `learning degraded${missing.length ? `; missing=${missing.join(',')}` : ''}${schedulerStarted === false ? '; scheduler=stopped' : ''}${schedulerStatusError ? `; schedulerStatus=${schedulerStatusError}` : ''}`
+    const message =
+      status === 'healthy'
+        ? `learning ready; scheduler=${schedulerStarted === null ? 'unknown' : schedulerStarted ? 'started' : 'stopped'}`
+        : `learning degraded${missing.length ? `; missing=${missing.join(',')}` : ''}${schedulerStarted === false ? '; scheduler=stopped' : ''}${schedulerStatusError ? `; schedulerStatus=${schedulerStatusError}` : ''}`
     const details = {
       ...checks,
       schedulerStatus,
@@ -107,7 +112,10 @@ export class LearningEngine implements MiraEngine {
     const checks = [
       { name: 'scheduler_module', passed: details.scheduler === true },
       { name: 'knowledge_module', passed: details.knowledge === true },
-      { name: 'online_usage_improvement', passed: details.online === true && details.usage === true && details.improvement === true },
+      {
+        name: 'online_usage_improvement',
+        passed: details.online === true && details.usage === true && details.improvement === true,
+      },
       { name: 'skill_synthesizer', passed: details.skillSynthesizer === true },
       {
         name: 'scheduler_status',
@@ -126,7 +134,12 @@ export class LearningEngine implements MiraEngine {
       successRate: Math.round((passed / checks.length) * 1000) / 1000,
       costDelta: 0,
       timestamp: Date.now(),
-      details: { health: h.status, measured: true, unavailable: false, checks } as unknown as JsonValue,
+      details: {
+        health: h.status,
+        measured: true,
+        unavailable: false,
+        checks,
+      } as unknown as JsonValue,
     }
   }
 
@@ -138,6 +151,35 @@ export class LearningEngine implements MiraEngine {
       return false
     }
   }
-  async upgrade(): Promise<UpgradeResult> { return { id:this.id, fromVersion:this.version, toVersion:this.version, upgraded:false, reason:'refused upgrade: verified engine artifact required', timestamp: Date.now()} }
-  async rollback(): Promise<void> { if(this.prior){ this.version=this.prior; this.prior=null } }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'learning',
+    scope: ['packages/server/src/learning/', 'packages/server/src/engines/learning.ts'],
+  })
+
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
+  }
+  async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
+    if (this.prior) {
+      this.version = this.prior
+      this.prior = null
+    }
+  }
 }

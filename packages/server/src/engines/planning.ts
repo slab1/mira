@@ -19,6 +19,11 @@
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
+import {
+  VerifiedArtifactUpgrader,
+  type CandidateArtifact,
+  type ArtifactVerifier,
+} from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 
 export class PlanningEngine implements MiraEngine {
@@ -46,13 +51,12 @@ export class PlanningEngine implements MiraEngine {
     try {
       const mod = await this.loadTodoModule()
       const candidate = (mod.tool ?? mod.default) as
-        | { schema?: { safeParse?: unknown }; execute?: unknown }
-        | undefined
+        { schema?: { safeParse?: unknown }; execute?: unknown } | undefined
       const hasTool = !!candidate
       const executable = Boolean(
         candidate &&
-          typeof candidate.execute === 'function' &&
-          typeof candidate.schema?.safeParse === 'function',
+        typeof candidate.execute === 'function' &&
+        typeof candidate.schema?.safeParse === 'function',
       )
       details = { todowrite: hasTool, executable } as unknown as JsonValue
       if (!hasTool) {
@@ -67,7 +71,16 @@ export class PlanningEngine implements MiraEngine {
       message = String(e).slice(0, 200)
       details = { error: message } as unknown as JsonValue
     }
-    return { id: this.id, version: this.version, status, latencyMs: Date.now() - t0, message, details, timestamp: Date.now(), capabilities: this.capabilities }
+    return {
+      id: this.id,
+      version: this.version,
+      status,
+      latencyMs: Date.now() - t0,
+      message,
+      details,
+      timestamp: Date.now(),
+      capabilities: this.capabilities,
+    }
   }
 
   async benchmark(): Promise<BenchmarkReport> {
@@ -94,7 +107,10 @@ export class PlanningEngine implements MiraEngine {
     const todoTool = (mod.tool ?? mod.default) as
       | {
           schema?: { safeParse?: (input: unknown) => { success: boolean; data?: unknown } }
-          execute?: (args: { todos: Array<Record<string, unknown>> }, ctx: Record<string, unknown>) => Promise<{ ok?: boolean; count?: number }>
+          execute?: (
+            args: { todos: Array<Record<string, unknown>> },
+            ctx: Record<string, unknown>,
+          ) => Promise<{ ok?: boolean; count?: number }>
         }
       | undefined
 
@@ -126,13 +142,26 @@ export class PlanningEngine implements MiraEngine {
       try {
         const planInput = {
           todos: [
-            { id: `bench-${i}-1`, content: 'Analyze target', status: 'in_progress', priority: 'high' },
-            { id: `bench-${i}-2`, content: 'Apply verification', status: 'pending', priority: 'medium' },
+            {
+              id: `bench-${i}-1`,
+              content: 'Analyze target',
+              status: 'in_progress',
+              priority: 'high',
+            },
+            {
+              id: `bench-${i}-2`,
+              content: 'Apply verification',
+              status: 'pending',
+              priority: 'medium',
+            },
           ],
         }
         const parsed = todoTool.schema.safeParse(planInput)
         if (parsed.success) {
-          const res = await todoTool.execute(parsed.data as { todos: Array<Record<string, unknown>> }, {})
+          const res = await todoTool.execute(
+            parsed.data as { todos: Array<Record<string, unknown>> },
+            {},
+          )
           if (res?.ok === true && res.count === 2) passes++
         }
       } catch {}
@@ -141,13 +170,26 @@ export class PlanningEngine implements MiraEngine {
       try {
         const transitionInput = {
           todos: [
-            { id: `bench-${i}-1`, content: 'Analyze target', status: 'completed', priority: 'high' },
-            { id: `bench-${i}-2`, content: 'Apply verification', status: 'in_progress', priority: 'medium' },
+            {
+              id: `bench-${i}-1`,
+              content: 'Analyze target',
+              status: 'completed',
+              priority: 'high',
+            },
+            {
+              id: `bench-${i}-2`,
+              content: 'Apply verification',
+              status: 'in_progress',
+              priority: 'medium',
+            },
           ],
         }
         const parsed = todoTool.schema.safeParse(transitionInput)
         if (parsed.success) {
-          const res = await todoTool.execute(parsed.data as { todos: Array<Record<string, unknown>> }, {})
+          const res = await todoTool.execute(
+            parsed.data as { todos: Array<Record<string, unknown>> },
+            {},
+          )
           if (res?.ok === true && res.count === 2) passes++
         }
       } catch {}
@@ -187,7 +229,35 @@ export class PlanningEngine implements MiraEngine {
       } as unknown as JsonValue,
     }
   }
+  private upgrader = new VerifiedArtifactUpgrader({
+    engineId: 'planning',
+    scope: ['packages/server/src/strategic/', 'packages/server/src/engines/planning.ts'],
+  })
 
-  async upgrade(): Promise<UpgradeResult> { return { id: this.id, fromVersion: this.version, toVersion: this.version, upgraded: false, reason: 'refused upgrade: verified engine artifact required', timestamp: Date.now() } }
-  async rollback(): Promise<void> { if (this.prior) { this.version = this.prior; this.prior = null } }
+  /** Stage a verified candidate artifact (shape and scope checked) for the next upgrade(). */
+  stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
+    return this.upgrader.stage(artifact)
+  }
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.upgrader.setVerifier(v)
+  }
+
+  async upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult> {
+    const r = await this.upgrader.upgrade(this.version, candidate)
+    if (r.upgraded) this.version = r.toVersion
+    return { id: this.id, ...r, timestamp: Date.now() }
+  }
+  async rollback(): Promise<void> {
+    const prev = this.upgrader.rollback()
+    if (prev) {
+      this.version = prev
+      return
+    }
+    if (this.prior) {
+      this.version = this.prior
+      this.prior = null
+    }
+  }
 }

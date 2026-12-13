@@ -8,26 +8,13 @@
 import { createHash } from 'node:crypto'
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import type { JsonValue } from '../types/index.js'
+import {
+  nextPatchVersion,
+  type ArtifactVerifier,
+  type CandidateArtifact,
+} from './artifact-upgrade.js'
 
-export interface CandidateArtifact {
-  proposalId: string
-  version?: string
-  patchHash: string
-  verification: {
-    verified: boolean
-    provenance?: string
-    timestamp?: number
-  }
-  targetFiles?: string[]
-  appliedBy?: string
-}
-
-function nextPatchVersion(version: string): string {
-  const parts = version.split('.').map((n) => (Number.isFinite(Number(n)) ? Number(n) : 0))
-  while (parts.length < 3) parts.push(0)
-  parts[2] = (parts[2] ?? 0) + 1
-  return parts.join('.')
-}
+export type { CandidateArtifact }
 
 export class EvolutionEngine implements MiraEngine {
   id = 'evolution'
@@ -36,6 +23,7 @@ export class EvolutionEngine implements MiraEngine {
   private prior: string | null = null
   private activeArtifact: CandidateArtifact | null = null
   private stagedArtifact: CandidateArtifact | null = null
+  private verifier?: ArtifactVerifier
   private priorArtifacts: Array<{ version: string; artifact: CandidateArtifact | null }> = []
 
   constructor(
@@ -45,6 +33,11 @@ export class EvolutionEngine implements MiraEngine {
       verifyLedgerIntegrity?: () => boolean | Promise<boolean>
     },
   ) {}
+
+  /** Install the governance-backed verifier (see EngineRegistry.setArtifactVerifier). */
+  setArtifactVerifier(v: ArtifactVerifier | undefined): void {
+    this.verifier = v
+  }
 
   stageCandidate(artifact: CandidateArtifact): { staged: boolean; reason?: string } {
     if (!artifact || typeof artifact.proposalId !== 'string' || !artifact.proposalId.trim()) {
@@ -170,8 +163,7 @@ export class EvolutionEngine implements MiraEngine {
       const digest = createHash('sha256')
         .update(`${this.activeArtifact.proposalId}:${this.activeArtifact.patchHash}`)
         .digest('hex')
-      const validArtifact =
-        this.activeArtifact.verification?.verified === true && Boolean(digest)
+      const validArtifact = this.activeArtifact.verification?.verified === true && Boolean(digest)
       checks.push({
         name: 'active_artifact_integrity',
         passed: validArtifact,
@@ -245,6 +237,25 @@ export class EvolutionEngine implements MiraEngine {
         upgraded: false,
         reason: check.reason,
         timestamp: Date.now(),
+      }
+    }
+
+    if (this.verifier) {
+      let verdict: { ok: boolean; reason?: string }
+      try {
+        verdict = await this.verifier(check.artifact)
+      } catch (e) {
+        verdict = { ok: false, reason: `verifier error: ${String(e).slice(0, 200)}` }
+      }
+      if (!verdict.ok) {
+        return {
+          id: this.id,
+          fromVersion: this.version,
+          toVersion: this.version,
+          upgraded: false,
+          reason: `refused upgrade: ${verdict.reason ?? 'artifact not confirmed by governance'}`,
+          timestamp: Date.now(),
+        }
       }
     }
 
