@@ -9,7 +9,7 @@
  * - Copy button for outputs
  */
 
-import { Show, createMemo, createSignal, createEffect, onMount, onCleanup } from 'solid-js'
+import { Show, createMemo, createSignal, createEffect } from 'solid-js'
 import type { Part } from '../rpc/client'
 import { rpc } from '../rpc/client'
 import { getColorMode } from '../lib/a11y'

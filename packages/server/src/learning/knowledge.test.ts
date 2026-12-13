@@ -218,6 +218,7 @@ describe('H3-E knowledge graph write paths', () => {
       body: JSON.stringify({}),
     })
     expect(first.status).toBe(201)
+    const afterFirst = system.knowledge.list().length
     const second = await app.request(`/finding/${f.id}/promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -226,6 +227,8 @@ describe('H3-E knowledge graph write paths', () => {
     expect(second.status).toBe(409)
     const body = (await second.json()) as { error?: string }
     expect(body.error).toBe('already resolved')
+    // a rejected re-promotion must not write a duplicate knowledge entry
+    expect(system.knowledge.list().length).toBe(afterFirst)
   })
 })
 

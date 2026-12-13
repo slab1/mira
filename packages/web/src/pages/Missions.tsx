@@ -1166,7 +1166,7 @@ export default function MissionsPage(props: {
                   <Show when={sessions().length > 0}>
                     <span style={{ color: 'var(--fg-faint)', 'font-weight': 400 }}>
                       {' '}
-                      · {sessions().length}
+                      · {fmtInt(sessions().length)}
                     </span>
                   </Show>
                 </span>
@@ -1779,7 +1779,7 @@ export default function MissionsPage(props: {
                               value={
                                 costLoading() && !snapshots() ? '' : String(fileChanges().length)
                               }
-                              hint={`${snapshots().length} snapshot${snapshots().length === 1 ? '' : 's'}`}
+                              hint={`${fmtInt(snapshots().length)} snapshot${snapshots().length === 1 ? '' : 's'}`}
                               loading={snapshotsLoading() && snapshots().length === 0}
                             />
                             <StatTile

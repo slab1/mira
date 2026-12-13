@@ -6,7 +6,7 @@
  */
 
 import { createSignal, createEffect, onCleanup, Show } from 'solid-js'
-import { createTerminalSocket, type JsonValue } from '../rpc/client'
+import { createTerminalSocket } from '../rpc/client'
 
 type Props = {
   open: boolean

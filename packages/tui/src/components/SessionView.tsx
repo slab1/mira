@@ -18,8 +18,8 @@ import ToolCallView from './ToolCallView'
 import ProvenanceView from './ProvenanceView'
 import ConfirmDialog from './ConfirmDialog'
 import { rpc } from '../rpc/client'
-import { surface, space, font, text, semantic } from '../lib/tokens'
-import { rovingIndex, focusGroupStyle } from '../lib/focus'
+import { surface, space, font, text } from '../lib/tokens'
+import { rovingIndex } from '../lib/focus'
 import { getColorMode } from '../lib/a11y'
 import type { FocusGroup } from '../lib/focus'
 
@@ -60,8 +60,9 @@ function formatElapsed(ms: number): string {
 
 // ── Syntax highlighting (lightweight, no deps) ──────────────────
 
-function highlightCode(text: string, lang?: string): string {
-  // For TUI preview we return plain text; real terminal would use SGR
+function highlightCode(text: string): string {
+  // For TUI preview we return plain text; real terminal would use SGR.
+  // The language is exposed as data-lang on the <code> element instead.
   return text
 }
 
@@ -85,7 +86,7 @@ function CodeBlock(props: { code: string; lang?: string }) {
         'line-height': '1.5',
       }}
     >
-      <code>{highlightCode(props.code, props.lang)}</code>
+      <code data-lang={props.lang}>{highlightCode(props.code)}</code>
     </pre>
   )
 }

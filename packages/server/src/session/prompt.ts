@@ -22,12 +22,8 @@
  *   3. Return final SSE stream
  */
 
-import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
-import type { PermissionManager } from '../permission/index.js'
-import type { Gateway, GatewayContentPart } from '../gateway/index.js'
-import type { GatewayRouter } from '../gateway/router.js'
-import type { SubgatewayRegistry } from '../gateway/registry.js'
+import type { GatewayContentPart } from '../gateway/index.js'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
 import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
@@ -44,18 +40,17 @@ import {
   evaluateMutatingCompletion,
 } from '../verification.js'
 import type { Todo, JsonValue, MiraConfig } from '../types/index.js'
-import type { MiraDB } from '../storage/db.js'
 import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills, recommendSkills } from '../skills/loader.js'
 import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
-import { buildRegistry, resolveModel, resolveWithFallbacks } from '../gateway/provider.js'
+import { buildRegistry } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
-import { existsSync, mkdirSync, cpSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { relative } from 'node:path'
 import { classifyBashArity } from '../permission/index.js'
 import {
@@ -103,17 +98,11 @@ import {
   summarizeToolTraces,
   getRouter,
   getRegistry,
-  isGatewayRouter,
-  isSubgatewayRegistry,
   resolveLane,
   laneCostCap,
-  tierModel,
-  priceForModel,
   estimateCostUSD,
-  getRetiredModels,
   isRetired,
   resolveEffectiveModel,
-  resolveModelViaGateway,
 } from './helpers.js'
 
 const INTRO_NON_NAME_WORDS = new Set([
@@ -315,6 +304,7 @@ export class SessionPrompt {
     args?: Record<string, JsonValue>
     step?: number
     stepText?: string
+    stepReasoning?: string
   }): void {
     const title = `Doom loop: ${input.tool} — ${input.reason.slice(0, 80)}`
     const body = [
@@ -324,6 +314,7 @@ export class SessionPrompt {
       input.pattern?.length ? `Sequence: ${input.pattern.join(' → ')}` : null,
       input.step !== undefined ? `Step: ${input.step}` : null,
       input.stepText ? `LLM output: ${input.stepText.slice(0, 500)}` : null,
+      input.stepReasoning ? `Reasoning: ${input.stepReasoning.slice(0, 500)}` : null,
       `Session: ${input.sessionID}`,
       `At: ${new Date().toISOString()}`,
     ]
@@ -3334,6 +3325,7 @@ export class SessionPrompt {
                 pattern: llmSignal.pattern,
                 step,
                 stepText,
+                stepReasoning,
               })
               accumulatedText += `\n\n[System: ${msg}]\n`
               messages.push({ role: 'assistant', content: accumulatedText })

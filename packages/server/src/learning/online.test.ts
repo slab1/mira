@@ -11,7 +11,6 @@ import {
   clearDomainCooldowns,
   activeDomainCooldowns,
 } from './online.js'
-import type { Insight } from './online.js'
 import { KnowledgeBase } from './knowledge.js'
 import type { JsonValue } from '../types/index.js'
 
@@ -203,9 +202,7 @@ describe('OnlineLearner — keyless fallbacks + dedupe + LLM', () => {
       }),
     }
     const learner = new OnlineLearner({ gateway: gateway as never } as never, docsWhereTheLLMWins)
-    const insights = await learner.learnOnce([
-      { query: 'agent tool pinning', category: 'agent-technique' },
-    ])
+    const insights = await learner.learnOnce([topic])
     expect(insights.length).toBe(1)
     expect(insights[0].summary).toContain('Deterministic caching')
     // id must hash from (url + pattern)

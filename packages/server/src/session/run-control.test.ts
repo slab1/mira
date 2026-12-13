@@ -53,6 +53,8 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
 
     const capturedPrompts: string[][] = []
     let streamCalls = 0
+    // Assigned after `gateway` is built; the stub's closure reads it first.
+    // eslint-disable-next-line prefer-const
     let sp!: SessionPrompt
     let assistantMessageID = ''
     let sessionID = ''

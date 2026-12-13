@@ -11,7 +11,7 @@
  */
 
 import { createSignal, Show, For, type JSX } from 'solid-js'
-import { Card, SectionHeader, MetricCard, StatusBadge, StatusTone } from './DesignSystem'
+import { Card, MetricCard, StatusTone } from './DesignSystem'
 
 /* ── Alert Section ─────────────────────────────────────────────────────── */
 

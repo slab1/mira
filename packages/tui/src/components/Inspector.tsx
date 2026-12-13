@@ -8,7 +8,7 @@
  */
 
 import { For, Show, createSignal, createEffect, onCleanup, createMemo } from 'solid-js'
-import { rpc, type Todo, type ToolInfo, type Job, type Finding } from '../rpc/client'
+import { rpc, type ToolInfo, type Job, type Finding } from '../rpc/client'
 import type { SessionStore } from '../stores/session'
 import { toast } from './Toast'
 
@@ -1512,6 +1512,7 @@ export default function Inspector(props: {
                                   await rpc.resolveFinding(f.id)
                                   await loadFindings()
                                 } catch (e) {
+                                  console.error('resolveFinding failed:', e)
                                   setResolving(false)
                                 } finally {
                                   setResolving(false)
