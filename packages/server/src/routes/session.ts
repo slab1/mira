@@ -1,3 +1,4 @@
+import { TrainingApprovals } from '../learning/training-export.js'
 import type { Hono, Context } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
@@ -186,7 +187,8 @@ export function mountSessionRoutes(
     if (body.allocateWorkspace === false && deps.workspaceManager) {
       return c.json(
         {
-          error: 'allocateWorkspace=false bypass is forbidden; project sessions require an isolated workspace',
+          error:
+            'allocateWorkspace=false bypass is forbidden; project sessions require an isolated workspace',
           code: 'WORKSPACE_FORBIDDEN',
         },
         403,
@@ -256,7 +258,8 @@ export function mountSessionRoutes(
       cwd: (rawSession as Partial<SessionRow>).cwd ?? null,
       projectId: (rawSession as Partial<SessionRow>).projectId ?? null,
       workspaceId: (rawSession as Partial<SessionRow>).workspaceId ?? null,
-      selectedWorkingDirectory: (rawSession as Partial<SessionRow>).selectedWorkingDirectory ?? null,
+      selectedWorkingDirectory:
+        (rawSession as Partial<SessionRow>).selectedWorkingDirectory ?? null,
     }
     const projectContext = (rawSession as { projectContext?: unknown }).projectContext
     deps.sessionOwnerCache?.set(session.id, {
@@ -369,11 +372,7 @@ export function mountSessionRoutes(
     if (!body || typeof body !== 'object') {
       return c.json({ error: 'invalid payload' }, 400)
     }
-    if (
-      body.cwd !== undefined ||
-      body.projectId !== undefined ||
-      body.workspaceId !== undefined
-    ) {
+    if (body.cwd !== undefined || body.projectId !== undefined || body.workspaceId !== undefined) {
       if (deps.workspaceManager) {
         try {
           deps.workspaceManager.assertSessionWorkspaceImmutable(id, {
@@ -389,14 +388,15 @@ export function mountSessionRoutes(
         }
       }
       if (
-        (body.workspaceId !== undefined && session.workspaceId && body.workspaceId !== session.workspaceId) ||
-        (body.projectId !== undefined && session.projectId && body.projectId !== session.projectId) ||
+        (body.workspaceId !== undefined &&
+          session.workspaceId &&
+          body.workspaceId !== session.workspaceId) ||
+        (body.projectId !== undefined &&
+          session.projectId &&
+          body.projectId !== session.projectId) ||
         (body.cwd !== undefined && session.cwd && body.cwd !== session.cwd)
       ) {
-        return c.json(
-          { error: `Session ${id} workspace context is immutable mid-session` },
-          409,
-        )
+        return c.json({ error: `Session ${id} workspace context is immutable mid-session` }, 409)
       }
     }
     const patch: Record<string, unknown> = { updatedAt: Date.now() }
@@ -483,11 +483,16 @@ export function mountSessionRoutes(
         for (const p of m.parts ?? []) {
           if (p.type === 'text' && p.text) lines.push(p.text)
           else if (p.type === 'file') {
-            const meta = (p.args && typeof p.args === 'object' ? p.args : {}) as Record<string, unknown>
+            const meta = (p.args && typeof p.args === 'object' ? p.args : {}) as Record<
+              string,
+              unknown
+            >
             const name = typeof meta.name === 'string' && meta.name ? meta.name : 'attachment'
             const mime = typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : ''
             const size = typeof meta.size === 'number' ? meta.size : undefined
-            const details = [mime, size !== undefined ? `${size} bytes` : ''].filter(Boolean).join(', ')
+            const details = [mime, size !== undefined ? `${size} bytes` : '']
+              .filter(Boolean)
+              .join(', ')
             lines.push(`> 📎 Attachment: \`${name}\`${details ? ` (${details})` : ''}`)
           } else if (p.type === 'tool-call') lines.push(`> 🔧 \`${p.tool}\``)
           else if (p.type === 'tool-result')
@@ -511,6 +516,26 @@ export function mountSessionRoutes(
       todos,
       snapshots,
     })
+  })
+  // Owner opt-in/out of using this session for model training. Default off.
+  app.post('/session/:id/training-approval', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    const body = (await c.req.json().catch(() => null)) as { approved?: unknown } | null
+    if (!body || typeof body.approved !== 'boolean') {
+      return c.json({ error: 'body must be {"approved": boolean}' }, 400)
+    }
+    new TrainingApprovals(db).set(id, body.approved)
+    return c.json({ ok: true, approved: body.approved })
+  })
+  app.get('/session/:id/training-approval', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    return c.json({ approved: new TrainingApprovals(db).isApproved(id) })
   })
   app.post('/session/import', async (c: Context) => {
     const raw = await c.req.json().catch(() => null)
