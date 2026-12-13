@@ -193,12 +193,8 @@ export class CanaryMonitor {
 
   /** Record a new metric window and evaluate gates */
   record(canaryId: string, metrics: CanaryMetrics, lane: 'canary' | 'default' = 'canary'): void {
-    const baseline = this.baselines.get(canaryId)
-    if (!baseline) {
-      // No baseline — initialize as baseline
-      this.baselines.set(canaryId, { ...metrics })
-      baseline as unknown as CanaryMetrics | null // for tsc
-    }
+    // No baseline yet — the first sample becomes the baseline.
+    if (!this.baselines.has(canaryId)) this.baselines.set(canaryId, { ...metrics })
     const base = this.baselines.get(canaryId) ?? metrics
     const list = this.history.get(canaryId) ?? []
     list.push({ ...metrics })

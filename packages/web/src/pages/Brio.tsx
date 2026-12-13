@@ -288,6 +288,7 @@ export default function Brio() {
         return defaultApiUrl().replace(/\/$/, '')
       }
     })()
+    let networkError = ''
     const doPost = async (path: string) => {
       try {
         const json = await req<unknown>(path, {
@@ -297,6 +298,7 @@ export default function Brio() {
         })
         return { res: { ok: true, status: 200 }, json }
       } catch (e) {
+        networkError = String(e)
         return { res: { ok: false, status: 500 }, json: { error: String(e) } }
       }
     }
@@ -327,7 +329,8 @@ export default function Brio() {
         } as BrioResultErr
       }
     } catch (e) {
-      // network — try v1 direct
+      // network — try v1 direct, but remember why this attempt failed
+      networkError = String(e)
     }
     try {
       const { res, json } = await doPost('/v1/brio')
@@ -349,7 +352,7 @@ export default function Brio() {
       return {
         ok: false,
         error: String(e),
-        hint: 'Is colibri running? `COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000` (or set provider.colibri.baseURL). See https://github.com/JustVugg/colibri',
+        hint: `Is colibri running? \`COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000\` (or set provider.colibri.baseURL). See https://github.com/JustVugg/colibri. Mira API: ${base}${networkError ? ` (earlier attempt: ${networkError})` : ''}`,
         baseURL: colibriBase(),
       } as BrioResultErr
     }
@@ -1698,6 +1701,16 @@ export default function Brio() {
                     {resultRaw()?.baseURL ?? colibriBase()}
                   </span>
                   <span>completion_tokens: 0 (scored without generating)</span>
+                  <Show when={usage()}>
+                    <span>
+                      read_tokens:{' '}
+                      {String(
+                        (usage() as Record<string, unknown>).read_tokens ??
+                          (usage() as Record<string, unknown>).total_tokens ??
+                          '?',
+                      )}
+                    </span>
+                  </Show>
                 </div>
               </div>
             </Show>

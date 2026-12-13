@@ -243,6 +243,17 @@ export async function compactMessages(
     ...tail,
   ]
 
+  // The summary can still leave the transcript over the model's window: drop the
+  // oldest tail messages (never the summary) until it fits, keeping tool results
+  // attached to their calls.
+  const summaryIndex = systemMessages.length
+  while (estimateTokens(compacted) > contextLimit && compacted.length > summaryIndex + 2) {
+    compacted.splice(summaryIndex + 1, 1)
+    while (compacted[summaryIndex + 1]?.role === 'tool' && compacted.length > summaryIndex + 2) {
+      compacted.splice(summaryIndex + 1, 1)
+    }
+  }
+
   return {
     messages: compacted,
     summary,
@@ -264,6 +275,7 @@ export async function progressiveCompact(
   let current = messages
   let iterations = 0
   const maxIterations = 3
+  let previousRatio = Infinity
 
   while (iterations < maxIterations) {
     const { needed, tokenEstimate, ratio } = await needsCompaction(
@@ -280,6 +292,9 @@ export async function progressiveCompact(
         tokenEstimate,
       }
     }
+    // A pass that did not lower context usage will not help; stop re-summarising.
+    if (ratio >= previousRatio) break
+    previousRatio = ratio
     const result = await compactMessages(gateway, current, {
       ...opts,
       keepTailRatio: Math.max(0.15, (opts.keepTailRatio ?? 0.25) - iterations * 0.05),

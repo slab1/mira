@@ -63,12 +63,15 @@ export class AgentEngine implements MiraEngine {
           return this.isValidTemplate(template)
         })
       subagentsReady = laneContractReady && names.has('explorer') && names.has('fixer')
+      const unsafeReadonlyTemplates: string[] = []
       readonlySafetyReady = Object.entries(templates).every(([name, template]) => {
         if (!this.isValidTemplate(template)) return false
         const record = template as Record<string, unknown>
         if (record.permissions !== 'readonly') return true
         const tools = record.tools as string[]
-        return !tools.some((tool) => ['bash', 'write', 'edit', 'patch'].includes(tool))
+        const safe = !tools.some((tool) => ['bash', 'write', 'edit', 'patch'].includes(tool))
+        if (!safe) unsafeReadonlyTemplates.push(name)
+        return safe
       })
 
       details = {
@@ -80,6 +83,7 @@ export class AgentEngine implements MiraEngine {
         laneContractReady,
         subagentsReady,
         readonlySafetyReady,
+        unsafeReadonlyTemplates,
       } as unknown as JsonValue
     } catch (e) {
       details = { error: String(e).slice(0, 300) } as unknown as JsonValue

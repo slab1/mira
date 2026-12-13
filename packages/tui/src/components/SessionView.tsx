@@ -60,8 +60,9 @@ function formatElapsed(ms: number): string {
 
 // ── Syntax highlighting (lightweight, no deps) ──────────────────
 
-function highlightCode(text: string, lang?: string): string {
-  // For TUI preview we return plain text; real terminal would use SGR
+function highlightCode(text: string): string {
+  // For TUI preview we return plain text; real terminal would use SGR.
+  // The language is exposed as data-lang on the <code> element instead.
   return text
 }
 
@@ -85,7 +86,7 @@ function CodeBlock(props: { code: string; lang?: string }) {
         'line-height': '1.5',
       }}
     >
-      <code>{highlightCode(props.code, props.lang)}</code>
+      <code data-lang={props.lang}>{highlightCode(props.code)}</code>
     </pre>
   )
 }

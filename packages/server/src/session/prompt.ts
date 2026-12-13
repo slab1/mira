@@ -304,6 +304,7 @@ export class SessionPrompt {
     args?: Record<string, JsonValue>
     step?: number
     stepText?: string
+    stepReasoning?: string
   }): void {
     const title = `Doom loop: ${input.tool} — ${input.reason.slice(0, 80)}`
     const body = [
@@ -313,6 +314,7 @@ export class SessionPrompt {
       input.pattern?.length ? `Sequence: ${input.pattern.join(' → ')}` : null,
       input.step !== undefined ? `Step: ${input.step}` : null,
       input.stepText ? `LLM output: ${input.stepText.slice(0, 500)}` : null,
+      input.stepReasoning ? `Reasoning: ${input.stepReasoning.slice(0, 500)}` : null,
       `Session: ${input.sessionID}`,
       `At: ${new Date().toISOString()}`,
     ]
@@ -3323,6 +3325,7 @@ export class SessionPrompt {
                 pattern: llmSignal.pattern,
                 step,
                 stepText,
+                stepReasoning,
               })
               accumulatedText += `\n\n[System: ${msg}]\n`
               messages.push({ role: 'assistant', content: accumulatedText })

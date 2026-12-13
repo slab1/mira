@@ -214,6 +214,18 @@ describe('completion report', () => {
 })
 
 describe('live mutating-turn verification gate', () => {
+  test('every verification state maps to a gate state; only FAILED_VERIFICATION fails the turn', () => {
+    for (const state of ENUM) {
+      const gate = evaluateMutatingCompletion(1, {
+        verificationState: state,
+        verificationEvidence: [],
+        verificationUpdatedAt: NOW,
+      })
+      expect(gate.state).toBe(state)
+      expect(gate.shouldFail).toBe(state === 'FAILED_VERIFICATION')
+    }
+  })
+
   test('read-only turns do not require verification', () => {
     expect(evaluateMutatingCompletion(0)).toEqual({
       state: undefined,

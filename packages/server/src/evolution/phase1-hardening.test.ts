@@ -395,4 +395,11 @@ describe('Phase 1 AC6–AC7: Control-plane protection, test weakening & proposal
 
     db.sqlite.close()
   })
+
+  test('AC8: a freshly created governance gate holds no proposals and refuses to advance an unknown id', async () => {
+    const gate = createGovernanceGate({ rootDir: process.cwd() })
+    expect(await gate.list()).toEqual([])
+    expect(await gate.get('nope')).toBeNull()
+    expect(await gate.advance('nope')).toBeNull()
+  })
 })

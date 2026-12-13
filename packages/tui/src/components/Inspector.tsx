@@ -1512,6 +1512,7 @@ export default function Inspector(props: {
                                   await rpc.resolveFinding(f.id)
                                   await loadFindings()
                                 } catch (e) {
+                                  console.error('resolveFinding failed:', e)
                                   setResolving(false)
                                 } finally {
                                   setResolving(false)

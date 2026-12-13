@@ -6,9 +6,7 @@
 import { getConfig } from '../config/index.js'
 import type { MiraDB } from '../storage/db.js'
 import { log, warn } from '../util/logger.js'
-import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { autoImportSessions } from '../session/cross-device.js'
 
 /**
  * Migrate sessions with retired models to new models
@@ -78,43 +76,13 @@ export async function initializeMemoryBank(): Promise<void> {
 }
 
 /**
- * Import sessions from cross-device exports
+ * Import sessions from cross-device exports.
+ * Delegates to the real implementation (restores sessions under their original IDs).
  */
-export async function importCrossDeviceSessions(): Promise<number> {
-  const exportDir = join(homedir(), '.mira', 'exports')
-
-  if (!existsSync(exportDir)) {
-    return 0
-  }
-
+export async function importCrossDeviceSessions(db: MiraDB): Promise<number> {
   try {
-    const files = readdirSync(exportDir)
-    const jsonFiles = files.filter((f: string) => f.endsWith('.json') || f.endsWith('.jsonc'))
-
-    if (jsonFiles.length === 0) {
-      return 0
-    }
-
-    let imported = 0
-    for (const file of jsonFiles) {
-      const filePath = join(exportDir, file)
-      const data = Bun.file(filePath)
-      if (await data.exists()) {
-        const json = await data.json()
-        if (Array.isArray(json)) {
-          // Import sessions array
-          for (const session of json) {
-            // TODO: Import session logic
-            imported++
-          }
-        }
-      }
-    }
-
-    if (imported > 0) {
-      log(`imported ${imported} sessions from cross-device exports`)
-    }
-
+    const imported = await autoImportSessions(db)
+    if (imported > 0) log(`imported ${imported} sessions from cross-device exports`)
     return imported
   } catch (e) {
     warn(`failed to import cross-device sessions: ${e}`)
@@ -128,5 +96,5 @@ export async function importCrossDeviceSessions(): Promise<number> {
 export async function runMigrations(db: MiraDB): Promise<void> {
   await migrateRetiredModels(db)
   await initializeMemoryBank()
-  await importCrossDeviceSessions()
+  await importCrossDeviceSessions(db)
 }

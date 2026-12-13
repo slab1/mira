@@ -259,6 +259,8 @@ describe('canary promote/rollback via CanaryPromoter', () => {
     const beforeRollback = registry.get('agent')!.version
     const rb = await canary2.rollback(id3)
     expect(rb.rolledback).toBe(true)
+    // rolling back never leaves the registry on a different version than before
+    expect(registry.get('agent')!.version).toBe(beforeRollback)
     // ledger rolledback
     const entry3 = ledger.get(id3)
     expect(entry3?.verdict).toBe('rolledback')
@@ -285,7 +287,12 @@ describe('canary routes 200', () => {
     // GET /canary/health — 200 phase Phase 5 Canary, primary nvidia fallback colibri
     let res = await app.request('/canary/health')
     expect(res.status).toBe(200)
-    const j = (await res.json()) as { ok: boolean; phase: string; primary: string; fallback: string }
+    const j = (await res.json()) as {
+      ok: boolean
+      phase: string
+      primary: string
+      fallback: string
+    }
     expect(j.ok).toBe(true)
     expect(j.phase).toBe('Phase 5 Canary')
     expect(j.primary).toBe('nvidia')

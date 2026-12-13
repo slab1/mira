@@ -45,7 +45,7 @@ export class InferenceEngine {
         throw new Error('Local concurrency limit reached (max 1 local request)')
       }
       try {
-        const response = await this.executeWithRetry(this.ollama, request, policy.maxRetries)
+        const response = await this.executeWithRetry(provider, request, policy.maxRetries)
         this.metrics.record({
           model: request.model,
           provider: 'ollama',
@@ -95,7 +95,7 @@ export class InferenceEngine {
       if (!validatePrivacyPolicy(policy, 'cloud-fallback')) {
         throw new Error('Privacy policy violation: local_only cannot route to cloud provider')
       }
-      const response = await this.executeWithRetry(this.cloud, request, policy.maxRetries)
+      const response = await this.executeWithRetry(provider, request, policy.maxRetries)
       this.metrics.record({
         model: request.model,
         provider: 'cloud-fallback',
