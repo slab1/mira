@@ -156,11 +156,7 @@ export function workspaceEntryIdForPath(p: string): string {
 
 export function normalizeSubpath(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined
-  const normalized = raw
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '')
+  const normalized = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
   if (!normalized || normalized === '.') return undefined
   return normalized
 }
@@ -273,7 +269,11 @@ export function readConfiguredWorkspaceEntries(opts?: {
                 addedAt: Date.now(),
                 source: 'user',
               })
-            } else if (item && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string') {
+            } else if (
+              item &&
+              typeof item === 'object' &&
+              typeof (item as { path?: unknown }).path === 'string'
+            ) {
               const obj = item as { id?: string; path: string; name?: string; addedAt?: number }
               const clean = obj.path.trim().replace(/\/$/, '') || '/'
               out.set(clean, {
@@ -458,7 +458,8 @@ export function discoverProjects(opts?: {
     const candidates = [rootCanonical]
     try {
       for (const d of fs.readdirSync(rootCanonical, { withFileTypes: true })) {
-        if (!d.isDirectory() || IGNORE_DISCOVERY_DIRS.has(d.name) || d.name.startsWith('.')) continue
+        if (!d.isDirectory() || IGNORE_DISCOVERY_DIRS.has(d.name) || d.name.startsWith('.'))
+          continue
         candidates.push(path.join(rootCanonical, d.name))
       }
     } catch {
@@ -551,7 +552,9 @@ function resolveTargetFolderWithinRoot(
 
   const sanitized = sanitizePath(targetFolder)
   if (!sanitized.ok) {
-    throw new WorkspaceConfinementError(`Invalid targetFolder "${targetFolder}": ${sanitized.reason}`)
+    throw new WorkspaceConfinementError(
+      `Invalid targetFolder "${targetFolder}": ${sanitized.reason}`,
+    )
   }
   const cleanArg = targetFolder.trim()
   if (cleanArg.includes('\0')) {
@@ -559,7 +562,9 @@ function resolveTargetFolderWithinRoot(
   }
 
   const anchor = baseDir ? resolveCanonicalPath(baseDir) : canonicalRoot
-  const candidate = path.isAbsolute(cleanArg) ? path.resolve(cleanArg) : path.resolve(anchor, cleanArg)
+  const candidate = path.isAbsolute(cleanArg)
+    ? path.resolve(cleanArg)
+    : path.resolve(anchor, cleanArg)
   if (!isWithinDirectory(candidate, canonicalRoot)) {
     throw new WorkspaceConfinementError(
       `targetFolder "${targetFolder}" escapes repository root "${canonicalRoot}"`,
@@ -572,10 +577,7 @@ function resolveTargetFolderWithinRoot(
     )
   }
   if (!fs.statSync(candidate).isDirectory()) {
-    throw new WorkspaceLifecycleError(
-      `targetFolder "${targetFolder}" is not a directory`,
-      400,
-    )
+    throw new WorkspaceLifecycleError(`targetFolder "${targetFolder}" is not a directory`, 400)
   }
   const canonicalTarget = resolveCanonicalPath(candidate)
   if (!isWithinDirectory(canonicalTarget, canonicalRoot)) {
@@ -645,9 +647,7 @@ export function resolveProjectSelection(
     } else if (input.cwd?.trim()) {
       const cand = resolveCanonicalPath(input.cwd)
       if (isWithinDirectory(cand, ws.workingDirectory)) {
-        const rel = normalizeSubpath(
-          path.relative(resolveCanonicalPath(ws.workingDirectory), cand),
-        )
+        const rel = normalizeSubpath(path.relative(resolveCanonicalPath(ws.workingDirectory), cand))
         folderResolved = {
           selectedWorkingDirectory: rel ? path.join(repoRoot, rel) : repoRoot,
           ...(rel ? { selectedSubpath: rel } : {}),
@@ -661,9 +661,7 @@ export function resolveProjectSelection(
       }
     } else {
       folderResolved = {
-        selectedWorkingDirectory: existingSubpath
-          ? path.join(repoRoot, existingSubpath)
-          : repoRoot,
+        selectedWorkingDirectory: existingSubpath ? path.join(repoRoot, existingSubpath) : repoRoot,
         ...(existingSubpath ? { selectedSubpath: existingSubpath } : {}),
       }
     }
@@ -672,7 +670,9 @@ export function resolveProjectSelection(
       project,
       repositoryRoot: repoRoot,
       selectedWorkingDirectory: folderResolved.selectedWorkingDirectory,
-      ...(folderResolved.selectedSubpath ? { selectedSubpath: folderResolved.selectedSubpath } : {}),
+      ...(folderResolved.selectedSubpath
+        ? { selectedSubpath: folderResolved.selectedSubpath }
+        : {}),
       workspace: ws,
       matchedBy: 'workspaceId',
     }
@@ -716,7 +716,9 @@ export function resolveProjectSelection(
       project,
       repositoryRoot: repoRoot,
       selectedWorkingDirectory: folderResolved.selectedWorkingDirectory,
-      ...(folderResolved.selectedSubpath ? { selectedSubpath: folderResolved.selectedSubpath } : {}),
+      ...(folderResolved.selectedSubpath
+        ? { selectedSubpath: folderResolved.selectedSubpath }
+        : {}),
       matchedBy: 'projectId',
     }
   }
@@ -728,7 +730,10 @@ export function resolveProjectSelection(
       .listProjects({ actor: input.actor })
       .filter((p) => p.name.trim().toLowerCase() === query)
     if (candidates.length === 0) {
-      throw new WorkspaceLifecycleError(`Registered project not found by name: ${input.projectName}`, 404)
+      throw new WorkspaceLifecycleError(
+        `Registered project not found by name: ${input.projectName}`,
+        404,
+      )
     }
     if (candidates.length > 1) {
       throw new WorkspaceLifecycleError(
@@ -748,7 +753,9 @@ export function resolveProjectSelection(
       project,
       repositoryRoot: repoRoot,
       selectedWorkingDirectory: folderResolved.selectedWorkingDirectory,
-      ...(folderResolved.selectedSubpath ? { selectedSubpath: folderResolved.selectedSubpath } : {}),
+      ...(folderResolved.selectedSubpath
+        ? { selectedSubpath: folderResolved.selectedSubpath }
+        : {}),
       matchedBy: 'projectName',
     }
   }
@@ -770,7 +777,10 @@ export function resolveProjectSelection(
   for (const proj of allProjects) {
     const projRoot = resolveCanonicalPath(proj.canonicalPath)
     if (isWithinDirectory(canonicalTarget, projRoot)) {
-      if (!bestRegistered || projRoot.length > resolveCanonicalPath(bestRegistered.canonicalPath).length) {
+      if (
+        !bestRegistered ||
+        projRoot.length > resolveCanonicalPath(bestRegistered.canonicalPath).length
+      ) {
         bestRegistered = proj
       }
     }
@@ -784,12 +794,18 @@ export function resolveProjectSelection(
         'Cannot bind user session to Mira Core repository without L5 maintainer authorization',
       )
     }
-    const folderResolved = resolveTargetFolderWithinRoot(repoRoot, input.targetFolder, canonicalTarget)
+    const folderResolved = resolveTargetFolderWithinRoot(
+      repoRoot,
+      input.targetFolder,
+      canonicalTarget,
+    )
     return {
       project: bestRegistered,
       repositoryRoot: repoRoot,
       selectedWorkingDirectory: folderResolved.selectedWorkingDirectory,
-      ...(folderResolved.selectedSubpath ? { selectedSubpath: folderResolved.selectedSubpath } : {}),
+      ...(folderResolved.selectedSubpath
+        ? { selectedSubpath: folderResolved.selectedSubpath }
+        : {}),
       matchedBy: canonicalTarget === repoRoot ? 'registeredPath' : 'subpath',
     }
   }
@@ -797,7 +813,9 @@ export function resolveProjectSelection(
   // Check enclosing git repository root
   const gitRoot = findGitRepositoryRoot(canonicalTarget)
   const effectiveRoot =
-    gitRoot && !isBlockedWorkspaceRoot(gitRoot) && (!isMiraCoreRepository(gitRoot) || input.allowMiraCore)
+    gitRoot &&
+    !isBlockedWorkspaceRoot(gitRoot) &&
+    (!isMiraCoreRepository(gitRoot) || input.allowMiraCore)
       ? gitRoot
       : canonicalTarget
 
@@ -815,7 +833,11 @@ export function resolveProjectSelection(
     source: 'user',
   })
 
-  const folderResolved = resolveTargetFolderWithinRoot(effectiveRoot, input.targetFolder, canonicalTarget)
+  const folderResolved = resolveTargetFolderWithinRoot(
+    effectiveRoot,
+    input.targetFolder,
+    canonicalTarget,
+  )
   return {
     project,
     repositoryRoot: effectiveRoot,
@@ -856,7 +878,8 @@ export function buildAgentProjectContext(
 
   return Object.freeze({
     projectId: ws.projectId,
-    projectName: opts?.project?.name || ws.projectName || path.basename(repositoryRoot) || ws.projectId,
+    projectName:
+      opts?.project?.name || ws.projectName || path.basename(repositoryRoot) || ws.projectId,
     repositoryRoot,
     selectedWorkingDirectory,
     ...(selectedSubpath ? { selectedSubpath } : {}),
@@ -869,13 +892,26 @@ export function buildAgentProjectContext(
   })
 }
 
+/**
+ * Working directory an agent runs in. A selected subfolder is an explicit choice, so if it
+ * escapes the workspace or has disappeared this fails closed rather than silently running
+ * the agent from the workspace root.
+ */
 export function getEffectiveIsolatedCwd(ctx: AgentProjectContext): string {
   if (!ctx.selectedSubpath) return ctx.isolatedWorkingDirectory
   const sub = path.resolve(ctx.isolatedWorkingDirectory, ctx.selectedSubpath)
-  if (isWithinDirectory(sub, ctx.isolatedWorkingDirectory) && fs.existsSync(sub)) {
-    return sub
+  if (!isWithinDirectory(sub, ctx.isolatedWorkingDirectory)) {
+    throw new WorkspaceConfinementError(
+      `Selected folder "${ctx.selectedSubpath}" resolves outside workspace ${ctx.workspaceId}; refusing to run`,
+    )
   }
-  return ctx.isolatedWorkingDirectory
+  if (!fs.existsSync(sub)) {
+    throw new WorkspaceLifecycleError(
+      `Selected folder "${ctx.selectedSubpath}" no longer exists in workspace ${ctx.workspaceId}; refusing to fall back to the workspace root. Re-select a folder or restore it.`,
+      409,
+    )
+  }
+  return sub
 }
 
 export function formatAgentProjectContextPrompt(ctx: AgentProjectContext): string {

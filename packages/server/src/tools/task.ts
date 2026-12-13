@@ -18,6 +18,7 @@ import { buildVerificationPatch } from '../verification.js'
 import { linkTaskGoal, recordTaskOutcome } from '../agents/layers.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
 import { recordIsolationAudit } from '../workspace/isolation-audit.js'
+import { assertDelegationIsolation } from '../workspace/delegation-guard.js'
 import {
   WorkspaceAuthorizationError,
   WorkspaceConfinementError,
@@ -334,11 +335,17 @@ export const taskTool = {
     const parentWs = ctx.workspaceContext
     const targetAgent = agent ?? subagent_type
 
+    assertDelegationIsolation({
+      hasWorkspaceManager: Boolean(ctx.workspaceManager),
+      agent: targetAgent,
+      explicitTarget: Boolean(projectId?.trim() || projectName?.trim() || workspaceId?.trim()),
+      label: 'task',
+    })
+
     if (ctx.workspaceManager) {
       try {
-        const { clampChildAutonomy, defaultAutonomyForPolicy } = await import(
-          '../workspace/agent-capabilities.js'
-        )
+        const { clampChildAutonomy, defaultAutonomyForPolicy } =
+          await import('../workspace/agent-capabilities.js')
         const actor = parentWs?.ownerId
           ? { ownerId: parentWs.ownerId, orgId: parentWs.orgId ?? null, ownershipEnabled: true }
           : undefined
@@ -362,7 +369,10 @@ export const taskTool = {
             })
             const wsLevel =
               childWorkspace.autonomyLevel ??
-              defaultAutonomyForPolicy(childWorkspace.rolePolicy, Boolean(childWorkspace.isMiraCoreDev))
+              defaultAutonomyForPolicy(
+                childWorkspace.rolePolicy,
+                Boolean(childWorkspace.isMiraCoreDev),
+              )
             const rank = (lvl: string) => Number(lvl.replace('L', '')) || 0
             if (rank(wsLevel) > rank(maxChildLevel)) {
               throw new WorkspaceConfinementError(
@@ -437,10 +447,12 @@ export const taskTool = {
             )
           }
 
-          const isCrossProject = Boolean(parentWs?.projectId && targetProjectId !== parentWs.projectId)
+          const isCrossProject = Boolean(
+            parentWs?.projectId && targetProjectId !== parentWs.projectId,
+          )
           const parentLevel = parentWs
-            ? parentWs.autonomyLevel ??
-              defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev))
+            ? (parentWs.autonomyLevel ??
+              defaultAutonomyForPolicy(parentWs.rolePolicy, Boolean(parentWs.isMiraCoreDev)))
             : 'L2'
           const childLevel = clampChildAutonomy(parentLevel, targetAgent, {
             allowL5: !isCrossProject && Boolean(parentWs?.isMiraCoreDev),
@@ -574,11 +586,9 @@ export const taskTool = {
     const settleChildWorkspace = (ok: boolean, reason?: string) => {
       if (!childWorkspace || !ctx.workspaceManager) return
       try {
-        ctx.workspaceManager.updateStatus(
-          childWorkspace.workspaceId,
-          ok ? 'completed' : 'failed',
-          { reason },
-        )
+        ctx.workspaceManager.updateStatus(childWorkspace.workspaceId, ok ? 'completed' : 'failed', {
+          reason,
+        })
       } catch {}
     }
 
