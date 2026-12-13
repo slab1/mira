@@ -45,8 +45,12 @@ describe('pickVariant', () => {
     expect(c!.numCtx).toBeLessThanOrEqual(4096)
   })
 
-  test('16 GB machine gets a larger variant', () => {
-    const c = pickVariant(MIRA_AGENT_INSTINCT, { totalGB: 16, freeGB: 10, cpuCores: 8 })
+  test('16 GB machine gets a larger variant when unverified allowed', () => {
+    const c = pickVariant(
+      MIRA_AGENT_INSTINCT,
+      { totalGB: 16, freeGB: 10, cpuCores: 8 },
+      { includeUnverified: true },
+    )
     expect(c?.variant.quant).toBe('Q8_0')
   })
 
