@@ -11,7 +11,7 @@
  */
 
 import { createSignal, Show, For, type JSX } from 'solid-js'
-import { Card, MetricCard, StatusTone } from './DesignSystem'
+import { Card, MetricCard, StatusBadge, StatusTone } from './DesignSystem'
 
 /* ── Alert Section ─────────────────────────────────────────────────────── */
 
@@ -51,7 +51,12 @@ export function AlertSection(props: { alerts: AlertItem[] }) {
                       : 'var(--accent)',
               }}
             >
-              <span aria-hidden="true">●</span>
+              <StatusBadge
+                label={alert.tone ?? 'info'}
+                tone={
+                  alert.tone === 'error' ? 'error' : alert.tone === 'warning' ? 'warning' : 'info'
+                }
+              />
               <span>{alert.message}</span>
             </div>
           )}

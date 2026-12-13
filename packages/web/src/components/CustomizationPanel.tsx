@@ -6,7 +6,7 @@
  * Based on dashboard research: users want personalization without complexity.
  */
 
-import { createSignal, For } from 'solid-js'
+import { createSignal, For, Show } from 'solid-js'
 import { Card, SectionHeader } from './DesignSystem'
 
 type LayoutMode = 'compact' | 'comfortable' | 'spacious'
@@ -177,6 +177,10 @@ export function CustomizationPanel(props: {
           }}
         >
           Visible Metrics
+          <Show when={state().hiddenMetrics.length > 0}>
+            {' '}
+            · {state().hiddenMetrics.length} hidden
+          </Show>
         </div>
         <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>
           <For each={METRIC_OPTIONS}>

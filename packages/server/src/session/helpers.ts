@@ -115,14 +115,14 @@ export function getRegistry(gateway: Gateway): SubgatewayRegistry | null {
  * Type guard for GatewayRouter
  */
 export function isGatewayRouter(value: unknown): value is GatewayRouter {
-  return typeof value === 'object' && value !== null && 'route' in value
+  return typeof value === 'object' && value !== null && 'getCompactionGateway' in value
 }
 
 /**
  * Type guard for SubgatewayRegistry
  */
 export function isSubgatewayRegistry(value: unknown): value is SubgatewayRegistry {
-  return typeof value === 'object' && value !== null && 'get' in value
+  return typeof value === 'object' && value !== null && 'getOrDefault' in value
 }
 
 /**

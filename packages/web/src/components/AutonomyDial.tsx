@@ -8,7 +8,7 @@
  * Keyboard: Arrow keys to move between modes, Enter/Space to select.
  */
 
-import { createSignal, onMount } from 'solid-js'
+import { createSignal, onMount, onCleanup } from 'solid-js'
 
 export type AutonomyMode = 'watch' | 'assist' | 'autonomous'
 
@@ -37,6 +37,14 @@ export function AutonomyDial(props: { onChange?: (mode: AutonomyMode) => void })
         setMode(stored)
       }
     } catch {}
+    // Keep several open tabs in sync
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY) return
+      const v = e.newValue
+      if (v === 'watch' || v === 'assist' || v === 'autonomous') setMode(v)
+    }
+    window.addEventListener('storage', onStorage)
+    onCleanup(() => window.removeEventListener('storage', onStorage))
   })
 
   function select(next: AutonomyMode): void {

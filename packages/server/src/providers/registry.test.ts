@@ -18,6 +18,17 @@ beforeEach(() => {
   clearBreakerRegistry()
 })
 
+describe('keySource', () => {
+  test('reports config, none, and unknown providers without exposing the key', () => {
+    const reg = new ProviderRegistry(
+      { a: prov('https://a.test', 'sk-test-key-123456'), b: prov('https://b.test', '') },
+      { defaultProvider: 'a' },
+    )
+    expect(reg.keySource('a')).toBe('config')
+    expect(reg.keySource('zzz')).toBe('none')
+  })
+})
+
 describe('resolveWithFallbacks', () => {
   test('returns primary first, then the configured fallbacks', () => {
     const reg = new ProviderRegistry(

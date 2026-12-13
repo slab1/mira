@@ -59,7 +59,9 @@ export default function App() {
   const colorMode = getColorMode()
 
   // ── UI state ──────────────────────────────────────────────────
-  const [health, setHealth] = createSignal<{ ok: boolean; version: string; tools: number } | null>(null)
+  const [health, setHealth] = createSignal<{ ok: boolean; version: string; tools: number } | null>(
+    null,
+  )
   const [cost, setCost] = createSignal<{
     requests: number
     inputTokens: number
@@ -157,8 +159,10 @@ export default function App() {
     const cwd = forceCwd !== undefined ? forceCwd : target.cwd
     const projectId = forceCwd !== undefined ? undefined : target.projectId
     const cacheKey = `${projectId ?? ''}::${cwd ?? '__default__'}`
-    if (workspaceFetchedForCwd === cacheKey || workspaceFetching) return workspaceFetching ?? Promise.resolve()
-    workspaceFetching = rpc.getWorkspaceTree(cwd ?? undefined, projectId)
+    if (workspaceFetchedForCwd === cacheKey || workspaceFetching)
+      return workspaceFetching ?? Promise.resolve()
+    workspaceFetching = rpc
+      .getWorkspaceTree(cwd ?? undefined, projectId)
       .then((files) => {
         if (files.length > 0) setWorkspaceFiles(files)
         workspaceFetchedForCwd = cacheKey
@@ -263,7 +267,15 @@ export default function App() {
           >
             Files · @{props.query || '…'}
           </div>
-          <div style={{ overflow: 'auto', padding: '4px', display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+          <div
+            style={{
+              overflow: 'auto',
+              padding: '4px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '2px',
+            }}
+          >
             <For each={filtered()}>
               {(file, i) => (
                 <button
@@ -277,7 +289,10 @@ export default function App() {
                     gap: '8px',
                     padding: '6px 9px',
                     'border-radius': '8px',
-                    border: props.selected === i() ? '1px solid rgba(99,102,241,0.35)' : '1px solid transparent',
+                    border:
+                      props.selected === i()
+                        ? '1px solid rgba(99,102,241,0.35)'
+                        : '1px solid transparent',
                     background: props.selected === i() ? 'rgba(99,102,241,0.18)' : 'transparent',
                     color: '#e5e7eb',
                     'font-size': '12px',
@@ -288,12 +303,29 @@ export default function App() {
                   }}
                 >
                   <span style={{ 'font-size': '11px', opacity: '0.5' }}>📄</span>
-                  <span style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{file}</span>
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      'text-overflow': 'ellipsis',
+                      'white-space': 'nowrap',
+                    }}
+                  >
+                    {file}
+                  </span>
                 </button>
               )}
             </For>
           </div>
-          <div style={{ padding: '6px 10px', 'border-top': '1px solid rgba(255,255,255,0.06)', 'font-size': '10px', color: 'rgba(229,231,235,0.45)', display: 'flex', gap: '6px' }}>
+          <div
+            style={{
+              padding: '6px 10px',
+              'border-top': '1px solid rgba(255,255,255,0.06)',
+              'font-size': '10px',
+              color: 'rgba(229,231,235,0.45)',
+              display: 'flex',
+              gap: '6px',
+            }}
+          >
             <span>↑↓ nav</span>
             <span>·</span>
             <span>Tab select</span>
@@ -342,7 +374,10 @@ export default function App() {
     window.addEventListener('mira:auth-invalid', onAuthInvalid)
     onCleanup(() => window.removeEventListener('mira:auth-invalid', onAuthInvalid))
 
-    rpc.health().then(setHealth).catch(() => {})
+    rpc
+      .health()
+      .then(setHealth)
+      .catch(() => {})
     const onOpenPalette = () => setCommandMode(true)
     window.addEventListener('mira:open-palette', onOpenPalette as EventListener)
     onCleanup(() => window.removeEventListener('mira:open-palette', onOpenPalette as EventListener))
@@ -382,7 +417,8 @@ export default function App() {
   })
   createEffect(() => {
     const sess = store.state.sessions.find((s) => s.id === store.state.currentId)
-    const cap = store.state.costCap?.perSession ?? (budgetCapEnabled() ? budgetCapAmount() : undefined)
+    const cap =
+      store.state.costCap?.perSession ?? (budgetCapEnabled() ? budgetCapAmount() : undefined)
     const cost = sess?.costUsd ?? store.state.cost?.costUSD
     if (cost == null || cap == null || !store.state.currentId) return
     if (cost >= cap) {
@@ -512,7 +548,9 @@ export default function App() {
           const active = focusMgr.active()
           if (active === 'input') inputRef?.focus()
           else if (active === 'sidebar') {
-            const el = document.querySelector<HTMLElement>('[data-tab-group="sidebar"] [role="listbox"]')
+            const el = document.querySelector<HTMLElement>(
+              '[data-tab-group="sidebar"] [role="listbox"]',
+            )
             el?.focus()
           } else if (active === 'messages') {
             const el = document.querySelector<HTMLElement>('[data-tab-group="main"]')
@@ -540,7 +578,9 @@ export default function App() {
         if (store.state.currentId) {
           e.preventDefault()
           // Dispatch event for SessionView to show confirm
-          window.dispatchEvent(new CustomEvent('mira:delete-session', { detail: { id: store.state.currentId } }))
+          window.dispatchEvent(
+            new CustomEvent('mira:delete-session', { detail: { id: store.state.currentId } }),
+          )
         }
         break
       }
@@ -549,14 +589,18 @@ export default function App() {
         // Focus search in sidebar or messages depending on active group
         const active = focusMgr.active()
         if (active === 'sidebar') {
-          const el = document.querySelector<HTMLInputElement>('[data-tab-group="sidebar"] input[type="text"]')
+          const el = document.querySelector<HTMLInputElement>(
+            '[data-tab-group="sidebar"] input[type="text"]',
+          )
           el?.focus()
           el?.select()
         } else if (active === 'messages') {
           window.dispatchEvent(new CustomEvent('mira:search-messages'))
         } else {
           // Default: focus sidebar search
-          const el = document.querySelector<HTMLInputElement>('[data-tab-group="sidebar"] input[type="text"]')
+          const el = document.querySelector<HTMLInputElement>(
+            '[data-tab-group="sidebar"] input[type="text"]',
+          )
           if (el) {
             focusMgr.setActive('sidebar')
             el.focus()
@@ -775,12 +819,18 @@ export default function App() {
       <Shell narrow={false}>
         {/* ── Header (Layout.Header) ── */}
         <Header
+          focusGroup={focusMgr.active()}
           connected={store.state.connected}
           model={currentModel()}
           version={health()?.version}
           tools={health()?.tools}
-          costUSD={store.state.sessions.find((s) => s.id === store.state.currentId)?.costUsd ?? cost()?.costUSD}
-          costCap={store.state.costCap?.perSession ?? (budgetCapEnabled() ? budgetCapAmount() : undefined)}
+          costUSD={
+            store.state.sessions.find((s) => s.id === store.state.currentId)?.costUsd ??
+            cost()?.costUSD
+          }
+          costCap={
+            store.state.costCap?.perSession ?? (budgetCapEnabled() ? budgetCapAmount() : undefined)
+          }
           tokensIn={store.state.sessions.find((s) => s.id === store.state.currentId)?.tokensIn}
           tokensOut={store.state.sessions.find((s) => s.id === store.state.currentId)?.tokensOut}
           score={miraScore()?.score ?? null}
@@ -848,9 +898,7 @@ export default function App() {
               padding: '4px 8px',
               'border-radius': '6px',
               border: '1px solid rgba(255,255,255,0.10)',
-              background: inspectorCollapsed()
-                ? 'rgba(255,255,255,0.06)'
-                : 'rgba(99,102,241,0.15)',
+              background: inspectorCollapsed() ? 'rgba(255,255,255,0.06)' : 'rgba(99,102,241,0.15)',
               color: inspectorCollapsed() ? '#9ca3af' : '#a5b4fc',
               cursor: 'pointer',
               'font-size': '11px',
@@ -904,7 +952,11 @@ export default function App() {
 
         {/* ── Banners ── */}
         <Show when={store.state.budgetWarning}>
-          <Banner kind="warn" message={store.state.budgetWarning!} onDismiss={() => store.clearBudgetWarning()} />
+          <Banner
+            kind="warn"
+            message={store.state.budgetWarning!}
+            onDismiss={() => store.clearBudgetWarning()}
+          />
         </Show>
         <DoomLoopBanner
           doomLoop={store.state.doomLoop}
@@ -1168,7 +1220,9 @@ export default function App() {
               <span> · {colorMode} mode</span>
             </Show>
           </span>
-          <span>Tab switch · ? help · : palette · n new · / search · q quit · Enter send · Esc stop</span>
+          <span>
+            Tab switch · ? help · : palette · n new · / search · q quit · Enter send · Esc stop
+          </span>
         </div>
 
         {/* ── Overlays ── */}
@@ -1209,7 +1263,19 @@ export default function App() {
         <TerminalView open={terminalOpen()} onClose={() => setTerminalOpen(false)} />
         <ToastViewport />
         {/* a11y announcer */}
-        <div id="a11y-announcer" aria-live="polite" aria-atomic="true" style={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', 'white-space': 'nowrap' }} />
+        <div
+          id="a11y-announcer"
+          aria-live="polite"
+          aria-atomic="true"
+          style={{
+            position: 'absolute',
+            width: '1px',
+            height: '1px',
+            overflow: 'hidden',
+            clip: 'rect(0,0,0,0)',
+            'white-space': 'nowrap',
+          }}
+        />
       </Shell>
     </Show>
   )
