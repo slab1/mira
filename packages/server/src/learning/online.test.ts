@@ -11,7 +11,6 @@ import {
   clearDomainCooldowns,
   activeDomainCooldowns,
 } from './online.js'
-import type { Insight } from './online.js'
 import { KnowledgeBase } from './knowledge.js'
 import type { JsonValue } from '../types/index.js'
 

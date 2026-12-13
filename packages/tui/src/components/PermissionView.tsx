@@ -6,7 +6,7 @@
  * Respects NO_COLOR / TERM=dumb via lib/a11y.
  */
 
-import { Show, createMemo, onMount, onCleanup, createEffect } from 'solid-js'
+import { Show, createMemo, onCleanup, createEffect } from 'solid-js'
 import type { PendingPermission } from '../stores/session'
 import { getColorMode } from '../lib/a11y'
 

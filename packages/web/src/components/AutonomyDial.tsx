@@ -8,7 +8,7 @@
  * Keyboard: Arrow keys to move between modes, Enter/Space to select.
  */
 
-import { createSignal, onMount, onCleanup } from 'solid-js'
+import { createSignal, onMount } from 'solid-js'
 
 export type AutonomyMode = 'watch' | 'assist' | 'autonomous'
 

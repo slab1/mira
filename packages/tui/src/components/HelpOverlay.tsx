@@ -8,7 +8,7 @@
  */
 
 import { Show, For, createSignal, createMemo, createEffect, onCleanup } from 'solid-js'
-import { KEYBINDINGS, allKeybindingsGrouped, type Keybinding } from '../lib/a11y'
+import { KEYBINDINGS, type Keybinding } from '../lib/a11y'
 
 type Props = {
   open: boolean

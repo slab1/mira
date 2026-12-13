@@ -6,7 +6,7 @@
  * Based on dashboard research: users want personalization without complexity.
  */
 
-import { createSignal, For, Show } from 'solid-js'
+import { createSignal, For } from 'solid-js'
 import { Card, SectionHeader } from './DesignSystem'
 
 type LayoutMode = 'compact' | 'comfortable' | 'spacious'

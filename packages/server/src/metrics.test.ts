@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DURATION_BUCKETS_SECONDS, MetricsCollector, bucketIndex } from './metrics.js'
+import { MetricsCollector, bucketIndex } from './metrics.js'
 
 describe('bucketIndex', () => {
   test('routes durations into the right bucket (last = +Inf)', () => {

@@ -8,7 +8,7 @@
  */
 
 import { For, Show, createSignal, createEffect, onCleanup, createMemo } from 'solid-js'
-import { rpc, type Todo, type ToolInfo, type Job, type Finding } from '../rpc/client'
+import { rpc, type ToolInfo, type Job, type Finding } from '../rpc/client'
 import type { SessionStore } from '../stores/session'
 import { toast } from './Toast'
 

@@ -16,7 +16,6 @@ import {
 } from './types.js'
 import {
   expandEnv,
-  expandEnvArray,
   expandApiKey,
   expandHeaders,
   KeyRing,

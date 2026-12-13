@@ -8,7 +8,7 @@
  * - Respects NO_COLOR / TERM=dumb
  */
 
-import { createSignal, createMemo, createEffect, onMount, onCleanup, For, Show } from 'solid-js'
+import { createSignal, createMemo, createEffect, onCleanup, For, Show } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import { rpc } from '../rpc/client'
 import type { CommandEntry } from '../stores/settings'
