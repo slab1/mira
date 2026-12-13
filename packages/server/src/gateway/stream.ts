@@ -14,6 +14,7 @@ import { createSSEParser } from './sse.js'
 import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 import { chatCompletionsUrl } from '../providers/auth.js'
+import { warn } from '../util/logger.js'
 
 interface ChatRequestMessage {
   role: string
@@ -307,7 +308,10 @@ export async function liveOpenAIStream(ctx: {
     let hasEmittedText = false
     let accumulatedReasoning = ''
     const pendingChunks: GatewayChunk[] = []
-    let sseError: Error | null = null
+    // Malformed chunks are skipped so one bad frame cannot kill the stream, but
+    // they are counted and reported once at the end so provider faults are visible.
+    let malformedChunks = 0
+    let lastMalformed = ''
 
     const parser = createSSEParser({
       onEvent: (ev) => {
@@ -419,7 +423,8 @@ export async function liveOpenAIStream(ctx: {
           }
         } catch (e) {
           // JSON parse error — ignore malformed chunk, don't crash stream
-          sseError = e as Error
+          malformedChunks++
+          lastMalformed = e instanceof Error ? e.message : String(e)
         }
       },
       onDone: () => {
@@ -496,6 +501,13 @@ export async function liveOpenAIStream(ctx: {
       // Flush parser at stream end
       parser.flush()
       while (pendingChunks.length) yield pendingChunks.shift()!
+      if (malformedChunks > 0) {
+        warn(
+          `[gateway] ignored ${malformedChunks} malformed SSE chunk(s) from ${modelID}: ${
+            lastMalformed || 'unparseable data'
+          }`,
+        )
+      }
 
       // Flush any remaining tool calls (stream ended without finish_reason)
       if (toolCallAccum.size > 0) {
