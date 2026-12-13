@@ -11,7 +11,6 @@
 import { z } from 'zod'
 import {
   miraConfigSchema,
-  parseEnvConfig,
   type MiraConfig,
   type PartialMiraConfig,
 } from '../../../shared/src/schemas/config.js'
@@ -322,6 +321,17 @@ export function checkEnvironmentVariables(): { errors: string[]; warnings: strin
  * Validate a configuration object
  * Returns validated config or throws with detailed error
  */
+/**
+ * Provider SDK packages the gateway recognises. An unrecognised
+ * `provider.*.npm` value is almost always a typo.
+ */
+const KNOWN_PROVIDER_SDKS = new Set([
+  '@ai-sdk/openai',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/google',
+  '@ai-sdk/openai-compatible',
+])
+
 const KNOWN_TOP_KEYS = new Set([
   'model',
   'smallModel',
@@ -390,8 +400,13 @@ export function validateConfig(
   if (raw.provider && typeof raw.provider === 'object') {
     for (const [provName, provVal] of Object.entries(raw.provider as Record<string, any>)) {
       if (!provVal || typeof provVal !== 'object') continue
-      if (provVal.npm !== undefined && typeof provVal.npm !== 'string')
+      if (provVal.npm !== undefined && typeof provVal.npm !== 'string') {
         warn(`provider.${provName}.npm must be string`)
+      } else if (typeof provVal.npm === 'string' && !KNOWN_PROVIDER_SDKS.has(provVal.npm)) {
+        warn(
+          `provider.${provName}.npm "${provVal.npm}" is not a recognised SDK (expected one of ${[...KNOWN_PROVIDER_SDKS].join(', ')})`,
+        )
+      }
       if (provVal.options && typeof provVal.options === 'object') {
         if (provVal.options.baseURL !== undefined && typeof provVal.options.baseURL !== 'string')
           warn(`provider.${provName}.options.baseURL must be string`)

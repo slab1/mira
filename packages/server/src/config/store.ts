@@ -5,47 +5,13 @@ import { z } from 'zod'
 import { existsSync, readFileSync } from 'node:fs'
 import { warn, log } from '../util/logger.js'
 import { parseEnvConfig } from '../../../shared/src/schemas/config.js'
-import { validateConfig as validateConfigEnhanced, checkForSecretsInConfig } from './validation.js'
+import { validateConfig as validateConfigEnhanced } from './validation.js'
 import { writeMiraEnvKey, isValidApiKey, isMaskedApiKey } from '../providers/auth.js'
 
 const configCache = new Map<string, MiraConfig>()
 let cached: MiraConfig | null = null
 
 // ── Config validation helpers ────────────────────────────────────────
-
-/** Known top-level keys in mira.json — flag unknowns as typos. */
-/**
- * Provider SDK packages the gateway recognises. `provider.*.npm` is
- * documentation of which SDK a provider maps to; the transport is raw
- * OpenAI-compatible HTTP, so this set is used to catch typos in config rather
- * than to load anything.
- */
-const KNOWN_PROVIDER_SDKS = new Set([
-  '@ai-sdk/openai',
-  '@ai-sdk/anthropic',
-  '@ai-sdk/google',
-  '@ai-sdk/openai-compatible',
-])
-
-const KNOWN_TOP_KEYS = new Set([
-  'model',
-  'smallModel',
-  'loop',
-  'permission',
-  'guardrails',
-  'mcp',
-  'provider',
-  'routing',
-  'subgateways',
-  'agents',
-  'autoModel',
-  'costCap',
-  'features',
-  'tools',
-  'theme',
-  'debug',
-  'compliance',
-])
 
 /**
  * Merge a user config section over the defaults.

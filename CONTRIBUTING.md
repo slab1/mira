@@ -91,4 +91,4 @@ mira/
 
 ## Lint ratchet
 
-`bun run lint` fails if the repo has more than 66 warnings (`--max-warnings` in the root `package.json`), so new unused imports, unused variables and `let` that should be `const` cannot slip in. When you remove warnings, lower the number in the same PR. Never raise it; fix the warning or prefix an intentionally unused name with `_`.
+`bun run lint` fails if the repo has more than 61 warnings (`--max-warnings` in the root `package.json`), so new unused imports, unused variables and `let` that should be `const` cannot slip in. When you remove warnings, lower the number in the same PR. Never raise it; fix the warning or prefix an intentionally unused name with `_`.
