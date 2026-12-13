@@ -36,9 +36,15 @@ const CTX_STEPS = [8192, 4096, 2048]
  * route to a smaller model or cloud instead of loading something that swaps.
  * Estimates are a floor: measure real usage before trusting them.
  */
-export function pickVariant(spec: ModelSpec, hw: HardwareInfo): VariantChoice | undefined {
+export function pickVariant(
+  spec: ModelSpec,
+  hw: HardwareInfo,
+  opts: { includeUnverified?: boolean } = {},
+): VariantChoice | undefined {
   const budget = hw.totalGB - RESERVE_GB
-  const byQuality = [...spec.variants].sort((a, b) => b.weightsGB - a.weightsGB)
+  const byQuality = spec.variants
+    .filter((v) => v.verified !== false || opts.includeUnverified)
+    .sort((a, b) => b.weightsGB - a.weightsGB)
   for (const numCtx of CTX_STEPS) {
     for (const variant of byQuality) {
       const estimatedGB = variant.weightsGB + kvCacheGB(spec, numCtx)

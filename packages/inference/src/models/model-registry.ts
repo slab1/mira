@@ -15,6 +15,8 @@ export interface QuantVariant {
   weightsGB: number
   /** Pinned sha256 of the GGUF file, when known. */
   sha256?: string
+  /** True only when the file is confirmed to exist in the model's own repo. */
+  verified?: boolean
 }
 
 export interface KvCacheShape {

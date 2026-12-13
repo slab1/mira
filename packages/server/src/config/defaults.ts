@@ -105,9 +105,29 @@ export const DEFAULT_CONFIG: MiraConfig = {
         kind: 'colibri',
       },
       models: {
-        'qwen3.6': { name: 'Qwen3.6 35B-A3B (20GB, recommended local)', limit: { context: 32768, output: 4096 } },
-        'olmoe': { name: 'OLMoE 7B (8GB, fastest local)', limit: { context: 4096, output: 2048 } },
+        'qwen3.6': {
+          name: 'Qwen3.6 35B-A3B (20GB, recommended local)',
+          limit: { context: 32768, output: 4096 },
+        },
+        olmoe: { name: 'OLMoE 7B (8GB, fastest local)', limit: { context: 4096, output: 2048 } },
         'glm-5.2': { name: 'GLM-5.2 744B MoE (372GB)', limit: { context: 131072, output: 8192 } },
+      },
+    },
+    instinct: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'Mira Agent Instinct (local Ollama, advisory)',
+      options: {
+        baseURL: 'http://127.0.0.1:11434/v1',
+        apiKey: 'ollama-local',
+        headers: {},
+        timeout: 120_000,
+        kind: 'instinct',
+      },
+      models: {
+        'mira-agent-instinct': {
+          name: 'Mira Agent Instinct (Qwen3-8B fine-tune, Q4_K_M)',
+          limit: { context: 4096, output: 1024 },
+        },
       },
     },
     openrouter: {
@@ -205,10 +225,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
     default: {
       provider: 'openrouter',
       model: 'openrouter/google/gemini-2.5-flash',
-      fallback: [
-        'openrouter/google/gemini-2.5-pro',
-        'openrouter/google/gemini-2.0-flash',
-      ],
+      fallback: ['openrouter/google/gemini-2.5-pro', 'openrouter/google/gemini-2.0-flash'],
       rateLimit: { rps: 10, burst: 20 },
       retry: { maxAttempts: 3, baseMs: 500, maxMs: 10_000 },
       timeout: 120_000,
@@ -218,9 +235,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
     cheap: {
       provider: 'openrouter',
       model: 'openrouter/google/gemini-2.0-flash',
-      fallback: [
-        'openrouter/google/gemini-2.5-flash',
-      ],
+      fallback: ['openrouter/google/gemini-2.5-flash'],
       rateLimit: { rps: 20, burst: 40 },
       retry: { maxAttempts: 3, baseMs: 300, maxMs: 5_000 },
       timeout: 60_000,
