@@ -12,7 +12,6 @@ import { createSignal, createMemo, createEffect, onMount, onCleanup, For, Show }
 import type { SettingsStore } from '../stores/settings'
 import { rpc } from '../rpc/client'
 import type { CommandEntry } from '../stores/settings'
-import { getColorMode } from '../lib/a11y'
 
 type Props = {
   open: boolean

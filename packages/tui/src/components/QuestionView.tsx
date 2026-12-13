@@ -8,7 +8,6 @@
 
 import { Show, For, createSignal, createEffect, onCleanup } from 'solid-js'
 import type { PendingQuestion } from '../stores/session'
-import { getColorMode } from '../lib/a11y'
 
 type Props = {
   request: PendingQuestion | null

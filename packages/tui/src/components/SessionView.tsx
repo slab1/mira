@@ -298,8 +298,7 @@ function ActivityTimeline(props: { messages: Message[] }) {
     return out.slice(-12)
   })
 
-  const colorMode = getColorMode()
-  const isNoColor = colorMode !== 'full' ? false : false // keep colors unless NO_COLOR
+  const isNoColor = getColorMode() !== 'full'
 
   return (
     <Show when={toolParts().length > 0}>
@@ -343,8 +342,11 @@ function ActivityTimeline(props: { messages: Message[] }) {
                     width: '6px',
                     height: '6px',
                     'border-radius': '50%',
-                    background:
-                      t.status === 'running'
+                    background: isNoColor
+                      ? t.status === 'running'
+                        ? 'transparent'
+                        : '#e5e7eb'
+                      : t.status === 'running'
                         ? '#fbbf24'
                         : t.status === 'error'
                           ? '#f87171'
@@ -362,14 +364,16 @@ function ActivityTimeline(props: { messages: Message[] }) {
                     'font-size': '10px',
                     padding: '1px 5px',
                     'border-radius': '999px',
-                    background:
-                      t.status === 'running'
+                    background: isNoColor
+                      ? 'transparent'
+                      : t.status === 'running'
                         ? 'rgba(251,191,36,0.15)'
                         : t.status === 'error'
                           ? 'rgba(239,68,68,0.15)'
                           : 'rgba(16,185,129,0.15)',
-                    color:
-                      t.status === 'running'
+                    color: isNoColor
+                      ? '#e5e7eb'
+                      : t.status === 'running'
                         ? '#fcd34d'
                         : t.status === 'error'
                           ? '#fca5a5'

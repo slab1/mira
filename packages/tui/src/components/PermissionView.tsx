@@ -35,7 +35,8 @@ function isDestructive(tool: string, args: unknown): boolean {
 export default function PermissionView(props: Props) {
   const req = () => props.request
   const destructive = createMemo(() => (req() ? isDestructive(req()!.tool, req()!.args) : false))
-  const colorMode = getColorMode()
+  // NO_COLOR / TERM=dumb: drop tinted backgrounds, keep borders so the dialog stays legible.
+  const plain = getColorMode() !== 'full'
   let dialogRef: HTMLDivElement | undefined
   let allowRef: HTMLButtonElement | undefined
 
@@ -110,10 +111,16 @@ export default function PermissionView(props: Props) {
             gap: '10px',
             padding: '14px',
             'border-radius': '12px',
-            background: destructive() ? 'rgba(239,68,68,0.10)' : 'rgba(251,191,36,0.08)',
-            border: destructive()
-              ? '1px solid rgba(239,68,68,0.30)'
-              : '1px solid rgba(251,191,36,0.25)',
+            background: plain
+              ? 'transparent'
+              : destructive()
+                ? 'rgba(239,68,68,0.10)'
+                : 'rgba(251,191,36,0.08)',
+            border: plain
+              ? '1px solid rgba(255,255,255,0.4)'
+              : destructive()
+                ? '1px solid rgba(239,68,68,0.30)'
+                : '1px solid rgba(251,191,36,0.25)',
             'box-shadow': '0 8px 24px rgba(0,0,0,0.35)',
           }}
         >
@@ -126,7 +133,11 @@ export default function PermissionView(props: Props) {
                 'align-items': 'center',
                 'justify-content': 'center',
                 'border-radius': '8px',
-                background: destructive() ? 'rgba(239,68,68,0.18)' : 'rgba(251,191,36,0.18)',
+                background: plain
+                  ? 'transparent'
+                  : destructive()
+                    ? 'rgba(239,68,68,0.18)'
+                    : 'rgba(251,191,36,0.18)',
                 'font-size': '16px',
               }}
               aria-hidden="true"
@@ -223,7 +234,11 @@ export default function PermissionView(props: Props) {
                 border: destructive()
                   ? '1px solid rgba(239,68,68,0.5)'
                   : '1px solid rgba(99,102,241,0.5)',
-                background: destructive() ? 'rgba(239,68,68,0.18)' : 'rgba(99,102,241,0.85)',
+                background: plain
+                  ? 'transparent'
+                  : destructive()
+                    ? 'rgba(239,68,68,0.18)'
+                    : 'rgba(99,102,241,0.85)',
                 color: 'white',
                 cursor: 'pointer',
                 'font-weight': '700',
