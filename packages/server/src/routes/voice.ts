@@ -8,12 +8,12 @@ function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   const t = value.trim()
   return Boolean(
     t &&
-      t !== '***' &&
-      !t.includes('{env:') &&
-      !t.startsWith('AQ.') &&
-      !t.startsWith('__') &&
-      !t.endsWith('__') &&
-      !t.includes('AISTUDIO_SECRET'),
+    t !== '***' &&
+    !t.includes('{env:') &&
+    !t.startsWith('AQ.') &&
+    !t.startsWith('__') &&
+    !t.endsWith('__') &&
+    !t.includes('AISTUDIO_SECRET'),
   )
 }
 
@@ -110,12 +110,29 @@ const MIME_TO_EXT: Record<string, string> = {
 
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
+/**
+ * Gemini models tried (in order) for transcription. Override with
+ * MIRA_VOICE_MODEL (comma-separated) when Google renames or retires a model.
+ */
+export function geminiVoiceModels(): string[] {
+  const fromEnv = (process.env.MIRA_VOICE_MODEL ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean)
+  return fromEnv.length
+    ? fromEnv
+    : ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-2.5-flash']
+}
+
 export function normalizeMimeType(raw?: string, filename?: string): string | null {
   const base = (raw || '').split(';')[0]?.trim().toLowerCase()
   if (base && AUDIO_MIME_ALIASES[base]) {
     return AUDIO_MIME_ALIASES[base]
   }
-  const extMatch = filename?.trim().toLowerCase().match(/\.([a-z0-9]+)$/)
+  const extMatch = filename
+    ?.trim()
+    .toLowerCase()
+    .match(/\.([a-z0-9]+)$/)
   const ext = extMatch?.[1]
   if (ext && AUDIO_EXT_TO_MIME[ext]) {
     return AUDIO_EXT_TO_MIME[ext]
@@ -152,7 +169,7 @@ export function mountVoiceRoutes(
   app.get('/voice/status', (c: Context) => {
     const geminiKey = resolveGeminiKey()
     if (geminiKey) {
-      return c.json({ available: true, provider: 'gemini', model: 'gemini-3.5-transcribe' })
+      return c.json({ available: true, provider: 'gemini', model: geminiVoiceModels()[0] })
     }
     const openaiKey = resolveOpenAIKey()
     if (openaiKey) {
@@ -237,8 +254,8 @@ export function mountVoiceRoutes(
           data: audioBase64,
         },
       }
-      const modelsToTry = ['gemini-3.5-transcribe', 'gemini-4-hydrogen']
-      let lastErr: unknown = null
+      const modelsToTry = geminiVoiceModels()
+      const failures: string[] = []
       for (const model of modelsToTry) {
         try {
           const response = await ai.models.generateContent({
@@ -247,16 +264,22 @@ export function mountVoiceRoutes(
           })
           const partText =
             response.candidates?.[0]?.content?.parts
-              ?.map((p) => (typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
+              ?.map((p) =>
+                typeof (p as { text?: unknown }).text === 'string'
+                  ? (p as { text: string }).text
+                  : '',
+              )
               .join('') ?? ''
           const text = (response.text ?? partText ?? '').trim()
           return c.json({ ok: true, text, provider: 'gemini', model })
         } catch (err) {
-          lastErr = err
+          failures.push(`${model}: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
-      return c.json({ ok: false, error: `Gemini transcription failed: ${msg}` }, 502)
+      return c.json(
+        { ok: false, error: `Gemini transcription failed: ${failures.join(' | ')}` },
+        502,
+      )
     }
 
     const openaiKey = resolveOpenAIKey()
@@ -276,10 +299,18 @@ export function mountVoiceRoutes(
         })
         if (!res.ok) {
           const detail = await res.text().catch(() => res.statusText)
-          return c.json({ ok: false, error: `OpenAI transcription failed (${res.status}): ${detail}` }, 502)
+          return c.json(
+            { ok: false, error: `OpenAI transcription failed (${res.status}): ${detail}` },
+            502,
+          )
         }
         const data = (await res.json()) as { text?: string }
-        return c.json({ ok: true, text: (data.text ?? '').trim(), provider: 'openai', model: 'whisper-1' })
+        return c.json({
+          ok: true,
+          text: (data.text ?? '').trim(),
+          provider: 'openai',
+          model: 'whisper-1',
+        })
       } catch (err) {
         return c.json({ ok: false, error: `OpenAI transcription failed: ${String(err)}` }, 502)
       }
