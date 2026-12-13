@@ -51,7 +51,7 @@ export function resolveEffectiveAllowedRoots(requestedCwd: string): string[] {
   if (envRoots) return envRoots
   try {
     const cfg = getConfig(resolve(process.cwd()))
-    if (cfg.guardrails?.allowedRoots !== undefined) {
+    if (cfg.guardrails?.allowedRoots !== undefined && cfg.guardrails.allowedRoots.length > 0) {
       return cfg.guardrails.allowedRoots
     }
   } catch {
