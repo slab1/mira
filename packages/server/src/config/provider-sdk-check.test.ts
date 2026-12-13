@@ -1,11 +1,10 @@
 import { describe, it, expect, spyOn } from 'bun:test'
 import { validateConfig } from './validation.js'
-import type { PartialMiraConfig } from './types.js'
 
 function warningsFor(npm: string): string[] {
   const spy = spyOn(console, 'warn').mockImplementation(() => {})
   try {
-    validateConfig({ provider: { acme: { npm } } } as unknown as PartialMiraConfig, 'test')
+    validateConfig({ provider: { acme: { npm } } } as never, 'test')
     return spy.mock.calls.map((c) => c.join(' '))
   } finally {
     spy.mockRestore()
