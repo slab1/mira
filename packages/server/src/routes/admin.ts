@@ -1,3 +1,8 @@
+import {
+  TrainingApprovals,
+  sessionToTrainingRecord,
+  type ExportMessage,
+} from '../learning/training-export.js'
 import type { Hono } from 'hono'
 import { randomBytes, createHash } from 'node:crypto'
 import { z } from 'zod'
@@ -479,6 +484,35 @@ export function mountAdminRoutes(
       autoRollback: autoRollbackEnabled(),
       totalRows: row?.c ?? 0,
       auditLogPath: getConfig().guardrails?.auditLogPath ?? './data/audit.log',
+    })
+  })
+
+  // ── GET /admin/training/export — NDJSON of owner-approved sessions in the
+  // agent-training format (slab1/mira-training-scripts, agent_data.py).
+  // Admin only; redacted; session ids hashed; sessions with attachments or
+  // tool errors are skipped and counted in the X-Skipped header.
+  app.get('/admin/training/export', async (c) => {
+    if (!isAdmin(c)) return deny(c)
+    const approvals = new TrainingApprovals(db)
+    const limit = Math.min(10000, Math.max(1, Number(c.req.query('limit') ?? '10000') || 10000))
+    const lines: string[] = []
+    let skipped = 0
+    for (const id of approvals.list(limit)) {
+      const messages = await db.query.messages.findMany({
+        where: (m, { eq }) => eq(m.sessionID, id),
+        with: { parts: true },
+        orderBy: (m, { asc }) => [asc(m.createdAt)],
+      })
+      const rec = sessionToTrainingRecord(id, messages as ExportMessage[])
+      if (typeof rec === 'string') skipped++
+      else lines.push(JSON.stringify(rec))
+    }
+    return new Response(lines.length ? lines.join('\n') + '\n' : '', {
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'X-Exported': String(lines.length),
+        'X-Skipped': String(skipped),
+      },
     })
   })
 
