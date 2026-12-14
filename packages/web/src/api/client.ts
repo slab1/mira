@@ -15,6 +15,8 @@
  *   GET    /job/:id            → Job (TraceViewer DAG poll)
  *   POST   /job/:id/cancel     → Job (TraceViewer per-node / cancel-all)
  *   GET    /session/:id/export?format=json|md → raw envelope / transcript
+ *   GET    /session/:id/training-approval → { approved }
+ *   POST   /session/:id/training-approval { approved } → { ok, approved }
  *   POST   /session/import     → { id, copiedMessages, copiedParts, copiedTodos }
  *   GET    /tools
  *   POST   /permission/check
@@ -1608,6 +1610,15 @@ export const api = {
     req<Session>(`/session/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/session/${id}`, { method: 'DELETE' }),
 
+  /** Owner opt-in for using a session to train models (default off). */
+  getTrainingApproval: (id: string) =>
+    req<{ approved: boolean }>(`/session/${encodeURIComponent(id)}/training-approval`),
+  setTrainingApproval: (id: string, approved: boolean) =>
+    req<{ ok: boolean; approved: boolean }>(
+      `/session/${encodeURIComponent(id)}/training-approval`,
+      { method: 'POST', body: JSON.stringify({ approved }) },
+    ),
+
   getMessages: (id: string) =>
     req<Message[] | { messages: Message[] }>(`/session/${id}/message`).then((r) =>
       Array.isArray(r) ? r : ((r as any)?.messages ?? []),
@@ -1683,15 +1694,16 @@ export const api = {
     if (params.type) q.set('type', params.type)
     if (params.q) q.set('q', params.q)
     const qs = q.toString() ? `?${q}` : ''
-    return req<ChangeEntry[] | { changes?: ChangeEntry[]; items?: ChangeEntry[] }>(`/changes${qs}`).then(
-      (r) =>
-        Array.isArray(r)
-          ? r
-          : Array.isArray(r?.changes)
-            ? r.changes
-            : Array.isArray(r?.items)
-              ? r.items
-              : [],
+    return req<ChangeEntry[] | { changes?: ChangeEntry[]; items?: ChangeEntry[] }>(
+      `/changes${qs}`,
+    ).then((r) =>
+      Array.isArray(r)
+        ? r
+        : Array.isArray(r?.changes)
+          ? r.changes
+          : Array.isArray(r?.items)
+            ? r.items
+            : [],
     )
   },
 
