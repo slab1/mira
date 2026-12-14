@@ -128,6 +128,38 @@ function SessionExportMenu(props: { sessionId: string; title: string }) {
     void downloadSessionExport(props.sessionId, format)
   }
 
+  // Training opt-in: undefined until loaded, so the item never shows a guess.
+  const [training, setTraining] = createSignal<boolean | undefined>(undefined)
+  const [trainingBusy, setTrainingBusy] = createSignal(false)
+
+  createEffect(() => {
+    if (!open()) return
+    setTraining(undefined)
+    api
+      .getTrainingApproval(props.sessionId)
+      .then((r) => setTraining(r.approved))
+      .catch(() => setTraining(undefined))
+  })
+
+  const toggleTraining = async () => {
+    const current = training()
+    if (current === undefined || trainingBusy()) return
+    setTrainingBusy(true)
+    try {
+      const r = await api.setTrainingApproval(props.sessionId, !current)
+      setTraining(r.approved)
+      toast.success(
+        r.approved
+          ? 'Session may now be used to train models (secrets are redacted on export)'
+          : 'Session removed from training use',
+      )
+    } catch (e) {
+      toast.error(`Could not update training use: ${(e as Error).message}`)
+    } finally {
+      setTrainingBusy(false)
+    }
+  }
+
   return (
     <>
       <button
@@ -176,6 +208,17 @@ function SessionExportMenu(props: { sessionId: string; title: string }) {
             onClick={() => download('md')}
           >
             Download .md transcript
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={training() ? 'true' : 'false'}
+            class="btn btn-ghost"
+            disabled={training() === undefined || trainingBusy()}
+            title="Lets an admin include this session, redacted, in model training data. Off by default."
+            onClick={() => void toggleTraining()}
+          >
+            {training() ? '☑' : '☐'} Allow use for model training
           </button>
         </div>
       </Show>
@@ -387,9 +430,7 @@ export function SessionList(props: {
       const bPinned = pinSet.has(b.id)
       if (aPinned && !bPinned) return -1
       if (!aPinned && bPinned) return 1
-      return (
-        toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt)
-      )
+      return toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt)
     })
   })
 
@@ -416,7 +457,8 @@ export function SessionList(props: {
 
   const treeData = createMemo(() => {
     const list = filtered()
-    const isFlatFilter = Boolean(search().trim()) || statusFilter() !== 'all' || projectFilter() !== 'all'
+    const isFlatFilter =
+      Boolean(search().trim()) || statusFilter() !== 'all' || projectFilter() !== 'all'
     if (isFlatFilter) {
       return { roots: list, children: new Map<string, Session[]>() }
     }
@@ -436,7 +478,11 @@ export function SessionList(props: {
     return { roots, children }
   })
 
-  const hasDescendant = (rootId: string, targetId: string | null, seen = new Set<string>()): boolean => {
+  const hasDescendant = (
+    rootId: string,
+    targetId: string | null,
+    seen = new Set<string>(),
+  ): boolean => {
     if (!targetId || seen.has(rootId)) return false
     seen.add(rootId)
     const kids = treeData().children.get(rootId) ?? []
@@ -560,7 +606,11 @@ export function SessionList(props: {
               }}
             >
               <option value="">No project selected (unbound)…</option>
-              <Show when={selectedWorkspace() && !workspaces().some((w) => w.path === selectedWorkspace())}>
+              <Show
+                when={
+                  selectedWorkspace() && !workspaces().some((w) => w.path === selectedWorkspace())
+                }
+              >
                 <option value={selectedWorkspace()}>
                   {selectedProjectEntry()?.name || selectedWorkspace()} — {selectedWorkspace()}
                 </option>
@@ -1083,7 +1133,11 @@ export function SessionList(props: {
                                         toggleExpandParent(sess.id)
                                       }
                                     }}
-                                    title={expanded() ? 'Collapse child sessions' : 'Expand child sessions'}
+                                    title={
+                                      expanded()
+                                        ? 'Collapse child sessions'
+                                        : 'Expand child sessions'
+                                    }
                                     style={{
                                       'font-size': 'var(--fs-2xs)',
                                       padding: '1px 6px',
@@ -1129,7 +1183,9 @@ export function SessionList(props: {
                                 }}
                               >
                                 {sess.model || 'default'} ·{' '}
-                                {new Date(toEpochMs(sess.updatedAt || sess.createdAt)).toLocaleString()}
+                                {new Date(
+                                  toEpochMs(sess.updatedAt || sess.createdAt),
+                                ).toLocaleString()}
                               </span>
                               <span
                                 style={{
@@ -1375,7 +1431,9 @@ export function SessionList(props: {
                                     }}
                                   >
                                     {sess.model || 'default'} ·{' '}
-                                    {new Date(toEpochMs(sess.updatedAt || sess.createdAt)).toLocaleString()}
+                                    {new Date(
+                                      toEpochMs(sess.updatedAt || sess.createdAt),
+                                    ).toLocaleString()}
                                   </span>
                                   <span
                                     style={{
