@@ -29,8 +29,11 @@ demonstration, not a measurement of Mira. Nothing below depends on it.
    `vm`, `Worker`, `isolated-vm`, `eval`, or `new Function` use (the only hits are
    the patch security scanner that flags them). The container sandbox runs `bash`, not
    a script that can call back into tools.
-2. **No host bridge.** Nothing lets code inside the container call `ToolRegistry.execute`
-   with the permission, guardrail and confinement checks applied.
+2. **No host bridge, and no shared authorization boundary.** Permission checks live in
+   `session/prompt.ts`, not in `ToolRegistry.execute`. A `run_workflow` tool that calls
+   `execute` directly would skip `PermissionManager` for every inner call (a privilege
+   bypass). The permission check must first be extracted into a boundary that both the
+   session loop and workflow calls pass through.
 3. **No tool discovery.** `toAISDKTools()` sends every schema to the model each turn,
    narrowed only by the agent allowlist (an agent template without a `tools` list gets
    all of them). There is no search-then-load-schema step. Whether this costs enough
@@ -59,10 +62,12 @@ repo questions, health checks). If schema cost plus extra turns is small, stop h
 
 **Phase 1, spike (one tool, read-only).** A `run_workflow` tool:
 
-- code runs in the existing `ContainerSandbox` (`restricted` profile, no network);
-- the only host access is a JSON-lines RPC over stdin/stdout that calls
-  `ToolRegistry.execute`, so permissions, guardrails, confinement, rate limits and
-  timeouts all still apply;
+- code runs in the existing `ContainerSandbox` using `isolated-experiment` or `production`
+  (the `restricted` profile does NOT require a container, so it is not enough), with
+  `--network none` (already set);
+- the only host access is a JSON-lines RPC over stdin/stdout into the extracted
+  authorization boundary (permission + guardrails + confinement + rate limit + timeout),
+  so every inner call is authorized independently;
 - allow only tools whose metadata is `sideEffect: 'none' | 'read'`;
 - cap calls, wall time and output size; return one structured result plus a call log.
 
@@ -112,3 +117,27 @@ design in section 4 rather than an in-process JS sandbox.
 first (cheap, no code execution, directly attacks schema cost when MCP grows);
 (b) programmatic calls only for read-only multi-step tasks, expecting tens of percent
 savings and fewer model turns, not 99%; (c) measure on real Mira sessions before building.
+
+## 8. Corrections after cross-review
+
+A second review (another assistant, reading `main`) raised points I re-checked in code:
+
+- **Confirmed, and it corrects section 1:** `PermissionManager.check` runs only in
+  `session/prompt.ts` before `tools.execute`. My earlier table said permissions were part
+  of the single chokepoint; they are not. Extracting that boundary is now Phase 0.
+- **Confirmed:** `restricted` has `requiresContainer: false`; use a container profile.
+- **Confirmed, existing bug, independent of MPEE:** `SystemRollbackManager.executeRollback`
+  returns `success: true` (with `recorded: false`) when the proposal has no rollback
+  record (`evolution/system-rollback.ts:461`). `patching/governance/index.ts:686` then
+  calls `markRolledBack`, so an unrecorded rollback is reported as done.
+  `evolution/rollback.ts:429` only checks `success` too. Fix: treat `recorded: false`
+  as a failure (or an explicit indeterminate state) in both callers.
+- **Not verified:** the other review's CI results and its claim about every workflow
+  passing; I did not re-check those.
+- **Where the reviews differ:** it proposes building a V8-isolate TypeScript runtime early.
+  Cloudflare's own post says isolate sandboxes are harder to harden than VMs, and Mira
+  already has a fail-closed container sandbox, so I would keep the container and treat a
+  V8 isolate as an optional later option.
+
+Revised order: (0) extract the shared authorization boundary and fix the rollback bug;
+(1) tool search; (2) measure; (3) read-only programmatic spike in the container.
