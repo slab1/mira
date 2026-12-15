@@ -10,15 +10,15 @@
 
 Mira already implements strong PITBE policy and mount confinement, but **does not yet ship a self-contained ("inbuilt") container runtime**:
 
-| Component | Current Implementation | Gap / Operational Pain |
-| --- | --- | --- |
-| **Runtime Discovery** | `detectIsolationProviders()` (`workspace/execution-boundary.ts:53`) checks `docker`, `podman`, or `bwrap` on `$PATH`. | Fails closed (`SandboxIsolationError`) on hosts without Docker/Podman/bwrap installed (`session/prompt.ts:2220`). |
-| **Cold Ephemeral Runs** | `ExecutionBoundary.runShell()` (`execution-boundary.ts:169`) and `ContainerSandbox.run()` (`sandbox/isolation.ts:352`) invoke `docker/podman run --rm` on **every** `bash` tool call. | 1–4s startup penalty per command; package installs (`bun add`), build caches, and background test servers are lost between calls. |
-| **Host Rootfs Leakage in `bwrap`** | `buildIsolatedMounts()` (`workspace/mount-manager.ts:77`) bind-mounts host `/usr`, `/bin`, `/lib`, `/lib64` into `bwrap`. | Not a reproducible container: depends on host OS packages, distro layout, and lacks an isolated toolchain image. |
-| **Hardcoded Image** | Defaults to `node:22-alpine` (`sandbox/isolation.ts:244`, `execution-boundary.ts:168`). | Lacks `bun`, `git`, `ripgrep`, `python3`, or project-specific toolchains unless manually overridden via `MIRA_SANDBOX_IMAGE`. |
-| **Divergent Paths** | `tools/bash.ts:151–209` routes mock/profile overrides via `ContainerSandbox` (`/work:ro`) and normal runs via `ExecutionBoundary` (`/workspace`). | Two separate `docker run` argument builders and mount layouts create policy drift. |
-| **Network Allowlist No-Op** | `dockerNetworkFlags()` (`workspace/network-policy.ts:66`) returns `['--network', 'none']` for **all** modes, including `'allowlist'` and `'local-proxy'`. | Agents cannot fetch registries/packages even when `MIRA_ALLOWED_EGRESS_HOSTS` is explicitly configured. |
-| **Nested Docker Catch-22** | `Dockerfile` runs as `USER mira`; `docker-compose.yml` sets `read_only: true` and `no-new-privileges:true`. | Blocks Docker-in-Docker and often breaks unprivileged `bwrap` user-namespace creation inside container hosts. |
+| Component                          | Current Implementation                                                                                                                                                                | Gap / Operational Pain                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| **Runtime Discovery**              | `detectIsolationProviders()` (`workspace/execution-boundary.ts:53`) checks `docker`, `podman`, or `bwrap` on `$PATH`.                                                                 | Fails closed (`SandboxIsolationError`) on hosts without Docker/Podman/bwrap installed (`session/prompt.ts:2220`).                 |
+| **Cold Ephemeral Runs**            | `ExecutionBoundary.runShell()` (`execution-boundary.ts:169`) and `ContainerSandbox.run()` (`sandbox/isolation.ts:352`) invoke `docker/podman run --rm` on **every** `bash` tool call. | 1–4s startup penalty per command; package installs (`bun add`), build caches, and background test servers are lost between calls. |
+| **Host Rootfs Leakage in `bwrap`** | `buildIsolatedMounts()` (`workspace/mount-manager.ts:77`) bind-mounts host `/usr`, `/bin`, `/lib`, `/lib64` into `bwrap`.                                                             | Not a reproducible container: depends on host OS packages, distro layout, and lacks an isolated toolchain image.                  |
+| **Hardcoded Image**                | Defaults to `node:22-alpine` (`sandbox/isolation.ts:244`, `execution-boundary.ts:168`).                                                                                               | Lacks `bun`, `git`, `ripgrep`, `python3`, or project-specific toolchains unless manually overridden via `MIRA_SANDBOX_IMAGE`.     |
+| **Divergent Paths**                | `tools/bash.ts:151–209` routes mock/profile overrides via `ContainerSandbox` (`/work:ro`) and normal runs via `ExecutionBoundary` (`/workspace`).                                     | Two separate `docker run` argument builders and mount layouts create policy drift.                                                |
+| **Network Allowlist No-Op**        | `dockerNetworkFlags()` (`workspace/network-policy.ts:66`) returns `['--network', 'none']` for **all** modes, including `'allowlist'` and `'local-proxy'`.                             | Agents cannot fetch registries/packages even when `MIRA_ALLOWED_EGRESS_HOSTS` is explicitly configured.                           |
+| **Nested Docker Catch-22**         | `Dockerfile` runs as `USER mira`; `docker-compose.yml` sets `read_only: true` and `no-new-privileges:true`.                                                                           | Blocks Docker-in-Docker and often breaks unprivileged `bwrap` user-namespace creation inside container hosts.                     |
 
 ---
 
@@ -31,10 +31,10 @@ Consolidate `ContainerSandbox` (`sandbox/isolation.ts`) and `ExecutionBoundary` 
 ```ts
 export type SandboxProviderKind =
   | 'embedded-rootfs' // Bundled static bwrap + Mira immutable OCI rootfs (zero daemon)
-  | 'sidecar'         // Authenticated Unix-socket / gRPC runner container (Docker Compose)
-  | 'oci-container'   // Local Docker / Podman daemon (rootless preferred)
-  | 'microvm'         // Optional high-isolation Firecracker / Kata / gVisor tier
-  | 'scoped-host'     // Non-prod, non-shell or explicit test-hook only
+  | 'sidecar' // Authenticated Unix-socket / gRPC runner container (Docker Compose)
+  | 'oci-container' // Local Docker / Podman daemon (rootless preferred)
+  | 'microvm' // Optional high-isolation Firecracker / Kata / gVisor tier
+  | 'scoped-host' // Non-prod, non-shell or explicit test-hook only
 
 export interface SandboxSession {
   readonly id: string
@@ -56,6 +56,7 @@ export interface SandboxProvider {
 ```
 
 **Selection Precedence (`ExecutionBoundary`):**
+
 1. If `MIRA_SANDBOX_SIDECAR_SOCK` is configured and reachable → `sidecar`
 2. If embedded rootfs + static `bwrap` is healthy (Linux with userns/bwrap) and no OCI daemon override is set → `embedded-rootfs`
 3. If `docker` / `podman` daemon passes `defaultRuntimeProbe()` → `oci-container`
@@ -104,6 +105,7 @@ Workspace allocated/active
 ```
 
 **Concurrency & Safety Rules:**
+
 - **One session key per `(workspaceId, writable, networkMode, imageDigest)`**: readonly review agents and writable coder agents never share a mutable container.
 - **Process group isolation per `exec`**: each command uses a clean timeout + `AbortSignal` kill group so timing out one `bash` command kills its spawned children without corrupting the warm container (or recycles the container if health check fails).
 - **Startup orphan reaper**: on server boot, prune any stale `mira-ws-*` containers/namespaces whose workspace ID is no longer active.
@@ -139,36 +141,40 @@ When Mira itself runs inside Docker (`read_only: true`, `no-new-privileges:true`
 
 Allow projects (`mira.json` / workspace allocation options) to declare a sandbox preset without compromising digest pinning:
 
-| Preset | Included Runtimes | Default Profile Applicability |
-| --- | --- | --- |
-| `base-js` (default) | Bun 1.4, Node 22, Git, ripgrep, bash | `trusted-local`, `restricted`, `isolated-experiment`, `production` |
-| `polyglot` | `base-js` + Python 3.12, uv, Go, build-essential | `restricted`, `isolated-experiment`, `production` |
-| `custom` | User-specified image / `.devcontainer` image | Requires immutable `@sha256:...` digest in `production` (`validateContainerImage()`) |
+| Preset              | Included Runtimes                                | Default Profile Applicability                                                        |
+| ------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `base-js` (default) | Bun 1.4, Node 22, Git, ripgrep, bash             | `trusted-local`, `restricted`, `isolated-experiment`, `production`                   |
+| `polyglot`          | `base-js` + Python 3.12, uv, Go, build-essential | `restricted`, `isolated-experiment`, `production`                                    |
+| `custom`            | User-specified image / `.devcontainer` image     | Requires immutable `@sha256:...` digest in `production` (`validateContainerImage()`) |
 
 ---
 
 ## 3. Phased Implementation Plan
 
 ### Phase 1: Unify Provider Interface & Warm OCI Sessions (Immediate High-Impact Win)
+
 1. Extract `SandboxProvider` & `SandboxSession` interfaces (`packages/server/src/sandbox/provider.ts`).
 2. Implement `SandboxSessionManager` (`packages/server/src/sandbox/session-manager.ts`) for warm `docker` / `podman` containers with idle TTL, orphan reaping, and workspace lifecycle cleanup hooks.
 3. Route both `ContainerSandbox` and `ExecutionBoundary.runShell()` through the unified provider so `/workspace` mount specs, `buildAgentExecutionEnv()`, and `limitFlags()` share a single codepath.
 4. Keep `MIRA_SANDBOX_EPHEMERAL=1` escape hatch for stateless one-shot runs.
 
 ### Phase 2: Controlled Egress Proxy & Toolchain Presets
+
 1. Implement `WorkspaceEgressProxy` (`packages/server/src/workspace/egress-proxy.ts`) using `validateOutboundAccess()`.
 2. Update `dockerNetworkFlags()` and `mount-manager.ts` to bind-mount the workspace proxy socket only when `networkMode` is `'allowlist'` or `'local-proxy'`.
 3. Add built-in image presets (`packages/server/src/sandbox/presets.ts`) replacing the hardcoded `node:22-alpine` string.
 
 ### Phase 3: Embedded Rootless `bwrap` + Immutable OCI Rootfs (`embedded-rootfs`)
+
 1. Add rootfs manager (`packages/server/src/sandbox/rootfs-manager.ts`) to fetch/verify SHA-256–pinned rootfs archives into `~/.mira/sandbox/rootfs/` (or bundle minimal rootfs in release Docker images).
 2. Update `buildIsolatedMounts()` (`workspace/mount-manager.ts`) to pivot root to the Mira-owned rootfs rather than bind-mounting host `/usr`, `/bin`, `/lib`.
 3. Add CLI helper (`mira sandbox setup` / `mira sandbox doctor`) to pre-warm rootfs and verify host namespace support.
 
 ### Phase 4: Sidecar Runner, Web UI Status, & MPEE Bridge
+
 1. Add `mira-sandbox` sidecar service in `docker-compose.yml` + `SidecarSandboxProvider`.
 2. Expose `GET /sandbox/status` (wrapping `ExecutionBoundary.getCapabilityReport()` + active warm sessions) and display isolation state/provider in the web UI.
-3. Expose `SandboxSession.openRpcStream()` (JSON-lines over stdin/stdout) so the future MPEE `run_workflow` tool (`docs/MPEE_GAP_ANALYSIS.md`) can execute inside the warm sandbox directly.
+3. Expose `SandboxSession.openRpcStream()` (JSON-lines over stdin/stdout) so the future MPEE `run_workflow` tool (`docs/MPEE_GAP_ANALYSIS.md`) can execute inside the warm sandbox directly. Note: `openRpcStream()` is only the raw stream. The MPEE bridge additionally needs a request/response protocol with ids, schema validation, a host dispatcher that calls `ToolRegistry.authorizeAndExecute` per operation, call/output limits, cancellation, and workflow evidence (see the implementation status table in `docs/MPEE_GAP_ANALYSIS.md`).
 
 ---
 
