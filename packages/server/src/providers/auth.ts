@@ -139,6 +139,7 @@ export function isValidApiKey(key: unknown): boolean {
   if (isMaskedApiKey(t)) return false
   if (/^\{env:[^}]+\}$/.test(t)) return false
   if (isPlaceholderApiKey(t)) return false
+  if (t.startsWith('AQ.')) return false
   if (/^ey[Jj]/i.test(t)) {
     const dotCount = (t.match(/\./g) || []).length
     if (dotCount < 2) return false

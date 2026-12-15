@@ -72,6 +72,9 @@ describe('providers/auth key validation & placeholder rejection', () => {
   test('expandApiKey skips placeholder env vars and returns empty', () => {
     const prevGoogle = process.env.GOOGLE_API_KEY
     const prevGemini = process.env.GEMINI_API_KEY
+    const prevMiraDir = process.env.MIRA_DIR
+    const tempDir = mkdtempSync(join(tmpdir(), 'mira-auth-test-'))
+    process.env.MIRA_DIR = tempDir
     delete process.env.GOOGLE_API_KEY
     process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY'
     try {
@@ -81,6 +84,9 @@ describe('providers/auth key validation & placeholder rejection', () => {
       else process.env.GOOGLE_API_KEY = prevGoogle
       if (prevGemini === undefined) delete process.env.GEMINI_API_KEY
       else process.env.GEMINI_API_KEY = prevGemini
+      if (prevMiraDir === undefined) delete process.env.MIRA_DIR
+      else process.env.MIRA_DIR = prevMiraDir
+      try { rmSync(tempDir, { recursive: true, force: true }) } catch {}
     }
   })
 })
@@ -103,12 +109,14 @@ describe('GET /providers placeholder env isolation', () => {
     const prevGoogle = process.env.GOOGLE_API_KEY
     const prevGemini = process.env.GEMINI_API_KEY
     const prevGenAi = process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    const prevMiraDir = process.env.MIRA_DIR
     delete process.env.GOOGLE_API_KEY
     delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
     process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY'
 
     try {
       dir = mkdtempSync(join(tmpdir(), 'mira-placeholder-prov-'))
+      process.env.MIRA_DIR = dir
       writeFileSync(join(dir, 'mira.json'), JSON.stringify({}))
       resetConfigCache()
       const app = new Hono<{ Variables: { requestId: string } }>()
@@ -140,6 +148,8 @@ describe('GET /providers placeholder env isolation', () => {
       else process.env.GEMINI_API_KEY = prevGemini
       if (prevGenAi === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
       else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGenAi
+      if (prevMiraDir === undefined) delete process.env.MIRA_DIR
+      else process.env.MIRA_DIR = prevMiraDir
     }
   })
 })
