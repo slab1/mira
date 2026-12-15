@@ -249,7 +249,9 @@ describe('SystemRollbackManager — executeRollback adapters & fail-closed check
 
     const exec = await m.executeRollback('p_mig_fail')
     expect(exec.success).toBe(false)
-    expect(exec.steps.some((s) => s.kind === 'migration' && s.status === 'unrecoverable')).toBe(true)
+    expect(exec.steps.some((s) => s.kind === 'migration' && s.status === 'unrecoverable')).toBe(
+      true,
+    )
     expect(exec.errors.some((e) => e.includes('migration'))).toBe(true)
   })
 
@@ -266,5 +268,14 @@ describe('SystemRollbackManager — executeRollback adapters & fail-closed check
     expect(exec.success).toBe(false)
     expect(exec.errors.some((e) => e.includes('engineRollback'))).toBe(true)
     expect(exec.errors.some((e) => e.includes('dependencyRestore'))).toBe(true)
+  })
+
+  test('a missing rollback record is a failure, never a success', async () => {
+    const m = new SystemRollbackManager()
+    const exec = await m.executeRollback('p_unknown')
+    expect(exec.recorded).toBe(false)
+    expect(exec.success).toBe(false)
+    expect(exec.errors.some((e) => e.includes('p_unknown'))).toBe(true)
+    expect(exec.steps).toEqual([])
   })
 })

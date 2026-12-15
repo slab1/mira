@@ -248,7 +248,11 @@ export class SystemRollbackManager {
 
   constructor(
     collectors: SystemRollbackCollectors = {},
-    opts: { maxEntries?: number; store?: SystemRollbackStore; adapters?: SystemRollbackAdapters } = {},
+    opts: {
+      maxEntries?: number
+      store?: SystemRollbackStore
+      adapters?: SystemRollbackAdapters
+    } = {},
   ) {
     this.collectors = collectors
     this.adapters = opts.adapters ?? {}
@@ -320,7 +324,9 @@ export class SystemRollbackManager {
       steps.push(`revert dependency changes: ${d.changedDependencies.join(', ')}`)
     }
     if (d.migrationChanged) {
-      steps.push('verify or recover database migration compatibility before marking rollback complete')
+      steps.push(
+        'verify or recover database migration compatibility before marking rollback complete',
+      )
     }
     if (steps.length === 0) steps.push('no system-level changes recorded — file snapshots suffice')
 
@@ -425,7 +431,11 @@ export class SystemRollbackManager {
       const unrecoverableConfigs = diff.changedConfig.filter((cfgPath) => {
         const expectedHash = rec.before.configHashes[cfgPath]
         if (merged.configRestore) return false
-        return !(expectedHash && existsSync(cfgPath) && sha256(readFileSync(cfgPath, 'utf-8')) === expectedHash)
+        return !(
+          expectedHash &&
+          existsSync(cfgPath) &&
+          sha256(readFileSync(cfgPath, 'utf-8')) === expectedHash
+        )
       })
       if (unrecoverableConfigs.length > 0) {
         missingAdapters.push(`configRestore(${unrecoverableConfigs.join(',')})`)
@@ -462,9 +472,10 @@ export class SystemRollbackManager {
       return {
         proposalId,
         recorded: false,
-        success: true,
+        // Fail closed: with no record nothing was restored, so this cannot be a success.
+        success: false,
         steps: [],
-        errors: [],
+        errors: [`no system rollback record for proposal ${proposalId}; nothing was restored`],
         executedAt,
       }
     }
@@ -586,7 +597,8 @@ export class SystemRollbackManager {
     const migrationDiffers = [...migKeys].some((k) => beforeMig[k] !== currentMig[k])
     if (migrationDiffers) {
       if (!merged.migrationRecover) {
-        const msg = 'database migration state diverged from pre-change snapshot and no migrationRecover adapter is configured'
+        const msg =
+          'database migration state diverged from pre-change snapshot and no migrationRecover adapter is configured'
         steps.push({ kind: 'migration', target: 'schema', status: 'unrecoverable', detail: msg })
         errors.push(msg)
       } else {
@@ -601,7 +613,12 @@ export class SystemRollbackManager {
             })
           } else {
             const msg = migRes.detail ?? 'migration recovery failed — schema state incompatible'
-            steps.push({ kind: 'migration', target: 'schema', status: 'unrecoverable', detail: msg })
+            steps.push({
+              kind: 'migration',
+              target: 'schema',
+              status: 'unrecoverable',
+              detail: msg,
+            })
             errors.push(msg)
           }
         } catch (err) {
