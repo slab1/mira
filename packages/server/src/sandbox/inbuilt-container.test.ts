@@ -27,7 +27,11 @@ import { createSandboxSidecarApp } from './sidecar-server.js'
 import { SandboxError } from './isolation.js'
 import { buildIsolatedMounts } from '../workspace/mount-manager.js'
 import { EgressProxyRegistry, WorkspaceEgressProxy } from '../workspace/egress-proxy.js'
-import { dockerNetworkFlags, resolveNetworkPolicy, sandboxProxyEnv } from '../workspace/network-policy.js'
+import {
+  dockerNetworkFlags,
+  resolveNetworkPolicy,
+  sandboxProxyEnv,
+} from '../workspace/network-policy.js'
 import { isolationAudit } from '../workspace/isolation-audit.js'
 import {
   detectIsolationProviders,
@@ -65,7 +69,9 @@ afterEach(() => {
 describe('MICE Phase 1: Toolchain Presets & Warm Session Keys', () => {
   test('lists built-in presets and resolves requested toolchain images', () => {
     const presets = listSandboxPresets()
-    expect(presets.map((p) => p.id)).toEqual(expect.arrayContaining(['minimal', 'base-js', 'polyglot']))
+    expect(presets.map((p) => p.id)).toEqual(
+      expect.arrayContaining(['minimal', 'base-js', 'polyglot']),
+    )
 
     const baseJs = resolveSandboxPreset({ preset: 'base-js', profile: 'isolated-experiment' })
     expect(baseJs.presetId).toBe('base-js')
@@ -191,7 +197,10 @@ describe('MICE Phase 2: Controlled Unix-Socket Egress Proxy', () => {
     expect(dockerNetworkFlags(nonePolicy)).toEqual(['--network', 'none'])
     expect(sandboxProxyEnv(nonePolicy, true)).toEqual({})
 
-    const allowPolicy = resolveNetworkPolicy({ mode: 'allowlist', allowedHosts: ['registry.npmjs.org'] })
+    const allowPolicy = resolveNetworkPolicy({
+      mode: 'allowlist',
+      allowedHosts: ['registry.npmjs.org'],
+    })
     expect(dockerNetworkFlags(allowPolicy)).toEqual(['--network', 'none'])
     const env = sandboxProxyEnv(allowPolicy, true)
     expect(env.HTTP_PROXY).toBe('http://127.0.0.1:3128')
@@ -223,10 +232,14 @@ describe('MICE Phase 2: Controlled Unix-Socket Egress Proxy', () => {
       })
 
     try {
-      const metadataRes = await sendRaw('CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n')
+      const metadataRes = await sendRaw(
+        'CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n',
+      )
       expect(metadataRes).toContain('403 Forbidden')
 
-      const blockedDomainRes = await sendRaw('CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n')
+      const blockedDomainRes = await sendRaw(
+        'CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n',
+      )
       expect(blockedDomainRes).toContain('403 Forbidden')
 
       const audits = isolationAudit.list(20).filter((a) => a.category === 'network-policy')
@@ -339,7 +352,11 @@ describe('MICE Phase 4: Sidecar Endpoint & /sandbox/status API', () => {
     const unauth = await sidecar.request('/v1/exec', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceId: ws.workspaceId, command: 'pwd', cwd: ws.workingDirectory }),
+      body: JSON.stringify({
+        workspaceId: ws.workspaceId,
+        command: 'pwd',
+        cwd: ws.workingDirectory,
+      }),
     })
     expect(unauth.status).toBe(401)
 
@@ -399,7 +416,10 @@ describe('MICE Phase 4: Sidecar Endpoint & /sandbox/status API', () => {
 
 describe('MICE Hardening Findings 1-4', () => {
   test('resolveContainerUserFlags enforces 65534:65534 for production/readonly and keeps host/keep-id for writable non-prod', () => {
-    expect(resolveContainerUserFlags('docker', 'production', true)).toEqual(['--user', '65534:65534'])
+    expect(resolveContainerUserFlags('docker', 'production', true)).toEqual([
+      '--user',
+      '65534:65534',
+    ])
     expect(resolveContainerUserFlags('docker', 'isolated-experiment', false)).toEqual([
       '--user',
       '65534:65534',
@@ -424,24 +444,15 @@ describe('MICE Hardening Findings 1-4', () => {
 
     // Build archive with an explicit relative ../escape member
     const createRes = Bun.spawnSync(
-      [
-        'tar',
-        '-czf',
-        tarPath,
-        '--transform',
-        's|.*|../escape.txt|',
-        '-C',
-        srcDir,
-        'sub/evil.txt',
-      ],
+      ['tar', '-czf', tarPath, '--transform', 's|.*|../escape.txt|', '-C', srcDir, 'sub/evil.txt'],
       { stdout: 'pipe', stderr: 'pipe' },
     )
     if (createRes.exitCode !== 0) {
       // Fallback for tar variants without --transform: pack absolute path /tmp entry via -P
-      const pRes = Bun.spawnSync(
-        ['tar', '-czf', tarPath, '-P', join(srcDir, 'sub', 'evil.txt')],
-        { stdout: 'pipe', stderr: 'pipe' },
-      )
+      const pRes = Bun.spawnSync(['tar', '-czf', tarPath, '-P', join(srcDir, 'sub', 'evil.txt')], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
       expect(pRes.exitCode).toBe(0)
     }
 
@@ -498,7 +509,32 @@ describe('MICE Hardening Findings 1-4', () => {
   })
 
   test('Finding 1: acquireOciSession never reuses an existing session across incompatible policy dimensions', async () => {
-    const mgr = new SandboxSessionManager({ enableReapTimer: false, instanceId: 'inst-a' })
+    const started: Array<{ key: string; trustClass: string }> = []
+    const mgr = new SandboxSessionManager({
+      enableReapTimer: false,
+      instanceId: 'inst-a',
+      // Hermetic: never start a real container (CI hosts have a working docker).
+      startSession: async (_rt, spec, key) => {
+        started.push({ key, trustClass: String(spec.trustClass) })
+        return {
+          id: key,
+          workspaceId: spec.workspaceId,
+          provider: 'container' as const,
+          runtime: 'docker',
+          image: spec.image,
+          async isAlive() {
+            return true
+          },
+          async exec() {
+            return { stdout: '', stderr: '', exitCode: 0 } as never
+          },
+          async dispose() {},
+          info() {
+            return { sessionId: key } as never
+          },
+        } as never
+      },
+    })
     const baseSpec = {
       workspaceId: 'ws_policy',
       workingDirectory: tempDir,
@@ -563,9 +599,10 @@ describe('MICE Hardening Findings 1-4', () => {
     expect(execs).toBe(1)
 
     // Incompatible policy (e.g. different trustClass) will NOT match existingKey and tries to start a fresh session
-    await expect(
-      mgr.acquireOciSession('docker', { ...baseSpec, trustClass: 'untrusted' }),
-    ).rejects.toThrow()
+    const fresh = await mgr.acquireOciSession('docker', { ...baseSpec, trustClass: 'untrusted' })
+    expect(fresh.id).not.toBe(existingKey)
+    expect(started).toHaveLength(1)
+    expect(started[0].trustClass).toBe('untrusted')
     await mgr.disposeAll()
   })
 
@@ -701,7 +738,9 @@ describe('MICE Hardening Findings 1-4', () => {
     const composePath = join(import.meta.dir, '..', '..', '..', '..', 'docker-compose.yml')
     const composeYaml = readFileSync(composePath, 'utf-8')
     expect(composeYaml).not.toContain('MIRA_SANDBOX_SIDECAR_TOKEN:-')
-    expect(composeYaml).toContain('${MIRA_SANDBOX_SIDECAR_TOKEN:?MIRA_SANDBOX_SIDECAR_TOKEN must be set}')
+    expect(composeYaml).toContain(
+      '${MIRA_SANDBOX_SIDECAR_TOKEN:?MIRA_SANDBOX_SIDECAR_TOKEN must be set}',
+    )
   })
 
   test('Finding 4: sidecar /v1/exec enforces allocated workspace containment, ignores forged trustClass, and blocks writable escalation', async () => {
@@ -898,8 +937,8 @@ describe('MICE Hardening Findings 1-4', () => {
     expect(report.bwrapAvailable).toBe(false)
     expect(report.embeddedRootfsAvailable).toBe(false)
     expect(report.compliantForUntrusted).toBe(false)
-    expect(report.diagnostics.some((d) => d.includes('namespace/isolation probe failed'))).toBe(true)
+    expect(report.diagnostics.some((d) => d.includes('namespace/isolation probe failed'))).toBe(
+      true,
+    )
   })
 })
-
-

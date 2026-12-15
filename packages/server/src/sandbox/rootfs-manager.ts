@@ -7,6 +7,7 @@
  * is installed.
  */
 
+import { whichLive } from '../util/which.js'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -84,7 +85,7 @@ export function cleanupWorkspaceSandboxDirs(workspaceId: string): void {
 export function resolveBwrapBinary(): string | null {
   const override = process.env.MIRA_SANDBOX_BWRAP_BIN?.trim()
   if (override && existsSync(override)) return override
-  return Bun.which('bwrap') ?? null
+  return whichLive('bwrap')
 }
 
 /**
@@ -413,11 +414,7 @@ export async function installRootfsFromTarball(opts: {
     .map((line) => line.trim())
     .filter(Boolean)
   for (const entry of entries) {
-    if (
-      entry.startsWith('/') ||
-      /(^|\/)\.\.(\/|$)/.test(entry) ||
-      /[\0\r]/.test(entry)
-    ) {
+    if (entry.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(entry) || /[\0\r]/.test(entry)) {
       throw new Error(`Unsafe archive entry rejected in rootfs tarball: "${entry}"`)
     }
   }

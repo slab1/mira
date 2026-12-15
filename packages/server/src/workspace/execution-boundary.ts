@@ -8,9 +8,18 @@
  * Fails closed whenever a required OS boundary is unavailable.
  */
 
+import { whichLive } from '../util/which.js'
 import { existsSync } from 'node:fs'
-import { defaultRuntimeProbe, EXECUTION_PROFILES, type ExecutionProfile } from '../sandbox/isolation.js'
-import { listSandboxPresets, resolveSandboxPreset, type SandboxPresetSpec } from '../sandbox/presets.js'
+import {
+  defaultRuntimeProbe,
+  EXECUTION_PROFILES,
+  type ExecutionProfile,
+} from '../sandbox/isolation.js'
+import {
+  listSandboxPresets,
+  resolveSandboxPreset,
+  type SandboxPresetSpec,
+} from '../sandbox/presets.js'
 import type { SandboxSessionInfo } from '../sandbox/provider.js'
 import {
   inspectEmbeddedRootfs,
@@ -80,8 +89,8 @@ export function probeBwrapIsolation(opts?: { resetCache?: boolean }): boolean {
 
 export function detectIsolationProviders(): ProviderAvailability {
   let containerRuntime: 'docker' | 'podman' | null = null
-  if (Bun.which('docker')) containerRuntime = 'docker'
-  else if (Bun.which('podman')) containerRuntime = 'podman'
+  if (whichLive('docker')) containerRuntime = 'docker'
+  else if (whichLive('podman')) containerRuntime = 'podman'
   const bwrapAvailable = probeBwrapIsolation()
   const sidecarProbe = probeSidecarEndpoint(resolveSidecarEndpoint())
   const rootfsStatus = inspectEmbeddedRootfs()
@@ -164,7 +173,9 @@ export class ExecutionBoundary {
             ? 'Bubblewrap (bwrap) binary not found or failed namespace isolation probe.'
             : 'Bubblewrap unavailable (/proc missing or bwrap not installed).'),
       )
-      remediation.push('Install bubblewrap (`bwrap`) with user-namespace permissions and /proc mounted for OS namespace fallback isolation.')
+      remediation.push(
+        'Install bubblewrap (`bwrap`) with user-namespace permissions and /proc mounted for OS namespace fallback isolation.',
+      )
     }
 
     if (!rootfsStatus.available) {
@@ -429,7 +440,8 @@ export class ExecutionBoundary {
       for (const [k, v] of Object.entries(proxyEnv)) {
         proxyEnvFlags.push('--setenv', k, v)
       }
-      const shellBin = useEmbeddedRootfs && !existsSync(`${rootfsStatus!.rootfsDir}/bin/bash`) ? 'sh' : 'bash'
+      const shellBin =
+        useEmbeddedRootfs && !existsSync(`${rootfsStatus!.rootfsDir}/bin/bash`) ? 'sh' : 'bash'
       const argv = [
         bwrapBin,
         ...(policy.networkMode === 'none' || egressSocketPath ? ['--unshare-net'] : []),
