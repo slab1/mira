@@ -671,26 +671,22 @@ export class GovernanceGate implements GovernanceGateLike {
     try {
       this.coordinator?.markRollingBack(proposalId)
     } catch {}
-    proposal.state = 'ROLLED_BACK'
-    proposal.rolledBackAt = Date.now()
-    await this.store.update(proposalId, {
-      ...proposal,
-      state: proposal.state,
-      rolledBackAt: proposal.rolledBackAt,
-      updatedAt: proposal.rolledBackAt,
-    })
+
     await this.rollbackManager.rollback(proposalId, reason)
     let systemRollbackErrors: string[] = []
+    let rollbackCompleted = true
     if (this.systemRollback) {
       try {
         const execRes = await this.systemRollback.executeRollback(proposalId)
         if (!execRes.success) {
+          rollbackCompleted = false
           systemRollbackErrors = execRes.errors
           this.coordinator?.markRecoveryRequired(proposalId, execRes.errors.join('; '))
         } else {
           this.coordinator?.markRolledBack(proposalId, reason)
         }
       } catch (err) {
+        rollbackCompleted = false
         systemRollbackErrors = [String(err)]
         this.coordinator?.markRecoveryRequired(proposalId, String(err))
       }
@@ -699,6 +695,25 @@ export class GovernanceGate implements GovernanceGateLike {
         this.coordinator?.markRolledBack(proposalId, reason)
       } catch {}
     }
+
+    const now = Date.now()
+    if (rollbackCompleted) {
+      proposal.state = 'ROLLED_BACK'
+      proposal.rolledBackAt = now
+      await this.store.update(proposalId, {
+        ...proposal,
+        state: 'ROLLED_BACK',
+        rolledBackAt: now,
+        updatedAt: now,
+      })
+    } else {
+      await this.store.update(proposalId, {
+        ...proposal,
+        state: from,
+        updatedAt: now,
+      })
+    }
+
     this.bus?.publish({
       type: 'learning.updated',
       payload: {
@@ -706,12 +721,13 @@ export class GovernanceGate implements GovernanceGateLike {
         proposalId,
         stage: 'rollback',
         from,
-        to: 'ROLLED_BACK',
+        to: rollbackCompleted ? 'ROLLED_BACK' : from,
         passed: false,
         reason,
+        ...(rollbackCompleted ? {} : { recoveryRequired: true }),
         ...(systemRollbackErrors.length > 0 ? { systemRollbackErrors } : {}),
       },
-      timestamp: Date.now(),
+      timestamp: now,
     })
   }
 

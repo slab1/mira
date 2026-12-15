@@ -809,6 +809,7 @@ export function ChatView(props: {
   const [jobs, { refetch: refetchJobs }] = createResource(
     () => s().currentId,
     (id) => api.listJobs(id).catch(() => [] as Job[]),
+    { initialValue: [] },
   )
   let jobsTimer: number | undefined
   // Register cleanup at component level so the interval is always cleared on unmount,

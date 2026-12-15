@@ -1179,6 +1179,12 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
         }
         const ct = res.headers.get('content-type') || ''
         if (ct.includes('application/json')) return (await res.json()) as T
+        if (ct.includes('text/html')) {
+          throw new ApiError(
+            res.status,
+            `Unexpected HTML response for ${path} (check API proxy or server route)`,
+          )
+        }
         return (await res.json().catch(() => ({}) as T)) as T
       } catch (e) {
         clearTimeout(timer)
@@ -3378,3 +3384,45 @@ export type ModelEval = {
   sessions?: number
   lastEvalAt?: string
 }
+
+export type SandboxStatusReport = {
+  ok: boolean
+  containerRuntime: 'docker' | 'podman' | null
+  containerHealthy: boolean
+  containerDetail?: string
+  bwrapAvailable: boolean
+  sidecarAvailable: boolean
+  embeddedRootfsAvailable: boolean
+  embeddedRootfs?: {
+    available: boolean
+    bwrapBinary: string | null
+    rootfsDir: string | null
+    preset: string | null
+    sha256: string | null
+    reason?: string
+  }
+  warmSessionsEnabled: boolean
+  activeSessions: Array<{
+    sessionId: string
+    workspaceId: string
+    provider: string
+    runtime: string
+    image: string
+    writable: boolean
+    networkMode: string
+    execCount: number
+  }>
+  presets: Array<{
+    id: string
+    label: string
+    image: string
+    tools: string[]
+  }>
+  egressProxies?: Array<{ workspaceId: string; socketPath: string; mode: string }>
+  procMounted: boolean
+  compliantForUntrusted: boolean
+  preferredProvider: string
+  diagnostics: string[]
+  remediation: string[]
+}
+

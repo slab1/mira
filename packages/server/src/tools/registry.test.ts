@@ -325,3 +325,73 @@ describe('ToolRegistry.execute — LLM arg coercion', () => {
     expect(out).toEqual({ query: 'semiconductors' })
   })
 })
+
+describe('ToolRegistry.authorizeAndExecute — shared permission boundary', () => {
+  test('denies tool execution when PermissionManager denies or returns ask without allowAsk', async () => {
+    let mode: 'deny' | 'ask' | 'allow' = 'deny'
+    let ran = 0
+    const reg = new ToolRegistry({
+      db: {} as RegistryDeps['db'],
+      bus: { subscribe: () => {} } as unknown as RegistryDeps['bus'],
+      permissions: {
+        check: async () => ({
+          action: mode,
+          reason: `policy=${mode}`,
+        }),
+      } as unknown as RegistryDeps['permissions'],
+      gateway: {} as RegistryDeps['gateway'],
+    })
+    reg.register(
+      fakeTool({
+        name: 'guarded_echo',
+        execute: async () => {
+          ran += 1
+          return { ok: true }
+        },
+      }),
+    )
+
+    await expect(reg.authorizeAndExecute('guarded_echo', {}, ctx())).rejects.toThrow(
+      /Permission deny for guarded_echo/,
+    )
+    expect(ran).toBe(0)
+
+    mode = 'ask'
+    await expect(reg.authorizeAndExecute('guarded_echo', {}, ctx())).rejects.toThrow(
+      /Permission ask for guarded_echo/,
+    )
+    expect(ran).toBe(0)
+
+    mode = 'allow'
+    const res = await reg.authorizeAndExecute('guarded_echo', {}, ctx())
+    expect(res).toEqual({ ok: true })
+    expect(ran).toBe(1)
+  })
+
+  test('readonly agent lane contract blocks mutating tools even when PermissionManager allows', async () => {
+    let ran = 0
+    const reg = new ToolRegistry({
+      db: {} as RegistryDeps['db'],
+      bus: { subscribe: () => {} } as unknown as RegistryDeps['bus'],
+      permissions: {
+        check: async () => ({ action: 'allow', reason: 'explicit allow' }),
+      } as unknown as RegistryDeps['permissions'],
+      gateway: {} as RegistryDeps['gateway'],
+    })
+    reg.register(
+      fakeTool({
+        name: 'write',
+        execute: async () => {
+          ran += 1
+          return { written: true }
+        },
+      }),
+    )
+
+    await expect(
+      reg.authorizeAndExecute('write', { file_path: 'a.ts', content: 'x' }, ctx({ agent: 'ask' })),
+    ).rejects.toThrow(/readonly/)
+    expect(ran).toBe(0)
+  })
+})
+

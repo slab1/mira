@@ -13,6 +13,7 @@ declare const Bun: {
     },
   ): { exited: Promise<number>; pid: number; unref?: () => void }
   file(path: string): { text(): Promise<string> }
+  which?(cmd: string): string | null
 }
 declare const process: {
   env: Record<string, string | undefined>
@@ -275,6 +276,8 @@ Usage:
   mira workspace switch <id|path>                         Switch workspace (sets cwd for new sessions)
   mira project list                                       List projects (workspaces)
   mira project init [--template ts] [--path <dir>]        Init mira.json in project
+  mira sandbox status | doctor                            Inspect container & sandbox isolation
+  mira sandbox dispose <workspaceId>                      Dispose warm sandbox session & proxy
   mira manager                                            Active jobs + recent sessions
   mira health                                             Liveness (/healthz)
   mira login --token <token>                              Persist bearer token to ~/.mira/mira.env
@@ -773,6 +776,103 @@ async function cmdHealth(): Promise<void> {
   const res = await apiFetch('/healthz')
   if (!res.ok) {
     console.error(`health failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+function collectOfflineSandboxDiagnostics(): Record<string, unknown> {
+  const { existsSync, readdirSync } = require('node:fs') as typeof import('node:fs')
+  const { homedir } = require('node:os') as typeof import('node:os')
+  const { join, resolve } = require('node:path') as typeof import('node:path')
+
+  const docker = Bun.which?.('docker') ?? null
+  const podman = Bun.which?.('podman') ?? null
+  const containerRuntime = docker ? 'docker' : podman ? 'podman' : null
+  const bwrapBinary =
+    process.env.MIRA_SANDBOX_BWRAP_BIN?.trim() || (Bun.which?.('bwrap') ?? null)
+  const procMounted = existsSync('/proc')
+  const bwrapAvailable = Boolean(bwrapBinary && existsSync(bwrapBinary) && procMounted)
+  const sidecarSock = process.env.MIRA_SANDBOX_SIDECAR_SOCK?.trim()
+  const sidecarUrl = process.env.MIRA_SANDBOX_SIDECAR_URL?.trim()
+  const sidecarAvailable = Boolean((sidecarSock && existsSync(sidecarSock)) || sidecarUrl)
+
+  const baseDir = process.env.MIRA_SANDBOX_DIR?.trim()
+    ? resolve(process.env.MIRA_SANDBOX_DIR.trim())
+    : process.env.MIRA_DIR?.trim()
+      ? resolve(process.env.MIRA_DIR.trim(), 'sandbox')
+      : join(homedir(), '.mira', 'sandbox')
+  const rootfsBase = process.env.MIRA_SANDBOX_ROOTFS_DIR?.trim() || join(baseDir, 'rootfs')
+  let rootfsCount = 0
+  if (existsSync(rootfsBase)) {
+    try {
+      rootfsCount = readdirSync(rootfsBase).length
+    } catch {}
+  }
+
+  return {
+    ok: true,
+    source: 'offline-probe',
+    containerRuntime,
+    bwrapAvailable,
+    sidecarAvailable,
+    procMounted,
+    sandboxDir: baseDir,
+    embeddedRootfsDirs: rootfsCount,
+    compliantForUntrusted: sidecarAvailable || Boolean(containerRuntime) || bwrapAvailable,
+    preferredProvider: sidecarAvailable
+      ? 'sidecar'
+      : containerRuntime
+        ? 'container'
+        : bwrapAvailable
+          ? 'bwrap'
+          : 'scoped-host',
+  }
+}
+
+async function cmdSandboxStatus(opts: Record<string, string | boolean>): Promise<void> {
+  if (opts.offline) {
+    console.log(JSON.stringify(collectOfflineSandboxDiagnostics(), null, 2))
+    return
+  }
+  try {
+    const res = await apiFetch('/sandbox/status')
+    if (!res.ok) {
+      console.error(`sandbox status failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    console.log(JSON.stringify(await res.json(), null, 2))
+  } catch (e) {
+    const msg = String((e as Error).message ?? e)
+    const isConn =
+      msg.includes('cannot reach a Mira server') ||
+      msg.includes('ECONNREFUSED') ||
+      msg.includes('fetch failed') ||
+      msg.includes('Connection refused')
+    if (isConn) {
+      console.log(JSON.stringify(collectOfflineSandboxDiagnostics(), null, 2))
+      return
+    }
+    console.error(`sandbox status failed: ${msg}`)
+    process.exit(1)
+  }
+}
+
+async function cmdSandboxDispose(opts: Record<string, string | boolean>): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const raw = String(opts.id ?? opts.workspace ?? positional[1] ?? '').trim()
+  const workspaceId = raw === 'dispose' ? '' : raw
+  if (!workspaceId) {
+    console.error(
+      'sandbox dispose requires <workspaceId> — e.g. mira sandbox dispose <workspaceId>',
+    )
+    process.exit(1)
+  }
+  const res = await apiFetch(`/sandbox/sessions/${encodeURIComponent(workspaceId)}/dispose`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    console.error(`sandbox dispose failed: ${res.status} ${await res.text()}`)
     process.exit(1)
   }
   console.log(JSON.stringify(await res.json(), null, 2))
@@ -1466,6 +1566,14 @@ async function main(): Promise<void> {
       return
     case 'logout':
       await cmdLogout()
+      return
+    case 'sandbox':
+      if (sub === 'status' || sub === 'doctor' || sub === null) await cmdSandboxStatus(opts)
+      else if (sub === 'dispose') await cmdSandboxDispose(opts)
+      else {
+        console.error(`unknown sandbox subcommand: ${sub} — try: status, doctor, dispose`)
+        process.exit(1)
+      }
       return
     case 'health':
       await cmdHealth()

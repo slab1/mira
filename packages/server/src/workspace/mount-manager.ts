@@ -13,6 +13,8 @@ import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { isWithinRoot } from './integrity-monitor.js'
 import { isBlockedWorkspaceRoot, WorkspaceConfinementError } from './errors.js'
 
+import { CONTAINER_EGRESS_SOCKET_PATH } from './network-policy.js'
+
 export interface MountSpec {
   hostPath: string
   containerPath: string
@@ -51,6 +53,8 @@ export function buildIsolatedMounts(opts: {
   workingDirectory: string
   writable: boolean
   isMiraCoreDev?: boolean
+  embeddedRootfsDir?: string
+  egressProxySocketPath?: string
 }): BuildMountsResult {
   const safeWsDir = validateSafeMountHostPath(
     opts.workingDirectory,
@@ -65,6 +69,10 @@ export function buildIsolatedMounts(opts: {
     readOnly: !opts.writable,
   }
 
+  const safeProxySock = opts.egressProxySocketPath
+    ? validateSafeMountHostPath(opts.egressProxySocketPath, 'egressProxySocketPath', false)
+    : undefined
+
   const dockerMountFlags: string[] = [
     '-v',
     `${workspaceMount.hostPath}:${workspaceMount.containerPath}:${workspaceMount.readOnly ? 'ro' : 'rw'}`,
@@ -72,20 +80,31 @@ export function buildIsolatedMounts(opts: {
     '/tmp:rw,noexec,nosuid,size=256m',
     '--tmpfs',
     '/home/mira-agent:rw,nosuid,size=64m',
+    ...(safeProxySock ? ['-v', `${safeProxySock}:${CONTAINER_EGRESS_SOCKET_PATH}:rw`] : []),
   ]
+
+  const safeRootfs = opts.embeddedRootfsDir
+    ? validateSafeMountHostPath(opts.embeddedRootfsDir, 'embeddedRootfsDir', false)
+    : undefined
+
+  const bwrapRootBinds: string[] = safeRootfs
+    ? ['--ro-bind', safeRootfs, '/']
+    : [
+        '--ro-bind',
+        '/usr',
+        '/usr',
+        ...(existsSync('/bin') ? ['--ro-bind', '/bin', '/bin'] : []),
+        ...(existsSync('/lib') ? ['--ro-bind', '/lib', '/lib'] : []),
+        ...(existsSync('/lib64') ? ['--ro-bind', '/lib64', '/lib64'] : []),
+        '--ro-bind',
+        '/etc/resolv.conf',
+        '/etc/resolv.conf',
+      ]
 
   const bwrapMountFlags: string[] = [
     '--unshare-all',
     '--die-with-parent',
-    '--ro-bind',
-    '/usr',
-    '/usr',
-    ...(existsSync('/bin') ? ['--ro-bind', '/bin', '/bin'] : []),
-    ...(existsSync('/lib') ? ['--ro-bind', '/lib', '/lib'] : []),
-    ...(existsSync('/lib64') ? ['--ro-bind', '/lib64', '/lib64'] : []),
-    '--ro-bind',
-    '/etc/resolv.conf',
-    '/etc/resolv.conf',
+    ...bwrapRootBinds,
     '--dev',
     '/dev',
     '--proc',
@@ -94,6 +113,7 @@ export function buildIsolatedMounts(opts: {
     '/tmp',
     '--tmpfs',
     '/home/mira-agent',
+    ...(safeProxySock ? ['--bind', safeProxySock, CONTAINER_EGRESS_SOCKET_PATH] : []),
     workspaceMount.readOnly ? '--ro-bind' : '--bind',
     workspaceMount.hostPath,
     workspaceMount.containerPath,

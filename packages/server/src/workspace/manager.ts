@@ -9,8 +9,15 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
+import { cleanupWorkspaceSandboxDirs } from '../sandbox/rootfs-manager.js'
+import {
+  defaultSandboxSessionManager,
+  disposeWorkspaceViaSidecar,
+  resolveSidecarEndpoint,
+} from '../sandbox/session-manager.js'
 import type { MiraDB } from '../storage/db.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import { defaultEgressProxyRegistry } from './egress-proxy.js'
 import { maxAutonomyForRole, minAutonomyLevel, type AutonomyLevel } from './agent-capabilities.js'
 import { WorkspaceAllocator } from './allocator.js'
 import {
@@ -714,6 +721,11 @@ export class WorkspaceManager {
     })
 
     const disposed = this.allocator.dispose(ws)
+    // Best-effort async teardown of warm sandbox container, egress proxy socket, and scratch dirs
+    void defaultSandboxSessionManager.disposeWorkspace(workspaceId)
+    void disposeWorkspaceViaSidecar(resolveSidecarEndpoint(), workspaceId)
+    void defaultEgressProxyRegistry.disposeWorkspace(workspaceId)
+    cleanupWorkspaceSandboxDirs(workspaceId)
     if (!disposed.ok) {
       this.registry.updateWorkspace(workspaceId, {
         cleanupStatus: 'failed',

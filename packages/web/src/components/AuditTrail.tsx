@@ -60,7 +60,7 @@ export function AuditTrail() {
     setError(null)
     try {
       const res = await api.listAuditTrail(params())
-      setEntries(res.entries)
+      setEntries(Array.isArray(res?.entries) ? res.entries : [])
       setDenied(null)
     } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
@@ -85,8 +85,12 @@ export function AuditTrail() {
         api.getViolationReport({ days: 30 }),
         api.getRetentionStatus(),
       ])
-      setReport(r.report)
-      setRetention({ effectiveRetentionDays: ret.effectiveRetentionDays, totalRows: ret.totalRows })
+      setReport(r?.report && Array.isArray(r.report.byCategory) ? r.report : null)
+      setRetention(
+        ret && typeof ret.effectiveRetentionDays === 'number'
+          ? { effectiveRetentionDays: ret.effectiveRetentionDays, totalRows: ret.totalRows ?? 0 }
+          : null,
+      )
     } catch {
       // Non-admin or older server: the trail below still works.
       setReport(null)
@@ -157,10 +161,10 @@ export function AuditTrail() {
                 Policy violations (30d)
               </span>
               <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
-                {r().totalRows} rows / {r().totalEvents} events across {r().byCategory.length}{' '}
+                {r().totalRows} rows / {r().totalEvents} events across {(r().byCategory ?? []).length}{' '}
                 categories
               </span>
-              <For each={r().byCategory.slice(0, 4)}>
+              <For each={(r().byCategory ?? []).slice(0, 4)}>
                 {(b) => (
                   <StatusBadge
                     label={`${b.category} ${b.rows}`}

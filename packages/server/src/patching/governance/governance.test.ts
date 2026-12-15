@@ -636,6 +636,62 @@ describe('GovernanceGate rollback', () => {
     await g.rollback('missing', 'because')
     expect(events.length).toBe(0)
   })
+
+  test('rollback preserves pre-rollback state and emits recoveryRequired when systemRollback fails', async () => {
+    const recoveryCalls: Array<{ id: string; reason: string }> = []
+    let rolledBackMarks = 0
+    const g = gate({
+      ...EVIDENCED_STAGES,
+      approvalCheck: approvedForPromotion,
+      promoter: { promote: async () => ({ applied: true, prUrl: 'https://x/pr/1' }) },
+      systemRollback: {
+        executeRollback: async () => ({
+          success: false,
+          recorded: false,
+          steps: [],
+          errors: ['No system rollback snapshot recorded'],
+        }),
+      } as unknown as GovernanceGateDeps['systemRollback'],
+      coordinator: {
+        markRollingBack: () => {},
+        markRolledBack: () => {
+          rolledBackMarks += 1
+        },
+        markRecoveryRequired: (id: string, reason: string) => {
+          recoveryCalls.push({ id, reason })
+        },
+      } as unknown as GovernanceGateDeps['coordinator'],
+    })
+
+    const p = await g.createProposal(PATCH, VERIFY)
+    await g.advance(p.id)
+    await g.advance(p.id)
+    await g.advance(p.id)
+    await g.promote(p.id)
+    expect((await g.get(p.id))?.state).toBe('PROMOTED')
+
+    await g.rollback(p.id, 'canary regression')
+
+    const stored = await g.get(p.id)
+    expect(stored?.state).toBe('PROMOTED')
+    expect(stored?.rolledBackAt).toBeUndefined()
+    expect(rolledBackMarks).toBe(0)
+    expect(recoveryCalls).toHaveLength(1)
+    expect(recoveryCalls[0].id).toBe(p.id)
+    expect(recoveryCalls[0].reason).toContain('No system rollback snapshot recorded')
+
+    const lastTransition = transitions().at(-1) as Transition & {
+      recoveryRequired?: boolean
+      systemRollbackErrors?: string[]
+    }
+    expect(lastTransition).toMatchObject({
+      stage: 'rollback',
+      from: 'PROMOTED',
+      to: 'PROMOTED',
+      recoveryRequired: true,
+    })
+    expect(lastTransition.systemRollbackErrors).toContain('No system rollback snapshot recorded')
+  })
 })
 
 describe('GovernanceGate wiring', () => {

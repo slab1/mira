@@ -145,4 +145,37 @@ describe('mira CLI basics', () => {
     },
     CLI_TIMEOUT * 2,
   )
+
+  test(
+    '--help documents sandbox status | doctor and dispose',
+    async () => {
+      const r = await runCli('--help')
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('sandbox status | doctor')
+      expect(r.out).toContain('sandbox dispose <workspaceId>')
+    },
+    CLI_TIMEOUT,
+  )
+
+  test(
+    'sandbox status --offline outputs JSON capability probe and dispose rejects missing id',
+    async () => {
+      const st = await runCli('sandbox', 'status', '--offline')
+      expect(st.code).toBe(0)
+      const parsed = JSON.parse(st.out) as {
+        ok: boolean
+        source: string
+        preferredProvider: string
+      }
+      expect(parsed.ok).toBe(true)
+      expect(parsed.source).toBe('offline-probe')
+      expect(typeof parsed.preferredProvider).toBe('string')
+
+      const badDispose = await runCli('sandbox', 'dispose')
+      expect(badDispose.code).toBe(1)
+      expect(badDispose.out).toContain('requires <workspaceId>')
+    },
+    CLI_TIMEOUT * 2,
+  )
 })
+

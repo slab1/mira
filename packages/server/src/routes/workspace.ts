@@ -28,6 +28,14 @@ import {
 import { CorruptRegistryError } from '../workspace/registry.js'
 import { resolveCanonicalPath } from '../workspace/isolation.js'
 import { assertMaintainerAuthorizedForL5Action } from '../workspace/credential-broker.js'
+import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import { defaultEgressProxyRegistry } from '../workspace/egress-proxy.js'
+import {
+  defaultSandboxSessionManager,
+  disposeWorkspaceViaSidecar,
+  resolveSidecarEndpoint,
+} from '../sandbox/session-manager.js'
+import { cleanupWorkspaceSandboxDirs } from '../sandbox/rootfs-manager.js'
 import { discoverProjects, resolveProjectSelection } from '../workspace/index.js'
 
 export interface WorkspaceRouteDeps {
@@ -610,6 +618,37 @@ export function mountWorkspaceRoutes(
       }
       const report = manager.recoverOnStartup()
       return c.json({ ok: true, report })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.get('/sandbox/status', async (c) => {
+    try {
+      const report = ExecutionBoundary.getCapabilityReport()
+      return c.json({
+        ok: true,
+        ...report,
+        egressProxies: defaultEgressProxyRegistry.listActive(),
+      })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/sandbox/sessions/:workspaceId/dispose', async (c) => {
+    try {
+      const workspaceId = c.req.param('workspaceId')
+      const actor = actorFromReq(c)
+      const ws = manager.getWorkspace(workspaceId, actor)
+      if (!ws && actor && actor.role !== 'admin') {
+        return c.json({ error: 'workspace not found or forbidden' }, 404)
+      }
+      const localDisposed = await defaultSandboxSessionManager.disposeWorkspace(workspaceId)
+      const sidecarDisposed = await disposeWorkspaceViaSidecar(resolveSidecarEndpoint(), workspaceId)
+      await defaultEgressProxyRegistry.disposeWorkspace(workspaceId)
+      cleanupWorkspaceSandboxDirs(workspaceId)
+      return c.json({ ok: true, workspaceId, disposedSessions: localDisposed + sidecarDisposed })
     } catch (err) {
       return handleWorkspaceErr(c, err)
     }

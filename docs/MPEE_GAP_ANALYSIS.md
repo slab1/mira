@@ -141,3 +141,7 @@ A second review (another assistant, reading `main`) raised points I re-checked i
 
 Revised order: (0) extract the shared authorization boundary and fix the rollback bug;
 (1) tool search; (2) measure; (3) read-only programmatic spike in the container.
+
+**Implementation update:**
+- `SystemRollbackManager.executeRollback()` returns `success: false` when `recorded === false`, and `GovernanceGate.rollback()` now preserves the pre-rollback proposal state (`recoveryRequired: true`) rather than marking `'ROLLED_BACK'` when rollback execution fails.
+- Shared permission + lane + workspace-escalation enforcement is extracted into `ToolRegistry.authorizeToolCall()` / `ToolRegistry.authorizeAndExecute()` (used by `SessionPrompt`), and `OciWarmSandboxSession.openRpcStream()` provides the JSON-lines stdin/stdout bridge for future sandboxed workflow execution.

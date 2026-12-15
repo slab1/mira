@@ -63,10 +63,34 @@ export function validateOutboundAccess(
   return { allowed: true }
 }
 
+export const CONTAINER_EGRESS_SOCKET_PATH = '/run/mira-proxy.sock'
+export const SANDBOX_LOOPBACK_PROXY_PORT = 3128
+
 export function dockerNetworkFlags(policy: NetworkPolicySpec): string[] {
   if (policy.mode === 'none' || policy.mode === 'allowlist') {
     // Container egress stays disabled at network namespace level unless routed via controlled proxy.
     return ['--network', 'none']
   }
   return ['--network', 'none']
+}
+
+/**
+ * Environment variables injected into an isolated container when a host
+ * Unix-socket egress proxy is bind-mounted at `CONTAINER_EGRESS_SOCKET_PATH`.
+ */
+export function sandboxProxyEnv(
+  policy: NetworkPolicySpec,
+  hasSocketMount: boolean,
+): Record<string, string> {
+  if (!hasSocketMount || policy.mode === 'none') return {}
+  const proxyUrl = `http://127.0.0.1:${SANDBOX_LOOPBACK_PROXY_PORT}`
+  return {
+    MIRA_EGRESS_PROXY_SOCKET: CONTAINER_EGRESS_SOCKET_PATH,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    NO_PROXY: 'localhost,127.0.0.1',
+    no_proxy: 'localhost,127.0.0.1',
+  }
 }

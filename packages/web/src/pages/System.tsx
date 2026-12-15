@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createSignal, onMount, Show, For } from 'solid-js'
-import { req } from '../api/client'
+import { req, type SandboxStatusReport } from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
 import { AuditTrail } from '../components/AuditTrail'
 import { Card, SectionHeader, StatusRow } from '../components/DesignSystem'
@@ -51,6 +51,7 @@ export default function SystemPage() {
   const [dashboard, setDashboard] = createSignal<DashboardData | null>(null)
   const [engines, setEngines] = createSignal<EngineEntry[]>([])
   const [engineHealth, setEngineHealth] = createSignal<Record<string, { id: string; version: string; status: string; latencyMs: number; message?: string }>>({})
+  const [sandboxStatus, setSandboxStatus] = createSignal<SandboxStatusReport | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
 
@@ -58,19 +59,43 @@ export default function SystemPage() {
     setState('loading')
     setError(null)
     try {
-      const [h, c, d, engRes, healthRes] = await Promise.all([
+      const [h, c, d, engRes, healthRes, sandboxRes] = await Promise.all([
         req<HealthStatus>('/health').catch(() => null),
         req<SystemConfig>('/config').catch(() => null),
         req<DashboardData>('/dashboard').catch(() => null),
         req<{ ok: boolean; engines: EngineEntry[] }>('/engines').catch(() => ({ ok: false, engines: [] })),
         req<EngineHealthMap>('/engines/health').catch(() => ({ ok: false, count: 0, health: {} })),
+        req<SandboxStatusReport>('/sandbox/status').catch(() => null),
       ])
-      setHealth(h)
-      setConfig(c)
-      setDashboard(d)
-      if (engRes?.engines) setEngines(engRes.engines)
-      if (healthRes?.health) setEngineHealth(healthRes.health)
-      setState(h || c || engRes?.ok ? 'live' : 'empty')
+      setHealth(h && typeof h === 'object' && ('status' in h || 'ok' in h || 'healthy' in h) ? h : null)
+      setConfig(c && typeof c === 'object' && ('model' in c || 'provider' in c) ? c : null)
+      setDashboard(
+        d && typeof d === 'object' && d.agents && d.governance && d.learning && d.workspace && d.repo && d.cost
+          ? d
+          : null,
+      )
+      setSandboxStatus(
+        sandboxRes && typeof sandboxRes === 'object' && typeof sandboxRes.preferredProvider === 'string'
+          ? {
+              ...sandboxRes,
+              activeSessions: Array.isArray(sandboxRes.activeSessions) ? sandboxRes.activeSessions : [],
+              diagnostics: Array.isArray(sandboxRes.diagnostics) ? sandboxRes.diagnostics : [],
+              remediation: Array.isArray(sandboxRes.remediation) ? sandboxRes.remediation : [],
+              egressProxies: Array.isArray(sandboxRes.egressProxies) ? sandboxRes.egressProxies : [],
+              presets: Array.isArray(sandboxRes.presets) ? sandboxRes.presets : [],
+            }
+          : null,
+      )
+      if (Array.isArray(engRes?.engines)) setEngines(engRes.engines)
+      if (healthRes?.health && typeof healthRes.health === 'object') setEngineHealth(healthRes.health)
+      setState(
+        (h && ('status' in h || 'ok' in h || 'healthy' in h)) ||
+          (c && ('model' in c || 'provider' in c)) ||
+          engRes?.ok ||
+          (sandboxRes && typeof sandboxRes.preferredProvider === 'string')
+          ? 'live'
+          : 'empty',
+      )
     } catch (e) {
       setError(String(e))
       setState('error')
@@ -249,6 +274,76 @@ export default function SystemPage() {
                 label="Total Cost"
                 value={`${(d().cost.totalTokens / 1000000).toFixed(1)}M tokens`}
               />
+            </Card>
+          )}
+        </Show>
+
+        {/* Container & Sandbox Isolation */}
+        <Show when={sandboxStatus()}>
+          {(sb) => (
+            <Card padding="16px">
+              <SectionHeader
+                title="Container & Sandbox Isolation"
+                sub="MICE runtime availability, warm container sessions, embedded rootfs, and sidecar status"
+              />
+              <StatusRow
+                label="Preferred Provider"
+                value={sb().preferredProvider}
+                ok={sb().compliantForUntrusted}
+              />
+              <StatusRow
+                label="Untrusted Workloads"
+                value={sb().compliantForUntrusted ? 'Compliant (OS/Container boundary ready)' : 'Degraded (no OS boundary — fails closed)'}
+                ok={sb().compliantForUntrusted}
+              />
+              <StatusRow
+                label="Container Runtime"
+                value={
+                  sb().containerRuntime
+                    ? `${sb().containerRuntime} (${sb().containerHealthy ? 'healthy' : sb().containerDetail ?? 'unhealthy'})`
+                    : 'Not installed'
+                }
+                ok={sb().containerHealthy}
+              />
+              <StatusRow
+                label="Sidecar Runner"
+                value={sb().sidecarAvailable ? 'Connected' : 'Not configured'}
+                ok={sb().sidecarAvailable}
+              />
+              <StatusRow
+                label="Embedded OCI Rootfs / Bubblewrap"
+                value={
+                  sb().embeddedRootfsAvailable
+                    ? `Ready (${sb().embeddedRootfs?.preset ?? 'rootfs'})`
+                    : sb().bwrapAvailable
+                      ? 'Host bwrap available'
+                      : 'Unavailable'
+                }
+                ok={sb().embeddedRootfsAvailable || sb().bwrapAvailable}
+              />
+              <StatusRow
+                label="Warm Sessions"
+                value={`${(sb().activeSessions ?? []).length} active (${sb().warmSessionsEnabled ? 'enabled' : 'ephemeral mode'})`}
+              />
+              <StatusRow
+                label="Egress Proxies"
+                value={`${(sb().egressProxies ?? []).length} active`}
+              />
+              <Show when={(sb().diagnostics ?? []).length > 0}>
+                <div style={{ 'margin-top': '10px', 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+                  <div style={{ 'font-weight': '600', 'margin-bottom': '4px' }}>Diagnostics & Remediation</div>
+                  <For each={sb().diagnostics ?? []}>
+                    {(diag, idx) => (
+                      <div style={{ padding: '2px 0' }}>
+                        • {diag}
+                        <Show when={sb().remediation?.[idx()]}>
+                          {' '}— {sb().remediation?.[idx()]}
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </Card>
           )}
         </Show>

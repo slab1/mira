@@ -23,13 +23,15 @@ import { resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
-import type { PermissionManager } from '../permission/index.js'
+import { classifyBashArity, type PermissionDecision, type PermissionManager } from '../permission/index.js'
+import { getConfig } from '../config/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
-import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
+import { getAgentTemplates, isBashCommandAllowed, isKnownAgent } from '../agents/templates.js'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import type { WorkspaceContext } from '../workspace/context.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
+import { maxAutonomyForRole } from '../workspace/agent-capabilities.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
@@ -495,7 +497,150 @@ export class ToolRegistry {
     )
   }
 
-  /** Execute a tool by name (called by SessionPrompt.loop) */
+  /**
+   * Shared authorization boundary (lane contracts + PermissionManager + L0->L2
+   * workspace escalation gate) used by both SessionPrompt and programmatic callers.
+   */
+  async authorizeToolCall(opts: {
+    sessionID: string
+    tool: string
+    args: JsonValue
+    agent?: string | null
+    workspaceContext?: WorkspaceContext
+    workspaceManager?: WorkspaceManager
+    enforcePerAgentProfiles?: boolean
+  }): Promise<{ decision: PermissionDecision; pendingWriteEscalation: boolean }> {
+    let perm: PermissionDecision | null = null
+    const enforceProfiles =
+      opts.enforcePerAgentProfiles ?? getConfig().features?.perAgentPermissionProfiles !== false
+
+    const argsObj =
+      opts.args && typeof opts.args === 'object' && !Array.isArray(opts.args)
+        ? (opts.args as Record<string, JsonValue>)
+        : {}
+
+    if (opts.agent && enforceProfiles) {
+      const tpl = getAgentTemplates()[opts.agent]
+      if (!perm && tpl?.bashAllowlist?.length && opts.tool === 'bash') {
+        const cmd = argsObj.command as string | undefined
+        if (!cmd || !isBashCommandAllowed(cmd, tpl.bashAllowlist)) {
+          perm = {
+            action: 'deny',
+            reason: `lane contract: agent "${opts.agent}" — bash command not in template allowlist (${(cmd ?? '').slice(0, 60)})`,
+          }
+        }
+      }
+      if (!perm && tpl?.permissions === 'readonly') {
+        const mutating = new Set(['write', 'edit', 'patch', 'todowrite'])
+        if (mutating.has(opts.tool)) {
+          perm = {
+            action: 'deny',
+            reason: `lane contract: agent "${opts.agent}" is readonly — ${opts.tool} blocked`,
+          }
+        } else if (opts.tool === 'bash') {
+          const cmd = argsObj.command as string | undefined
+          if (cmd) {
+            const { level } = classifyBashArity(cmd)
+            if (level > 0) {
+              perm = {
+                action: 'deny',
+                reason: `lane contract: readonly agent "${opts.agent}" — bash level ${level} blocked (${cmd.slice(0, 60)})`,
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!perm) {
+      perm = await this.deps.permissions.check({
+        sessionID: opts.sessionID,
+        tool: opts.tool,
+        args: argsObj,
+      })
+    }
+
+    const mutatingCmd =
+      opts.tool === 'bash' ? (argsObj.command as string | undefined) : undefined
+    const isMutatingToolCall =
+      opts.tool === 'write' ||
+      opts.tool === 'edit' ||
+      opts.tool === 'patch' ||
+      (opts.tool === 'bash' && Boolean(mutatingCmd) && classifyBashArity(mutatingCmd!).level > 0)
+
+    let pendingWriteEscalation = false
+    if (
+      perm.action !== 'deny' &&
+      opts.workspaceContext &&
+      opts.workspaceManager &&
+      opts.workspaceContext.rolePolicy === 'readonly' &&
+      isMutatingToolCall
+    ) {
+      const roleCeiling = maxAutonomyForRole(opts.workspaceContext.agentId, {
+        allowL5: Boolean(opts.workspaceContext.isMiraCoreDev),
+      })
+      if (roleCeiling === 'L0') {
+        perm = {
+          action: 'deny',
+          reason: `Workspace ${opts.workspaceContext.workspaceId} role "${opts.workspaceContext.agentId ?? 'readonly'}" is restricted to L0 readonly and cannot escalate for ${opts.tool}`,
+        }
+      } else {
+        pendingWriteEscalation = true
+        perm = {
+          ...perm,
+          action: 'ask',
+          reason: `Write escalation required: promote isolated workspace ${opts.workspaceContext.workspaceId} from readonly (L0) to writable (L2) for "${opts.tool}"`,
+          risk: perm.risk ?? {
+            riskLevel: 'medium',
+            isReversible: true,
+            sideEffect: 'write',
+            actionClass: 1,
+          },
+        }
+      }
+    }
+
+    return { decision: perm, pendingWriteEscalation }
+  }
+
+  /**
+   * Programmatic entrypoint enforcing PermissionManager + lane contracts +
+   * workspace escalation before invoking `execute()`. Non-interactive calls
+   * fail closed when `decision.action !== 'allow'`.
+   */
+  async authorizeAndExecute(
+    name: string,
+    args: JsonValue,
+    ctx: ToolContext & { allowAsk?: boolean },
+  ): Promise<JsonValue> {
+    const wsManager = ctx.workspaceManager ?? this.defaultCtx.workspaceManager
+    const activeWorkspace =
+      ctx.workspaceContext ??
+      (wsManager
+        ? (ctx.workspaceId ? wsManager.getWorkspace(ctx.workspaceId) : undefined) ??
+          wsManager.getWorkspaceForSession(ctx.sessionID)
+        : undefined)
+
+    const { decision } = await this.authorizeToolCall({
+      sessionID: ctx.sessionID,
+      tool: name,
+      args,
+      agent: ctx.agent ?? this.defaultCtx.agent,
+      workspaceContext: activeWorkspace,
+      workspaceManager: wsManager,
+    })
+
+    if (decision.action === 'deny' || (decision.action === 'ask' && !ctx.allowAsk)) {
+      throw toolError(
+        'TOOL_PERMISSION_DENIED',
+        `Permission ${decision.action} for ${name}: ${decision.reason}`,
+      )
+    }
+
+    return this.execute(name, args, ctx)
+  }
+
+  /** Execute a tool by name (called by SessionPrompt.loop or authorizeAndExecute) */
   async execute(name: string, args: JsonValue, ctx: ToolContext): Promise<JsonValue> {
     const tool = this.tools.get(name)
     if (!tool) throw new Error(`Unknown tool: ${name}`)

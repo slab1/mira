@@ -207,6 +207,7 @@ const proxyConfig = {
   '/admin': { ...httpProxyOpts },
   '/workspaces': { ...httpProxyOpts },
   '/workspace': { ...httpProxyOpts },
+  '/sandbox': { ...httpProxyOpts },
   '/voice': { ...httpProxyOpts },
   '/complete': { ...httpProxyOpts },
   '/autocomplete': { ...httpProxyOpts },

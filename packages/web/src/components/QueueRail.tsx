@@ -19,7 +19,11 @@ export function QueueRail(props: { store: AppStore }) {
     setError(null)
     try {
       const q = await api.getQueue(id)
-      setItems(q ?? [])
+      const next = q ?? []
+      const current = items()
+      if (JSON.stringify(current) !== JSON.stringify(next)) {
+        setItems(next)
+      }
     } catch (e) {
       setError((e as Error).message)
     } finally {

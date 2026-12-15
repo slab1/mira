@@ -17,7 +17,12 @@ import type { NetworkMode } from './network-policy.js'
 export type WorkloadTrustClass =
   'trusted-local' | 'restricted' | 'untrusted' | 'external' | 'self-improvement' | 'production'
 
-export type IsolationProviderKind = 'container' | 'bwrap' | 'scoped-host'
+export type IsolationProviderKind =
+  | 'sidecar'
+  | 'container'
+  | 'embedded-rootfs'
+  | 'bwrap'
+  | 'scoped-host'
 
 export interface IsolationPolicyDecision {
   trustClass: WorkloadTrustClass

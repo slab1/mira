@@ -44,7 +44,7 @@ import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills, recommendSkills } from '../skills/loader.js'
-import { getAgentTemplates, isKnownAgent, isBashCommandAllowed } from '../agents/templates.js'
+import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
@@ -52,11 +52,9 @@ import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
 import { relative } from 'node:path'
-import { classifyBashArity } from '../permission/index.js'
 import {
   clampChildAutonomy,
   defaultAutonomyForPolicy,
-  maxAutonomyForRole,
   type AutonomyLevel,
 } from '../workspace/agent-capabilities.js'
 import { resolveRolePolicyForAgent, type WorkspaceContext } from '../workspace/context.js'
@@ -2806,89 +2804,17 @@ export class SessionPrompt {
             break loop
           }
 
-          // Per-agent permission profile (roadmap item 3) — enforce lane contracts beyond tool allowlist
-          // Feature flag: perAgentPermissionProfiles (default true)
-          let perm: Awaited<ReturnType<typeof this.deps.permissions.check>> | null = null
-          if (opts.agent && getConfig().features?.perAgentPermissionProfiles !== false) {
-            const tpl = getAgentTemplates()[opts.agent]
-            // Template-level bash allowlist (e.g. plan agent: read+bash, no writes).
-            // Denied here even when the permission layer would merely ask.
-            if (!perm && tpl?.bashAllowlist?.length && tc.name === 'bash') {
-              const cmd = (tc.args as Record<string, JsonValue>).command as string | undefined
-              if (!cmd || !isBashCommandAllowed(cmd, tpl.bashAllowlist)) {
-                perm = {
-                  action: 'deny',
-                  reason: `lane contract: agent "${opts.agent}" — bash command not in template allowlist (${(cmd ?? '').slice(0, 60)})`,
-                }
-              }
-            }
-            if (tpl?.permissions === 'readonly') {
-              const mutating = new Set(['write', 'edit', 'patch', 'todowrite'])
-              if (mutating.has(tc.name)) {
-                perm = {
-                  action: 'deny',
-                  reason: `lane contract: agent "${opts.agent}" is readonly — ${tc.name} blocked`,
-                }
-              } else if (tc.name === 'bash') {
-                const cmd = (tc.args as Record<string, JsonValue>).command as string | undefined
-                if (cmd) {
-                  const { level } = classifyBashArity(cmd)
-                  if (level > 0)
-                    perm = {
-                      action: 'deny',
-                      reason: `lane contract: readonly agent "${opts.agent}" — bash level ${level} blocked (${cmd.slice(0, 60)})`,
-                    }
-                }
-              }
-            }
-          }
-          // Permission check (5 layers + BashArity) — only if not already denied by lane
-          if (!perm)
-            perm = await this.deps.permissions.check({ sessionID, tool: tc.name, args: tc.args })
-
-          // Stage 2: Frictionless user-approved L0 readonly -> L2 writable escalation inside isolated workspace
-          const mutatingCmd =
-            tc.name === 'bash'
-              ? ((tc.args as Record<string, JsonValue>).command as string | undefined)
-              : undefined
-          const isMutatingToolCall =
-            tc.name === 'write' ||
-            tc.name === 'edit' ||
-            tc.name === 'patch' ||
-            (tc.name === 'bash' &&
-              Boolean(mutatingCmd) &&
-              classifyBashArity(mutatingCmd!).level > 0)
-          let pendingWriteEscalation = false
-          if (
-            perm.action !== 'deny' &&
-            sessionWorkspaceContext &&
-            this.deps.workspaceManager &&
-            sessionWorkspaceContext.rolePolicy === 'readonly' &&
-            isMutatingToolCall
-          ) {
-            const roleCeiling = maxAutonomyForRole(sessionWorkspaceContext.agentId, {
-              allowL5: Boolean(sessionWorkspaceContext.isMiraCoreDev),
-            })
-            if (roleCeiling === 'L0') {
-              perm = {
-                action: 'deny',
-                reason: `Workspace ${sessionWorkspaceContext.workspaceId} role "${sessionWorkspaceContext.agentId ?? 'readonly'}" is restricted to L0 readonly and cannot escalate for ${tc.name}`,
-              }
-            } else {
-              pendingWriteEscalation = true
-              perm = {
-                ...perm,
-                action: 'ask',
-                reason: `Write escalation required: promote isolated workspace ${sessionWorkspaceContext.workspaceId} from readonly (L0) to writable (L2) for "${tc.name}"`,
-                risk: perm.risk ?? {
-                  riskLevel: 'medium',
-                  isReversible: true,
-                  sideEffect: 'write',
-                  actionClass: 1,
-                },
-              }
-            }
-          }
+          // Shared tool authorization boundary (lane contract + PermissionManager + L0->L2 escalation check)
+          const authOutcome = await this.deps.tools.authorizeToolCall({
+            sessionID,
+            tool: tc.name,
+            args: tc.args,
+            agent: opts.agent,
+            workspaceContext: sessionWorkspaceContext,
+            workspaceManager: this.deps.workspaceManager,
+          })
+          const perm = authOutcome.decision
+          const pendingWriteEscalation = authOutcome.pendingWriteEscalation
 
           if (perm.action === 'deny') {
             const err = `Permission denied for ${tc.name}: ${perm.reason}`

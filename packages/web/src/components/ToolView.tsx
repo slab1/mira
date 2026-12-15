@@ -18,20 +18,23 @@ const TABS: { id: Tab; label: string }[] = [
 
 export function ToolView(props: { store: AppStore }) {
   const s = () => props.store.state
-  const [tools] = createResource(() => api.listToolsCached().catch(() => [] as ToolInfo[]))
+  const [tools] = createResource(() => api.listToolsCached().catch(() => [] as ToolInfo[]), { initialValue: [] })
   const [tab, setTab] = createSignal<Tab>('todos')
   const [collapsed, setCollapsed] = createSignal(false)
   const snapshotsSource = () => (tab() === 'history' ? (s().currentId ?? null) : null)
   const [snapshots, { refetch: refetchSnaps }] = createResource(snapshotsSource, (id) =>
     api.listSnapshots(id).catch(() => [] as Snapshot[]),
+    { initialValue: [] },
   )
   const findingsSource = () => (tab() === 'findings' ? 'open' : null)
   const [findings, { refetch: refetchFindings }] = createResource(findingsSource, () =>
     api.listFindings({ status: 'open', limit: 50 }).catch(() => [] as Finding[]),
+    { initialValue: [] },
   )
   const jobsSource = () => (tab() === 'jobs' ? (s().currentId ?? null) : null)
   const [jobs, { refetch: refetchJobs }] = createResource(jobsSource, (id) =>
     api.listJobs(id).catch(() => [] as Job[]),
+    { initialValue: [] },
   )
 
   const doneCount = () => s().todos.filter((t) => t.status === 'completed').length

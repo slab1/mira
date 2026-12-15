@@ -28,7 +28,11 @@ export function SessionJobs(props: { store: AppStore }) {
     setError(null)
     try {
       const list = await api.listJobs(id)
-      setPolledJobs(list ?? [])
+      const next = list ?? []
+      const current = polledJobs()
+      if (JSON.stringify(current) !== JSON.stringify(next)) {
+        setPolledJobs(next)
+      }
     } catch (e) {
       setError((e as Error).message)
     } finally {

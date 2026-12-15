@@ -693,6 +693,15 @@ async function main() {
   } catch (err) {
     warn('workspace startup recovery failed:', String(err))
   }
+  try {
+    const { detectIsolationProviders } = await import('../workspace/execution-boundary.js')
+    const { defaultSandboxSessionManager } = await import('../sandbox/session-manager.js')
+    const avail = detectIsolationProviders()
+    if (avail.containerRuntime) {
+      const reaped = defaultSandboxSessionManager.reapOrphans(avail.containerRuntime)
+      if (reaped > 0) log(`reaped ${reaped} orphaned sandbox container(s)`)
+    }
+  } catch {}
 
   const learning = createLearningSystem({
     db,
@@ -2303,6 +2312,14 @@ async function main() {
     try {
       const { shutdownAllServers } = await import('../lsp/client.js')
       await shutdownAllServers().catch(() => {})
+    } catch {}
+    try {
+      const { defaultSandboxSessionManager } = await import('../sandbox/session-manager.js')
+      const { defaultEgressProxyRegistry } = await import('../workspace/egress-proxy.js')
+      await Promise.all([
+        defaultSandboxSessionManager.disposeAll().catch(() => {}),
+        defaultEgressProxyRegistry.disposeAll().catch(() => {}),
+      ])
     } catch {}
     try {
       await exportAllSessions(db)
