@@ -7,7 +7,7 @@
  * container boot penalties. Also supports `mira-sandbox` sidecar execution.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { buildIsolatedMounts } from '../workspace/mount-manager.js'
 import { recordIsolationAudit } from '../workspace/isolation-audit.js'
@@ -81,20 +81,39 @@ export function isWarmSessionsEnabled(): boolean {
   return process.env.MIRA_SANDBOX_EPHEMERAL !== '1'
 }
 
+export function normalizeAllowedHosts(hosts: readonly string[]): string[] {
+  return [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))].sort()
+}
+
+/**
+ * Compute a canonical SHA-256 fingerprint covering every security-relevant
+ * policy dimension of a SandboxSessionSpec so incompatible policies never share
+ * a warm container session.
+ */
+export function computePolicyFingerprint(spec: SandboxSessionSpec): string {
+  const canonical = JSON.stringify({
+    workspaceId: spec.workspaceId,
+    workingDirectory: spec.workingDirectory,
+    writable: Boolean(spec.writable),
+    isMiraCoreDev: Boolean(spec.isMiraCoreDev),
+    profile: spec.profile,
+    trustClass: spec.trustClass,
+    networkMode: spec.networkMode,
+    allowedHosts: normalizeAllowedHosts(spec.allowedHosts),
+    image: spec.image,
+    preset: spec.preset ?? '',
+    user: spec.user ?? '65534:65534',
+    embeddedRootfsDir: spec.embeddedRootfsDir ?? '',
+    hasEgressSocket: Boolean(spec.egressSocketPath),
+    memory: spec.memory ?? '',
+    cpus: spec.cpus ?? '',
+    pids: spec.pids ?? 0,
+  })
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16)
+}
+
 export function makeSessionKey(spec: SandboxSessionSpec): string {
-  const digest = createHash('sha256')
-    .update(
-      [
-        spec.workspaceId,
-        spec.workingDirectory,
-        spec.writable ? 'rw' : 'ro',
-        spec.networkMode,
-        spec.image,
-        spec.user ?? '65534:65534',
-      ].join('|'),
-    )
-    .digest('hex')
-    .slice(0, 12)
+  const digest = computePolicyFingerprint(spec)
   const safeWs = spec.workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28)
   return `mira-ws-${safeWs}-${digest}`
 }
@@ -170,12 +189,17 @@ export class OciWarmSandboxSession implements SandboxSession {
   public readonly startedAt: number
   public lastUsedAt: number
   public execCount = 0
+  private readonly instanceId: string
+  private readonly ownerPid: number
+  private readonly leaseTtlMs: number
+  private readonly policyFingerprint: string
   private disposed = false
 
   constructor(
     private readonly spec: SandboxSessionSpec,
     runtime: string,
     id: string,
+    opts?: { instanceId?: string; ownerPid?: number; leaseTtlMs?: number },
   ) {
     this.id = id
     this.workspaceId = spec.workspaceId
@@ -183,6 +207,10 @@ export class OciWarmSandboxSession implements SandboxSession {
     this.image = spec.image
     this.startedAt = Date.now()
     this.lastUsedAt = this.startedAt
+    this.instanceId = opts?.instanceId ?? 'default'
+    this.ownerPid = opts?.ownerPid ?? process.pid
+    this.leaseTtlMs = opts?.leaseTtlMs ?? spec.idleTtlMs ?? DEFAULT_IDLE_TTL_MS
+    this.policyFingerprint = computePolicyFingerprint(spec)
   }
 
   async start(): Promise<void> {
@@ -232,7 +260,19 @@ export class OciWarmSandboxSession implements SandboxSession {
       '--label',
       'mira.sandbox=1',
       '--label',
+      `mira.instance=${this.instanceId}`,
+      '--label',
+      `mira.pid=${this.ownerPid}`,
+      '--label',
       `mira.workspace=${this.spec.workspaceId}`,
+      '--label',
+      'mira.workspace_status=active',
+      '--label',
+      `mira.policy=${this.policyFingerprint}`,
+      '--label',
+      `mira.created_at=${this.startedAt}`,
+      '--label',
+      `mira.lease_until=${this.startedAt + this.leaseTtlMs}`,
       '--read-only',
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges:true',
@@ -530,14 +570,96 @@ export function probeSidecarEndpoint(endpoint: SidecarEndpointConfig | null): Pr
   }
 }
 
+export interface OrphanCandidateLabels {
+  containerId: string
+  containerName?: string
+  labels: Record<string, string>
+}
+
+export interface OrphanEvaluationContext {
+  instanceId: string
+  trackedSessionIds: ReadonlySet<string>
+  activeWorkspaceIds?: ReadonlySet<string>
+  now?: number
+  isPidAlive?: (pid: number) => boolean
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+export function evaluateOrphanCandidate(
+  candidate: OrphanCandidateLabels,
+  ctx: OrphanEvaluationContext,
+): { orphan: boolean; reason: string } {
+  const labels = candidate.labels
+  if (labels['mira.sandbox'] !== '1') {
+    return { orphan: false, reason: 'not a mira sandbox container' }
+  }
+
+  const name = candidate.containerName?.replace(/^\/+/, '')
+  if (
+    ctx.trackedSessionIds.has(candidate.containerId) ||
+    (name ? ctx.trackedSessionIds.has(name) : false)
+  ) {
+    return { orphan: false, reason: 'actively tracked in current session manager' }
+  }
+
+  const ownerInstance = labels['mira.instance']?.trim()
+  const ownerPid = Number.parseInt(labels['mira.pid'] ?? '', 10)
+  const workspaceId = labels['mira.workspace']?.trim()
+  const leaseUntil = Number.parseInt(labels['mira.lease_until'] ?? '', 10)
+  const now = ctx.now ?? Date.now()
+  const pidAliveFn = ctx.isPidAlive ?? isProcessAlive
+  const hasValidPid = Number.isInteger(ownerPid) && ownerPid > 0
+  const ownerPidAlive = hasValidPid ? pidAliveFn(ownerPid) : false
+  const hasLease = Number.isFinite(leaseUntil)
+  const leaseExpired = hasLease && leaseUntil <= now
+
+  if (ownerInstance && ownerInstance === ctx.instanceId) {
+    return { orphan: true, reason: 'untracked container owned by current instance' }
+  }
+
+  if (ownerInstance && ownerInstance !== ctx.instanceId) {
+    if (hasLease && !leaseExpired) {
+      return { orphan: false, reason: 'foreign instance lease still valid' }
+    }
+    if (workspaceId && ctx.activeWorkspaceIds?.has(workspaceId) && ownerPidAlive) {
+      return { orphan: false, reason: 'foreign instance PID alive for active workspace' }
+    }
+    if (leaseExpired && (!ownerPidAlive || (workspaceId && ctx.activeWorkspaceIds && !ctx.activeWorkspaceIds.has(workspaceId)))) {
+      return { orphan: true, reason: 'foreign instance lease expired and owner/workspace inactive' }
+    }
+    return { orphan: false, reason: 'foreign instance ownership active or unverified' }
+  }
+
+  // Legacy container missing mira.instance/lease metadata: only reap when
+  // workspace inactivity is explicitly proven and no live owner PID exists.
+  if (workspaceId && ctx.activeWorkspaceIds && !ctx.activeWorkspaceIds.has(workspaceId) && !ownerPidAlive) {
+    return { orphan: true, reason: 'legacy container for inactive workspace with no live owner' }
+  }
+  return { orphan: false, reason: 'missing instance ownership and lease metadata; cannot prove orphan' }
+}
+
 export class SandboxSessionManager {
   private readonly sessions = new Map<string, SandboxSession>()
   private readonly pendingStarts = new Map<string, Promise<SandboxSession>>()
   private reapTimer: ReturnType<typeof setInterval> | null = null
   private readonly idleTtlMs: number
+  public readonly instanceId: string
 
-  constructor(opts?: { idleTtlMs?: number; enableReapTimer?: boolean }) {
+  constructor(opts?: { idleTtlMs?: number; enableReapTimer?: boolean; instanceId?: string }) {
     this.idleTtlMs = opts?.idleTtlMs ?? DEFAULT_IDLE_TTL_MS
+    this.instanceId =
+      opts?.instanceId?.trim() ||
+      process.env.MIRA_INSTANCE_ID?.trim() ||
+      `mira-${process.pid}-${randomUUID().slice(0, 8)}`
     if (opts?.enableReapTimer !== false) {
       this.reapTimer = setInterval(() => {
         void this.disposeIdle()
@@ -564,7 +686,10 @@ export class SandboxSessionManager {
     if (inflight) return inflight
 
     const starter = (async () => {
-      const session = new OciWarmSandboxSession(spec, runtime, key)
+      const session = new OciWarmSandboxSession(spec, runtime, key, {
+        instanceId: this.instanceId,
+        leaseTtlMs: spec.idleTtlMs ?? this.idleTtlMs,
+      })
       await session.start()
       this.sessions.set(key, session)
       recordIsolationAudit({
@@ -574,9 +699,13 @@ export class SandboxSessionManager {
         workspaceId: spec.workspaceId,
         metadata: {
           sessionId: key,
+          instanceId: this.instanceId,
+          policyFingerprint: computePolicyFingerprint(spec),
           runtime,
           image: spec.image,
           writable: spec.writable,
+          trustClass: spec.trustClass,
+          profile: spec.profile,
           networkMode: spec.networkMode,
         },
       })
@@ -649,11 +778,22 @@ export class SandboxSessionManager {
   }
 
   /**
-   * Prune orphaned `mira-ws-*` containers left behind by an abrupt crash.
+   * Prune orphaned `mira-ws-*` containers proven via instance ownership,
+   * PID liveness, lease expiry, and workspace lifecycle state so restarting one
+   * Mira instance never terminates another instance's active warm containers.
    */
-  reapOrphans(runtime: 'docker' | 'podman'): number {
+  reapOrphans(
+    runtime: 'docker' | 'podman',
+    opts?: {
+      activeWorkspaceIds?: ReadonlySet<string>
+      now?: number
+      spawnSyncFn?: typeof Bun.spawnSync
+      isPidAlive?: (pid: number) => boolean
+    },
+  ): number {
+    const runSync = opts?.spawnSyncFn ?? Bun.spawnSync
     try {
-      const list = Bun.spawnSync(
+      const list = runSync(
         [runtime, 'ps', '-aq', '--filter', 'label=mira.sandbox=1'],
         { stdout: 'pipe', stderr: 'pipe', timeout: 5000 },
       )
@@ -664,12 +804,63 @@ export class SandboxSessionManager {
         .map((s) => s.trim())
         .filter(Boolean)
       if (ids.length === 0) return 0
-      Bun.spawnSync([runtime, 'rm', '-f', ...ids], {
+
+      const inspect = runSync(
+        [runtime, 'inspect', '--format', '{{.Id}}\t{{.Name}}\t{{json .Config.Labels}}', ...ids],
+        { stdout: 'pipe', stderr: 'pipe', timeout: 5000 },
+      )
+      if (inspect.exitCode !== 0) return 0
+
+      const tracked = new Set(this.sessions.keys())
+      const lines = new TextDecoder()
+        .decode(inspect.stdout)
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+
+      const toRemove: string[] = []
+      for (const line of lines) {
+        const parts = line.split('\t')
+        if (parts.length < 3) continue
+        const [containerId, containerName, labelsJson] = parts
+        let labels: Record<string, string> = {}
+        try {
+          const parsed = JSON.parse(labelsJson) as Record<string, string> | null
+          if (parsed && typeof parsed === 'object') labels = parsed
+        } catch {
+          continue
+        }
+        const verdict = evaluateOrphanCandidate(
+          { containerId, containerName, labels },
+          {
+            instanceId: this.instanceId,
+            trackedSessionIds: tracked,
+            activeWorkspaceIds: opts?.activeWorkspaceIds,
+            now: opts?.now,
+            isPidAlive: opts?.isPidAlive,
+          },
+        )
+        if (verdict.orphan) {
+          toRemove.push(containerId)
+        }
+      }
+
+      if (toRemove.length === 0) return 0
+      runSync([runtime, 'rm', '-f', ...toRemove], {
         stdout: 'pipe',
         stderr: 'pipe',
         timeout: 10_000,
       })
-      return ids.length
+      recordIsolationAudit({
+        category: 'execution-boundary',
+        action: 'sandbox_orphans_reaped',
+        allowed: true,
+        metadata: {
+          instanceId: this.instanceId,
+          reapedCount: toRemove.length,
+        },
+      })
+      return toRemove.length
     } catch {
       return 0
     }

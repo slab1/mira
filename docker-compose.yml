@@ -11,7 +11,7 @@ services:
     environment:
       MIRA_WORKSPACES_DIR: /var/lib/mira/workspaces
       MIRA_SANDBOX_SIDECAR_SOCK: /run/mira-sandbox/runner.sock
-      MIRA_SANDBOX_SIDECAR_TOKEN: ${MIRA_SANDBOX_SIDECAR_TOKEN:-}
+      MIRA_SANDBOX_SIDECAR_TOKEN: ${MIRA_SANDBOX_SIDECAR_TOKEN:?MIRA_SANDBOX_SIDECAR_TOKEN must be set}
     ports:
       - "${PORT:-4096}:4096"
     volumes:
@@ -43,7 +43,7 @@ services:
     environment:
       MIRA_WORKSPACES_DIR: /var/lib/mira/workspaces
       MIRA_SANDBOX_SIDECAR_SOCK: /run/mira-sandbox/runner.sock
-      MIRA_SANDBOX_SIDECAR_TOKEN: ${MIRA_SANDBOX_SIDECAR_TOKEN:-}
+      MIRA_SANDBOX_SIDECAR_TOKEN: ${MIRA_SANDBOX_SIDECAR_TOKEN:?MIRA_SANDBOX_SIDECAR_TOKEN must be set}
     volumes:
       - ./data:/app/data
       - workspaces_data:/var/lib/mira/workspaces

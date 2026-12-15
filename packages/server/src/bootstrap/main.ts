@@ -696,9 +696,18 @@ async function main() {
   try {
     const { detectIsolationProviders } = await import('../workspace/execution-boundary.js')
     const { defaultSandboxSessionManager } = await import('../sandbox/session-manager.js')
+    const { TERMINAL_WORKSPACE_STATUSES } = await import('../workspace/context.js')
     const avail = detectIsolationProviders()
     if (avail.containerRuntime) {
-      const reaped = defaultSandboxSessionManager.reapOrphans(avail.containerRuntime)
+      const activeWorkspaceIds = new Set(
+        workspaceManager
+          .listWorkspaces({ includeArchived: false })
+          .filter((ws) => !TERMINAL_WORKSPACE_STATUSES.has(ws.status))
+          .map((ws) => ws.workspaceId),
+      )
+      const reaped = defaultSandboxSessionManager.reapOrphans(avail.containerRuntime, {
+        activeWorkspaceIds,
+      })
       if (reaped > 0) log(`reaped ${reaped} orphaned sandbox container(s)`)
     }
   } catch {}
