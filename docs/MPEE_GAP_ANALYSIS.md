@@ -83,3 +83,32 @@ blocked-call count (permission denials must stay enforced); wall time; sandbox e
   the self-hosted deployment? `ExecutionBoundary` reports availability but production
   fails closed without one.
 - Whether MCP tools should be exposed to workflows (they are third-party code paths).
+
+## 7. Research findings (added after review of primary sources)
+
+**Measured on Mira.** 39 built-in tool schemas (name + description + JSON Schema) are about
+29,400 characters, roughly 7,300 tokens (chars/4 estimate, not a tokenizer count).
+`tools/other.ts` could not be converted to JSON Schema in the script, so this is a lower
+bound, and MCP tools add more. Largest: orchestrate, review_coverage, task, browser, edit.
+Conclusion: schema size alone does not justify MPEE for Mira today. It matters only if
+many MCP servers are attached.
+
+**What the vendors actually report (their own numbers, not independently verified):**
+
+- Cloudflare Code Mode: two tools (`search`, `execute`) of about 1,000 tokens against a
+  1.17M-token one-tool-per-endpoint server, measured with tiktoken. That gap comes from an
+  API with thousands of endpoints; the page also cites "over 2 million" elsewhere.
+- Anthropic, code execution with MCP: 150,000 to 2,000 tokens (98.7%) is one illustrative case.
+- Anthropic, advanced tool use: tool search 77K to 8.7K tokens (85%) with accuracy gains on
+  large tool libraries; programmatic tool calling 43,588 to 27,297 average tokens (37%) on
+  research tasks. The 37% figure is the realistic one for Mira's kind of work.
+
+**Security.** Cloudflare itself says V8 isolates are harder to harden than VMs and layers
+extra defences. Anthropic lists sandboxing, resource limits and monitoring as real
+operational cost. For Mira this supports the container-based, no-network, read-only-first
+design in section 4 rather than an in-process JS sandbox.
+
+**Revised recommendation.** Reorder the phases: (a) tool search / deferred schema loading
+first (cheap, no code execution, directly attacks schema cost when MCP grows);
+(b) programmatic calls only for read-only multi-step tasks, expecting tens of percent
+savings and fewer model turns, not 99%; (c) measure on real Mira sessions before building.
