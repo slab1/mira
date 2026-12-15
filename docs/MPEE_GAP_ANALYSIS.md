@@ -1,12 +1,32 @@
 # Programmatic execution ("Code Mode") for Mira: gap analysis
 
-Status: proposal, no code. Source: review of `packages/server/src` at `aa5564e`.
+Status: analysis; Phase 0 infrastructure implemented, MPEE itself not built.
+Original review baseline `aa5564e`; status table below re-checked at `872a398` (CI, Security, Pipeline,
+Deployment, CD, Pages all passed on that commit: GitHub results, not a local run or a security audit).
 The idea under review: instead of the model deciding each tool call in turn, it writes one
 short program that calls several tools and returns a structured result (the proposed
 "Mira Programmatic Execution Engine", MPEE).
 
 Caveat: the "1M tokens to ~1,000" figure in the source text is a reported Cloudflare
 demonstration, not a measurement of Mira. Nothing below depends on it.
+
+## Implementation status (at `872a398`)
+
+| Item                                  | Status       | Evidence / what remains                                                                                                                                                                                                                                                                               |
+| ------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rollback missing-record fails closed  | Done         | PR #92, `system-rollback.ts`, unit test                                                                                                                                                                                                                                                               |
+| Shared authorization boundary         | Done         | `ToolRegistry.authorizeToolCall`, `authorizeAndExecute`; session loop uses it; tests in `registry.test.ts`                                                                                                                                                                                            |
+| Ask handling in non-interactive path  | Interim      | `authorizeAndExecute` denies `ask` unless `allowAsk: true`. That boolean is an unverified bypass; no caller uses it yet. Replace with verifiable approval proof or remove before any bridge exists                                                                                                    |
+| Nothing else calls `execute` directly | Not enforced | Only `session/prompt.ts` calls it today; no test or lint prevents a new direct call                                                                                                                                                                                                                   |
+| Container for generated code          | Available    | `ContainerSandbox` (`isolated-experiment`/`production`, `--network none`); also new OCI warm sessions in `sandbox/session-manager.ts`                                                                                                                                                                 |
+| Host bridge                           | **Partial**  | `OciWarmSandboxSession.openRpcStream()` gives a raw stdin/stdout stream only. Missing: JSON-lines protocol, request ids and response correlation, schema validation, authorized dispatcher, call-count and output-size limits, cancellation/timeout propagation, workflow evidence, structured errors |
+| Tool search / deferred schemas        | Not started  | Phase 1                                                                                                                                                                                                                                                                                               |
+| Read-only `run_workflow`              | Not started  | Phase 2                                                                                                                                                                                                                                                                                               |
+| Workflow evidence, aggregate budgets  | Not started  | Needs mission-budget coverage of inner calls                                                                                                                                                                                                                                                          |
+| MPEE benchmark vs plain tool calling  | No results   | Only the schema-size measurement (about 7,300 tokens for 39 tools, lower bound) exists                                                                                                                                                                                                                |
+
+The bridge must not be called complete until every missing item above is implemented and tested.
+Autonomous write workflows stay out of scope.
 
 ## 1. What Mira already has
 
@@ -29,7 +49,7 @@ demonstration, not a measurement of Mira. Nothing below depends on it.
    `vm`, `Worker`, `isolated-vm`, `eval`, or `new Function` use (the only hits are
    the patch security scanner that flags them). The container sandbox runs `bash`, not
    a script that can call back into tools.
-2. **No host bridge, and no shared authorization boundary.** Permission checks live in
+2. **(Partly resolved, see status table.) No complete host bridge; the shared authorization boundary now exists.** Permission checks live in
    `session/prompt.ts`, not in `ToolRegistry.execute`. A `run_workflow` tool that calls
    `execute` directly would skip `PermissionManager` for every inner call (a privilege
    bypass). The permission check must first be extracted into a boundary that both the
@@ -143,5 +163,12 @@ Revised order: (0) extract the shared authorization boundary and fix the rollbac
 (1) tool search; (2) measure; (3) read-only programmatic spike in the container.
 
 **Implementation update:**
+
 - `SystemRollbackManager.executeRollback()` returns `success: false` when `recorded === false`, and `GovernanceGate.rollback()` now preserves the pre-rollback proposal state (`recoveryRequired: true`) rather than marking `'ROLLED_BACK'` when rollback execution fails.
 - Shared permission + lane + workspace-escalation enforcement is extracted into `ToolRegistry.authorizeToolCall()` / `ToolRegistry.authorizeAndExecute()` (used by `SessionPrompt`), and `OciWarmSandboxSession.openRpcStream()` provides the JSON-lines stdin/stdout bridge for future sandboxed workflow execution.
+
+## 9. Phase status
+
+Phase 0 (authorization boundary, rollback fix): done, pending the guard test and the
+`allowAsk` decision above. Phase 1 (tool search) and Phase 2 (read-only `run_workflow`):
+not started.
