@@ -14,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -33,6 +34,18 @@ export interface EmbeddedRootfsStatus {
   preset: string | null
   sha256: string | null
   reason?: string
+}
+
+export interface BwrapProbeResult {
+  ok: boolean
+  bwrapBinary: string | null
+  reason?: string
+}
+
+const bwrapProbeCache = new Map<string, BwrapProbeResult>()
+
+export function resetBwrapProbeCache(): void {
+  bwrapProbeCache.clear()
 }
 
 export function getSandboxBaseDir(): string {
@@ -72,6 +85,112 @@ export function resolveBwrapBinary(): string | null {
   const override = process.env.MIRA_SANDBOX_BWRAP_BIN?.trim()
   if (override && existsSync(override)) return override
   return Bun.which('bwrap') ?? null
+}
+
+/**
+ * Perform a harmless live Bubblewrap isolation probe (`--unshare-all --die-with-parent ... sh -c true`)
+ * so hosts/containers that ship a `bwrap` binary and `/proc` but block user namespaces
+ * or seccomp operations cannot overstate isolation readiness.
+ * Results are cached per `(binary path, mtimeMs, size, rootfsDir)` tuple.
+ */
+export function probeBwrapRuntime(opts?: {
+  bwrapBin?: string | null
+  rootfsDir?: string | null
+  resetCache?: boolean
+}): BwrapProbeResult {
+  if (opts?.resetCache) {
+    bwrapProbeCache.clear()
+  }
+  const bwrapBinary = opts?.bwrapBin === undefined ? resolveBwrapBinary() : opts.bwrapBin
+  if (!bwrapBinary) {
+    return {
+      ok: false,
+      bwrapBinary: null,
+      reason: 'Bubblewrap (bwrap) binary not found on PATH.',
+    }
+  }
+  if (!existsSync('/proc')) {
+    return {
+      ok: false,
+      bwrapBinary,
+      reason: 'Bubblewrap unavailable (/proc is not mounted).',
+    }
+  }
+
+  const normalizedRootfs = opts?.rootfsDir ? resolve(opts.rootfsDir) : ''
+  let cacheKey = `${bwrapBinary}:missing:${normalizedRootfs}`
+  try {
+    const st = statSync(bwrapBinary)
+    cacheKey = `${bwrapBinary}:${st.mtimeMs}:${st.size}:${normalizedRootfs}`
+  } catch {
+    return {
+      ok: false,
+      bwrapBinary,
+      reason: `Bubblewrap binary is not accessible: ${bwrapBinary}`,
+    }
+  }
+
+  const cached = bwrapProbeCache.get(cacheKey)
+  if (cached) return cached
+
+  const rootBinds = normalizedRootfs
+    ? ['--ro-bind', normalizedRootfs, '/']
+    : [
+        '--ro-bind',
+        '/usr',
+        '/usr',
+        ...(existsSync('/bin') ? ['--ro-bind', '/bin', '/bin'] : []),
+        ...(existsSync('/lib') ? ['--ro-bind', '/lib', '/lib'] : []),
+        ...(existsSync('/lib64') ? ['--ro-bind', '/lib64', '/lib64'] : []),
+      ]
+
+  const argv = [
+    bwrapBinary,
+    '--unshare-all',
+    '--die-with-parent',
+    ...rootBinds,
+    '--dev',
+    '/dev',
+    '--proc',
+    '/proc',
+    '--tmpfs',
+    '/tmp',
+    'sh',
+    '-c',
+    'true',
+  ]
+
+  let result: BwrapProbeResult
+  try {
+    const res = Bun.spawnSync(argv, {
+      stdout: 'ignore',
+      stderr: 'pipe',
+      timeout: 3000,
+    })
+    if (res.exitCode === 0) {
+      result = { ok: true, bwrapBinary }
+    } else {
+      const stderr = res.stderr ? new TextDecoder().decode(res.stderr).trim() : ''
+      result = {
+        ok: false,
+        bwrapBinary,
+        reason: `Bubblewrap namespace/isolation probe failed: ${stderr || `exit ${res.exitCode}`}`,
+      }
+    }
+  } catch (err) {
+    result = {
+      ok: false,
+      bwrapBinary,
+      reason: `Bubblewrap namespace/isolation probe error: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+
+  if (bwrapProbeCache.size >= 32) {
+    const oldest = bwrapProbeCache.keys().next().value
+    if (oldest !== undefined) bwrapProbeCache.delete(oldest)
+  }
+  bwrapProbeCache.set(cacheKey, result)
+  return result
 }
 
 /**
@@ -145,10 +264,22 @@ export function inspectEmbeddedRootfs(preferredPreset = 'base-js'): EmbeddedRoot
         reason: check.reason,
       }
     }
+    const resolvedDir = resolve(explicitRootfs)
+    const probe = probeBwrapRuntime({ bwrapBin: bwrapBinary, rootfsDir: resolvedDir })
+    if (!probe.ok) {
+      return {
+        available: false,
+        bwrapBinary,
+        rootfsDir: resolvedDir,
+        preset: check.manifest?.preset ?? preferredPreset,
+        sha256: check.manifest?.sha256 ?? null,
+        reason: probe.reason,
+      }
+    }
     return {
       available: true,
       bwrapBinary,
-      rootfsDir: resolve(explicitRootfs),
+      rootfsDir: resolvedDir,
       preset: check.manifest?.preset ?? preferredPreset,
       sha256: check.manifest?.sha256 ?? null,
     }
@@ -181,6 +312,17 @@ export function inspectEmbeddedRootfs(preferredPreset = 'base-js'): EmbeddedRoot
       const candidate = join(rootfsBase, name)
       const check = validateRootfsDirectory(candidate)
       if (check.ok) {
+        const probe = probeBwrapRuntime({ bwrapBin: bwrapBinary, rootfsDir: candidate })
+        if (!probe.ok) {
+          return {
+            available: false,
+            bwrapBinary,
+            rootfsDir: candidate,
+            preset: check.manifest?.preset ?? name,
+            sha256: check.manifest?.sha256 ?? null,
+            reason: probe.reason,
+          }
+        }
         return {
           available: true,
           bwrapBinary,

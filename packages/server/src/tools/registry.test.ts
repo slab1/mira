@@ -327,7 +327,7 @@ describe('ToolRegistry.execute — LLM arg coercion', () => {
 })
 
 describe('ToolRegistry.authorizeAndExecute — shared permission boundary', () => {
-  test('denies tool execution when PermissionManager denies or returns ask without allowAsk', async () => {
+  test('denies tool execution when PermissionManager denies or returns ask without valid single-use approval token', async () => {
     let mode: 'deny' | 'ask' | 'allow' = 'deny'
     let ran = 0
     const reg = new ToolRegistry({
@@ -357,15 +357,66 @@ describe('ToolRegistry.authorizeAndExecute — shared permission boundary', () =
     expect(ran).toBe(0)
 
     mode = 'ask'
-    await expect(reg.authorizeAndExecute('guarded_echo', {}, ctx())).rejects.toThrow(
+    await expect(reg.authorizeAndExecute('guarded_echo', { cmd: 'ls' }, ctx())).rejects.toThrow(
       /Permission ask for guarded_echo/,
     )
     expect(ran).toBe(0)
 
-    mode = 'allow'
-    const res = await reg.authorizeAndExecute('guarded_echo', {}, ctx())
+    // Forged / arbitrary caller strings are rejected
+    await expect(
+      reg.authorizeAndExecute('guarded_echo', { cmd: 'ls' }, { ...ctx(), approvalToken: 'forged.token' }),
+    ).rejects.toThrow(/Permission ask for guarded_echo/)
+    expect(ran).toBe(0)
+
+    // Token issued for different args, tool, or session fails closed
+    const boundToken = ToolRegistry.issueApprovalToken({
+      sessionID: 'sess-1',
+      tool: 'guarded_echo',
+      args: { cmd: 'ls' },
+    })
+    await expect(
+      reg.authorizeAndExecute('guarded_echo', { cmd: 'rm -rf .' }, { ...ctx(), approvalToken: boundToken }),
+    ).rejects.toThrow(/Permission ask for guarded_echo/)
+    await expect(
+      reg.authorizeAndExecute(
+        'guarded_echo',
+        { cmd: 'ls' },
+        { ...ctx({ sessionID: 'sess-other' }), approvalToken: boundToken },
+      ),
+    ).rejects.toThrow(/Permission ask for guarded_echo/)
+    expect(ran).toBe(0)
+
+    // Matching valid single-use approval token permits ask execution once
+    const res = await reg.authorizeAndExecute(
+      'guarded_echo',
+      { cmd: 'ls' },
+      { ...ctx(), approvalToken: boundToken },
+    )
     expect(res).toEqual({ ok: true })
     expect(ran).toBe(1)
+
+    // Reusing the same token fails (single-use enforcement)
+    await expect(
+      reg.authorizeAndExecute('guarded_echo', { cmd: 'ls' }, { ...ctx(), approvalToken: boundToken }),
+    ).rejects.toThrow(/Permission ask for guarded_echo/)
+    expect(ran).toBe(1)
+
+    // Deny always overrides even a freshly minted approval token
+    mode = 'deny'
+    const denyToken = ToolRegistry.issueApprovalToken({
+      sessionID: 'sess-1',
+      tool: 'guarded_echo',
+      args: { cmd: 'ls' },
+    })
+    await expect(
+      reg.authorizeAndExecute('guarded_echo', { cmd: 'ls' }, { ...ctx(), approvalToken: denyToken }),
+    ).rejects.toThrow(/Permission deny for guarded_echo/)
+    expect(ran).toBe(1)
+
+    mode = 'allow'
+    const res2 = await reg.authorizeAndExecute('guarded_echo', { cmd: 'ls' }, ctx())
+    expect(res2).toEqual({ ok: true })
+    expect(ran).toBe(2)
   })
 
   test('readonly agent lane contract blocks mutating tools even when PermissionManager allows', async () => {

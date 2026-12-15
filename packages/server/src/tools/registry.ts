@@ -18,6 +18,7 @@
  */
 
 import { z } from 'zod'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
@@ -275,6 +276,143 @@ export class ToolRegistry {
   private defaultCtx: Partial<ToolContext> = {}
   /** sessionID -> tool name -> call count for maxCallsPerRun enforcement */
   private callCounts = new Map<string, Map<string, number>>()
+
+  private static readonly APPROVAL_HMAC_KEY = randomBytes(32)
+  private static readonly APPROVAL_DEFAULT_TTL_MS = 5 * 60 * 1000
+  private static readonly MAX_PENDING_APPROVAL_NONCES = 1000
+  private static pendingApprovalNonces = new Map<string, number>()
+
+  private static canonicalizeForHash(value: unknown): string {
+    if (value === null || value === undefined) return 'null'
+    if (typeof value !== 'object') return JSON.stringify(value)
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => ToolRegistry.canonicalizeForHash(item)).join(',')}]`
+    }
+    const obj = value as Record<string, unknown>
+    const keys = Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort()
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${ToolRegistry.canonicalizeForHash(obj[k])}`).join(',')}}`
+  }
+
+  private static hashApprovalArgs(args: JsonValue | undefined): string {
+    return createHash('sha256')
+      .update(ToolRegistry.canonicalizeForHash(args ?? {}))
+      .digest('hex')
+  }
+
+  /**
+   * Issue an HMAC-signed, single-use approval token cryptographically bound to
+   * `(sessionID, tool, canonicalArgsHash)` with an expiration timestamp.
+   */
+  static issueApprovalToken(claims: {
+    sessionID: string
+    tool: string
+    args?: JsonValue
+    ttlMs?: number
+  }): string {
+    const now = Date.now()
+    const ttlMs = Math.max(1, Math.min(claims.ttlMs ?? ToolRegistry.APPROVAL_DEFAULT_TTL_MS, 60 * 60 * 1000))
+    const exp = now + ttlMs
+    const jti = randomUUID()
+
+    // Prune expired nonces and bound table size
+    for (const [id, nonceExp] of ToolRegistry.pendingApprovalNonces.entries()) {
+      if (nonceExp < now) ToolRegistry.pendingApprovalNonces.delete(id)
+    }
+    while (ToolRegistry.pendingApprovalNonces.size >= ToolRegistry.MAX_PENDING_APPROVAL_NONCES) {
+      const oldest = ToolRegistry.pendingApprovalNonces.keys().next().value
+      if (oldest === undefined) break
+      ToolRegistry.pendingApprovalNonces.delete(oldest)
+    }
+    ToolRegistry.pendingApprovalNonces.set(jti, exp)
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        sid: claims.sessionID,
+        tool: claims.tool,
+        ah: ToolRegistry.hashApprovalArgs(claims.args),
+        jti,
+        exp,
+      }),
+      'utf-8',
+    ).toString('base64url')
+
+    const sig = createHmac('sha256', ToolRegistry.APPROVAL_HMAC_KEY)
+      .update(payload)
+      .digest('base64url')
+    return `${payload}.${sig}`
+  }
+
+  /**
+   * Verify signature, expiration, `(sessionID, tool, args)` binding, and
+   * single-use nonce consumption for a human-approval token.
+   */
+  static verifyAndConsumeApprovalToken(
+    token: string | undefined,
+    expected: { sessionID: string; tool: string; args?: JsonValue },
+  ): boolean {
+    if (!token || typeof token !== 'string') return false
+    const dot = token.indexOf('.')
+    if (dot <= 0 || dot === token.length - 1) return false
+    const payload = token.slice(0, dot)
+    const sig = token.slice(dot + 1)
+
+    const expectedSig = createHmac('sha256', ToolRegistry.APPROVAL_HMAC_KEY)
+      .update(payload)
+      .digest('base64url')
+    const sigBuf = Buffer.from(sig, 'utf-8')
+    const expectedBuf = Buffer.from(expectedSig, 'utf-8')
+    if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
+      return false
+    }
+
+    let parsed: {
+      v?: number
+      sid?: string
+      tool?: string
+      ah?: string
+      jti?: string
+      exp?: number
+    }
+    try {
+      parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as typeof parsed
+    } catch {
+      return false
+    }
+
+    const now = Date.now()
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.sid !== 'string' ||
+      typeof parsed.tool !== 'string' ||
+      typeof parsed.ah !== 'string' ||
+      typeof parsed.jti !== 'string' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return false
+    }
+    if (now > parsed.exp) {
+      ToolRegistry.pendingApprovalNonces.delete(parsed.jti)
+      return false
+    }
+    if (
+      parsed.sid !== expected.sessionID ||
+      parsed.tool !== expected.tool ||
+      parsed.ah !== ToolRegistry.hashApprovalArgs(expected.args)
+    ) {
+      return false
+    }
+
+    const nonceExp = ToolRegistry.pendingApprovalNonces.get(parsed.jti)
+    if (nonceExp === undefined || now > nonceExp) {
+      ToolRegistry.pendingApprovalNonces.delete(parsed.jti)
+      return false
+    }
+    ToolRegistry.pendingApprovalNonces.delete(parsed.jti)
+    return true
+  }
 
   /** Cap on tracked sessions per map — oldest-inserted evicted beyond this. */
   private static MAX_TRACKED_SESSIONS = 200
@@ -611,7 +749,7 @@ export class ToolRegistry {
   async authorizeAndExecute(
     name: string,
     args: JsonValue,
-    ctx: ToolContext & { allowAsk?: boolean },
+    ctx: ToolContext & { approvalToken?: string },
   ): Promise<JsonValue> {
     const wsManager = ctx.workspaceManager ?? this.defaultCtx.workspaceManager
     const activeWorkspace =
@@ -630,7 +768,16 @@ export class ToolRegistry {
       workspaceManager: wsManager,
     })
 
-    if (decision.action === 'deny' || (decision.action === 'ask' && !ctx.allowAsk)) {
+    const hasValidApproval =
+      decision.action === 'allow' ||
+      (decision.action === 'ask' &&
+        ToolRegistry.verifyAndConsumeApprovalToken(ctx.approvalToken, {
+          sessionID: ctx.sessionID,
+          tool: name,
+          args,
+        }))
+
+    if (decision.action === 'deny' || !hasValidApproval) {
       throw toolError(
         'TOOL_PERMISSION_DENIED',
         `Permission ${decision.action} for ${name}: ${decision.reason}`,

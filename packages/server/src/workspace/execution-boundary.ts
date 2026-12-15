@@ -12,7 +12,12 @@ import { existsSync } from 'node:fs'
 import { defaultRuntimeProbe, EXECUTION_PROFILES, type ExecutionProfile } from '../sandbox/isolation.js'
 import { listSandboxPresets, resolveSandboxPreset, type SandboxPresetSpec } from '../sandbox/presets.js'
 import type { SandboxSessionInfo } from '../sandbox/provider.js'
-import { inspectEmbeddedRootfs, type EmbeddedRootfsStatus } from '../sandbox/rootfs-manager.js'
+import {
+  inspectEmbeddedRootfs,
+  probeBwrapRuntime,
+  resolveBwrapBinary,
+  type EmbeddedRootfsStatus,
+} from '../sandbox/rootfs-manager.js'
 import {
   defaultSandboxSessionManager,
   execViaSidecar,
@@ -69,11 +74,15 @@ export interface ProviderAvailability {
   embeddedRootfsAvailable?: boolean
 }
 
+export function probeBwrapIsolation(opts?: { resetCache?: boolean }): boolean {
+  return probeBwrapRuntime({ resetCache: opts?.resetCache }).ok
+}
+
 export function detectIsolationProviders(): ProviderAvailability {
   let containerRuntime: 'docker' | 'podman' | null = null
   if (Bun.which('docker')) containerRuntime = 'docker'
   else if (Bun.which('podman')) containerRuntime = 'podman'
-  const bwrapAvailable = Boolean(Bun.which('bwrap')) && existsSync('/proc')
+  const bwrapAvailable = probeBwrapIsolation()
   const sidecarProbe = probeSidecarEndpoint(resolveSidecarEndpoint())
   const rootfsStatus = inspectEmbeddedRootfs()
   return {
@@ -148,12 +157,14 @@ export class ExecutionBoundary {
     }
 
     if (!availability.bwrapAvailable) {
+      const bwrapProbe = probeOverride ? null : probeBwrapRuntime()
       diagnostics.push(
-        procMounted
-          ? 'Bubblewrap (bwrap) binary not found on PATH.'
-          : 'Bubblewrap unavailable (/proc missing or bwrap not installed).',
+        bwrapProbe?.reason ??
+          (procMounted
+            ? 'Bubblewrap (bwrap) binary not found or failed namespace isolation probe.'
+            : 'Bubblewrap unavailable (/proc missing or bwrap not installed).'),
       )
-      remediation.push('Install bubblewrap (`bwrap`) with /proc mounted for OS namespace fallback isolation.')
+      remediation.push('Install bubblewrap (`bwrap`) with user-namespace permissions and /proc mounted for OS namespace fallback isolation.')
     }
 
     if (!rootfsStatus.available) {
@@ -409,7 +420,10 @@ export class ExecutionBoundary {
         embeddedRootfsDir: useEmbeddedRootfs ? rootfsStatus!.rootfsDir! : undefined,
         egressProxySocketPath: egressSocketPath,
       })
-      const bwrapBin = useEmbeddedRootfs && rootfsStatus?.bwrapBinary ? rootfsStatus.bwrapBinary : 'bwrap'
+      const bwrapBin =
+        useEmbeddedRootfs && rootfsStatus?.bwrapBinary
+          ? rootfsStatus.bwrapBinary
+          : (resolveBwrapBinary() ?? 'bwrap')
       const proxyEnv = sandboxProxyEnv(netPolicy, Boolean(egressSocketPath))
       const proxyEnvFlags: string[] = []
       for (const [k, v] of Object.entries(proxyEnv)) {

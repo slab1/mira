@@ -1,14 +1,15 @@
 # Mira Engineering Specification: Inbuilt Container & Warm Sandbox Runtime
 
-**Status:** Draft Proposal  
+**Status:** Partially Implemented (Phase 1–3 Foundations & Hardening Landed; Phase 4 Partial — Not Yet Production-Verified)  
+**Verification Taxonomy:** `Implemented` | `Tested` (unit/mock) | `Integration-tested` | `Production-verified` | `Not implemented`  
 **Related Specs:** `docs/specs/CORE_PROTECTION_AND_ISOLATION_SPEC.md` (PITBE), `docs/MPEE_GAP_ANALYSIS.md`  
 **Scope:** `packages/server/src/sandbox/`, `packages/server/src/workspace/`, `packages/server/src/tools/bash.ts`, `Dockerfile`, `docker-compose.yml`, and Web/API status surfaces.
 
 ---
 
-## 1. Problem Statement & Current Gaps
+## 1. Problem Statement, Current State, & Remaining Gaps
 
-Mira already implements strong PITBE policy and mount confinement, but **does not yet ship a self-contained ("inbuilt") container runtime**:
+MICE was originally proposed when every `bash` invocation launched a cold ephemeral container (`docker/podman run --rm`), leaked host `/usr` into `bwrap`, hardcoded `node:22-alpine`, and dropped egress allowlists. Significant portions of the MICE architecture are now **Implemented** and unit-**Tested**, while real-runtime **Integration-tested** and **Production-verified** coverage remain open:
 
 | Component                          | Current Implementation                                                                                                                                                                | Gap / Operational Pain                                                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,6 +20,14 @@ Mira already implements strong PITBE policy and mount confinement, but **does no
 | **Divergent Paths**                | `tools/bash.ts:151–209` routes mock/profile overrides via `ContainerSandbox` (`/work:ro`) and normal runs via `ExecutionBoundary` (`/workspace`).                                     | Two separate `docker run` argument builders and mount layouts create policy drift.                                                |
 | **Network Allowlist No-Op**        | `dockerNetworkFlags()` (`workspace/network-policy.ts:66`) returns `['--network', 'none']` for **all** modes, including `'allowlist'` and `'local-proxy'`.                             | Agents cannot fetch registries/packages even when `MIRA_ALLOWED_EGRESS_HOSTS` is explicitly configured.                           |
 | **Nested Docker Catch-22**         | `Dockerfile` runs as `USER mira`; `docker-compose.yml` sets `read_only: true` and `no-new-privileges:true`.                                                                           | Blocks Docker-in-Docker and often breaks unprivileged `bwrap` user-namespace creation inside container hosts.                     |
+| Component | Pre-MICE Baseline | Current Repository State | Remaining Gap / Status |
+| --- | --- | --- | --- |
+| **Runtime Discovery & Probe** | Checked binary existence only (`docker`, `podman`, `bwrap`). | `detectIsolationProviders()` + `probeBwrapRuntime()` (`workspace/execution-boundary.ts`, `sandbox/rootfs-manager.ts`) run a live harmless `bwrap --unshare-all` probe before claiming OS isolation readiness. | **Implemented & Tested** (via shims); **Not Production-verified** on target Linux hosts without Docker. |
+| **Warm vs. Ephemeral Sessions** | Cold `docker/podman run --rm` on every call. | `SandboxSessionManager` (`sandbox/session-manager.ts`) reuses warm containers keyed by `computePolicyFingerprint()` (workspace, path, writable, trustClass, profile, allowedHosts, core-dev flag, image, limits), with `MIRA_SANDBOX_EPHEMERAL=1` fallback and ownership/lease-aware `reapOrphans()`. | **Implemented & Tested** (unit); live Docker/Podman warm-reuse benchmarks **Not Integration-tested / Not Production-verified**. |
+| **Rootless OCI Rootfs (`bwrap`)** | Bound host `/usr`, `/bin`, `/lib`, `/lib64` into `bwrap`. | `rootfs-manager.ts` validates SHA-256 tarballs/manifests and `buildIsolatedMounts()` pivots `/` when an embedded rootfs is present. | **Implemented & Tested** (mock rootfs); published rootfs image downloads & `mira sandbox setup` CLI **Not implemented**. |
+| **Toolchain Presets** | Hardcoded `node:22-alpine`. | `packages/server/src/sandbox/presets.ts` provides `minimal`, `base-js`, `polyglot`, and digest-pinned `custom` profiles. | **Implemented & Tested** (unit); preset OCI image builds/pinning in CI **Not Production-verified**. |
+| **Controlled Egress Proxy** | `dockerNetworkFlags()` returned `--network none` with no proxy path. | `WorkspaceEgressProxy` + `EgressProxyRegistry` (`workspace/egress-proxy.ts`) enforce `validateOutboundAccess()` over per-workspace Unix sockets bridged in warm containers. | **Implemented & Tested** (socket CONNECT unit tests); live container proxy forwarding **Not Integration-tested**. |
+| **Sidecar & Compose Deployment** | No sidecar; nested Docker/Compose read-only containers could not isolate. | `sidecar-server.ts` enforces mandatory bearer auth + server-side workspace/policy resolution; `docker-compose.yml` defines `mira-sandbox` profile and `GET /sandbox/status`. | **Partially implemented**; Web UI isolation display, live Compose multi-container E2E, and MPEE `run_workflow` consumer **Not implemented / Not Production-verified**. |
 
 ---
 
@@ -107,8 +116,9 @@ Workspace allocated/active
 **Concurrency & Safety Rules:**
 
 - **One session key per `(workspaceId, writable, networkMode, imageDigest)`**: readonly review agents and writable coder agents never share a mutable container.
+- **Canonical security-policy session key (`makeSessionKey` / `computePolicyFingerprint`)**: session identity includes `workspaceId`, `workingDirectory`, `writable`, `trustClass`, `profile`, `networkMode`, normalized `allowedHosts`, `isMiraCoreDev`, `image`, `preset`, `user`, `embeddedRootfsDir`, egress socket presence, and resource limits so incompatible security policies cannot reuse a warm container.
 - **Process group isolation per `exec`**: each command uses a clean timeout + `AbortSignal` kill group so timing out one `bash` command kills its spawned children without corrupting the warm container (or recycles the container if health check fails).
-- **Startup orphan reaper**: on server boot, prune any stale `mira-ws-*` containers/namespaces whose workspace ID is no longer active.
+- **Ownership- and lease-verified orphan reaper**: containers carry `mira.instance`, `mira.pid`, `mira.workspace`, `mira.policy`, `mira.created_at`, and `mira.lease_until` labels; `reapOrphans()` inspects container labels and only removes containers proven orphaned (never terminating another active instance's containers).
 
 ---
 
@@ -175,25 +185,38 @@ Allow projects (`mira.json` / workspace allocation options) to declare a sandbox
 1. Add `mira-sandbox` sidecar service in `docker-compose.yml` + `SidecarSandboxProvider`.
 2. Expose `GET /sandbox/status` (wrapping `ExecutionBoundary.getCapabilityReport()` + active warm sessions) and display isolation state/provider in the web UI.
 3. Expose `SandboxSession.openRpcStream()` (JSON-lines over stdin/stdout) so the future MPEE `run_workflow` tool (`docs/MPEE_GAP_ANALYSIS.md`) can execute inside the warm sandbox directly. Note: `openRpcStream()` is only the raw stream. The MPEE bridge additionally needs a request/response protocol with ids, schema validation, a host dispatcher that calls `ToolRegistry.authorizeAndExecute` per operation, call/output limits, cancellation, and workflow evidence (see the implementation status table in `docs/MPEE_GAP_ANALYSIS.md`).
+## 3. Phased Implementation & Verification Matrix
+
+| Phase & Deliverable | Repository Evidence | Verification State |
+| --- | --- | --- |
+| **Phase 1.1** Unified `SandboxProvider` & `SandboxSession` contracts | `packages/server/src/sandbox/provider.ts` | **Implemented & Tested** |
+| **Phase 1.2** `SandboxSessionManager` warm pool, policy fingerprinting, idle TTL, & ownership-verified `reapOrphans()` | `packages/server/src/sandbox/session-manager.ts`, `bootstrap/main.ts` | **Implemented & Tested** (unit); live container pool **Not Production-verified** |
+| **Phase 1.3** Unified execution routing & `MIRA_SANDBOX_EPHEMERAL=1` escape hatch | `packages/server/src/workspace/execution-boundary.ts` | **Implemented & Tested** (unit); **Not Integration-tested** with Docker/Podman daemon |
+| **Phase 2.1** `WorkspaceEgressProxy` & `EgressProxyRegistry` over Unix domain sockets | `packages/server/src/workspace/egress-proxy.ts` | **Implemented & Tested** (Unix socket CONNECT tests); live container bridge **Not Integration-tested** |
+| **Phase 2.2** `--network none` + conditional proxy socket mount flags | `packages/server/src/workspace/network-policy.ts`, `mount-manager.ts` | **Implemented & Tested** |
+| **Phase 2.3** Toolchain presets (`minimal`, `base-js`, `polyglot`, `custom`) | `packages/server/src/sandbox/presets.ts` | **Implemented & Tested** (unit); preset image verification **Not Production-verified** |
+| **Phase 3.1** Embedded rootfs manager (SHA-256 tarball verification, path-traversal guard, manifest) | `packages/server/src/sandbox/rootfs-manager.ts` | **Implemented & Tested** (local tarballs); remote asset fetch **Not implemented** |
+| **Phase 3.2** Root-pivot `bwrap` mount layout + live harmless `probeBwrapRuntime()` gate | `packages/server/src/workspace/mount-manager.ts`, `execution-boundary.ts` | **Implemented & Tested** (shims); real kernel `bwrap` E2E **Not Production-verified** |
+| **Phase 3.3** CLI helpers (`mira sandbox setup` / `mira sandbox doctor`) & bundled release rootfs assets | — | **Not implemented** |
+| **Phase 4.1** `mira-sandbox` sidecar server (mandatory bearer auth, server-side workspace & policy resolution) & Compose service | `packages/server/src/sandbox/sidecar-server.ts`, `docker-compose.yml` | **Implemented & Tested** (in-process HTTP); live Compose E2E **Not Production-verified** |
+| **Phase 4.2** `GET /sandbox/status` & `POST /sandbox/sessions/:id/dispose` API routes | `packages/server/src/routes/workspace.ts` | **Implemented & Tested** (API route) |
+| **Phase 4.2b** Web UI isolation provider & warm session status surface | — | **Not implemented** |
+| **Phase 4.3** `SandboxSession.openRpcStream()` + MPEE `run_workflow` bridge | `session-manager.ts` (`openRpcStream` implemented); `run_workflow` consumer absent | **Partially implemented** (RPC stream exists; MPEE consumer **Not implemented**) |
 
 ---
 
 ## 4. Security Invariants (Must Hold Across All Phases)
 
-1. **Fail-closed in isolation modes:** Never fall back to `scoped-host` for shell commands when `requiresOsBoundary === true` (`untrusted`, `external`, `restricted`, `self-improvement`, `production`).
-2. **Core separation:** `miraRepoRoot`, `mira.db`, `~/.mira`, and host credentials remain unmounted and unreferenced (`validateSafeMountHostPath()` + `credential-broker.ts`).
-3. **Immutable images in production:** Enforce `@sha256` digest pinning and non-root container UID (`65534:65534`) for all `production` profiles.
-4. **Zero raw network bypass:** Egress allowlisting must always run over `--network none` + Unix-socket proxy; containers must never receive bridge/host networking by default.
-5. **Audit completeness:** Every session start, command exec, egress allow/deny, and session disposal emits a structured `recordIsolationAudit()` event.
+1. **Fail-closed in isolation modes:** Never fall back to `scoped-host` for shell commands when `requiresOsBoundary === true` (`untrusted`, `external`, `restricted`, `self-improvement`, `production`), and verify live `bwrap` namespace execution via `probeBwrapRuntime()` before reporting OS isolation readiness.
+2. **Core separation & workspace binding:** `miraRepoRoot`, `mira.db`, `~/.mira`, and host credentials remain unmounted and unreferenced (`validateSafeMountHostPath()` + `credential-broker.ts`); the sidecar `/v1/exec` endpoint resolves workspace ownership, containment, and effective `trustClass`/`writable` strictly on the server side.
+3. **Immutable images & mandatory authentication:** Enforce `@sha256` digest pinning and non-root container UID (`65534:65534`) for all `production` profiles; require `MIRA_SANDBOX_SIDECAR_TOKEN` for sidecar startup and Compose deployments.
+4. **Zero raw network bypass & policy-isolated sessions:** Egress allowlisting always runs over `--network none` + Unix-socket proxy; warm sessions isolate on the full canonical policy fingerprint and orphan reaping checks instance/PID/lease ownership.
+5. **Verifiable approvals & audit completeness:** Programmatic `ToolRegistry.authorizeAndExecute()` requires a signed, single-use, context-bound approval token for `'ask'` decisions; every session start, command exec, egress allow/deny, orphan reap, and session disposal emits a structured `recordIsolationAudit()` event.
 
 ---
 
 ## 5. Verification Strategy
 
-- **Unit & policy tests:** Extend `sandbox/isolation.profiles.test.ts` and `workspace/workspace-architecture.test.ts` to verify unified provider precedence, idle TTL eviction, orphan cleanup, and fail-closed refusals.
-- **Adversarial & escape tests:** Extend `workspace/core-protection-adversarial.test.ts` to assert:
-  - `embedded-rootfs` cannot see host `/usr` packages or `~/.mira` secrets;
-  - `allowlist` proxy blocks RFC1918/metadata IPs and non-allowlisted domains with `--network none`;
-  - command timeouts kill background grandchild processes cleanly;
-  - readonly/review workspaces cannot mutate `/workspace` inside warm sessions.
-- **Live E2E smoke:** Test `docker-compose.yml` startup with `mira-sandbox` sidecar verifying `ExecutionBoundary.getCapabilityReport().compliantForUntrusted === true`.
+- **Unit & policy tests (Tested):** `sandbox/inbuilt-container.test.ts`, `sandbox/isolation.profiles.test.ts`, `tools/registry.test.ts`, and `workspace/workspace-architecture.test.ts` verify policy-fingerprinted session keys, ownership-aware orphan reaping, mandatory sidecar auth and workspace binding, live `bwrap` probe failure propagation, HMAC-signed approval tokens, idle TTL eviction, and fail-closed refusals.
+- **Adversarial & escape tests (Tested / Integration target):** `workspace/core-protection-adversarial.test.ts` and `inbuilt-container.test.ts` verify rootfs traversal rejection, metadata-IP egress blocking, and blocked host root rejection; real container grandchild timeout cleanup and kernel `bwrap` rootfs isolation require host runtime E2E.
+- **Live E2E & production verification (Not yet run):** Execute `docker compose --profile sandbox-sidecar up` with `MIRA_SANDBOX_SIDECAR_TOKEN` set and run live `docker`/`podman`/`bwrap` smoke suites to promote Phases 1–4 to **Integration-tested** and **Production-verified**.

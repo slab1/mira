@@ -9,12 +9,16 @@ import {
   cleanupWorkspaceSandboxDirs,
   inspectEmbeddedRootfs,
   installRootfsFromTarball,
+  probeBwrapRuntime,
   registerRootfsDirectory,
+  resetBwrapProbeCache,
   validateRootfsDirectory,
 } from './rootfs-manager.js'
 import { listSandboxPresets, resolveSandboxPreset } from './presets.js'
 import {
+  computePolicyFingerprint,
   disposeWorkspaceViaSidecar,
+  evaluateOrphanCandidate,
   makeSessionKey,
   resolveContainerUserFlags,
   SandboxSessionManager,
@@ -25,8 +29,13 @@ import { buildIsolatedMounts } from '../workspace/mount-manager.js'
 import { EgressProxyRegistry, WorkspaceEgressProxy } from '../workspace/egress-proxy.js'
 import { dockerNetworkFlags, resolveNetworkPolicy, sandboxProxyEnv } from '../workspace/network-policy.js'
 import { isolationAudit } from '../workspace/isolation-audit.js'
-import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import {
+  detectIsolationProviders,
+  ExecutionBoundary,
+  probeBwrapIsolation,
+} from '../workspace/execution-boundary.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
+import { freezeWorkspaceContext, type WorkspaceContext } from '../workspace/context.js'
 
 let tempDir = ''
 const savedEnv: Record<string, string | undefined> = {}
@@ -70,22 +79,51 @@ describe('MICE Phase 1: Toolchain Presets & Warm Session Keys', () => {
     ).toThrow(SandboxError)
   })
 
-  test('makeSessionKey isolates writable vs readonly and network modes cleanly', () => {
+  test('makeSessionKey isolates across writable, network, trustClass, profile, allowedHosts, and core-dev policy', () => {
     const baseSpec = {
       workspaceId: 'ws_1',
       workingDirectory: tempDir,
       writable: true,
+      isMiraCoreDev: false,
       profile: 'isolated-experiment' as const,
       trustClass: 'restricted' as const,
       networkMode: 'none' as const,
-      allowedHosts: [],
+      allowedHosts: [] as string[],
       image: 'oven/bun:1.4.0-alpine',
+      preset: 'base-js',
     }
     const kRw = makeSessionKey(baseSpec)
     const kRo = makeSessionKey({ ...baseSpec, writable: false })
     const kNet = makeSessionKey({ ...baseSpec, networkMode: 'allowlist' })
+    const kTrust = makeSessionKey({ ...baseSpec, trustClass: 'untrusted' })
+    const kProfile = makeSessionKey({ ...baseSpec, profile: 'production' })
+    const kCoreDev = makeSessionKey({ ...baseSpec, isMiraCoreDev: true })
+    const kHostsA = makeSessionKey({
+      ...baseSpec,
+      networkMode: 'allowlist',
+      allowedHosts: ['registry.npmjs.org', 'api.github.com'],
+    })
+    const kHostsSameNormalized = makeSessionKey({
+      ...baseSpec,
+      networkMode: 'allowlist',
+      allowedHosts: ['API.GITHUB.COM', 'registry.npmjs.org', 'registry.npmjs.org'],
+    })
+    const kHostsDiff = makeSessionKey({
+      ...baseSpec,
+      networkMode: 'allowlist',
+      allowedHosts: ['registry.npmjs.org'],
+    })
+
     expect(kRw).not.toBe(kRo)
     expect(kRw).not.toBe(kNet)
+    expect(kRw).not.toBe(kTrust)
+    expect(kRw).not.toBe(kProfile)
+    expect(kRw).not.toBe(kCoreDev)
+    expect(kHostsA).toBe(kHostsSameNormalized)
+    expect(kHostsA).not.toBe(kHostsDiff)
+    expect(computePolicyFingerprint(baseSpec)).not.toBe(
+      computePolicyFingerprint({ ...baseSpec, trustClass: 'untrusted' }),
+    )
     expect(kRw.startsWith('mira-ws-ws_1-')).toBe(true)
   })
 
@@ -265,12 +303,43 @@ describe('MICE Phase 3: Embedded Rootless OCI Rootfs', () => {
 })
 
 describe('MICE Phase 4: Sidecar Endpoint & /sandbox/status API', () => {
+  function makeTestWorkspace(overrides?: Partial<WorkspaceContext>): WorkspaceContext {
+    const workDir = join(tempDir, 'ws-dir')
+    mkdirSync(workDir, { recursive: true })
+    const now = Date.now()
+    return freezeWorkspaceContext({
+      workspaceId: 'ws_sidecar_1',
+      projectId: 'proj_1',
+      projectName: 'sidecar-test',
+      repositoryPath: workDir,
+      workingDirectory: workDir,
+      branch: 'main',
+      commitHash: 'abc123',
+      sourceHash: 'def456',
+      isolationMode: 'copy',
+      rolePolicy: 'writable',
+      trustClass: 'restricted',
+      executionProfile: 'isolated-experiment',
+      sandboxVerified: false,
+      status: 'active',
+      cleanupStatus: 'none',
+      cleanupAttempts: 0,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    })
+  }
+
   test('createSandboxSidecarApp enforces bearer token and blocks unsafe commands', async () => {
-    const sidecar = createSandboxSidecarApp({ token: 'sidecar-secret' })
+    const ws = makeTestWorkspace()
+    const sidecar = createSandboxSidecarApp({
+      token: 'sidecar-secret',
+      resolveWorkspace: (id) => (id === ws.workspaceId ? ws : undefined),
+    })
     const unauth = await sidecar.request('/v1/exec', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'pwd', cwd: tempDir }),
+      body: JSON.stringify({ workspaceId: ws.workspaceId, command: 'pwd', cwd: ws.workingDirectory }),
     })
     expect(unauth.status).toBe(401)
 
@@ -283,7 +352,11 @@ describe('MICE Phase 4: Sidecar Endpoint & /sandbox/status API', () => {
         'Content-Type': 'application/json',
         Authorization: 'Bearer sidecar-secret',
       },
-      body: JSON.stringify({ command: 'rm -rf /', cwd: tempDir }),
+      body: JSON.stringify({
+        workspaceId: ws.workspaceId,
+        command: 'rm -rf /',
+        cwd: ws.workingDirectory,
+      }),
     })
     expect(dangerous.status).toBe(403)
   })
@@ -383,14 +456,19 @@ describe('MICE Hardening Findings 1-4', () => {
   })
 
   test('sidecar rejects blocked root cwd and supports /v1/sessions/:id/dispose + disposeWorkspaceViaSidecar', async () => {
-    const sidecar = createSandboxSidecarApp({ token: 'sidecar-secret' })
+    const wsDir = join(tempDir, 'ws-dispose')
+    mkdirSync(wsDir, { recursive: true })
+    const sidecar = createSandboxSidecarApp({
+      token: 'sidecar-secret',
+      workspacesRoot: tempDir,
+    })
     const blockedRes = await sidecar.request('/v1/exec', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer sidecar-secret',
       },
-      body: JSON.stringify({ command: 'pwd', cwd: '/' }),
+      body: JSON.stringify({ workspaceId: 'ws_dispose_test', command: 'pwd', cwd: '/' }),
     })
     expect(blockedRes.status).toBe(403)
     const blockedJson = (await blockedRes.json()) as { error: string }
@@ -418,5 +496,410 @@ describe('MICE Hardening Findings 1-4', () => {
       await srv.stop(true)
     }
   })
+
+  test('Finding 1: acquireOciSession never reuses an existing session across incompatible policy dimensions', async () => {
+    const mgr = new SandboxSessionManager({ enableReapTimer: false, instanceId: 'inst-a' })
+    const baseSpec = {
+      workspaceId: 'ws_policy',
+      workingDirectory: tempDir,
+      writable: true,
+      isMiraCoreDev: false,
+      profile: 'isolated-experiment' as const,
+      trustClass: 'restricted' as const,
+      networkMode: 'none' as const,
+      allowedHosts: [],
+      image: 'oven/bun:1.4.0-alpine',
+    }
+    const existingKey = makeSessionKey(baseSpec)
+    let execs = 0
+    const mockSession = {
+      id: existingKey,
+      workspaceId: 'ws_policy',
+      provider: 'container' as const,
+      runtime: 'docker',
+      image: baseSpec.image,
+      startedAt: Date.now(),
+      lastUsedAt: Date.now(),
+      execCount: 0,
+      async isAlive() {
+        return true
+      },
+      async exec() {
+        execs += 1
+        return {
+          stdout: 'from-existing',
+          stderr: '',
+          exitCode: 0,
+          provider: 'container' as const,
+          isolated: true,
+          trustClass: baseSpec.trustClass,
+        }
+      },
+      async dispose() {},
+      info() {
+        return {
+          sessionId: this.id,
+          workspaceId: this.workspaceId,
+          provider: this.provider,
+          runtime: this.runtime,
+          image: this.image,
+          writable: true,
+          networkMode: 'none' as const,
+          startedAt: this.startedAt,
+          lastUsedAt: this.lastUsedAt,
+          execCount: this.execCount,
+        }
+      },
+    }
+    ;(mgr as unknown as { sessions: Map<string, typeof mockSession> }).sessions.set(
+      existingKey,
+      mockSession,
+    )
+
+    // Matching policy reuses existing session cleanly
+    const reused = await mgr.acquireOciSession('docker', { ...baseSpec })
+    expect(reused.id).toBe(existingKey)
+    await reused.exec({ command: 'true', cwd: tempDir, env: {}, timeoutMs: 1000 })
+    expect(execs).toBe(1)
+
+    // Incompatible policy (e.g. different trustClass) will NOT match existingKey and tries to start a fresh session
+    await expect(
+      mgr.acquireOciSession('docker', { ...baseSpec, trustClass: 'untrusted' }),
+    ).rejects.toThrow()
+    await mgr.disposeAll()
+  })
+
+  test('Finding 2: evaluateOrphanCandidate & reapOrphans protect active foreign instances and reap only proven orphans', async () => {
+    const now = 1_700_000_000_000
+
+    // Foreign instance with valid lease -> NOT orphan
+    expect(
+      evaluateOrphanCandidate(
+        {
+          containerId: 'c-foreign-valid',
+          containerName: '/mira-ws-ws1-abc',
+          labels: {
+            'mira.sandbox': '1',
+            'mira.instance': 'inst-other',
+            'mira.pid': '999999',
+            'mira.workspace': 'ws_active',
+            'mira.lease_until': String(now + 60_000),
+          },
+        },
+        {
+          instanceId: 'inst-self',
+          trackedSessionIds: new Set(),
+          activeWorkspaceIds: new Set(['ws_active']),
+          now,
+          isPidAlive: () => false,
+        },
+      ).orphan,
+    ).toBe(false)
+
+    // Foreign instance with expired lease and dead PID -> ORPHAN
+    expect(
+      evaluateOrphanCandidate(
+        {
+          containerId: 'c-foreign-dead',
+          containerName: '/mira-ws-ws2-def',
+          labels: {
+            'mira.sandbox': '1',
+            'mira.instance': 'inst-other',
+            'mira.pid': '888888',
+            'mira.workspace': 'ws_gone',
+            'mira.lease_until': String(now - 5_000),
+          },
+        },
+        {
+          instanceId: 'inst-self',
+          trackedSessionIds: new Set(),
+          activeWorkspaceIds: new Set(['ws_active']),
+          now,
+          isPidAlive: () => false,
+        },
+      ).orphan,
+    ).toBe(true)
+
+    // Legacy container without ownership/lease labels and no activeWorkspaceIds proof -> NOT blindly reaped
+    expect(
+      evaluateOrphanCandidate(
+        {
+          containerId: 'c-legacy-unknown',
+          containerName: '/mira-ws-legacy',
+          labels: { 'mira.sandbox': '1' },
+        },
+        {
+          instanceId: 'inst-self',
+          trackedSessionIds: new Set(),
+          now,
+        },
+      ).orphan,
+    ).toBe(false)
+
+    // Integration check with SandboxSessionManager.reapOrphans using stubbed docker spawnSync
+    const mgr = new SandboxSessionManager({ enableReapTimer: false, instanceId: 'inst-self' })
+    const removedBatches: string[][] = []
+    const enc = (s: string) => new TextEncoder().encode(s)
+    const stubSpawn = ((argv: string[]) => {
+      if (argv[1] === 'ps') {
+        return { exitCode: 0, stdout: enc('c1\nc2\nc3\n'), stderr: enc('') }
+      }
+      if (argv[1] === 'inspect') {
+        const lines = [
+          `c1\t/mira-ws-foreign-live\t${JSON.stringify({
+            'mira.sandbox': '1',
+            'mira.instance': 'inst-other',
+            'mira.pid': '4242',
+            'mira.workspace': 'ws_live',
+            'mira.lease_until': String(now + 120_000),
+          })}`,
+          `c2\t/mira-ws-self-stale\t${JSON.stringify({
+            'mira.sandbox': '1',
+            'mira.instance': 'inst-self',
+            'mira.pid': String(process.pid),
+            'mira.workspace': 'ws_old',
+            'mira.lease_until': String(now - 10_000),
+          })}`,
+          `c3\t/mira-ws-foreign-crashed\t${JSON.stringify({
+            'mira.sandbox': '1',
+            'mira.instance': 'inst-crashed',
+            'mira.pid': '77777',
+            'mira.workspace': 'ws_gone',
+            'mira.lease_until': String(now - 10_000),
+          })}`,
+        ].join('\n')
+        return { exitCode: 0, stdout: enc(lines), stderr: enc('') }
+      }
+      if (argv[1] === 'rm') {
+        removedBatches.push(argv.slice(3))
+        return { exitCode: 0, stdout: enc(''), stderr: enc('') }
+      }
+      return { exitCode: 1, stdout: enc(''), stderr: enc('unexpected') }
+    }) as unknown as typeof Bun.spawnSync
+
+    const reaped = mgr.reapOrphans('docker', {
+      activeWorkspaceIds: new Set(['ws_live']),
+      now,
+      spawnSyncFn: stubSpawn,
+      isPidAlive: (pid) => pid === 4242,
+    })
+    expect(reaped).toBe(2)
+    expect(removedBatches).toEqual([['c2', 'c3']])
+    await mgr.disposeAll()
+  })
+
+  test('Finding 3: sidecar fails closed on startup when token is missing unless explicitly allowed for tests, and Compose requires token', () => {
+    setEnv('MIRA_SANDBOX_SIDECAR_TOKEN', undefined)
+    expect(() => createSandboxSidecarApp()).toThrow(/MIRA_SANDBOX_SIDECAR_TOKEN is required/)
+
+    const testApp = createSandboxSidecarApp({
+      allowUnauthenticatedForTests: true,
+      workspacesRoot: tempDir,
+    })
+    expect(testApp).toBeTruthy()
+
+    const composePath = join(import.meta.dir, '..', '..', '..', '..', 'docker-compose.yml')
+    const composeYaml = readFileSync(composePath, 'utf-8')
+    expect(composeYaml).not.toContain('MIRA_SANDBOX_SIDECAR_TOKEN:-')
+    expect(composeYaml).toContain('${MIRA_SANDBOX_SIDECAR_TOKEN:?MIRA_SANDBOX_SIDECAR_TOKEN must be set}')
+  })
+
+  test('Finding 4: sidecar /v1/exec enforces allocated workspace containment, ignores forged trustClass, and blocks writable escalation', async () => {
+    const wsDir = join(tempDir, 'allocated-ws')
+    const outsideDir = join(tempDir, 'outside-ws')
+    mkdirSync(wsDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    const now = Date.now()
+
+    const roWorkspace: WorkspaceContext = freezeWorkspaceContext({
+      workspaceId: 'ws_ro_bound',
+      projectId: 'proj_bound',
+      projectName: 'bound',
+      repositoryPath: wsDir,
+      workingDirectory: wsDir,
+      branch: 'main',
+      commitHash: 'abc',
+      sourceHash: 'def',
+      isolationMode: 'copy',
+      rolePolicy: 'readonly',
+      trustClass: 'untrusted',
+      executionProfile: 'isolated-experiment',
+      sandboxVerified: false,
+      status: 'active',
+      cleanupStatus: 'none',
+      cleanupAttempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    const completedWorkspace: WorkspaceContext = freezeWorkspaceContext({
+      ...roWorkspace,
+      workspaceId: 'ws_done',
+      status: 'completed',
+    })
+
+    const rwLocalWorkspace: WorkspaceContext = freezeWorkspaceContext({
+      ...roWorkspace,
+      workspaceId: 'ws_local',
+      rolePolicy: 'writable',
+      trustClass: 'trusted-local',
+      executionProfile: 'trusted-local',
+    })
+
+    const store = new Map<string, WorkspaceContext>([
+      [roWorkspace.workspaceId, roWorkspace],
+      [completedWorkspace.workspaceId, completedWorkspace],
+      [rwLocalWorkspace.workspaceId, rwLocalWorkspace],
+    ])
+
+    const sidecar = createSandboxSidecarApp({
+      token: 'sidecar-secret',
+      resolveWorkspace: (id) => store.get(id),
+    })
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sidecar-secret',
+    }
+
+    // Missing or ephemeral workspaceId -> 400
+    const missingWs = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ command: 'pwd', cwd: wsDir }),
+    })
+    expect(missingWs.status).toBe(400)
+
+    // Unknown workspaceId -> 403
+    const unknownWs = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspaceId: 'ws_unknown', command: 'pwd', cwd: wsDir }),
+    })
+    expect(unknownWs.status).toBe(403)
+
+    // Terminal workspace -> 403
+    const doneWs = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspaceId: 'ws_done', command: 'pwd', cwd: wsDir }),
+    })
+    expect(doneWs.status).toBe(403)
+
+    // Cwd escape outside allocated workspace -> 403
+    const escapedCwd = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspaceId: 'ws_ro_bound', command: 'pwd', cwd: outsideDir }),
+    })
+    expect(escapedCwd.status).toBe(403)
+
+    // Writable escalation on readonly workspace -> 403
+    const writeEsc = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspaceId: 'ws_ro_bound',
+        command: 'pwd',
+        cwd: wsDir,
+        writable: true,
+      }),
+    })
+    expect(writeEsc.status).toBe(403)
+
+    // Forged trustClass: 'trusted-local' on an untrusted workspace is ignored.
+    // With a working bwrap shim, execution proceeds using the server-resolved
+    // 'untrusted' policy and server-resolved writable=false.
+    const binDir = join(tempDir, 'bin-working-bwrap')
+    mkdirSync(binDir, { recursive: true })
+    const bwrapShim = join(binDir, 'bwrap')
+    writeFileSync(bwrapShim, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    setEnv('MIRA_SANDBOX_BWRAP_BIN', bwrapShim)
+    setEnv('PATH', binDir)
+    resetBwrapProbeCache()
+
+    const forgedTrust = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspaceId: 'ws_ro_bound',
+        command: 'pwd',
+        cwd: wsDir,
+        writable: false,
+        trustClass: 'trusted-local',
+      }),
+    })
+    expect(forgedTrust.status).toBe(200)
+    const okJson = (await forgedTrust.json()) as {
+      trustClass: string
+      writable: boolean
+      isolated: boolean
+    }
+    expect(okJson.trustClass).toBe('untrusted')
+    expect(okJson.writable).toBe(false)
+    expect(okJson.isolated).toBe(true)
+
+    // Legitimate writable trusted-local workspace succeeds with server-derived trustClass
+    const validLocal = await sidecar.request('/v1/exec', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspaceId: 'ws_local',
+        command: 'pwd',
+        cwd: wsDir,
+      }),
+    })
+    expect(validLocal.status).toBe(200)
+    const okLocal = (await validLocal.json()) as { trustClass: string; writable: boolean }
+    expect(okLocal.trustClass).toBe('trusted-local')
+    expect(okLocal.writable).toBe(true)
+  })
+
+  test('Finding 6: broken bwrap binary failing namespace probe reports bwrapAvailable=false, embeddedRootfsAvailable=false, and compliantForUntrusted=false', () => {
+    resetBwrapProbeCache()
+    const rootfsDir = join(tempDir, 'sandbox', 'rootfs', 'base-js-probe')
+    mkdirSync(join(rootfsDir, 'bin'), { recursive: true })
+    writeFileSync(join(rootfsDir, 'bin', 'sh'), '#!/bin/sh\n', { mode: 0o755 })
+    registerRootfsDirectory({ dir: rootfsDir, preset: 'base-js', runtimeBins: ['sh'] })
+
+    // Simulate a bwrap binary present on disk while outer container blocks user namespaces
+    const blockedBwrap = join(tempDir, 'bwrap-blocked')
+    writeFileSync(
+      blockedBwrap,
+      '#!/bin/sh\necho "bwrap: setting up uid map: Permission denied" >&2\nexit 1\n',
+      { mode: 0o755 },
+    )
+    setEnv('MIRA_SANDBOX_BWRAP_BIN', blockedBwrap)
+    // Also place it first on PATH with no docker/podman so detectIsolationProviders has only bwrap
+    const binDir = join(tempDir, 'bin-only-bwrap')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(
+      join(binDir, 'bwrap'),
+      '#!/bin/sh\necho "bwrap: No permissions to create new namespace" >&2\nexit 1\n',
+      { mode: 0o755 },
+    )
+    setEnv('PATH', binDir)
+    setEnv('MIRA_SANDBOX_SIDECAR_SOCK', undefined)
+    setEnv('MIRA_SANDBOX_SIDECAR_URL', undefined)
+
+    const probe = probeBwrapRuntime({ bwrapBin: blockedBwrap, rootfsDir, resetCache: true })
+    expect(probe.ok).toBe(false)
+    expect(probe.reason).toContain('Permission denied')
+
+    expect(probeBwrapIsolation({ resetCache: true })).toBe(false)
+
+    const rootfsStatus = inspectEmbeddedRootfs('base-js')
+    expect(rootfsStatus.available).toBe(false)
+
+    const avail = detectIsolationProviders()
+    expect(avail.bwrapAvailable).toBe(false)
+    expect(avail.embeddedRootfsAvailable).toBe(false)
+
+    const report = ExecutionBoundary.getCapabilityReport()
+    expect(report.bwrapAvailable).toBe(false)
+    expect(report.embeddedRootfsAvailable).toBe(false)
+    expect(report.compliantForUntrusted).toBe(false)
+    expect(report.diagnostics.some((d) => d.includes('namespace/isolation probe failed'))).toBe(true)
+  })
 })
+
 
