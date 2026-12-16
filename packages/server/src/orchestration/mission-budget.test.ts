@@ -306,4 +306,18 @@ describe('§8: snapshot is auditable', () => {
       expect(v, String(v)).toBeGreaterThan(0)
     }
   })
+
+  test('admitToolCalls charges atomically, refuses at the cap, and is shared with derived handles', () => {
+    const m = new MissionBudget({ caps: { maxToolCalls: 3, toolCallReservePerAgent: 0 } })
+    const child = m.derive(2)
+    expect(m.admitToolCalls(2).allowed).toBe(true)
+    expect(child.admitToolCalls(1).allowed).toBe(true)
+    const denied = child.admitToolCalls(1)
+    expect(denied.allowed).toBe(false)
+    expect(denied.reason).toBe('max-tool-calls')
+    expect(m.getUsage().toolCalls).toBe(3)
+    m.cancel()
+    expect(new MissionBudget({}).admitToolCalls(1).allowed).toBe(true)
+    expect(child.admitToolCalls(1).reason).toBe('finished')
+  })
 })
