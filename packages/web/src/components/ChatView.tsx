@@ -17,6 +17,7 @@ import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList, deriveLiveStage } from './SessionTurn'
 import { resolveScrollPinState } from './scrollHelpers'
+import { EMPTY_LIVE_SNAPSHOT, nextLiveStatus, type LiveSnapshot } from './liveStatus'
 import { PromptInput, type FilePill } from './PromptInput'
 import { PreviewModal, type PreviewResource } from './PreviewModal'
 import { uxMode } from '../stores/uxMode'
@@ -1019,32 +1020,18 @@ export function ChatView(props: {
 
   // Screen readers: announce start/end, permission gates, and stream loss transitions concisely.
   const [liveStatus, setLiveStatus] = createSignal('')
-  let wasStreaming = false
-  let prevPermCount = 0
-  let prevErrorCode: string | null = null
+  let prevLive: LiveSnapshot = EMPTY_LIVE_SNAPSHOT
   createEffect(() => {
-    const streaming = !!s().streaming
-    const permCount = s().pendingPermissions.length
-    const errorCode = s().errorCode ?? null
-    if (permCount > prevPermCount) {
-      const latest = s().pendingPermissions[permCount - 1]
-      setLiveStatus(`Permission required for ${latest?.tool ?? 'tool'}`)
-    } else if (
-      errorCode &&
-      errorCode !== prevErrorCode &&
-      (errorCode === 'STREAM_RECOVERY_EXHAUSTED' || errorCode === 'STREAM_INTERRUPTED')
-    ) {
-      setLiveStatus('Stream connection lost')
-    } else if (s().stoppedByUser && wasStreaming && !streaming) {
-      setLiveStatus('Stopped by user')
-    } else if (streaming && !wasStreaming) {
-      setLiveStatus('Mira is responding')
-    } else if (!streaming && wasStreaming) {
-      setLiveStatus('Response complete')
+    const cur: LiveSnapshot = {
+      streaming: !!s().streaming,
+      stoppedByUser: !!s().stoppedByUser,
+      permissionTools: s().pendingPermissions.map((p) => p.tool),
+      errorCode: s().errorCode ?? null,
+      questionId: s().pendingQuestion?.questionID ?? null,
     }
-    wasStreaming = streaming
-    prevPermCount = permCount
-    prevErrorCode = errorCode
+    const msg = nextLiveStatus(prevLive, cur)
+    if (msg) setLiveStatus(msg)
+    prevLive = cur
   })
 
   const markManualScroll = () => {
@@ -2505,10 +2492,18 @@ export function ChatView(props: {
             <div
               class="approval-gate"
               role="dialog"
-              aria-label="Mira needs your input"
+              aria-labelledby="mira-question-title"
+              data-slot="question-gate"
               style={{ 'margin-bottom': '8px' }}
+              onKeyDown={(e) => {
+                // Escape defers the question (it stays pending) and returns focus to the composer.
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  inputRef?.focus()
+                }
+              }}
             >
-              <div class="approval-gate-title">
+              <div class="approval-gate-title" id="mira-question-title">
                 ▣ Mira needs your input · {q().questionID.slice(0, 8)}
               </div>
               <For each={q().questions}>
@@ -2535,7 +2530,11 @@ export function ChatView(props: {
                         {qq.multiple ? 'select all that apply' : 'select one'}
                       </span>
                     </div>
-                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                    <div
+                      role="group"
+                      aria-label={`${qq.header}: ${qq.question}`}
+                      style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}
+                    >
                       <For each={qq.options}>
                         {(opt) => {
                           const selected = () => (inlineSel()[qq.header] ?? []).includes(opt.label)
