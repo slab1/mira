@@ -1830,7 +1830,8 @@ export function PromptInput(props: {
                     'min-height': '36px',
                   }}
                 >
-                  Queue ↵
+                  <span class="prompt-btn-glyph">↵</span>
+                  <span class="prompt-btn-label">Queue</span>
                 </button>
               </Show>
               <button
@@ -1847,7 +1848,8 @@ export function PromptInput(props: {
                   'min-height': '36px',
                 }}
               >
-                ■ Stop
+                <span class="prompt-btn-glyph">■</span>
+                <span class="prompt-btn-label">Stop</span>
               </button>
             </div>
           }

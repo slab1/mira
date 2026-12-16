@@ -3199,3 +3199,29 @@ textarea:focus-visible {
   color: var(--fg-muted);
   font-size: var(--fs-xs);
 }
+
+/* Composer action buttons: the Send button and the Queue/Stop pair must occupy the same
+   footprint on narrow screens, otherwise the toolbar re-wraps and the whole composer
+   grows/shrinks (a layout jump at the start and end of every turn). */
+[data-slot='prompt-queue'],
+[data-slot='prompt-stop'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+@media (max-width: 480px) {
+  [data-slot='prompt-queue'] .prompt-btn-label,
+  [data-slot='prompt-stop'] .prompt-btn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  [data-slot='prompt-queue'],
+  [data-slot='prompt-stop'] {
+    min-width: 44px;
+  }
+}

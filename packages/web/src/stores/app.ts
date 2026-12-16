@@ -5,7 +5,7 @@
  * Server is source of truth; store mirrors it and drives optimistic UI.
  */
 
-import { createSignal, createEffect } from 'solid-js'
+import { createSignal, createEffect, batch } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
 import {
   api,
@@ -1739,30 +1739,34 @@ export function createAppStore(
       parts: optimisticParts,
       createdAt: new Date().toISOString(),
     }
-    setState('messages', (m) => [...m, userMsg])
-    setState({
-      streaming: true,
-      stoppedByUser: false,
-      streamText: '',
-      error: null,
-      errorCode: null,
-      liveStreamEvents: [],
-    })
     const controller = new AbortController()
-
     const asstId = `asst-${uid()}`
     const stream: ActiveStream = { controller, text: '', events: [], assistantId: asstId }
     streams.set(sessionId, stream)
-    setState('messages', (m) => [
-      ...m,
-      {
-        ...keyed(asstId),
-        sessionId,
-        role: 'assistant',
-        content: '',
-        createdAt: new Date().toISOString(),
-      },
-    ])
+    // One reactive update: the user message, the assistant placeholder and the streaming
+    // flag land together, so the UI never paints an intermediate "streaming with no
+    // assistant message" frame (that used to flash a typing indicator and shift layout).
+    batch(() => {
+      setState('messages', (m) => [
+        ...m,
+        userMsg,
+        {
+          ...keyed(asstId),
+          sessionId,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date().toISOString(),
+        },
+      ])
+      setState({
+        streaming: true,
+        stoppedByUser: false,
+        streamText: '',
+        error: null,
+        errorCode: null,
+        liveStreamEvents: [],
+      })
+    })
 
     try {
       await apiClient.streamPrompt(sessionId, prompt, {
