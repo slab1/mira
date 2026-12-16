@@ -155,7 +155,9 @@ describe('chat message reconciliation & WS reconnect stability', () => {
             releaseMessages = r
           })
         }
-        return [{ id: 'u1', sessionId: 's1', role: 'user', content: `v${fetchCount}`, createdAt: '1' }]
+        return [
+          { id: 'u1', sessionId: 's1', role: 'user', content: `v${fetchCount}`, createdAt: '1' },
+        ]
       },
       getTodos: async () => [],
       getQueue: async () => [],
@@ -242,5 +244,45 @@ describe('chat message reconciliation & WS reconnect stability', () => {
       globalThis.setTimeout = origSetTimeout
       globalThis.clearTimeout = origClearTimeout
     }
+  })
+})
+
+describe('CHAT-UI-01: streaming must not force-scroll a reader who scrolled up', () => {
+  test('after an upward scroll, streamed content growth keeps the reading position unpinned', () => {
+    const up = resolveScrollPinState({
+      currentlyPinned: true,
+      isProgrammaticScroll: false,
+      scrollTop: 300,
+      lastScrollTop: 600,
+      scrollHeight: 1000,
+      clientHeight: 400,
+    })
+    expect(up.pinned).toBe(false)
+    // each later delta grows the content; scrollTop is unchanged
+    let pinned = up.pinned
+    let last = up.nextLastScrollTop
+    for (let h = 1100; h <= 2000; h += 100) {
+      const r = resolveScrollPinState({
+        currentlyPinned: pinned,
+        isProgrammaticScroll: false,
+        scrollTop: 300,
+        lastScrollTop: last,
+        scrollHeight: h,
+        clientHeight: 400,
+      })
+      pinned = r.pinned
+      last = r.nextLastScrollTop
+    }
+    expect(pinned).toBe(false)
+  })
+
+  test('the per-delta effect in ChatView never re-pins (source guard)', async () => {
+    const src = await Bun.file(new URL('../components/ChatView.tsx', import.meta.url)).text()
+    const start = src.indexOf('void s().streamText')
+    expect(start).toBeGreaterThan(0)
+    // the effect body runs until its closing "})" at the effect's indentation
+    const body = src.slice(start, src.indexOf('\n  })', start))
+    expect(body).not.toMatch(/setPinned\(\s*true\s*\)/)
+    expect(body).toContain('followLatest()')
   })
 })
