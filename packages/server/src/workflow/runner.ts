@@ -32,7 +32,7 @@ export type WorkflowRunResult =
 
 export interface RunWorkflowOptions {
   /** `exited` (optional) resolves with the process exit code; an early exit fails the run immediately. */
-  stream: SandboxRpcStream & { exited?: Promise<number> }
+  stream: SandboxRpcStream
   dispatcher: WorkflowDispatcher
   script: string
   totalTimeoutMs?: number
