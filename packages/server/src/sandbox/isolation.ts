@@ -6,6 +6,7 @@
  * and strict fail-closed refusal in production when isolation is unavailable.
  */
 
+import { whichLive } from '../util/which.js'
 import { isProduction } from '../auth/dev-mode.js'
 import { realpathSync } from 'node:fs'
 
@@ -266,9 +267,9 @@ export class ContainerSandbox {
   }
 
   private detectRuntime(): string | null {
-    if (this.config.runtime) return Bun.which(this.config.runtime) ? this.config.runtime : null
-    if (Bun.which('docker')) return 'docker'
-    if (Bun.which('podman')) return 'podman'
+    if (this.config.runtime) return whichLive(this.config.runtime) ? this.config.runtime : null
+    if (whichLive('docker')) return 'docker'
+    if (whichLive('podman')) return 'podman'
     return null
   }
 
@@ -470,7 +471,7 @@ function resolveProfile(config: SandboxConfig): ExecutionProfile {
   }
   if (process.env.MIRA_SANDBOX === '1' || config.enabled === true) return 'isolated-experiment'
   if (process.env.MIRA_SANDBOX === '0' || config.enabled === false) return 'trusted-local'
-  if (Bun.which('docker') || Bun.which('podman')) {
+  if (whichLive('docker') || whichLive('podman')) {
     return 'isolated-experiment'
   }
   return 'trusted-local'

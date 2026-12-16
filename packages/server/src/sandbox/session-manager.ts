@@ -11,7 +11,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { buildIsolatedMounts } from '../workspace/mount-manager.js'
 import { recordIsolationAudit } from '../workspace/isolation-audit.js'
-import { dockerNetworkFlags, resolveNetworkPolicy, sandboxProxyEnv } from '../workspace/network-policy.js'
+import {
+  dockerNetworkFlags,
+  resolveNetworkPolicy,
+  sandboxProxyEnv,
+} from '../workspace/network-policy.js'
 import type {
   ProviderProbeResult,
   SandboxExecOutcome,
@@ -533,12 +537,15 @@ export async function disposeWorkspaceViaSidecar(
     const targetBase = endpoint.httpUrl ?? 'http://mira-sandbox.local'
     const headers: Record<string, string> = {}
     if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`
-    const res = await fetch(`${targetBase}/v1/sessions/${encodeURIComponent(workspaceId)}/dispose`, {
-      method: 'POST',
-      headers,
-      ...(endpoint.socketPath ? ({ unix: endpoint.socketPath } as Record<string, unknown>) : {}),
-      signal: AbortSignal.timeout(5000),
-    })
+    const res = await fetch(
+      `${targetBase}/v1/sessions/${encodeURIComponent(workspaceId)}/dispose`,
+      {
+        method: 'POST',
+        headers,
+        ...(endpoint.socketPath ? ({ unix: endpoint.socketPath } as Record<string, unknown>) : {}),
+        signal: AbortSignal.timeout(5000),
+      },
+    )
     if (!res.ok) return 0
     const data = (await res.json()) as { disposedSessions?: number }
     return typeof data.disposedSessions === 'number' ? data.disposedSessions : 0
@@ -633,7 +640,11 @@ export function evaluateOrphanCandidate(
     if (workspaceId && ctx.activeWorkspaceIds?.has(workspaceId) && ownerPidAlive) {
       return { orphan: false, reason: 'foreign instance PID alive for active workspace' }
     }
-    if (leaseExpired && (!ownerPidAlive || (workspaceId && ctx.activeWorkspaceIds && !ctx.activeWorkspaceIds.has(workspaceId)))) {
+    if (
+      leaseExpired &&
+      (!ownerPidAlive ||
+        (workspaceId && ctx.activeWorkspaceIds && !ctx.activeWorkspaceIds.has(workspaceId)))
+    ) {
       return { orphan: true, reason: 'foreign instance lease expired and owner/workspace inactive' }
     }
     return { orphan: false, reason: 'foreign instance ownership active or unverified' }
@@ -641,10 +652,18 @@ export function evaluateOrphanCandidate(
 
   // Legacy container missing mira.instance/lease metadata: only reap when
   // workspace inactivity is explicitly proven and no live owner PID exists.
-  if (workspaceId && ctx.activeWorkspaceIds && !ctx.activeWorkspaceIds.has(workspaceId) && !ownerPidAlive) {
+  if (
+    workspaceId &&
+    ctx.activeWorkspaceIds &&
+    !ctx.activeWorkspaceIds.has(workspaceId) &&
+    !ownerPidAlive
+  ) {
     return { orphan: true, reason: 'legacy container for inactive workspace with no live owner' }
   }
-  return { orphan: false, reason: 'missing instance ownership and lease metadata; cannot prove orphan' }
+  return {
+    orphan: false,
+    reason: 'missing instance ownership and lease metadata; cannot prove orphan',
+  }
 }
 
 export class SandboxSessionManager {
@@ -654,7 +673,20 @@ export class SandboxSessionManager {
   private readonly idleTtlMs: number
   public readonly instanceId: string
 
-  constructor(opts?: { idleTtlMs?: number; enableReapTimer?: boolean; instanceId?: string }) {
+  /** Test seam: replaces container start so policy tests never need a real runtime. */
+  private readonly startSession?: (
+    runtime: 'docker' | 'podman',
+    spec: SandboxSessionSpec,
+    key: string,
+  ) => Promise<SandboxSession>
+
+  constructor(opts?: {
+    idleTtlMs?: number
+    enableReapTimer?: boolean
+    instanceId?: string
+    startSession?: SandboxSessionManager['startSession']
+  }) {
+    this.startSession = opts?.startSession
     this.idleTtlMs = opts?.idleTtlMs ?? DEFAULT_IDLE_TTL_MS
     this.instanceId =
       opts?.instanceId?.trim() ||
@@ -686,6 +718,11 @@ export class SandboxSessionManager {
     if (inflight) return inflight
 
     const starter = (async () => {
+      if (this.startSession) {
+        const injected = await this.startSession(runtime, spec, key)
+        this.sessions.set(key, injected)
+        return injected
+      }
       const session = new OciWarmSandboxSession(spec, runtime, key, {
         instanceId: this.instanceId,
         leaseTtlMs: spec.idleTtlMs ?? this.idleTtlMs,
@@ -793,10 +830,11 @@ export class SandboxSessionManager {
   ): number {
     const runSync = opts?.spawnSyncFn ?? Bun.spawnSync
     try {
-      const list = runSync(
-        [runtime, 'ps', '-aq', '--filter', 'label=mira.sandbox=1'],
-        { stdout: 'pipe', stderr: 'pipe', timeout: 5000 },
-      )
+      const list = runSync([runtime, 'ps', '-aq', '--filter', 'label=mira.sandbox=1'], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+        timeout: 5000,
+      })
       if (list.exitCode !== 0) return 0
       const ids = new TextDecoder()
         .decode(list.stdout)
