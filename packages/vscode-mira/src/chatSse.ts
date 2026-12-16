@@ -82,7 +82,12 @@ export function parseChatSseFrame(frame: string): ChatSseEvent | null {
   if (dataLines.length === 0) return null
   const raw = dataLines.join('\n')
   if (raw === '[DONE]') {
-    return { ...(id ? { id } : {}), type: 'finish', text: 'Done', payload: { finishReason: 'done' } }
+    return {
+      ...(id ? { id } : {}),
+      type: 'finish',
+      text: 'Done',
+      payload: { finishReason: 'done' },
+    }
   }
 
   let payload: Record<string, unknown>
@@ -150,7 +155,8 @@ export function parseChatSseFrame(frame: string): ChatSseEvent | null {
 
   if (event === 'permission_ask') {
     const tool = String(payload.tool ?? payload.name ?? 'tool')
-    const reason = typeof payload.reason === 'string' && payload.reason ? ` — ${payload.reason}` : ''
+    const reason =
+      typeof payload.reason === 'string' && payload.reason ? ` — ${payload.reason}` : ''
     return {
       ...withId,
       type: 'permission_ask',
@@ -300,8 +306,7 @@ export async function consumeChatSseStream(
       if (state) progress.streamId = frameStreamId
     }
 
-    const isControlResync =
-      ev.type === 'stream_resync_required' || ev.type === 'stream_overflow'
+    const isControlResync = ev.type === 'stream_resync_required' || ev.type === 'stream_overflow'
     if (isControlResync) {
       if (ev.type === 'stream_resync_required' && frameStreamId) {
         seqByStream.delete(frameStreamId)
@@ -331,4 +336,78 @@ export async function consumeChatSseStream(
   if (buffer.trim()) handleFrame(buffer)
 
   return progress
+}
+
+export interface ChatResumeLoopOptions {
+  progress: ChatSseProgress
+  signal: AbortSignal
+  /** Issue one resume request for the given cursor/stream. */
+  resume: (
+    cursor: string,
+    streamId?: string,
+  ) => Promise<{
+    ok: boolean
+    status: number
+    statusText: string
+    body: ReadableStream<Uint8Array> | null
+  }>
+  onEvent: (event: ChatSseEvent) => void
+  /** Authoritative stream status lookup used when retries end without a terminal event. */
+  fetchStatus: () => Promise<{ activeStream?: { status: string } | null } | null>
+  /** Called with the verified terminal status when recovery reconciles it from the server. */
+  onVerifiedTerminal: (status: string) => void
+  sleep?: (ms: number) => Promise<void>
+  maxAttempts?: number
+}
+
+/**
+ * Resume a dropped chat stream. Resolves only when a terminal event was seen or the server
+ * verified a terminal status; otherwise throws (STREAM_RECOVERY_EXHAUSTED) so the caller
+ * never reports a quiet success (spec CHAT-05).
+ */
+export async function runChatResumeLoop(opts: ChatResumeLoopOptions): Promise<void> {
+  const { progress, signal } = opts
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const max = opts.maxAttempts ?? 3
+  let attempt = 0
+  let lastErr: unknown = null
+  while (
+    !progress.sawTerminal &&
+    !signal.aborted &&
+    (progress.lastEventId || progress.streamId) &&
+    attempt < max
+  ) {
+    attempt++
+    await sleep(400 * 2 ** (attempt - 1))
+    if (signal.aborted) break
+    const cursor = progress.lastEventId ?? `${progress.streamId}:0`
+    try {
+      const res = await opts.resume(cursor, progress.streamId)
+      if (res.status === 404 || res.status === 409) break
+      if (!res.ok || !res.body) {
+        lastErr = new Error(`Resume failed ${res.status} ${res.statusText}`)
+        continue
+      }
+      await consumeChatSseStream(res.body, opts.onEvent, progress)
+      lastErr = null
+    } catch (err) {
+      if (signal.aborted || (err as Error)?.name === 'AbortError') break
+      lastErr = err
+    }
+  }
+
+  if (!progress.sawTerminal && !signal.aborted) {
+    const status = await opts.fetchStatus()
+    const active = status?.activeStream
+    if (active && TERMINAL_CHAT_STREAM_STATUSES.has(active.status)) {
+      opts.onVerifiedTerminal(active.status)
+      progress.sawTerminal = true
+      return
+    }
+    throw new Error(
+      lastErr instanceof Error
+        ? lastErr.message
+        : 'STREAM_RECOVERY_EXHAUSTED: stream disconnected before completion',
+    )
+  }
 }
