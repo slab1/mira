@@ -198,86 +198,8 @@ export function deriveLiveStage(
   return { stage: 'Understanding request', steps }
 }
 
-// ── Types ────────────────────────────────────────────────────────────
-
-export type Turn = {
-  id: string
-  userMessage: Message | null
-  assistantMessages: Message[]
-  toolMessages: Message[]
-  systemMessages: Message[]
-  isStreaming: boolean
-  error?: string | null
-}
-
-// Group flat messages into turns: each user message starts a new turn,
-// subsequent assistant/tool/system messages belong to that turn until next user.
-export function groupIntoTurns(messages: Message[], streaming: boolean): Turn[] {
-  const turns: Turn[] = []
-  let current: Turn | null = null
-  let turnIdx = 0
-
-  const flush = () => {
-    if (current) turns.push(current)
-    current = null
-  }
-
-  for (const m of messages) {
-    if (m.role === 'user') {
-      flush()
-      current = {
-        id: `turn-${turnIdx++}-${m.id}`,
-        userMessage: m,
-        assistantMessages: [],
-        toolMessages: [],
-        systemMessages: [],
-        isStreaming: false,
-      }
-    } else if (m.role === 'assistant') {
-      if (!current) {
-        current = {
-          id: `turn-${turnIdx++}-orphan`,
-          userMessage: null,
-          assistantMessages: [],
-          toolMessages: [],
-          systemMessages: [],
-          isStreaming: false,
-        }
-      }
-      current.assistantMessages.push(m)
-    } else if (m.role === 'tool') {
-      if (!current) {
-        current = {
-          id: `turn-${turnIdx++}-orphan`,
-          userMessage: null,
-          assistantMessages: [],
-          toolMessages: [],
-          systemMessages: [],
-          isStreaming: false,
-        }
-      }
-      current.toolMessages.push(m)
-    } else if (m.role === 'system') {
-      if (!current) {
-        current = {
-          id: `turn-${turnIdx++}-orphan`,
-          userMessage: null,
-          assistantMessages: [],
-          toolMessages: [],
-          systemMessages: [],
-          isStreaming: false,
-        }
-      }
-      current.systemMessages.push(m)
-    }
-  }
-  if (current) {
-    // Mark last turn as streaming if global streaming is true
-    if (streaming) current.isStreaming = true
-    turns.push(current)
-  }
-  return turns
-}
+export { groupIntoTurns, type Turn } from './turns'
+import { groupIntoTurns, type Turn } from './turns'
 
 // ── Sub-components ───────────────────────────────────────────────────
 
@@ -289,12 +211,7 @@ function TurnProgress(props: {
   const info = createMemo(() => deriveLiveStage(props.liveEvents, props.parts))
   return (
     <Show when={props.streaming}>
-      <div
-        data-slot="turn-progress"
-        class="mira-live-stage"
-        role="status"
-        aria-live="polite"
-      >
+      <div data-slot="turn-progress" class="mira-live-stage" role="status" aria-live="polite">
         <div class="streaming-indicator" aria-label="Working">
           <span class="streaming-dot" />
           <span class="streaming-dot" />
@@ -426,7 +343,9 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
           ▶
         </span>
         <span style={{ 'font-weight': '600', color: 'var(--fg)' }}>{summary()}</span>
-        <span style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)', 'margin-left': 'auto' }}>
+        <span
+          style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)', 'margin-left': 'auto' }}
+        >
           {open() ? 'Hide trace' : 'Inspect trace'}
         </span>
       </button>
@@ -441,10 +360,7 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
   )
 }
 
-function TurnChangesSummary(props: {
-  changes: ChangedFileEntry[]
-  onUndoTurn?: () => void
-}) {
+function TurnChangesSummary(props: { changes: ChangedFileEntry[]; onUndoTurn?: () => void }) {
   const [expanded, setExpanded] = createSignal(false)
   const [selectedPath, setSelectedPath] = createSignal<string | null>(null)
   const totals = createMemo(() => {
@@ -463,7 +379,15 @@ function TurnChangesSummary(props: {
   return (
     <div data-slot="turn-changes-summary" class="mira-turn-changes">
       <div class="mira-turn-changes-header">
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap', 'min-width': '0' }}>
+        <div
+          style={{
+            display: 'flex',
+            'align-items': 'center',
+            gap: '8px',
+            'flex-wrap': 'wrap',
+            'min-width': '0',
+          }}
+        >
           <span style={{ 'font-weight': '600', color: 'var(--fg)', 'font-size': 'var(--fs-xs)' }}>
             <span class="tabular-nums">{props.changes.length}</span>{' '}
             {props.changes.length === 1 ? 'file changed' : 'files changed'}
@@ -526,7 +450,16 @@ function TurnChangesSummary(props: {
         </div>
       </div>
       <Show when={expanded()}>
-        <div style={{ 'border-top': '1px solid var(--border)', padding: '8px 10px', display: 'flex', 'flex-direction': 'column', gap: '8px', background: 'var(--bg-app)' }}>
+        <div
+          style={{
+            'border-top': '1px solid var(--border)',
+            padding: '8px 10px',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '8px',
+            background: 'var(--bg-app)',
+          }}
+        >
           <Show when={props.changes.length > 1}>
             <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px' }}>
               <For each={props.changes}>
@@ -542,7 +475,9 @@ function TurnChangesSummary(props: {
                         'font-family': 'var(--font-mono)',
                         background: isSel() ? 'var(--accent-soft)' : 'var(--bg-surface)',
                         color: isSel() ? 'var(--accent)' : 'var(--fg-muted)',
-                        border: isSel() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                        border: isSel()
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid var(--border)',
                       }}
                     >
                       {shortBasename(ch.path)}
@@ -629,10 +564,10 @@ function AssistantTurnActions(props: {
   const hasMoreItems = () =>
     Boolean(
       props.onPin ||
-        props.onBranch ||
-        props.onCheckpoint ||
-        (props.onFanout && uxMode() !== 'beginner') ||
-        props.onResearchFromTurn,
+      props.onBranch ||
+      props.onCheckpoint ||
+      (props.onFanout && uxMode() !== 'beginner') ||
+      props.onResearchFromTurn,
     )
 
   return (
@@ -1386,14 +1321,9 @@ export function TurnList(props: {
     for (const t of turnsWithError()) map.set(t.id, t)
     return map
   })
-  const turnIds = createMemo(
-    () => turnsWithError().map((t) => t.id),
-    undefined,
-    {
-      equals: (prev, next) =>
-        prev.length === next.length && prev.every((id, i) => id === next[i]),
-    },
-  )
+  const turnIds = createMemo(() => turnsWithError().map((t) => t.id), undefined, {
+    equals: (prev, next) => prev.length === next.length && prev.every((id, i) => id === next[i]),
+  })
   const lastTurnId = () => {
     const ids = turnIds()
     return ids.length > 0 ? ids[ids.length - 1] : undefined
@@ -1438,9 +1368,7 @@ export function TurnList(props: {
             {(t) => (
               <SessionTurn
                 turn={t()}
-                liveStreamEvents={
-                  turnId === lastTurnId() ? props.liveStreamEvents : undefined
-                }
+                liveStreamEvents={turnId === lastTurnId() ? props.liveStreamEvents : undefined}
                 onCopy={props.onCopy}
                 onBranch={props.onBranch}
                 onCheckpoint={props.onCheckpoint}

@@ -27,6 +27,7 @@ import {
 import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
 import { normalizeMessages } from '../components/promptHelpers'
+import { assignClientKeys, keyed } from './message-keys'
 
 type AppState = {
   sessions: Session[]
@@ -135,7 +136,8 @@ function upsertLiveStreamEvent(
   events: AppState['liveStreamEvents'],
   next: AppState['liveStreamEvents'][number],
 ): AppState['liveStreamEvents'] {
-  const nextSeq = typeof next.payload?.event_sequence === 'number' ? next.payload.event_sequence : null
+  const nextSeq =
+    typeof next.payload?.event_sequence === 'number' ? next.payload.event_sequence : null
   if (nextSeq !== null && next.type !== 'stream_resync_required') {
     const seqDupIdx = events.findIndex(
       (ev) =>
@@ -152,8 +154,7 @@ function upsertLiveStreamEvent(
     if (tcId) {
       const existingIdx = events.findIndex(
         (ev) =>
-          ev.type === next.type &&
-          String(ev.payload?.toolCallID ?? ev.payload?.id ?? '') === tcId,
+          ev.type === next.type && String(ev.payload?.toolCallID ?? ev.payload?.id ?? '') === tcId,
       )
       if (existingIdx >= 0) {
         return events.map((ev, i) => (i === existingIdx ? next : ev))
@@ -1093,7 +1094,7 @@ export function createAppStore(
           setState('totalMessageCount', pageMeta.totalCount)
         }
         if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
-          let next = normalizeMessages(msgs)
+          let next = assignClientKeys(state.messages, normalizeMessages(msgs))
           const active = streams.get(id)
           if (active) {
             const lastIdx = next.length - 1
@@ -1126,7 +1127,7 @@ export function createAppStore(
             }
           }
           if (next.length > 0 || state.messages.length > 0) {
-            setState('messages', reconcile(next, { key: 'id' }))
+            setState('messages', reconcile(next, { key: 'clientKey' }))
           }
         }
         // Reconcile queue with server truth (queued items drain as chained turns)
@@ -1360,14 +1361,17 @@ export function createAppStore(
           if (state.currentId === sessionId) {
             void loadMessages(sessionId)
             void loadPendingPermissions(sessionId)
-            void apiClient.getStreamStatus?.(sessionId)?.then((st) => {
-              if (state.currentId === sessionId && st?.pendingQuestions?.[0]) {
-                setState('pendingQuestion', {
-                  questionID: st.pendingQuestions[0].questionID,
-                  questions: st.pendingQuestions[0].questions,
-                })
-              }
-            }).catch(() => {})
+            void apiClient
+              .getStreamStatus?.(sessionId)
+              ?.then((st) => {
+                if (state.currentId === sessionId && st?.pendingQuestions?.[0]) {
+                  setState('pendingQuestion', {
+                    questionID: st.pendingQuestions[0].questionID,
+                    questions: st.pendingQuestions[0].questions,
+                  })
+                }
+              })
+              .catch(() => {})
           }
         }
         if (event.type === 'stream_status') {
@@ -1513,7 +1517,7 @@ export function createAppStore(
           setState('messages', (prev) => [
             ...prev,
             {
-              id: stream.assistantId,
+              ...keyed(stream.assistantId),
               sessionId,
               role: 'assistant',
               content: stream.text,
@@ -1546,8 +1550,7 @@ export function createAppStore(
   async function attachExistingStream(sessionId: string, snapshot: StreamStatusSnapshot) {
     if (streams.has(sessionId) || typeof apiClient.attachStream !== 'function') return
     const stored = readStoredStreamCursor(sessionId)
-    const hasMatchingCursor =
-      Boolean(stored?.streamId === snapshot.streamId && stored?.lastEventId)
+    const hasMatchingCursor = Boolean(stored?.streamId === snapshot.streamId && stored?.lastEventId)
     const targetMsg = state.messages.find((m) => m.id === snapshot.messageId)
     const existingText = targetMsg
       ? targetMsg.content ||
@@ -1574,7 +1577,7 @@ export function createAppStore(
       setState('messages', (m) => [
         ...m,
         {
-          id: snapshot.messageId,
+          ...keyed(snapshot.messageId),
           sessionId,
           role: 'assistant',
           content: existingText,
@@ -1692,7 +1695,7 @@ export function createAppStore(
         setState('messages', (m) => [
           ...m,
           {
-            id: `tmp-${uid()}`,
+            ...keyed(`tmp-${uid()}`),
             sessionId,
             role: 'user',
             content: displaySummary,
@@ -1713,7 +1716,10 @@ export function createAppStore(
         } catch {}
       } catch (e) {
         if (state.currentId === sessionId) {
-          setState({ error: (e as Error).message, errorCode: (e as { code?: string })?.code ?? null })
+          setState({
+            error: (e as Error).message,
+            errorCode: (e as { code?: string })?.code ?? null,
+          })
           if (prompt) setInput(prompt)
         }
         toast.error(`Queue failed: ${(e as Error).message}`)
@@ -1722,7 +1728,7 @@ export function createAppStore(
     }
 
     const userMsg: Message = {
-      id: `tmp-${uid()}`,
+      ...keyed(`tmp-${uid()}`),
       sessionId,
       role: 'user',
       content: prompt,
@@ -1745,7 +1751,7 @@ export function createAppStore(
     setState('messages', (m) => [
       ...m,
       {
-        id: asstId,
+        ...keyed(asstId),
         sessionId,
         role: 'assistant',
         content: '',
