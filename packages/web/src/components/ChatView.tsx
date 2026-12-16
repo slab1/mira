@@ -1,3 +1,4 @@
+import { createStableFlag } from '../hooks/stableFlag'
 import {
   For,
   Show,
@@ -1384,6 +1385,16 @@ export function ChatView(props: {
   })
 
   const liveStageInfo = createMemo(() => deriveLiveStage(s().liveStreamEvents, []))
+  // The frame is held for the whole silent phase and only debounced at the edges, so it
+  // never paints for an instant start and never blinks out/in around the first text delta.
+  const stageWanted = createMemo(
+    () =>
+      s().streaming &&
+      !s().streamText &&
+      !s().error &&
+      !s().messages[s().messages.length - 1]?.content,
+  )
+  const stageVisible = createStableFlag(stageWanted, { showDelayMs: 160, hideDelayMs: 120 })
   const starterPrompts = createMemo(() =>
     currentCwd() ? WORKSPACE_STARTER_PROMPTS : GENERAL_STARTER_PROMPTS,
   )
@@ -2418,14 +2429,7 @@ export function ChatView(props: {
           </div>
         </Show>
         {/* live execution stage while streaming before text deltas */}
-        <Show
-          when={
-            s().streaming &&
-            !s().streamText &&
-            !s().error &&
-            !s().messages[s().messages.length - 1]?.content
-          }
-        >
+        <Show when={stageVisible()}>
           <div class="mira-silent-sse" role="status" aria-live="polite">
             <span
               class="dot dot-pulse"

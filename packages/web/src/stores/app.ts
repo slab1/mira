@@ -27,6 +27,7 @@ import {
 import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
 import { normalizeMessages } from '../components/promptHelpers'
+import { assignClientKeys, keyed } from './message-keys'
 
 type AppState = {
   sessions: Session[]
@@ -1097,7 +1098,7 @@ export function createAppStore(
           setState('totalMessageCount', pageMeta.totalCount)
         }
         if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
-          let next = normalizeMessages(msgs)
+          let next = assignClientKeys(state.messages, normalizeMessages(msgs))
           const active = streams.get(id)
           if (active) {
             const lastIdx = next.length - 1
@@ -1130,7 +1131,7 @@ export function createAppStore(
             }
           }
           if (next.length > 0 || state.messages.length > 0) {
-            setState('messages', reconcile(next, { key: 'id' }))
+            setState('messages', reconcile(next, { key: 'clientKey' }))
           }
         }
         // Reconcile queue with server truth (queued items drain as chained turns)
@@ -1520,7 +1521,7 @@ export function createAppStore(
           setState('messages', (prev) => [
             ...prev,
             {
-              id: stream.assistantId,
+              ...keyed(stream.assistantId),
               sessionId,
               role: 'assistant',
               content: stream.text,
@@ -1580,7 +1581,7 @@ export function createAppStore(
       setState('messages', (m) => [
         ...m,
         {
-          id: snapshot.messageId,
+          ...keyed(snapshot.messageId),
           sessionId,
           role: 'assistant',
           content: existingText,
@@ -1698,7 +1699,7 @@ export function createAppStore(
         setState('messages', (m) => [
           ...m,
           {
-            id: `tmp-${uid()}`,
+            ...keyed(`tmp-${uid()}`),
             sessionId,
             role: 'user',
             content: displaySummary,
@@ -1731,7 +1732,7 @@ export function createAppStore(
     }
 
     const userMsg: Message = {
-      id: `tmp-${uid()}`,
+      ...keyed(`tmp-${uid()}`),
       sessionId,
       role: 'user',
       content: prompt,
@@ -1755,7 +1756,7 @@ export function createAppStore(
     setState('messages', (m) => [
       ...m,
       {
-        id: asstId,
+        ...keyed(asstId),
         sessionId,
         role: 'assistant',
         content: '',
