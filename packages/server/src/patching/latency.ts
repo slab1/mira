@@ -63,9 +63,12 @@ export class LatencyTracker {
   private samples: LatencySample[] = []
   private readonly maxSamples = 2000
   private budget: LatencyBudget
+  private readonly now: () => number
 
-  constructor(budget: Partial<LatencyBudget> = {}) {
+  /** `opts.now` is a test seam (virtual clock); defaults to Date.now. */
+  constructor(budget: Partial<LatencyBudget> = {}, opts: { now?: () => number } = {}) {
     this.budget = { ...DEFAULT_BUDGET, ...budget }
+    this.now = opts.now ?? Date.now
   }
 
   /** Record a single latency sample */
@@ -74,7 +77,7 @@ export class LatencyTracker {
       durationMs,
       route,
       traceId,
-      timestamp: Date.now(),
+      timestamp: this.now(),
       ...(error === undefined ? {} : { error }),
     })
     if (this.samples.length > this.maxSamples) this.samples.shift()
@@ -90,7 +93,7 @@ export class LatencyTracker {
 
   /** Snapshot stats over recent window */
   stats(windowMs = 60 * 60 * 1000, route?: string): LatencyStats {
-    const now = Date.now()
+    const now = this.now()
     let filtered = this.samples
     if (windowMs > 0) filtered = filtered.filter((s) => now - s.timestamp <= windowMs)
     if (route) filtered = filtered.filter((s) => s.route === route)
