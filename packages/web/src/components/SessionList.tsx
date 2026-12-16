@@ -242,6 +242,10 @@ export function SessionList(props: {
   open?: boolean
   width?: number
   onAfterSelect?: (id: string) => void
+  addWorkspaceOpen?: boolean
+  onAddWorkspaceOpenChange?: (open: boolean) => void
+  workspacePathDraft?: string
+  onWorkspacePathDraftChange?: (path: string) => void
 }) {
   const s = () => props.store.state
   const [confirmDelete, setConfirmDelete] = createSignal<{ id: string; title: string } | null>(null)
@@ -292,8 +296,20 @@ export function SessionList(props: {
     return ''
   }
   const workspaceLoading = () => props.store.workspacesLoading()
-  const [showAddWorkspace, setShowAddWorkspace] = createSignal(false)
-  const [newWorkspacePath, setNewWorkspacePath] = createSignal('')
+  const [localAddWorkspace, setLocalAddWorkspace] = createSignal(false)
+  const [localWorkspacePath, setLocalWorkspacePath] = createSignal('')
+  const showAddWorkspace = () =>
+    props.addWorkspaceOpen !== undefined ? props.addWorkspaceOpen : localAddWorkspace()
+  const setShowAddWorkspace = (next: boolean) => {
+    setLocalAddWorkspace(next)
+    props.onAddWorkspaceOpenChange?.(next)
+  }
+  const newWorkspacePath = () =>
+    props.workspacePathDraft !== undefined ? props.workspacePathDraft : localWorkspacePath()
+  const setNewWorkspacePath = (next: string) => {
+    setLocalWorkspacePath(next)
+    props.onWorkspacePathDraftChange?.(next)
+  }
   const [registeringWorkspace, setRegisteringWorkspace] = createSignal(false)
   let projectSelectRef: HTMLSelectElement | undefined
   let addWorkspaceInputRef: HTMLInputElement | undefined
@@ -573,6 +589,9 @@ export function SessionList(props: {
           display: 'flex',
           'flex-direction': 'column',
           gap: '8px',
+          'flex-shrink': '0',
+          'max-height': '72%',
+          'overflow-y': 'auto',
         }}
       >
         {/* Active Project & Folder switcher */}
@@ -643,7 +662,13 @@ export function SessionList(props: {
               value={props.store.selectedTargetFolder()}
               onInput={(e) => props.store.setSelectedTargetFolder(e.currentTarget.value)}
               aria-label="Target folder within project"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck={false}
               style={{
+                width: '100%',
+                'min-width': '0',
                 padding: '4px 8px',
                 'font-size': 'var(--fs-xs)',
                 'font-family': 'var(--font-mono)',
@@ -668,7 +693,7 @@ export function SessionList(props: {
                   queueMicrotask(() => registerProjectBtnRef?.focus())
                 }
               }}
-              style={{ display: 'flex', gap: '4px' }}
+              style={{ display: 'flex', gap: '4px', 'min-width': '0', 'align-items': 'center' }}
             >
               <input
                 ref={(el) => {
@@ -680,6 +705,10 @@ export function SessionList(props: {
                 value={newWorkspacePath()}
                 readOnly={registeringWorkspace()}
                 aria-busy={registeringWorkspace() ? 'true' : 'false'}
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck={false}
                 onInput={(e) => setNewWorkspacePath(e.currentTarget.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -690,8 +719,11 @@ export function SessionList(props: {
                 aria-label="New project path"
                 style={{
                   flex: '1',
+                  'min-width': '0',
+                  width: '100%',
                   padding: '4px 8px',
                   'font-size': 'var(--fs-xs)',
+                  'font-family': 'var(--font-mono)',
                   border: '1px solid var(--border)',
                   'border-radius': 'var(--r-md)',
                   background: 'var(--bg-surface)',

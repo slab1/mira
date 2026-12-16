@@ -11,6 +11,8 @@ export type ChatSseEventType =
   | 'compaction'
   | 'workspace_escalated'
   | 'stream_status'
+  | 'stream_resync_required'
+  | 'stream_overflow'
   | 'finish'
   | 'aborted'
   | 'error'
@@ -20,6 +22,28 @@ export type ChatSseEvent = {
   type: ChatSseEventType
   text: string
   payload?: Record<string, unknown>
+}
+
+export type ChatSseProgress = {
+  lastEventId?: string
+  streamId?: string
+  sawTerminal: boolean
+  lastAppliedSeqByStream?: Map<string, number>
+}
+
+export function parseChatSseEventId(eventId: string): { streamId?: string; sequence?: number } {
+  if (!eventId) return {}
+  const colonIdx = eventId.lastIndexOf(':')
+  if (colonIdx > 0) {
+    const streamId = eventId.slice(0, colonIdx)
+    const seq = Number(eventId.slice(colonIdx + 1))
+    return {
+      streamId,
+      ...(Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}),
+    }
+  }
+  const seq = Number(eventId)
+  return Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}
 }
 
 function summarizeValue(value: unknown, maxLen = 160): string {
@@ -186,6 +210,25 @@ export function parseChatSseFrame(frame: string): ChatSseEvent | null {
     return { ...withId, type: 'stream_status', text: status, payload }
   }
 
+  if (event === 'stream_resync_required') {
+    const reason = typeof payload.reason === 'string' ? payload.reason : 'resync'
+    return {
+      ...withId,
+      type: 'stream_resync_required',
+      text: `Stream resync required (${reason})`,
+      payload,
+    }
+  }
+
+  if (event === 'stream_overflow') {
+    return {
+      ...withId,
+      type: 'stream_overflow',
+      text: 'Stream subscriber queue overflowed — reconnecting',
+      payload,
+    }
+  }
+
   if (event === 'finish') {
     return { ...withId, type: 'finish', text: 'Done', payload }
   }
@@ -200,37 +243,79 @@ export function parseChatSseFrame(frame: string): ChatSseEvent | null {
       ...withId,
       type: 'error',
       text: String(payload.error ?? payload.message ?? 'Mira request failed'),
+      payload,
     }
   }
 
   return null
 }
 
-const TERMINAL_STREAM_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+export const TERMINAL_CHAT_STREAM_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+])
 
 export function isTerminalChatSseEvent(event: ChatSseEvent): boolean {
   if (event.type === 'finish' || event.type === 'aborted') return true
+  if (event.type === 'error' && event.payload?.terminal === true) return true
   if (event.type === 'stream_status') {
     const status = typeof event.payload?.status === 'string' ? event.payload.status : ''
-    return TERMINAL_STREAM_STATUSES.has(status)
+    return TERMINAL_CHAT_STREAM_STATUSES.has(status)
   }
   return false
 }
 
+const seqTrackerByProgress = new WeakMap<ChatSseProgress, Map<string, number>>()
+
 export async function consumeChatSseStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: ChatSseEvent) => void,
-  state?: { lastEventId?: string; sawTerminal: boolean },
-): Promise<{ lastEventId?: string; sawTerminal: boolean }> {
+  state?: ChatSseProgress,
+): Promise<ChatSseProgress> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  const progress = state ?? { lastEventId: undefined, sawTerminal: false }
+  const progress: ChatSseProgress = state ?? {
+    lastEventId: undefined,
+    sawTerminal: false,
+  }
+  let seqByStream = progress.lastAppliedSeqByStream ?? seqTrackerByProgress.get(progress)
+  if (!seqByStream) {
+    seqByStream = new Map<string, number>()
+    seqTrackerByProgress.set(progress, seqByStream)
+  }
+  let activeStreamId = progress.streamId
 
   const handleFrame = (frame: string) => {
     const ev = parseChatSseFrame(frame)
     if (!ev) return
-    if (ev.id) progress.lastEventId = ev.id
+    const parsedId = ev.id ? parseChatSseEventId(ev.id) : {}
+    const payloadStreamId =
+      typeof ev.payload?.stream_id === 'string' ? ev.payload.stream_id : undefined
+    const frameStreamId = payloadStreamId || parsedId.streamId || activeStreamId
+    if (frameStreamId && activeStreamId !== frameStreamId) {
+      activeStreamId = frameStreamId
+      if (state) progress.streamId = frameStreamId
+    }
+
+    const isControlResync =
+      ev.type === 'stream_resync_required' || ev.type === 'stream_overflow'
+    if (isControlResync) {
+      if (ev.type === 'stream_resync_required' && frameStreamId) {
+        seqByStream.delete(frameStreamId)
+      }
+    } else if (ev.id) {
+      if (parsedId.sequence !== undefined) {
+        const key = frameStreamId || '_default'
+        const prevSeq = seqByStream.get(key) ?? -1
+        if (parsedId.sequence <= prevSeq) return
+        seqByStream.set(key, parsedId.sequence)
+      }
+      progress.lastEventId = ev.id
+    }
+
     if (isTerminalChatSseEvent(ev)) progress.sawTerminal = true
     onEvent(ev)
   }

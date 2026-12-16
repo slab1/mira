@@ -50,9 +50,11 @@ export interface StreamSubscriber {
   id: string
   writer: WritableStreamDefaultWriter<Uint8Array>
   encoder: TextEncoder
-  send: (line: string) => Promise<void>
+  send: (line: string, opts?: { isHeartbeat?: boolean }) => Promise<void>
   close: () => void
   isClosed: () => boolean
+  isOverflowed: () => boolean
+  pendingWrites: () => number
 }
 
 export interface ActiveStreamRecord {
@@ -61,13 +63,29 @@ export interface ActiveStreamRecord {
   assistantMessageID: string
   status: StreamStatus
   currentSequence: number
+  earliestRetainedSeq: number
   events: SequencedStreamEvent[]
   subscribers: Set<StreamSubscriber>
   createdAt: number
   updatedAt: number
   closedAt?: number
+  idempotencyKey?: string
+  requestHash?: string
   loopAC: AbortController
   disconnectTimer?: ReturnType<typeof setTimeout>
+}
+
+export interface StreamStatusSnapshot {
+  streamId: string
+  sessionID: string
+  messageId: string
+  status: StreamStatus
+  currentSequence: number
+  earliestRetainedSequence: number
+  inMemoryReplayAvailable: boolean
+  updatedAt: number
+  closedAt?: number
+  idempotencyKey?: string
 }
 
 /** Dependencies for SessionPrompt */
@@ -120,6 +138,14 @@ export interface SessionPromptDeps {
   }
 }
 
+export type StreamResyncReason =
+  | 'server_restarted'
+  | 'replay_window_expired'
+  | 'stream_terminal'
+  | 'stream_superseded'
+  | 'idempotent_replay'
+  | 'cursor_ahead_of_stream'
+
 /** Options for the loop */
 export interface LoopOptions {
   sessionID?: string
@@ -153,6 +179,12 @@ export interface LoopOptions {
   signal?: AbortSignal
   /** attached files or screenshots for this user prompt */
   attachments?: AttachmentInput[]
+  /** client-supplied idempotency key for safe retry/reattachment on ambiguous drop */
+  idempotencyKey?: string
+  /** optional Last-Event-ID cursor when reattaching via idempotent POST */
+  lastEventId?: string
+  /** optional test/config override for subscriber pending-write cap (default: 250) */
+  maxSubscriberQueueSize?: number
 }
 
 // Re-export for compatibility

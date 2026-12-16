@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createDatabase, migrate } from "../storage/db.js"
-import { SessionPrompt } from "./prompt.js"
+import { SessionPrompt, IdempotencyConflictError } from "./prompt.js"
 import { Bus } from "../bus/index.js"
 import { PermissionManager } from "../permission/index.js"
 import { ToolRegistry } from "../tools/registry.js"
@@ -80,7 +80,7 @@ describe("CHT-02: Resumable chat streams & durable sequence replay", () => {
     expect(text).toContain("stream_status")
   })
 
-  test("recoverInterruptedStreams recovers running streams on restart", async () => {
+  test("recoverInterruptedStreams recovers running streams on restart and exposes durable resync (REG-05)", async () => {
     const { prompt, db } = await boot()
     const session = await prompt.createSession({ title: "restart-recovery" })
     const msgId = crypto.randomUUID()
@@ -118,6 +118,14 @@ describe("CHT-02: Resumable chat streams & durable sequence replay", () => {
       where: (p, { eq }) => eq(p.messageID, msgId),
     })
     expect(part?.text).toContain("Generation interrupted due to server restart")
+
+    // Verify resume after restart emits stream_resync_required with server_restarted and interrupted status
+    const resumed = await prompt.resumeStreamResponse(session.id, `${streamId}:1`)
+    expect(resumed).not.toBeNull()
+    const replayText = await resumed!.text()
+    expect(replayText).toContain("event: stream_resync_required")
+    expect(replayText).toContain('"reason":"server_restarted"')
+    expect(replayText).toContain('"status":"interrupted"')
   })
 
   test("HTTP disconnect does not cancel active runLoop and resumeStreamResponse recovers output", async () => {
@@ -233,5 +241,195 @@ describe("CHT-02: Resumable chat streams & durable sequence replay", () => {
       .get(session.id) as { status: string } | undefined
     expect(streamRow?.status).toBe("cancelled")
   })
+
+  test("REG-01 & REG-02: subscriber delivers all events under queue limit and emits observable stream_overflow above limit", async () => {
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async () => {
+        return (async function* () {
+          for (let i = 1; i <= 15; i++) {
+            yield { type: "text-delta" as const, text: `[${i}]` }
+          }
+          yield {
+            type: "finish" as const,
+            finishReason: "stop" as const,
+            usage: { promptTokens: 2, completionTokens: 15 },
+          }
+        })()
+      },
+    }
+
+    const { prompt } = await boot(gateway)
+
+    // REG-01: Adequate queue cap delivers all 15 chunks cleanly
+    const s1 = await prompt.createSession({ title: "reg01-ok" })
+    const respOk = await prompt.streamResponse(s1.id, "All 15 chunks", undefined, {
+      maxSubscriberQueueSize: 50,
+    })
+    const okText = await respOk.text()
+    expect(okText).not.toContain("event: stream_overflow")
+    for (let i = 1; i <= 15; i++) {
+      expect(okText).toContain(`[${i}]`)
+    }
+
+    // REG-02: Tight queue cap (maxSubscriberQueueSize = 3) before consumer drains triggers observable overflow + clean replay
+    const s2 = await prompt.createSession({ title: "reg02-overflow" })
+    const respOverflow = await prompt.streamResponse(s2.id, "Overflow test", undefined, {
+      maxSubscriberQueueSize: 3,
+    })
+    // Pause before draining so producer overflows subscriber queue
+    await new Promise((r) => setTimeout(r, 80))
+    const partialText = await respOverflow.text()
+    expect(partialText).toContain("event: stream_overflow")
+    expect(partialText).toContain('"code":"SUBSCRIBER_QUEUE_OVERFLOW"')
+
+    // Reconnect from sequence 1 recovers all remaining events without gaps
+    const status = prompt.getStreamStatus(s2.id)
+    expect(status?.status).toBe("completed")
+    const replayResp = await prompt.resumeStreamResponse(s2.id, `${status!.streamId}:1`)
+    expect(replayResp).not.toBeNull()
+    const replayText = await replayResp!.text()
+    for (let i = 1; i <= 15; i++) {
+      expect(replayText).toContain(`[${i}]`)
+    }
+    expect(replayText).toContain('"status":"completed"')
+  })
+
+  test("REG-03 & REG-09: Idempotency-Key deduplicates concurrent/sequential submits and rejects mismatched payloads", async () => {
+    let gatewayCalls = 0
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async () => {
+        gatewayCalls++
+        return (async function* () {
+          await new Promise((r) => setTimeout(r, 40))
+          yield { type: "text-delta" as const, text: "Single execution output" }
+          yield {
+            type: "finish" as const,
+            finishReason: "stop" as const,
+            usage: { promptTokens: 4, completionTokens: 4 },
+          }
+        })()
+      },
+    }
+
+    const { prompt } = await boot(gateway)
+    const session = await prompt.createSession({ title: "idempotency-test" })
+    const idemKey = `idem-${crypto.randomUUID()}`
+
+    // Fire two concurrent submissions with the exact same Idempotency-Key + prompt
+    const [r1, r2] = await Promise.all([
+      prompt.streamResponse(session.id, "Build once", undefined, { idempotencyKey: idemKey }),
+      prompt.streamResponse(session.id, "Build once", undefined, { idempotencyKey: idemKey }),
+    ])
+    const [t1, t2] = await Promise.all([r1.text(), r2.text()])
+
+    expect(gatewayCalls).toBe(1)
+    expect(t1).toContain("Single execution output")
+    expect(t2).toContain("Single execution output")
+
+    // Reusing the same Idempotency-Key sequentially with identical payload replays/attaches without re-running LLM
+    const r3 = await prompt.streamResponse(session.id, "Build once", undefined, {
+      idempotencyKey: idemKey,
+    })
+    const t3 = await r3.text()
+    expect(gatewayCalls).toBe(1)
+    expect(t3).toContain("Single execution output")
+
+    // Reusing the same Idempotency-Key with a different prompt payload throws IdempotencyConflictError (409)
+    await expect(
+      prompt.streamResponse(session.id, "Different prompt", undefined, { idempotencyKey: idemKey }),
+    ).rejects.toBeInstanceOf(IdempotencyConflictError)
+
+    // Lookup via getStreamStatus({ idempotencyKey }) returns matching stream
+    const discovered = prompt.getStreamStatus(session.id, { idempotencyKey: idemKey })
+    expect(discovered).not.toBeNull()
+    expect(discovered?.idempotencyKey).toBe(idemKey)
+  })
+
+  test("REG-04 & REG-07: getStreamStatus discovers active streams and resume rejects mismatched stream cursors with 409", async () => {
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async (req) => {
+        return (async function* () {
+          yield { type: "text-delta" as const, text: "Working..." }
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 150)
+            req.signal?.addEventListener("abort", () => {
+              clearTimeout(t)
+              resolve()
+            }, { once: true })
+          })
+          yield {
+            type: "finish" as const,
+            finishReason: "stop" as const,
+            usage: { promptTokens: 2, completionTokens: 2 },
+          }
+        })()
+      },
+    }
+
+    const { prompt } = await boot(gateway)
+    const session = await prompt.createSession({ title: "status-cursor-test" })
+    const resp = await prompt.streamResponse(session.id, "Long run")
+    const reader = resp.body!.getReader()
+    await reader.read()
+
+    // Active stream discovery while running
+    const active = prompt.getStreamStatus(session.id)
+    expect(active).not.toBeNull()
+    expect(active?.status).toBe("running")
+    expect(active?.streamId).toBeTruthy()
+
+    // Mismatched stream cursor prefix returns 409 STREAM_CURSOR_MISMATCH
+    const mismatchResp = await prompt.resumeStreamResponse(session.id, "other-stream-id:1")
+    expect(mismatchResp).not.toBeNull()
+    expect(mismatchResp!.status).toBe(409)
+    const errJson = (await mismatchResp!.json()) as { code: string }
+    expect(errJson.code).toBe("STREAM_CURSOR_MISMATCH")
+
+    prompt.abortSession(session.id)
+    await new Promise((r) => setTimeout(r, 30))
+  })
+
+  test("REG-06: >1,000 events prunes replay window and emits replay_window_expired notice before tail replay", async () => {
+    const gateway: Gateway = {
+      ...createMockGateway(),
+      stream: async () => {
+        return (async function* () {
+          for (let i = 1; i <= 1020; i++) {
+            yield { type: "text-delta" as const, text: `${i} ` }
+            if (i % 100 === 0) {
+              await new Promise((r) => setTimeout(r, 0))
+            }
+          }
+          yield {
+            type: "finish" as const,
+            finishReason: "stop" as const,
+            usage: { promptTokens: 2, completionTokens: 1020 },
+          }
+        })()
+      },
+    }
+
+    const { prompt } = await boot(gateway)
+    const session = await prompt.createSession({ title: "window-eviction-test" })
+    const resp = await prompt.streamResponse(session.id, "Generate 1020 deltas")
+    await resp.text()
+
+    const status = prompt.getStreamStatus(session.id)
+    expect(status).not.toBeNull()
+    expect(status!.currentSequence).toBeGreaterThan(1000)
+    expect(status!.earliestRetainedSequence).toBeGreaterThan(1)
+
+    // Resuming from evicted sequence 1 emits stream_resync_required with replay_window_expired
+    const resumed = await prompt.resumeStreamResponse(session.id, `${status!.streamId}:1`)
+    expect(resumed).not.toBeNull()
+    const replayText = await resumed!.text()
+    expect(replayText).toContain("event: stream_resync_required")
+    expect(replayText).toContain('"reason":"replay_window_expired"')
+    expect(replayText).toContain('"status":"completed"')
+  })
 })
+
 

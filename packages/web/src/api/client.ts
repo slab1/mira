@@ -1468,20 +1468,89 @@ export type ReviewCoverageManifest = {
   blockers: string[]
 }
 
-const TERMINAL_STREAM_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+export type StreamStatusSnapshot = {
+  streamId: string
+  sessionID?: string
+  sessionId?: string
+  messageId: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  currentSequence: number
+  earliestRetainedSeq?: number
+  earliestRetainedSequence?: number
+  hasMemoryReplay?: boolean
+  inMemoryReplayAvailable?: boolean
+  updatedAt: number
+  closedAt?: number
+  idempotencyKey?: string
+}
+
+export type PendingQuestionSnapshot = {
+  questionID: string
+  sessionID: string
+  questions: Array<{
+    question: string
+    header: string
+    options: Array<{ label: string; description: string }>
+    multiple?: boolean
+  }>
+  createdAt: number
+}
+
+export type StreamStatusResponse = {
+  activeStream: StreamStatusSnapshot | null
+  pendingQuestions: PendingQuestionSnapshot[]
+}
+
+export type StreamProgress = {
+  lastEventId?: string
+  streamId?: string
+  sawTerminal: boolean
+  lastAppliedSeqByStream?: Map<string, number>
+}
+
+export const TERMINAL_STREAM_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+])
+
+export function createIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {}
+  return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+function parseSseEventId(eventId: string): { streamId?: string; sequence?: number } {
+  if (!eventId) return {}
+  const idx = eventId.lastIndexOf(':')
+  if (idx > 0) {
+    const streamId = eventId.slice(0, idx)
+    const seq = Number(eventId.slice(idx + 1))
+    return Number.isInteger(seq) && seq >= 0 ? { streamId, sequence: seq } : { streamId }
+  }
+  const seq = Number(eventId)
+  return Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}
+}
 
 async function consumeWebSseResponse(
   res: Response,
   opts: {
     onChunk: (chunk: string) => void
     onEvent?: (event: { type: string; payload: JsonValue }) => void
+    onStreamId?: (streamId: string) => void
+    onEventId?: (eventId: string, streamId?: string) => void
   },
-  progress: { lastEventId?: string; sawTerminal: boolean },
+  progress: StreamProgress,
 ): Promise<void> {
   if (!res.body) return
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  const seqByStream = (progress.lastAppliedSeqByStream ??= new Map<string, number>())
 
   const processFrame = (f: string) => {
     const allLines = f.split(/\r?\n/)
@@ -1497,10 +1566,13 @@ async function consumeWebSseResponse(
         dataLines.push(d.startsWith(' ') ? d.slice(1) : d)
       }
     }
-    if (eventId) progress.lastEventId = eventId
-    if (dataLines.length === 0 && !eventType) return
+    if (dataLines.length === 0 && !eventType) {
+      if (eventId) progress.lastEventId = eventId
+      return
+    }
     const data = dataLines.join('\n')
     if (data === '[DONE]') {
+      if (eventId) progress.lastEventId = eventId
       progress.sawTerminal = true
       return
     }
@@ -1513,16 +1585,46 @@ async function consumeWebSseResponse(
       parsedOk = true
     } catch {}
 
+    const payloadObj =
+      parsedOk && typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, JsonValue>)
+        : null
+    const parsedId = parseSseEventId(eventId)
+    const frameStreamId =
+      (typeof payloadObj?.stream_id === 'string' && payloadObj.stream_id) ||
+      parsedId.streamId ||
+      progress.streamId
+    if (frameStreamId && progress.streamId !== frameStreamId) {
+      progress.streamId = frameStreamId
+      opts.onStreamId?.(frameStreamId)
+    }
+
+    const isControlResync =
+      eventType === 'stream_resync_required' || eventType === 'stream_overflow'
+    if (isControlResync) {
+      if (eventType === 'stream_resync_required' && frameStreamId) {
+        // Allow following retained tail events to apply cleanly
+        seqByStream.delete(frameStreamId)
+      }
+    } else if (eventId) {
+      if (parsedId.sequence !== undefined) {
+        const streamKey = frameStreamId || '_default'
+        const prevSeq = seqByStream.get(streamKey) ?? -1
+        if (parsedId.sequence <= prevSeq) {
+          return
+        }
+        seqByStream.set(streamKey, parsedId.sequence)
+      }
+      progress.lastEventId = eventId
+      opts.onEventId?.(eventId, frameStreamId)
+    }
+
     if (eventType === 'finish' || eventType === 'aborted') {
       progress.sawTerminal = true
-    } else if (
-      eventType === 'stream_status' &&
-      parsedOk &&
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      !Array.isArray(parsed)
-    ) {
-      const status = (parsed as Record<string, JsonValue>).status
+    } else if (eventType === 'error' && payloadObj?.terminal === true) {
+      progress.sawTerminal = true
+    } else if (eventType === 'stream_status' && payloadObj) {
+      const status = payloadObj.status
       if (typeof status === 'string' && TERMINAL_STREAM_STATUSES.has(status)) {
         progress.sawTerminal = true
       }
@@ -1573,6 +1675,14 @@ async function consumeWebSseResponse(
 }
 
 // ── REST ─────────────────────────────────────────────────────────────
+const messagePageMeta = new WeakMap<Message[], { hasMore: boolean; totalCount: number }>()
+
+export function getMessagePageMeta(
+  msgs: Message[],
+): { hasMore: boolean; totalCount: number } | undefined {
+  return messagePageMeta.get(msgs)
+}
+
 export const api = {
   health: () =>
     req<{
@@ -1625,10 +1735,61 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ approved }) },
     ),
 
-  getMessages: (id: string) =>
-    req<Message[] | { messages: Message[] }>(`/session/${id}/message`).then((r) =>
-      Array.isArray(r) ? r : ((r as any)?.messages ?? []),
-    ),
+  getMessages: async (
+    id: string,
+    opts?: { limit?: number; before?: string },
+  ): Promise<Message[]> => {
+    const page = await api.getMessagesPage(id, opts)
+    messagePageMeta.set(page.messages, { hasMore: page.hasMore, totalCount: page.totalCount })
+    return page.messages
+  },
+  getMessagesPage: async (
+    id: string,
+    opts: { limit?: number; before?: string } = {},
+  ): Promise<{ messages: Message[]; hasMore: boolean; totalCount: number }> => {
+    const q = new URLSearchParams()
+    if (opts.limit !== undefined) q.set('limit', String(opts.limit))
+    if (opts.before) q.set('before', opts.before)
+    const qs = q.toString() ? `?${q}` : ''
+    const res = await fetch(`${baseUrl()}/session/${encodeURIComponent(id)}/message${qs}`, {
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    })
+    if (res.status === 401) {
+      clearTokenOn401()
+      throw new ApiError(401, 'unauthorized')
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        text,
+        res.headers.get('content-type') || '',
+      )
+      throw new ApiError(res.status, parsed.message, text, parsed.code)
+    }
+    const raw = (await res.json()) as Message[] | { messages?: Message[] }
+    const messages = Array.isArray(raw) ? raw : (raw?.messages ?? [])
+    const totalHdr = Number(res.headers.get('X-Total-Count'))
+    const hasMoreHdr = res.headers.get('X-Has-More')
+    const hasMore =
+      hasMoreHdr === 'true' ? true : hasMoreHdr === 'false' ? false : false
+    return {
+      messages,
+      hasMore,
+      totalCount: Number.isFinite(totalHdr) ? totalHdr : messages.length,
+    }
+  },
+  getStreamStatus: (id: string, opts: { streamId?: string; idempotencyKey?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (opts.streamId) q.set('streamId', opts.streamId)
+    if (opts.idempotencyKey) q.set('idempotencyKey', opts.idempotencyKey)
+    const qs = q.toString() ? `?${q}` : ''
+    return req<StreamStatusResponse>(
+      `/session/${encodeURIComponent(id)}/stream/status${qs}`,
+    )
+  },
   getTodos: (id: string) =>
     req<Todo[] | { todos: Todo[] }>(`/session/${id}/todo`).then((r) =>
       Array.isArray(r) ? r : ((r as any)?.todos ?? []),
@@ -2370,8 +2531,9 @@ export const api = {
     }>(`/learning/trace?sessionID=${encodeURIComponent(sessionID)}`),
 
   /**
-   * Stream prompt response via SSE (POST /session/:id/prompt) with automatic
-   * transient-drop resumption against GET /session/:id/stream using Last-Event-ID.
+   * Stream prompt response via SSE (POST /session/:id/prompt) with idempotency keys,
+   * automatic transient-drop resumption against GET /session/:id/stream using Last-Event-ID,
+   * and authoritative DB stream-status reconciliation before completion.
    */
   streamPrompt: async (
     id: string,
@@ -2379,70 +2541,152 @@ export const api = {
     opts: {
       model?: string
       attachments?: AttachmentPayload[]
+      idempotencyKey?: string
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
       signal?: AbortSignal
     },
   ) => {
+    const idempotencyKey = opts.idempotencyKey || createIdempotencyKey()
     const headers = {
-      ...authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
-    }
-    const res = await fetch(`${baseUrl()}/session/${id}/prompt`, {
-      method: 'POST',
-      mode: 'cors',
-      headers,
-      body: JSON.stringify({
-        prompt,
-        model: opts.model,
-        ...(opts.attachments && opts.attachments.length > 0
-          ? { attachments: opts.attachments }
-          : {}),
+      ...authHeaders({
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'Idempotency-Key': idempotencyKey,
       }),
-      signal: opts.signal,
+    }
+    const postBody = JSON.stringify({
+      prompt,
+      model: opts.model,
+      idempotencyKey,
+      ...(opts.attachments && opts.attachments.length > 0
+        ? { attachments: opts.attachments }
+        : {}),
     })
-    if (res.status === 401) {
-      clearTokenOn401()
-      throw new ApiError(401, 'unauthorized')
-    }
-    if (!res.ok) {
-      const t = await res.text().catch(() => '')
-      const parsed = parseHttpErrorBody(
-        res.status,
-        res.statusText,
-        t,
-        res.headers.get('content-type') || '',
-        'prompt failed',
-      )
-      throw new ApiError(res.status, parsed.message, t, parsed.code)
-    }
-    if (!res.body) {
-      const t = await res.text()
-      opts.onChunk(t)
-      return
+
+    const sendPromptPost = async () => {
+      const res = await fetch(`${baseUrl()}/session/${encodeURIComponent(id)}/prompt`, {
+        method: 'POST',
+        mode: 'cors',
+        headers,
+        body: postBody,
+        signal: opts.signal,
+      })
+      if (res.status === 401) {
+        clearTokenOn401()
+        throw new ApiError(401, 'unauthorized')
+      }
+      if (!res.ok) {
+        const t = await res.text().catch(() => '')
+        const parsed = parseHttpErrorBody(
+          res.status,
+          res.statusText,
+          t,
+          res.headers.get('content-type') || '',
+          'prompt failed',
+        )
+        throw new ApiError(res.status, parsed.message, t, parsed.code)
+      }
+      return res
     }
 
-    const progress: { lastEventId?: string; sawTerminal: boolean } = {
+    const progress: StreamProgress = {
       lastEventId: undefined,
+      streamId: undefined,
       sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
     }
     let initialErr: unknown = null
-    try {
+
+    const runInitialPost = async () => {
+      const res = await sendPromptPost()
+      if (!res.body) {
+        const t = await res.text()
+        opts.onChunk(t)
+        progress.sawTerminal = true
+        return
+      }
       await consumeWebSseResponse(res, opts, progress)
+    }
+
+    try {
+      await runInitialPost()
     } catch (err) {
       if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
-      if (!progress.lastEventId) throw err
+      if (err instanceof ApiError) throw err
       initialErr = err
+      // Connection dropped before the first SSE id: frame arrived — check if the server
+      // already accepted and started the turn under this Idempotency-Key before retrying POST.
+      if (!progress.lastEventId) {
+        const statusCheck = await api
+          .getStreamStatus(id, { idempotencyKey })
+          .catch(() => null)
+        if (statusCheck?.activeStream) {
+          progress.streamId = statusCheck.activeStream.streamId
+          opts.onStreamId?.(statusCheck.activeStream.streamId)
+          if (TERMINAL_STREAM_STATUSES.has(statusCheck.activeStream.status)) {
+            opts.onEvent?.({
+              type: 'stream_resync_required',
+              payload: {
+                stream_id: statusCheck.activeStream.streamId,
+                message_id: statusCheck.activeStream.messageId,
+                reason:
+                  statusCheck.activeStream.status === 'interrupted'
+                    ? 'server_restarted'
+                    : 'idempotent_replay',
+                current_status: statusCheck.activeStream.status,
+                last_sequence: statusCheck.activeStream.currentSequence,
+              },
+            })
+            opts.onEvent?.({
+              type: 'stream_status',
+              payload: {
+                stream_id: statusCheck.activeStream.streamId,
+                message_id: statusCheck.activeStream.messageId,
+                status: statusCheck.activeStream.status,
+              },
+            })
+            progress.sawTerminal = true
+            return
+          }
+          progress.lastEventId = `${statusCheck.activeStream.streamId}:0`
+          initialErr = null
+        } else {
+          // Server never registered the turn — retry POST once with identical Idempotency-Key
+          await new Promise((r) => setTimeout(r, 300))
+          if (opts.signal?.aborted) throw err
+          try {
+            await runInitialPost()
+            initialErr = null
+          } catch (retryErr) {
+            if (opts.signal?.aborted || (retryErr as Error)?.name === 'AbortError') throw retryErr
+            if (retryErr instanceof ApiError) throw retryErr
+            initialErr = retryErr
+          }
+        }
+      }
     }
 
     let attempt = 0
-    while (!progress.sawTerminal && !opts.signal?.aborted && progress.lastEventId && attempt < 3) {
+    while (
+      !progress.sawTerminal &&
+      !opts.signal?.aborted &&
+      (progress.lastEventId || progress.streamId) &&
+      attempt < 3
+    ) {
       attempt++
       await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
       if (opts.signal?.aborted) break
+      const cursor = progress.lastEventId ?? `${progress.streamId}:0`
       try {
-        const resumed = await api.resumeStream(id, progress.lastEventId, {
+        const resumed = await api.resumeStream(id, cursor, {
+          streamId: progress.streamId,
           onChunk: opts.onChunk,
           onEvent: opts.onEvent,
+          onStreamId: opts.onStreamId,
+          onEventId: opts.onEventId,
           signal: opts.signal,
           progress,
         })
@@ -2451,10 +2695,45 @@ export const api = {
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
         initialErr = err
+        if (err instanceof ApiError && (err.status === 400 || err.status === 404 || err.status === 409)) {
+          break
+        }
       }
     }
-    if (initialErr && !progress.sawTerminal && !opts.signal?.aborted) {
-      throw initialErr
+
+    if (!progress.sawTerminal && !opts.signal?.aborted) {
+      const statusCheck = await api
+        .getStreamStatus(id, { streamId: progress.streamId, idempotencyKey })
+        .catch(() => null)
+      const active = statusCheck?.activeStream
+      if (active && TERMINAL_STREAM_STATUSES.has(active.status)) {
+        opts.onEvent?.({
+          type: 'stream_resync_required',
+          payload: {
+            stream_id: active.streamId,
+            message_id: active.messageId,
+            reason:
+              active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+            current_status: active.status,
+            last_sequence: active.currentSequence,
+          },
+        })
+        opts.onEvent?.({
+          type: 'stream_status',
+          payload: {
+            stream_id: active.streamId,
+            message_id: active.messageId,
+            status: active.status,
+          },
+        })
+        progress.sawTerminal = true
+        return
+      }
+      const fallbackMsg =
+        initialErr instanceof Error
+          ? initialErr.message
+          : 'Stream disconnected before completion and recovery was exhausted'
+      throw new ApiError(503, fallbackMsg, '', 'STREAM_RECOVERY_EXHAUSTED')
     }
   },
 
@@ -2466,21 +2745,32 @@ export const api = {
     id: string,
     lastEventId: string,
     opts: {
+      streamId?: string
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
       signal?: AbortSignal
-      progress?: { lastEventId?: string; sawTerminal: boolean }
+      progress?: StreamProgress
     },
-  ): Promise<{ lastEventId?: string; sawTerminal: boolean; notFound?: boolean }> => {
-    const progress = opts.progress ?? { lastEventId, sawTerminal: false }
+  ): Promise<StreamProgress & { notFound?: boolean }> => {
+    const progress: StreamProgress = opts.progress ?? {
+      lastEventId,
+      streamId: opts.streamId,
+      sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
+    }
+    const q = new URLSearchParams()
+    if (lastEventId) q.set('lastEventId', lastEventId)
+    if (opts.streamId) q.set('streamId', opts.streamId)
     const res = await fetch(
-      `${baseUrl()}/session/${encodeURIComponent(id)}/stream?lastEventId=${encodeURIComponent(lastEventId)}`,
+      `${baseUrl()}/session/${encodeURIComponent(id)}/stream?${q.toString()}`,
       {
         method: 'GET',
         mode: 'cors',
         headers: authHeaders({
           Accept: 'text/event-stream',
-          'Last-Event-ID': lastEventId,
+          ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
         }),
         signal: opts.signal,
       },
@@ -2506,6 +2796,92 @@ export const api = {
     if (!res.body) return progress
     await consumeWebSseResponse(res, opts, progress)
     return progress
+  },
+
+  /**
+   * Reattach to an already-active or recently-completed stream (e.g. after browser refresh)
+   * with retry and terminal DB status reconciliation.
+   */
+  attachStream: async (
+    id: string,
+    opts: {
+      streamId: string
+      lastEventId?: string
+      onChunk: (chunk: string) => void
+      onEvent?: (event: { type: string; payload: JsonValue }) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
+      signal?: AbortSignal
+    },
+  ): Promise<void> => {
+    const progress: StreamProgress = {
+      lastEventId: opts.lastEventId || `${opts.streamId}:0`,
+      streamId: opts.streamId,
+      sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
+    }
+    let lastErr: unknown = null
+    for (let attempt = 0; attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
+        if (opts.signal?.aborted) break
+      }
+      const cursor = progress.lastEventId ?? `${opts.streamId}:0`
+      try {
+        const res = await api.resumeStream(id, cursor, {
+          streamId: opts.streamId,
+          onChunk: opts.onChunk,
+          onEvent: opts.onEvent,
+          onStreamId: opts.onStreamId,
+          onEventId: opts.onEventId,
+          signal: opts.signal,
+          progress,
+        })
+        lastErr = null
+        if (res.notFound) break
+      } catch (err) {
+        if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
+        lastErr = err
+        if (err instanceof ApiError && (err.status === 400 || err.status === 404 || err.status === 409)) {
+          break
+        }
+      }
+    }
+    if (!progress.sawTerminal && !opts.signal?.aborted) {
+      const statusCheck = await api
+        .getStreamStatus(id, { streamId: opts.streamId })
+        .catch(() => null)
+      const active = statusCheck?.activeStream
+      if (active && TERMINAL_STREAM_STATUSES.has(active.status)) {
+        opts.onEvent?.({
+          type: 'stream_resync_required',
+          payload: {
+            stream_id: active.streamId,
+            message_id: active.messageId,
+            reason:
+              active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+            current_status: active.status,
+            last_sequence: active.currentSequence,
+          },
+        })
+        opts.onEvent?.({
+          type: 'stream_status',
+          payload: {
+            stream_id: active.streamId,
+            message_id: active.messageId,
+            status: active.status,
+          },
+        })
+        progress.sawTerminal = true
+        return
+      }
+      throw new ApiError(
+        503,
+        lastErr instanceof Error ? lastErr.message : 'Unable to reattach to active stream',
+        '',
+        'STREAM_RECOVERY_EXHAUSTED',
+      )
+    }
   },
 
   // Autopilot / learning / pending approval endpoints

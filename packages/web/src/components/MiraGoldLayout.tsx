@@ -284,6 +284,9 @@ export function MiraGoldLayout(props: {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = createSignal<boolean>(false)
   const [isRightSidebarOpen, setIsRightSidebarOpen] = createSignal<boolean>(false)
   const [showSessions, setShowSessions] = createSignal<boolean>(window.innerWidth >= 1024)
+  const [addWorkspaceOpen, setAddWorkspaceOpen] = createSignal<boolean>(false)
+  const [workspacePathDraft, setWorkspacePathDraft] = createSignal<string>('')
+  let sessionsBackdropPointerDown = false
   const [navCollapsed, setNavCollapsed] = createSignal<boolean>((() => {
     try {
       return localStorage.getItem('mira.navCollapsed') === '1'
@@ -393,9 +396,12 @@ export function MiraGoldLayout(props: {
 
     const handleResize = () => {
       const mobile = window.innerWidth < 1024
+      const wasMobile = isMobileScreen()
+      if (mobile === wasMobile) return
       setIsMobileScreen(mobile)
       if (!mobile) {
         setIsMobileMenuOpen(false)
+        setShowSessions(true)
       } else {
         setShowSessions(false)
       }
@@ -764,14 +770,30 @@ export function MiraGoldLayout(props: {
           >
             {/* Desktop Session Sidebar */}
             <Show when={showSessions() && !isMobileScreen()}>
-              <SessionList store={props.store} open={true} width={264} />
+              <SessionList
+                store={props.store}
+                open={true}
+                width={264}
+                addWorkspaceOpen={addWorkspaceOpen()}
+                onAddWorkspaceOpenChange={setAddWorkspaceOpen}
+                workspacePathDraft={workspacePathDraft()}
+                onWorkspacePathDraftChange={setWorkspacePathDraft}
+              />
             </Show>
             {/* Mobile Session Drawer */}
             <Show when={showSessions() && isMobileScreen()}>
               <div
                 role="presentation"
                 class="mira-gold-drawer-sessions"
-                onClick={() => setShowSessions(false)}
+                onPointerDown={(e) => {
+                  sessionsBackdropPointerDown = e.target === e.currentTarget
+                }}
+                onClick={(e) => {
+                  if (sessionsBackdropPointerDown && e.target === e.currentTarget) {
+                    setShowSessions(false)
+                  }
+                  sessionsBackdropPointerDown = false
+                }}
                 style={{
                   position: 'fixed',
                   inset: '0',
@@ -785,6 +807,8 @@ export function MiraGoldLayout(props: {
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     height: '100%',
+                    'max-height': '100%',
+                    overflow: 'hidden',
                     display: 'flex',
                     'flex-direction': 'column',
                     background: 'var(--bg-app)',
@@ -799,6 +823,7 @@ export function MiraGoldLayout(props: {
                       padding: '8px 12px',
                       'border-bottom': '1px solid var(--border)',
                       background: 'var(--bg-canvas)',
+                      'flex-shrink': '0',
                     }}
                   >
                     <span
@@ -825,11 +850,15 @@ export function MiraGoldLayout(props: {
                       ✕
                     </button>
                   </div>
-                  <div style={{ flex: '1', 'min-height': '0', display: 'flex' }}>
+                  <div style={{ flex: '1', 'min-height': '0', display: 'flex', overflow: 'hidden' }}>
                     <SessionList
                       store={props.store}
                       open={true}
                       width={280}
+                      addWorkspaceOpen={addWorkspaceOpen()}
+                      onAddWorkspaceOpenChange={setAddWorkspaceOpen}
+                      workspacePathDraft={workspacePathDraft()}
+                      onWorkspacePathDraftChange={setWorkspacePathDraft}
                       onAfterSelect={() => setShowSessions(false)}
                     />
                   </div>

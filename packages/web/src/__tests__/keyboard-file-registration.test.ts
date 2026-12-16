@@ -58,6 +58,14 @@ describe('Keyboard file & project registration', () => {
     expect(src).toContain('e.stopPropagation()')
     expect(src).toContain('addWorkspaceInputRef?.focus()')
     expect(src).toContain('registerProjectBtnRef?.focus()')
+    expect(src).toContain("'min-width': '0'")
+    expect(src).toContain('addWorkspaceOpen')
+    expect(src).toContain('workspacePathDraft')
+
+    const layoutSrc = readFileSync(join(COMP_DIR, 'MiraGoldLayout.tsx'), 'utf-8')
+    expect(layoutSrc).toContain('if (mobile === wasMobile) return')
+    expect(layoutSrc).toContain('sessionsBackdropPointerDown')
+    expect(layoutSrc).toContain('workspacePathDraft={workspacePathDraft()}')
   })
 
   test('WorkspaceExplorer supports roving tree tabIndex, n shortcut, Escape containment, and solid buttons', () => {
