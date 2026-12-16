@@ -983,8 +983,9 @@ export function ChatView(props: {
   })
   createEffect(() => {
     void s().streamText
-    const streaming = !!s().streaming
-    if (streaming) setPinned(true)
+    // Never re-pin here: this effect re-runs on every streamed delta, so pinning would yank
+    // a reader who scrolled up back to the bottom. Pinning happens only on send, on
+    // session select, and when the user returns to the bottom (jump pill / scroll).
     void s().liveStreamEvents.length
     void s().error
     void s().pendingQuestion
