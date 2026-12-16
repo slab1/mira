@@ -53,6 +53,8 @@ function ErrorCard(props: {
   onResetWorkspace?: () => void
   onReconnect?: () => void
   onRetry?: () => void
+  /** Continue an interrupted turn from the saved partial response. */
+  onContinue?: () => void
   onDismiss: () => void
 }) {
   const missingProvider = () => {
@@ -165,6 +167,16 @@ function ErrorCard(props: {
             Reconnect &amp; sync
           </button>
         </Show>
+        <Show when={isStreamInterrupted() && props.onContinue}>
+          <button
+            type="button"
+            class="btn btn-solid"
+            onClick={() => props.onContinue?.()}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            Continue from partial response
+          </button>
+        </Show>
         <Show when={props.onRetry && !isMissingKey()}>
           <button
             type="button"
@@ -196,6 +208,8 @@ function ErrorCard(props: {
     </div>
   )
 }
+
+const CONTINUE_PROMPT = 'Continue from where you left off.'
 
 function describePermissionAction(
   tool: string,
@@ -1019,6 +1033,8 @@ export function ChatView(props: {
       (errorCode === 'STREAM_RECOVERY_EXHAUSTED' || errorCode === 'STREAM_INTERRUPTED')
     ) {
       setLiveStatus('Stream connection lost')
+    } else if (s().stoppedByUser && wasStreaming && !streaming) {
+      setLiveStatus('Stopped by user')
     } else if (streaming && !wasStreaming) {
       setLiveStatus('Mira is responding')
     } else if (!streaming && wasStreaming) {
@@ -2165,6 +2181,20 @@ export function ChatView(props: {
               <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">
                 {liveStatus()}
               </div>
+              <Show when={s().stoppedByUser && !s().streaming && !s().error}>
+                <div class="mira-stopped-note" data-slot="stopped-by-user">
+                  <span>Stopped by user. Partial output is kept.</span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() =>
+                      void props.store.sendPrompt(CONTINUE_PROMPT, selectedModel() || undefined)
+                    }
+                  >
+                    Continue
+                  </button>
+                </div>
+              </Show>
               <div style={{ height: '4px', 'flex-shrink': '0' }} />
             </Show>
           </div>
@@ -2686,6 +2716,10 @@ export function ChatView(props: {
                 void props.store.reconnectActiveStream()
               }}
               onDismiss={() => props.store.clearError()}
+              onContinue={() => {
+                props.store.clearError()
+                void props.store.sendPrompt(CONTINUE_PROMPT, selectedModel() || undefined)
+              }}
               onRetry={() => {
                 const code = s().errorCode
                 props.store.clearError()

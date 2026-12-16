@@ -34,6 +34,8 @@ type AppState = {
   messages: Message[]
   todos: Todo[]
   streaming: boolean
+  /** True after the user pressed Stop on the current session; cleared on the next send or session switch. */
+  stoppedByUser: boolean
   streamText: string
   connected: boolean
   error: string | null
@@ -135,7 +137,8 @@ function upsertLiveStreamEvent(
   events: AppState['liveStreamEvents'],
   next: AppState['liveStreamEvents'][number],
 ): AppState['liveStreamEvents'] {
-  const nextSeq = typeof next.payload?.event_sequence === 'number' ? next.payload.event_sequence : null
+  const nextSeq =
+    typeof next.payload?.event_sequence === 'number' ? next.payload.event_sequence : null
   if (nextSeq !== null && next.type !== 'stream_resync_required') {
     const seqDupIdx = events.findIndex(
       (ev) =>
@@ -152,8 +155,7 @@ function upsertLiveStreamEvent(
     if (tcId) {
       const existingIdx = events.findIndex(
         (ev) =>
-          ev.type === next.type &&
-          String(ev.payload?.toolCallID ?? ev.payload?.id ?? '') === tcId,
+          ev.type === next.type && String(ev.payload?.toolCallID ?? ev.payload?.id ?? '') === tcId,
       )
       if (existingIdx >= 0) {
         return events.map((ev, i) => (i === existingIdx ? next : ev))
@@ -173,6 +175,7 @@ export function createAppStore(
     messages: [],
     todos: [],
     streaming: false,
+    stoppedByUser: false,
     streamText: '',
     connected: false,
     error: null,
@@ -977,6 +980,7 @@ export function createAppStore(
       queued: [],
       pendingQuestion: null,
       streaming: Boolean(active),
+      stoppedByUser: false,
       streamText: active?.text ?? '',
       error: null,
       errorCode: null,
@@ -1360,14 +1364,17 @@ export function createAppStore(
           if (state.currentId === sessionId) {
             void loadMessages(sessionId)
             void loadPendingPermissions(sessionId)
-            void apiClient.getStreamStatus?.(sessionId)?.then((st) => {
-              if (state.currentId === sessionId && st?.pendingQuestions?.[0]) {
-                setState('pendingQuestion', {
-                  questionID: st.pendingQuestions[0].questionID,
-                  questions: st.pendingQuestions[0].questions,
-                })
-              }
-            }).catch(() => {})
+            void apiClient
+              .getStreamStatus?.(sessionId)
+              ?.then((st) => {
+                if (state.currentId === sessionId && st?.pendingQuestions?.[0]) {
+                  setState('pendingQuestion', {
+                    questionID: st.pendingQuestions[0].questionID,
+                    questions: st.pendingQuestions[0].questions,
+                  })
+                }
+              })
+              .catch(() => {})
           }
         }
         if (event.type === 'stream_status') {
@@ -1546,8 +1553,7 @@ export function createAppStore(
   async function attachExistingStream(sessionId: string, snapshot: StreamStatusSnapshot) {
     if (streams.has(sessionId) || typeof apiClient.attachStream !== 'function') return
     const stored = readStoredStreamCursor(sessionId)
-    const hasMatchingCursor =
-      Boolean(stored?.streamId === snapshot.streamId && stored?.lastEventId)
+    const hasMatchingCursor = Boolean(stored?.streamId === snapshot.streamId && stored?.lastEventId)
     const targetMsg = state.messages.find((m) => m.id === snapshot.messageId)
     const existingText = targetMsg
       ? targetMsg.content ||
@@ -1713,7 +1719,10 @@ export function createAppStore(
         } catch {}
       } catch (e) {
         if (state.currentId === sessionId) {
-          setState({ error: (e as Error).message, errorCode: (e as { code?: string })?.code ?? null })
+          setState({
+            error: (e as Error).message,
+            errorCode: (e as { code?: string })?.code ?? null,
+          })
           if (prompt) setInput(prompt)
         }
         toast.error(`Queue failed: ${(e as Error).message}`)
@@ -1732,6 +1741,7 @@ export function createAppStore(
     setState('messages', (m) => [...m, userMsg])
     setState({
       streaming: true,
+      stoppedByUser: false,
       streamText: '',
       error: null,
       errorCode: null,
@@ -1821,7 +1831,12 @@ export function createAppStore(
     if (id) clearStoredStreamCursor(id)
     stream?.controller.abort()
     if (id && stream) streams.delete(id)
-    setState({ streaming: false, streamText: '', liveStreamEvents: [] })
+    setState({
+      streaming: false,
+      stoppedByUser: Boolean(stream),
+      streamText: '',
+      liveStreamEvents: [],
+    })
   }
 
   /** Answer a pending HITL question (question.ask → question.reply over WS) */

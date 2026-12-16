@@ -13,29 +13,29 @@
 /* ── 1. Tokens ─────────────────────────────────────────────────────────── */
 :root {
   /* Surfaces — deep obsidian luxury dark ramp */
-  --bg-app: #07090E;
-  --bg-canvas: #0B0E17;
+  --bg-app: #07090e;
+  --bg-canvas: #0b0e17;
   --bg-surface: #101522;
-  --bg-hover: #161D2F;
-  --bg-active: #1D263D;
+  --bg-hover: #161d2f;
+  --bg-active: #1d263d;
 
-  --border: #1E253A;
-  --border-strong: #2B3552;
+  --border: #1e253a;
+  --border-strong: #2b3552;
   --border-gold: rgba(229, 184, 66, 0.3);
 
   /* Text */
-  --fg: #F1F3FA;
-  --fg-muted: #A0A9C0;
-  --fg-subtle: #7A859E;
-  --fg-faint: #56617A;
+  --fg: #f1f3fa;
+  --fg-muted: #a0a9c0;
+  --fg-subtle: #7a859e;
+  --fg-faint: #56617a;
 
   /* Accents — Metallic Gold is THE primary brand/interactive color */
-  --accent: #E5B842;
-  --accent-strong: #D4AF37;
+  --accent: #e5b842;
+  --accent-strong: #d4af37;
   --accent-soft: rgba(229, 184, 66, 0.14);
   --accent-border: rgba(229, 184, 66, 0.45);
-  --on-accent: #07090E;
-  --grad-brand: linear-gradient(135deg, #F5D061 0%, #D4AF37 100%);
+  --on-accent: #07090e;
+  --grad-brand: linear-gradient(135deg, #f5d061 0%, #d4af37 100%);
   --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(229, 184, 66, 0.25), transparent 70%);
 
   --ok: #34d399;
@@ -2991,12 +2991,16 @@ html {
   border-radius: 18px;
   background: var(--bg-surface);
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.22);
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
   position: relative;
 }
 .ai-studio-composer-card:focus-within {
   border-color: var(--accent-border);
-  box-shadow: 0 6px 30px rgba(0, 0, 0, 0.32), var(--ring);
+  box-shadow:
+    0 6px 30px rgba(0, 0, 0, 0.32),
+    var(--ring);
 }
 
 .ai-studio-drawer {
@@ -3118,7 +3122,9 @@ textarea:focus-visible {
   font-weight: 500;
   color: var(--fg);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .mira-more-menu-item:hover {
@@ -3183,4 +3189,13 @@ textarea:focus-visible {
   .mira-more-menu-item {
     min-height: 36px;
   }
+}
+
+.mira-stopped-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
 }
