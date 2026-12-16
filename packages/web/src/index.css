@@ -3199,3 +3199,11 @@ textarea:focus-visible {
   color: var(--fg-muted);
   font-size: var(--fs-xs);
 }
+
+/* Long transcripts: let the browser skip layout/paint for finished turns that are off-screen.
+   The streaming turn and the newest turn are always fully rendered. `auto` in
+   contain-intrinsic-size remembers each turn's last real height, so scroll extent stays stable. */
+[data-slot='turn-list'] > [data-slot='turn'][data-streaming='false']:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
