@@ -3534,7 +3534,10 @@ export class SessionPrompt {
     if (!tpl) return {}
     if (!tpl.tools?.length) return all
     const allow = new Set<string>(tpl.tools)
-    return Object.fromEntries(Object.entries(all).filter(([name]) => allow.has(name)))
+    return {
+      ...Object.fromEntries(Object.entries(all).filter(([name]) => allow.has(name))),
+      ...this.deps.tools.optInToolDefs(tpl.tools),
+    }
   }
 
   private async loadContext(sessionID: string, systemPrompt: string): Promise<LoopMessage[]> {

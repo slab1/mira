@@ -33,6 +33,8 @@ import { getConfig } from '../config/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
 import { isDeferredName, rankTools, TOOL_SEARCH_NAME } from './tool-search.js'
+
+const WORKFLOW_TOOL_NAME = 'run_workflow'
 import { getAgentTemplates, isBashCommandAllowed, isKnownAgent } from '../agents/templates.js'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import type { WorkspaceContext } from '../workspace/context.js'
@@ -216,6 +218,8 @@ export interface ToolContext {
   /** injected by ToolRegistry — spawns an isolated subagent session */
   /** injected by ToolRegistry — backs the tool_search tool */
   toolSearch?: (args: { query: string; limit: number }) => JsonValue
+  /** injected by ToolRegistry — runs an inner call through authorizeAndExecute (no approval token) */
+  workflowExecute?: (tool: string, args: JsonValue, signal: AbortSignal) => Promise<JsonValue>
   subagentRunner?: (opts: {
     prompt: string
     parentID: string
@@ -497,6 +501,7 @@ export class ToolRegistry {
       () => import('./findings.js'),
       () => import('./think.js'),
       () => import('./tool-search.js'),
+      () => import('./run-workflow.js'),
       () => import('./revert.js'),
       () => import('./goals.js'),
       () => import('./team_memory.js'),
@@ -807,6 +812,11 @@ export class ToolRegistry {
       cwd: ctx.cwd ?? this.defaultCtx.cwd ?? process.cwd(),
       subagentRunner: ctx.subagentRunner ?? this.subagentRunner,
       toolSearch: (a) => this.searchDeferred(a.query, a.limit, ctx.sessionID, ctx.agent ?? null),
+      workflowExecute: (tool, args, signal) => {
+        const { approvalToken: _drop, ...inner } = ctx as ToolContext & { approvalToken?: string }
+        void _drop
+        return this.authorizeAndExecute(tool, args, { ...inner, signal })
+      },
     }
 
     // Resolve bound workspace context for this session/call
@@ -1296,13 +1306,20 @@ export class ToolRegistry {
     > = {}
     for (const [name, def] of this.tools) {
       // Only offered via applyToolSearch() when deferral is active.
-      if (name === TOOL_SEARCH_NAME) continue
+      if (name === TOOL_SEARCH_NAME || name === WORKFLOW_TOOL_NAME) continue
       out[name] = {
         description: def.description,
         parameters: def.schema,
       }
     }
     return out
+  }
+
+  /** run_workflow is never in the default toolset; only agents that list it are offered it. */
+  optInToolDefs(allowlist: readonly string[]): ReturnType<ToolRegistry['toAISDKTools']> {
+    const def = this.tools.get(WORKFLOW_TOOL_NAME)
+    if (!def || !allowlist.includes(WORKFLOW_TOOL_NAME)) return {}
+    return { [WORKFLOW_TOOL_NAME]: { description: def.description, parameters: def.schema } }
   }
 
   // ── Tool search (deferred MCP schemas) ─────────────────────────────

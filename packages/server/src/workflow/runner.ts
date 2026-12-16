@@ -10,6 +10,7 @@ import { PROTOCOL_VERSION, type WorkflowCallRecord, type WorkflowDispatcher } fr
 export const MAX_SCRIPT_BYTES = 64_000
 export const MAX_FINAL_RESULT_BYTES = 64_000
 const MAX_STDERR_BYTES = 4_000
+const EXIT_GRACE_MS = 150
 
 export type WorkflowRunErrorCode =
   | 'SCRIPT_TOO_LARGE'
@@ -30,7 +31,8 @@ export type WorkflowRunResult =
     }
 
 export interface RunWorkflowOptions {
-  stream: SandboxRpcStream
+  /** `exited` (optional) resolves with the process exit code; an early exit fails the run immediately. */
+  stream: SandboxRpcStream & { exited?: Promise<number> }
   dispatcher: WorkflowDispatcher
   script: string
   totalTimeoutMs?: number
@@ -126,6 +128,13 @@ export async function runWorkflow(opts: RunWorkflowOptions): Promise<WorkflowRun
   try {
     if (opts.signal?.aborted) onAbort()
     else safeWrite(JSON.stringify({ v: PROTOCOL_VERSION, type: 'run', script }))
+    // Grace period: the process can exit before its last stdout line (the result) is delivered.
+    void opts.stream.exited?.then((code) => {
+      setTimeout(
+        () => settle(fail('STREAM_CLOSED', `workflow container exited early (code ${code})`)),
+        EXIT_GRACE_MS,
+      )
+    })
     const result = await done
     return result
   } finally {

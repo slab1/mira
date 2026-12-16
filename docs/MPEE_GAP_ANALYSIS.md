@@ -12,18 +12,18 @@ demonstration, not a measurement of Mira. Nothing below depends on it.
 
 ## Implementation status (at `872a398`)
 
-| Item                                  | Status       | Evidence / what remains                                                                                                                                                                                                                                                                               |
-| ------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rollback missing-record fails closed  | Done         | PR #92, `system-rollback.ts`, unit test                                                                                                                                                                                                                                                               |
-| Shared authorization boundary         | Done         | `ToolRegistry.authorizeToolCall`, `authorizeAndExecute`; session loop uses it; tests in `registry.test.ts`                                                                                                                                                                                            |
-| Ask handling in non-interactive path  | Interim      | `authorizeAndExecute` denies `ask` unless `allowAsk: true`. That boolean is an unverified bypass; no caller uses it yet. Replace with verifiable approval proof or remove before any bridge exists                                                                                                    |
-| Nothing else calls `execute` directly | Not enforced | Only `session/prompt.ts` calls it today; no test or lint prevents a new direct call                                                                                                                                                                                                                   |
-| Container for generated code          | Available    | `ContainerSandbox` (`isolated-experiment`/`production`, `--network none`); also new OCI warm sessions in `sandbox/session-manager.ts`                                                                                                                                                                 |
-| Host bridge                           | **Partial**  | `OciWarmSandboxSession.openRpcStream()` gives a raw stdin/stdout stream only. Missing: JSON-lines protocol, request ids and response correlation, schema validation, authorized dispatcher, call-count and output-size limits, cancellation/timeout propagation, workflow evidence, structured errors |
-| Tool search / deferred schemas        | Not started  | Phase 1                                                                                                                                                                                                                                                                                               |
-| Read-only `run_workflow`              | Not started  | Phase 2                                                                                                                                                                                                                                                                                               |
-| Workflow evidence, aggregate budgets  | Not started  | Needs mission-budget coverage of inner calls                                                                                                                                                                                                                                                          |
-| MPEE benchmark vs plain tool calling  | No results   | Only the schema-size measurement (about 7,300 tokens for 39 tools, lower bound) exists                                                                                                                                                                                                                |
+| Item                                  | Status                                                                              | Evidence / what remains                                                                                                                                                                            |
+| ------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rollback missing-record fails closed  | Done                                                                                | PR #92, `system-rollback.ts`, unit test                                                                                                                                                            |
+| Shared authorization boundary         | Done                                                                                | `ToolRegistry.authorizeToolCall`, `authorizeAndExecute`; session loop uses it; tests in `registry.test.ts`                                                                                         |
+| Ask handling in non-interactive path  | Interim                                                                             | `authorizeAndExecute` denies `ask` unless `allowAsk: true`. That boolean is an unverified bypass; no caller uses it yet. Replace with verifiable approval proof or remove before any bridge exists |
+| Nothing else calls `execute` directly | Not enforced                                                                        | Only `session/prompt.ts` calls it today; no test or lint prevents a new direct call                                                                                                                |
+| Container for generated code          | Available                                                                           | `ContainerSandbox` (`isolated-experiment`/`production`, `--network none`); also new OCI warm sessions in `sandbox/session-manager.ts`                                                              |
+| Host bridge                           | Done                                                                                | `workflow/dispatcher.ts` (protocol, allowlist, limits, hash-chained evidence), `runner.ts`, `client-source.ts`; tested against a real bun subprocess                                               |
+| Tool search / deferred schemas        | Done, off by default                                                                | PR #96 (`features.toolSearch` / `MIRA_TOOL_SEARCH=1`)                                                                                                                                              |
+| Read-only `run_workflow`              | Implemented, off by default; **not yet exercised against a real container runtime** | `tools/run-workflow.ts`, `workflow/container.ts`. `MIRA_WORKFLOWS=1`; agents must list the tool; no mount, `--network none`, no host fallback. Do the manual check in section 10 before enabling   |
+| Workflow evidence, aggregate budgets  | Done                                                                                | Hash-chained evidence with its root in the isolation audit log; calls charged to the shared `MissionBudget` via `admitToolCalls`                                                                   |
+| MPEE benchmark vs plain tool calling  | No results                                                                          | Only the schema-size measurement (about 7,300 tokens for 39 tools, lower bound) exists                                                                                                             |
 
 The bridge must not be called complete until every missing item above is implemented and tested.
 Autonomous write workflows stay out of scope.
@@ -172,3 +172,18 @@ Revised order: (0) extract the shared authorization boundary and fix the rollbac
 Phase 0 (authorization boundary, rollback fix): done, pending the guard test and the
 `allowAsk` decision above. Phase 1 (tool search) and Phase 2 (read-only `run_workflow`):
 not started.
+
+## 10. run_workflow: manual container check (required before enabling)
+
+The unit tests assert the container argv (no mounts, network none, read-only root, caps
+dropped, unprivileged user) and run the real container-side client as a local process.
+They do not start Docker or Podman. On a host with a healthy runtime, before setting
+`MIRA_WORKFLOWS=1`:
+
+1. Run a trivial workflow from an agent that lists `run_workflow` and confirm it returns.
+2. `docker inspect` a running `mira-wf-*` container: `Mounts` must be empty (only the
+   tmpfs), `NetworkMode` must be `none`, `ReadonlyRootfs` true, `CapDrop` ALL.
+3. Confirm the image can run `bun -e` with a read-only root (the tmpfs at `/tmp` is
+   `noexec`; if the image needs exec there, fix the image rather than loosening flags).
+4. Stop the runtime daemon and confirm the call fails with `WORKFLOW_CONTAINER_UNAVAILABLE`
+   and nothing runs on the host.

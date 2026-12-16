@@ -289,6 +289,30 @@ export class MissionBudget {
     this.onCharge?.({ ...s.usage })
   }
 
+  /**
+   * Atomically admit and charge `n` tool calls against the shared mission budget.
+   * Unlike chargeToolCalls (accounting after the fact) this refuses BEFORE the work,
+   * so a nested caller cannot overshoot maxToolCalls by racing the check.
+   */
+  admitToolCalls(n = 1): AdmissionDecision {
+    const s = this.shared
+    const count = Math.max(1, Math.floor(n))
+    if (s.cancelled) return { allowed: false, reason: 'finished', detail: 'mission was cancelled' }
+    if (this.elapsedMs() >= this.caps.maxWallClockMs) {
+      return { allowed: false, reason: 'wall-clock', detail: 'mission wall clock exhausted' }
+    }
+    if (s.usage.toolCalls + count > this.caps.maxToolCalls) {
+      return {
+        allowed: false,
+        reason: 'max-tool-calls',
+        detail: `mission tool-call budget exhausted (${s.usage.toolCalls}/${this.caps.maxToolCalls})`,
+      }
+    }
+    s.usage.toolCalls += count
+    this.onCharge?.({ ...s.usage })
+    return { allowed: true, usage: this.getUsage() }
+  }
+
   chargeToolCalls(n = 1): void {
     const s = this.shared
     s.usage.toolCalls += Math.max(0, Math.floor(n))
@@ -353,4 +377,3 @@ export function getAmbientMission(): MissionBudget | undefined {
 export async function withAmbientMission<T>(b: MissionBudget, fn: () => Promise<T>): Promise<T> {
   return missionStorage.run(b, fn)
 }
-

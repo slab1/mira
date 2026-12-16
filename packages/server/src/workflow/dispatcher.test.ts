@@ -8,6 +8,7 @@ import {
   DEFAULT_WORKFLOW_LIMITS,
   READ_ONLY_WORKFLOW_TOOLS,
   WorkflowDispatcher,
+  verifyEvidenceChain,
   type DispatchExecute,
 } from './dispatcher.js'
 
@@ -230,5 +231,50 @@ describe('WorkflowDispatcher + real ToolRegistry authorization', () => {
 
   test('defaults are sane', () => {
     expect(DEFAULT_WORKFLOW_LIMITS.maxCalls).toBeLessThanOrEqual(100)
+  })
+})
+
+describe('admission hook and evidence chain', () => {
+  test('admit refusal stops the call before execute with BUDGET_EXHAUSTED', async () => {
+    let ran = 0
+    let allowed = 2
+    const d = new WorkflowDispatcher({
+      execute: async () => (ran++, {}),
+      admit: () =>
+        allowed-- > 0 ? { allowed: true } : { allowed: false, detail: 'mission out of calls' },
+    })
+    expect(parse(await d.handleLine(req({ id: '1' }))).ok).toBe(true)
+    expect(parse(await d.handleLine(req({ id: '2' }))).ok).toBe(true)
+    const res = parse(await d.handleLine(req({ id: '3' })))
+    expect(res.error?.code).toBe('BUDGET_EXHAUSTED')
+    expect(res.error?.message).toContain('out of calls')
+    expect(ran).toBe(2)
+  })
+
+  test('refused-before-admit calls (not allowed, bad request) are never charged', async () => {
+    let charged = 0
+    const d = new WorkflowDispatcher({
+      execute: okExec,
+      admit: () => (charged++, { allowed: true }),
+    })
+    await d.handleLine(req({ id: 'a', tool: 'write' }))
+    await d.handleLine('garbage')
+    expect(charged).toBe(0)
+  })
+
+  test('chain verifies; edit, reorder, drop-middle and wrong run id are all detected; seq is unique under concurrency', async () => {
+    const d = new WorkflowDispatcher({ execute: async () => ({}), runId: 'run-1' })
+    await Promise.all(['a', 'b', 'c'].map((id) => d.handleLine(req({ id }))))
+    const ev = d.evidence()
+    expect(new Set(ev.map((e) => e.seq)).size).toBe(3)
+    expect(verifyEvidenceChain(ev, 'run-1')).toBe(true)
+    expect(ev[ev.length - 1].hash).toBe(d.evidenceRoot())
+    expect(verifyEvidenceChain(ev, 'run-2')).toBe(false)
+    expect(verifyEvidenceChain([ev[1], ev[0], ev[2]], 'run-1')).toBe(false)
+    expect(verifyEvidenceChain([ev[0], ev[2]], 'run-1')).toBe(false)
+    expect(verifyEvidenceChain([{ ...ev[0], tool: 'write' }, ev[1], ev[2]], 'run-1')).toBe(false)
+    // dropping the tail still verifies as a prefix; the stored root is what anchors completeness
+    expect(verifyEvidenceChain(ev.slice(0, 2), 'run-1')).toBe(true)
+    expect(ev[1].hash).not.toBe(d.evidenceRoot())
   })
 })

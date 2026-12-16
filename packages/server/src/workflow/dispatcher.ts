@@ -37,6 +37,7 @@ export type WorkflowErrorCode =
   | 'PERMISSION_DENIED'
   | 'SCHEMA_INVALID'
   | 'LIMIT_EXCEEDED'
+  | 'BUDGET_EXHAUSTED'
   | 'OUTPUT_TOO_LARGE'
   | 'TIMEOUT'
   | 'CANCELLED'
@@ -78,18 +79,64 @@ export interface WorkflowCallRecord {
   errorCode: WorkflowErrorCode | null
   durationMs: number
   resultBytes: number
+  /** hash chain: sha256(prevHash + canonical record), see verifyEvidenceChain */
+  prevHash: string
+  hash: string
 }
 
 export interface WorkflowDispatcherOptions {
   execute: DispatchExecute
   allowedTools?: ReadonlySet<string>
   limits?: Partial<WorkflowLimits>
+  /**
+   * Called once per call that is about to execute; refusing stops the call with
+   * BUDGET_EXHAUSTED. Production wires this to MissionBudget.admitToolCalls so the
+   * mission-wide budget, not just this run's cap, bounds nested workflows.
+   */
+  admit?: () => { allowed: boolean; detail?: string }
+  /** unique per run; seeds the evidence hash chain */
+  runId?: string
   /** parent cancellation (session abort) */
   signal?: AbortSignal
   now?: () => number
 }
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
+
+function genesisHash(runId: string): string {
+  return sha256(`mira-workflow-evidence-v1:${runId}`)
+}
+
+type EvidenceBody = Omit<WorkflowCallRecord, 'prevHash' | 'hash'>
+
+function chainHash(prev: string, b: EvidenceBody): string {
+  return sha256(
+    prev +
+      JSON.stringify([
+        b.seq,
+        b.id,
+        b.tool,
+        b.argsSha256,
+        b.ok,
+        b.errorCode,
+        b.durationMs,
+        b.resultBytes,
+      ]),
+  )
+}
+
+/** Recompute the chain. Detects edited, reordered, inserted or dropped records (not a dropped tail: compare root). */
+export function verifyEvidenceChain(
+  records: readonly WorkflowCallRecord[],
+  runId: string,
+): boolean {
+  let prev = genesisHash(runId)
+  for (const r of records) {
+    if (r.prevHash !== prev || r.hash !== chainHash(prev, r)) return false
+    prev = r.hash
+  }
+  return true
+}
 
 function sha256(s: string): string {
   return createHash('sha256').update(s).digest('hex')
@@ -109,6 +156,9 @@ export class WorkflowDispatcher {
   private readonly seen = new Set<string>()
   private readonly records: WorkflowCallRecord[] = []
   private calls = 0
+  private seqCounter = 0
+  private lastHash: string
+  readonly runId: string
   private inFlight = 0
   private totalResultBytes = 0
   private cancelReason: string | null = null
@@ -117,6 +167,8 @@ export class WorkflowDispatcher {
     this.limits = { ...DEFAULT_WORKFLOW_LIMITS, ...opts.limits }
     this.allowed = opts.allowedTools ?? READ_ONLY_WORKFLOW_TOOLS
     this.now = opts.now ?? Date.now
+    this.runId = opts.runId ?? crypto.randomUUID()
+    this.lastHash = genesisHash(this.runId)
     this.startedAt = this.now()
     opts.signal?.addEventListener('abort', () => this.cancel('parent aborted'), { once: true })
     if (opts.signal?.aborted) this.cancel('parent aborted')
@@ -134,6 +186,11 @@ export class WorkflowDispatcher {
     return this.records.map((r) => ({ ...r }))
   }
 
+  /** Hash of the latest record (or the genesis hash). Store/audit this to anchor the chain. */
+  evidenceRoot(): string {
+    return this.lastHash
+  }
+
   summary(): { calls: number; failed: number; totalResultBytes: number; cancelled: boolean } {
     return {
       calls: this.records.length,
@@ -146,7 +203,7 @@ export class WorkflowDispatcher {
   /** Handle one request line; always resolves to one response line (no trailing newline). */
   async handleLine(line: string): Promise<string> {
     const t0 = this.now()
-    const seq = this.records.length + 1
+    const seq = ++this.seqCounter
     const rec: WorkflowCallRecord = {
       seq,
       id: null,
@@ -156,6 +213,8 @@ export class WorkflowDispatcher {
       errorCode: null,
       durationMs: 0,
       resultBytes: 0,
+      prevHash: '',
+      hash: '',
     }
     const finish = (
       res:
@@ -175,6 +234,9 @@ export class WorkflowDispatcher {
           error: { code: res.code, message: res.message.slice(0, 500) },
         })
       }
+      rec.prevHash = this.lastHash
+      rec.hash = chainHash(rec.prevHash, rec)
+      this.lastHash = rec.hash
       this.records.push(rec)
       return out
     }
@@ -222,6 +284,10 @@ export class WorkflowDispatcher {
       return fail('LIMIT_EXCEEDED', 'total result size limit reached')
     }
 
+    const admission = this.opts.admit?.()
+    if (admission && !admission.allowed) {
+      return fail('BUDGET_EXHAUSTED', admission.detail ?? 'mission budget exhausted')
+    }
     this.calls += 1
     this.inFlight += 1
     const callAbort = new AbortController()
