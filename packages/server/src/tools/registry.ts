@@ -24,10 +24,15 @@ import { resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
-import { classifyBashArity, type PermissionDecision, type PermissionManager } from '../permission/index.js'
+import {
+  classifyBashArity,
+  type PermissionDecision,
+  type PermissionManager,
+} from '../permission/index.js'
 import { getConfig } from '../config/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
+import { isDeferredName, rankTools, TOOL_SEARCH_NAME } from './tool-search.js'
 import { getAgentTemplates, isBashCommandAllowed, isKnownAgent } from '../agents/templates.js'
 import type { ContainerSandbox } from '../sandbox/isolation.js'
 import type { WorkspaceContext } from '../workspace/context.js'
@@ -209,6 +214,8 @@ export interface ToolContext {
   projectContext?: AgentProjectContext
   workspaceManager?: WorkspaceManager
   /** injected by ToolRegistry — spawns an isolated subagent session */
+  /** injected by ToolRegistry — backs the tool_search tool */
+  toolSearch?: (args: { query: string; limit: number }) => JsonValue
   subagentRunner?: (opts: {
     prompt: string
     parentID: string
@@ -312,7 +319,10 @@ export class ToolRegistry {
     ttlMs?: number
   }): string {
     const now = Date.now()
-    const ttlMs = Math.max(1, Math.min(claims.ttlMs ?? ToolRegistry.APPROVAL_DEFAULT_TTL_MS, 60 * 60 * 1000))
+    const ttlMs = Math.max(
+      1,
+      Math.min(claims.ttlMs ?? ToolRegistry.APPROVAL_DEFAULT_TTL_MS, 60 * 60 * 1000),
+    )
     const exp = now + ttlMs
     const jti = randomUUID()
 
@@ -486,6 +496,7 @@ export class ToolRegistry {
       () => import('./browser.js'),
       () => import('./findings.js'),
       () => import('./think.js'),
+      () => import('./tool-search.js'),
       () => import('./revert.js'),
       () => import('./goals.js'),
       () => import('./team_memory.js'),
@@ -698,8 +709,7 @@ export class ToolRegistry {
       })
     }
 
-    const mutatingCmd =
-      opts.tool === 'bash' ? (argsObj.command as string | undefined) : undefined
+    const mutatingCmd = opts.tool === 'bash' ? (argsObj.command as string | undefined) : undefined
     const isMutatingToolCall =
       opts.tool === 'write' ||
       opts.tool === 'edit' ||
@@ -755,8 +765,8 @@ export class ToolRegistry {
     const activeWorkspace =
       ctx.workspaceContext ??
       (wsManager
-        ? (ctx.workspaceId ? wsManager.getWorkspace(ctx.workspaceId) : undefined) ??
-          wsManager.getWorkspaceForSession(ctx.sessionID)
+        ? ((ctx.workspaceId ? wsManager.getWorkspace(ctx.workspaceId) : undefined) ??
+          wsManager.getWorkspaceForSession(ctx.sessionID))
         : undefined)
 
     const { decision } = await this.authorizeToolCall({
@@ -796,6 +806,7 @@ export class ToolRegistry {
       ...ctx,
       cwd: ctx.cwd ?? this.defaultCtx.cwd ?? process.cwd(),
       subagentRunner: ctx.subagentRunner ?? this.subagentRunner,
+      toolSearch: (a) => this.searchDeferred(a.query, a.limit, ctx.sessionID, ctx.agent ?? null),
     }
 
     // Resolve bound workspace context for this session/call
@@ -907,7 +918,10 @@ export class ToolRegistry {
     const parsedArgs: Record<string, JsonValue> = parsed.data as Record<string, JsonValue>
 
     // Enforce L5 lease validity & workspace confinement, rolePolicy, autonomyLevel, and Mira Core protection
-    if (activeWorkspace && (activeWorkspace.isMiraCoreDev || activeWorkspace.autonomyLevel === 'L5')) {
+    if (
+      activeWorkspace &&
+      (activeWorkspace.isMiraCoreDev || activeWorkspace.autonomyLevel === 'L5')
+    ) {
       verifyL5LeaseActive(activeWorkspace.l5LeaseId)
     }
 
@@ -957,7 +971,13 @@ export class ToolRegistry {
     } else if (fullCtx.cwd) {
       // Even without an attached WorkspaceContext, ordinary sessions running from a user project
       // directory must NEVER read or modify Mira Core files.
-      if (name === 'read' || name === 'write' || name === 'edit' || name === 'glob' || name === 'grep') {
+      if (
+        name === 'read' ||
+        name === 'write' ||
+        name === 'edit' ||
+        name === 'glob' ||
+        name === 'grep'
+      ) {
         const target =
           typeof parsedArgs.path === 'string'
             ? parsedArgs.path
@@ -967,10 +987,16 @@ export class ToolRegistry {
                 ? parsedArgs.cwd
                 : ''
         if (target) {
-          assertCoreProtectedForWorkspace(undefined, target, name === 'read' || name === 'glob' || name === 'grep' ? 'read' : 'write', fullCtx.cwd)
+          assertCoreProtectedForWorkspace(
+            undefined,
+            target,
+            name === 'read' || name === 'glob' || name === 'grep' ? 'read' : 'write',
+            fullCtx.cwd,
+          )
         }
       } else if (name === 'patch') {
-        const patchBase = typeof parsedArgs.cwd === 'string' && parsedArgs.cwd ? parsedArgs.cwd : fullCtx.cwd
+        const patchBase =
+          typeof parsedArgs.cwd === 'string' && parsedArgs.cwd ? parsedArgs.cwd : fullCtx.cwd
         assertCoreProtectedForWorkspace(undefined, patchBase, 'write', fullCtx.cwd)
         if (typeof parsedArgs.patch === 'string' && parsedArgs.patch) {
           const { extractPatchPaths } = await import('../guardrails/index.js')
@@ -1269,12 +1295,95 @@ export class ToolRegistry {
       }
     > = {}
     for (const [name, def] of this.tools) {
+      // Only offered via applyToolSearch() when deferral is active.
+      if (name === TOOL_SEARCH_NAME) continue
       out[name] = {
         description: def.description,
         parameters: def.schema,
       }
     }
     return out
+  }
+
+  // ── Tool search (deferred MCP schemas) ─────────────────────────────
+  private readonly loadedDeferred = new Map<string, Set<string>>()
+
+  static isToolSearchEnabled(): boolean {
+    return process.env.MIRA_TOOL_SEARCH === '1' || getConfig().features?.toolSearch === true
+  }
+
+  /** Allowlisted agents keep today's behaviour unless they explicitly list tool_search. */
+  private deferralApplies(agent: string | null | undefined): boolean {
+    if (!ToolRegistry.isToolSearchEnabled()) return false
+    if (!agent || !isKnownAgent(agent)) return true
+    const tpl = getAgentTemplates()[agent]
+    if (!tpl?.tools?.length) return true
+    return tpl.tools.includes(TOOL_SEARCH_NAME)
+  }
+
+  /**
+   * Hide not-yet-loaded MCP tool schemas from the model and offer tool_search instead.
+   * `visible` is the already lane-filtered toolset; this never adds a tool the agent
+   * could not already see (except tool_search itself).
+   */
+  applyToolSearch<T extends Record<string, unknown>>(
+    visible: T,
+    sessionID: string,
+    agent?: string | null,
+  ): Record<string, unknown> {
+    if (!this.deferralApplies(agent)) return visible
+    const loaded = this.loadedDeferred.get(sessionID)
+    const out: Record<string, unknown> = {}
+    let hasDeferred = false
+    for (const [name, def] of Object.entries(visible)) {
+      if (isDeferredName(name) && !loaded?.has(name)) {
+        hasDeferred = true
+        continue
+      }
+      out[name] = def
+    }
+    const search = this.tools.get(TOOL_SEARCH_NAME)
+    if (hasDeferred && search) {
+      out[TOOL_SEARCH_NAME] = { description: search.description, parameters: search.schema }
+    }
+    return out
+  }
+
+  /** Rank deferred tools the agent may use, mark the matches loaded for this session. */
+  searchDeferred(query: string, limit: number, sessionID: string, agent: string | null): JsonValue {
+    let allow: Set<string> | null = null
+    if (agent && isKnownAgent(agent)) {
+      const tpl = getAgentTemplates()[agent]
+      if (tpl?.tools?.length) allow = new Set(tpl.tools)
+    }
+    const candidates = [...this.tools.values()]
+      .filter((t) => isDeferredName(t.name) && (!allow || allow.has(t.name)))
+      .map((t) => ({ name: t.name, description: t.description }))
+    const hits = rankTools(candidates, query, limit)
+    if (hits.length > 0) {
+      let set = this.loadedDeferred.get(sessionID)
+      if (!set) {
+        set = new Set()
+        this.loadedDeferred.set(sessionID, set)
+        if (this.loadedDeferred.size > 500) {
+          const oldest = this.loadedDeferred.keys().next().value
+          if (oldest !== undefined) this.loadedDeferred.delete(oldest)
+        }
+      }
+      for (const h of hits) set.add(h.name)
+    }
+    return {
+      ok: true,
+      matches: hits.map((h) => ({
+        name: h.name,
+        description: h.description,
+        parameters: z.toJSONSchema(this.tools.get(h.name)!.schema) as JsonValue,
+      })),
+      note:
+        hits.length > 0
+          ? 'These tools are now callable. Call them by name.'
+          : `No matching tools among ${candidates.length} available. Try different keywords.`,
+    }
   }
 
   /** For OpenAI-compatible / JSON Schema consumers (debugging) */
