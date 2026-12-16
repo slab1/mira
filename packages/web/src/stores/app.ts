@@ -35,6 +35,8 @@ type AppState = {
   messages: Message[]
   todos: Todo[]
   streaming: boolean
+  /** True after the user pressed Stop on the current session; cleared on the next send or session switch. */
+  stoppedByUser: boolean
   streamText: string
   connected: boolean
   error: string | null
@@ -174,6 +176,7 @@ export function createAppStore(
     messages: [],
     todos: [],
     streaming: false,
+    stoppedByUser: false,
     streamText: '',
     connected: false,
     error: null,
@@ -978,6 +981,7 @@ export function createAppStore(
       queued: [],
       pendingQuestion: null,
       streaming: Boolean(active),
+      stoppedByUser: false,
       streamText: active?.text ?? '',
       error: null,
       errorCode: null,
@@ -1738,6 +1742,7 @@ export function createAppStore(
     setState('messages', (m) => [...m, userMsg])
     setState({
       streaming: true,
+      stoppedByUser: false,
       streamText: '',
       error: null,
       errorCode: null,
@@ -1827,7 +1832,12 @@ export function createAppStore(
     if (id) clearStoredStreamCursor(id)
     stream?.controller.abort()
     if (id && stream) streams.delete(id)
-    setState({ streaming: false, streamText: '', liveStreamEvents: [] })
+    setState({
+      streaming: false,
+      stoppedByUser: Boolean(stream),
+      streamText: '',
+      liveStreamEvents: [],
+    })
   }
 
   /** Answer a pending HITL question (question.ask → question.reply over WS) */
