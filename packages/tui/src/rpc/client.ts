@@ -669,12 +669,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   throw (lastErr as Error) ?? new Error('request failed')
 }
 
-const TUI_TERMINAL_STREAM_STATUSES = new Set([
-  'completed',
-  'failed',
-  'cancelled',
-  'interrupted',
-])
+const TUI_TERMINAL_STREAM_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 
 export type StreamStatusSnapshot = {
   sessionId: string
@@ -732,7 +727,7 @@ function parseTuiSseEventId(eventId: string): { streamId?: string; sequence?: nu
   return Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}
 }
 
-async function consumeTuiSseResponse(
+export async function consumeTuiSseResponse(
   res: Response,
   opts: {
     onEvent: (event: string, data: JsonValue) => void
@@ -790,8 +785,7 @@ async function consumeTuiSseResponse(
       opts.onStreamId?.(frameStreamId)
     }
 
-    const isControlResync =
-      event === 'stream_resync_required' || event === 'stream_overflow'
+    const isControlResync = event === 'stream_resync_required' || event === 'stream_overflow'
     if (isControlResync) {
       if (event === 'stream_resync_required' && frameStreamId) {
         seqByStream.delete(frameStreamId)
@@ -1074,9 +1068,13 @@ export const rpc = {
           (v): v is number => typeof v === 'number' && v > 0,
         )
         const lastMs = lastTimestamps.length ? Math.max(...lastTimestamps) : null
-        const patchLast = src.lastRun?.patching ?? src.lastRun?.improvement ?? src.lastRun?.online ?? null
+        const patchLast =
+          src.lastRun?.patching ?? src.lastRun?.improvement ?? src.lastRun?.online ?? null
         const patchInterval =
-          src.intervals?.patchingMs ?? src.intervals?.improvementMs ?? src.intervals?.onlineMs ?? null
+          src.intervals?.patchingMs ??
+          src.intervals?.improvementMs ??
+          src.intervals?.onlineMs ??
+          null
         const nextMs = patchLast && patchInterval ? patchLast + patchInterval : null
         return {
           ...src,
@@ -1198,17 +1196,12 @@ export const rpc = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
-  getStreamStatus: (
-    id: string,
-    opts: { streamId?: string; idempotencyKey?: string } = {},
-  ) => {
+  getStreamStatus: (id: string, opts: { streamId?: string; idempotencyKey?: string } = {}) => {
     const q = new URLSearchParams()
     if (opts.streamId) q.set('streamId', opts.streamId)
     if (opts.idempotencyKey) q.set('idempotencyKey', opts.idempotencyKey)
     const qs = q.toString() ? `?${q.toString()}` : ''
-    return req<StreamStatusSnapshot>(
-      `/session/${encodeURIComponent(id)}/stream/status${qs}`,
-    )
+    return req<StreamStatusSnapshot>(`/session/${encodeURIComponent(id)}/stream/status${qs}`)
   },
 
   streamPrompt: async (
@@ -1244,7 +1237,8 @@ export const rpc = {
         try {
           const parsed = JSON.parse(t) as { code?: string; error?: string; message?: string }
           if (typeof parsed.code === 'string') code = parsed.code
-          if (typeof parsed.error === 'string' && parsed.error) msg = `${res.status} ${parsed.error}`
+          if (typeof parsed.error === 'string' && parsed.error)
+            msg = `${res.status} ${parsed.error}`
           else if (typeof parsed.message === 'string' && parsed.message)
             msg = `${res.status} ${parsed.message}`
         } catch {}
@@ -1279,9 +1273,7 @@ export const rpc = {
       if (err instanceof ApiError) throw err
       initialErr = err
       if (!progress.lastEventId) {
-        const statusCheck = await rpc
-          .getStreamStatus(id, { idempotencyKey })
-          .catch(() => null)
+        const statusCheck = await rpc.getStreamStatus(id, { idempotencyKey }).catch(() => null)
         if (statusCheck?.activeStream) {
           progress.streamId = statusCheck.activeStream.streamId
           opts.onStreamId?.(statusCheck.activeStream.streamId)
@@ -1452,7 +1444,11 @@ export const rpc = {
       lastAppliedSeqByStream: new Map(),
     }
     let lastErr: unknown = null
-    for (let attempt = 0; attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted; attempt++) {
+    for (
+      let attempt = 0;
+      attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted;
+      attempt++
+    ) {
       if (attempt > 0) {
         await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
         if (opts.signal?.aborted) break
@@ -1501,10 +1497,7 @@ export const rpc = {
         progress.sawTerminal = true
         return
       }
-      const msg =
-        lastErr instanceof Error
-          ? lastErr.message
-          : 'Unable to reattach to active stream'
+      const msg = lastErr instanceof Error ? lastErr.message : 'Unable to reattach to active stream'
       throw new ApiError(503, msg, '', 'STREAM_RECOVERY_EXHAUSTED')
     }
   },

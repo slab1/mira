@@ -1533,7 +1533,7 @@ function parseSseEventId(eventId: string): { streamId?: string; sequence?: numbe
   return Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}
 }
 
-async function consumeWebSseResponse(
+export async function consumeWebSseResponse(
   res: Response,
   opts: {
     onChunk: (chunk: string) => void
