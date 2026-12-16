@@ -10,6 +10,8 @@ export function useFocusTrap(
 ): void {
   createEffect(() => {
     if (!open()) return
+    const previousFocus =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
     queueMicrotask(() => {
       const root = containerRef()
       if (!root) return
@@ -39,6 +41,25 @@ export function useFocusTrap(
       }
     }
     document.addEventListener('keydown', onKey, true)
-    onCleanup(() => document.removeEventListener('keydown', onKey, true))
+    onCleanup(() => {
+      document.removeEventListener('keydown', onKey, true)
+      queueMicrotask(() => {
+        if (typeof document === 'undefined') return
+        const active = document.activeElement
+        if (active && active !== document.body && active.closest?.('[role="dialog"]')) return
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          typeof previousFocus.focus === 'function'
+        ) {
+          previousFocus.focus()
+          return
+        }
+        const composer = document.querySelector<HTMLElement>(
+          '[data-slot="prompt-textarea"], [data-slot="composer"] textarea',
+        )
+        composer?.focus()
+      })
+    })
   })
 }

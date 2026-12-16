@@ -1,7 +1,8 @@
 import type { Hono, Context } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
-import type { SessionPrompt } from '../session/prompt.js'
+import { IdempotencyConflictError, type SessionPrompt } from '../session/prompt.js'
+import { getPendingQuestionsForSession } from '../tools/question.js'
 import { listJobs } from '../tools/task.js'
 import { isKnownAgent } from '../agents/templates.js'
 import type { JsonValue } from '../types/index.js'
@@ -194,6 +195,14 @@ export function mountSessionExtrasRoutes(
     ) {
       return c.json({ error: `unknown agent "${agent}"` }, 400)
     }
+    const idempotencyKeyRaw =
+      c.req.header('Idempotency-Key') ??
+      c.req.header('X-Idempotency-Key') ??
+      (typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey : undefined)
+    const idempotencyKey = idempotencyKeyRaw?.trim()
+    if (idempotencyKey && (idempotencyKey.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey))) {
+      return c.json({ error: 'invalid Idempotency-Key', code: 'INVALID_IDEMPOTENCY_KEY' }, 400)
+    }
     const signal = (c.req.raw as Request & { signal?: AbortSignal })?.signal
     // Who is present (P3.3): the driving owner may be a same-org member, not
     // the session's creator — agents address whoever is actually here.
@@ -203,10 +212,15 @@ export function mountSessionExtrasRoutes(
         maxSteps: maxSteps as number | undefined,
         agent: (agent as string | undefined) ?? undefined,
         attachments: validAttachments.length > 0 ? validAttachments : undefined,
+        idempotencyKey: idempotencyKey || undefined,
+        lastEventId,
         signal,
         callerOwner,
       })
     } catch (err) {
+      if (err instanceof IdempotencyConflictError) {
+        return c.json({ error: err.message, code: err.code }, 409)
+      }
       if (err instanceof WorkspaceLifecycleError) {
         return c.json(
           { error: err.message, code: err.code },
@@ -231,6 +245,25 @@ export function mountSessionExtrasRoutes(
       }
       throw err
     }
+  })
+
+  // Active stream discovery & HITL pending question restoration (CHAT-02)
+  app.get('/session/:id/stream/status', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'session not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    const streamId = c.req.query('streamId') ?? undefined
+    const idempotencyKey = c.req.query('idempotencyKey') ?? undefined
+    const activeStream = prompt.getStreamStatus(id, { streamId, idempotencyKey })
+    const pendingQuestions = getPendingQuestionsForSession(id)
+    return c.json({ sessionId: id, activeStream, pendingQuestions })
+  })
+
+  app.get('/session/:id/questions', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'session not found' }, 404)
+    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    return c.json(getPendingQuestionsForSession(id))
   })
 
   // Resumable SSE chat stream — reconnect to live generation and replay missed events (CHT-02)
@@ -266,12 +299,26 @@ export function mountSessionExtrasRoutes(
     return c.json({ ok: true, aborted })
   })
 
-  // Messages & parts
+  // Messages & parts (supports optional ?limit=&before= window pagination while preserving array format)
   app.get('/session/:id/message', async (c: Context) => {
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     const messages = await prompt.getMessages(id)
+    const limitRaw = c.req.query('limit')
+    const beforeId = c.req.query('before')
+    if (limitRaw !== undefined) {
+      const limit = Math.max(1, Math.min(500, parseInt(limitRaw, 10) || 100))
+      const endIdx = beforeId
+        ? messages.findIndex((m) => m.id === beforeId)
+        : messages.length
+      const effectiveEnd = endIdx >= 0 ? endIdx : messages.length
+      const startIdx = Math.max(0, effectiveEnd - limit)
+      const slice = messages.slice(startIdx, effectiveEnd)
+      c.header('X-Total-Count', String(messages.length))
+      c.header('X-Has-More', startIdx > 0 ? 'true' : 'false')
+      return c.json(slice)
+    }
     return c.json(messages)
   })
 

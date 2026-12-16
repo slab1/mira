@@ -43,6 +43,7 @@ export function QuestionPrompt(props: { store: AppStore }) {
       selections: selections()[qq.header] ?? [],
     }))
     props.store.answerQuestion(question.questionID, answers)
+    setSelections({})
   }
 
   return (

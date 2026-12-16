@@ -11,7 +11,7 @@ import {
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
 import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } from '../api/client'
-import { api, sessionParentId, addPermissionRule } from '../api/client'
+import { api, createIdempotencyKey, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
 import { TurnList, deriveLiveStage } from './SessionTurn'
@@ -47,9 +47,11 @@ const contentOf = (m: Message) => extractMessageDisplayText(m)
 
 function ErrorCard(props: {
   message: string
+  errorCode?: string | null
   fallbackModel?: string
   onSwitchModel?: () => void
   onResetWorkspace?: () => void
+  onReconnect?: () => void
   onRetry?: () => void
   onDismiss: () => void
 }) {
@@ -63,10 +65,18 @@ function ErrorCard(props: {
       props.message,
     )
   const isRateLimit = () => /429|rate limit|quota|overloaded|too many requests/i.test(props.message)
+  const isStreamExhausted = () =>
+    props.errorCode === 'STREAM_RECOVERY_EXHAUSTED' ||
+    /STREAM_RECOVERY_EXHAUSTED|stream connection lost|could not be verified/i.test(props.message)
+  const isStreamInterrupted = () =>
+    props.errorCode === 'STREAM_INTERRUPTED' ||
+    /STREAM_INTERRUPTED|interrupted by a server restart/i.test(props.message)
 
   const title = () => {
     if (isMissingKey()) return 'Provider API key required'
     if (isWorkspaceErr()) return 'Workspace unavailable'
+    if (isStreamInterrupted()) return 'Generation interrupted'
+    if (isStreamExhausted()) return 'Stream connection lost'
     if (isRateLimit()) return 'Model rate limit reached'
     return 'Could not complete request'
   }
@@ -77,6 +87,12 @@ function ErrorCard(props: {
     }
     if (isWorkspaceErr()) {
       return 'The session workspace folder could not be accessed (for example after a server restart or moved directory). Start a fresh chat or choose a workspace.'
+    }
+    if (isStreamInterrupted()) {
+      return 'The previous response was interrupted while streaming (for example during a server restart). Reconnect to sync the saved transcript or retry.'
+    }
+    if (isStreamExhausted()) {
+      return 'The live response stream dropped before finishing and automatic reconnects could not verify completion. Reconnect to check server status and sync messages.'
     }
     if (isRateLimit()) {
       return 'The upstream model provider temporarily throttled requests. Switch models or retry in a moment.'
@@ -139,10 +155,24 @@ function ErrorCard(props: {
             Start fresh chat
           </button>
         </Show>
+        <Show when={(isStreamExhausted() || isStreamInterrupted()) && props.onReconnect}>
+          <button
+            type="button"
+            class="btn btn-solid"
+            onClick={() => props.onReconnect?.()}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            Reconnect &amp; sync
+          </button>
+        </Show>
         <Show when={props.onRetry && !isMissingKey()}>
           <button
             type="button"
-            class={isWorkspaceErr() ? 'btn btn-outline' : 'btn btn-solid'}
+            class={
+              isWorkspaceErr() || isStreamExhausted() || isStreamInterrupted()
+                ? 'btn btn-outline'
+                : 'btn btn-solid'
+            }
             onClick={props.onRetry}
             style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
           >
@@ -234,12 +264,42 @@ function PermissionGateCard(props: {
 }) {
   const [showRaw, setShowRaw] = createSignal(false)
   const [nowMs, setNowMs] = createSignal(Date.now())
+  let allowOnceBtnRef: HTMLButtonElement | undefined
   let timer: number | undefined
   onMount(() => {
+    const previousFocus =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
+    queueMicrotask(() => {
+      if (allowOnceBtnRef && !document.activeElement?.closest?.('.approval-gate [role="dialog"]')) {
+        allowOnceBtnRef.focus()
+      }
+    })
     // Only tick when there is a countdown to show.
     if (props.perm.expiresAt) timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     onCleanup(() => {
       if (timer) clearInterval(timer)
+      queueMicrotask(() => {
+        if (typeof document === 'undefined') return
+        const nextGateBtn = document.querySelector<HTMLElement>(
+          '.approval-gate button:not([disabled])',
+        )
+        if (nextGateBtn) {
+          nextGateBtn.focus()
+          return
+        }
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          typeof previousFocus.focus === 'function'
+        ) {
+          previousFocus.focus()
+          return
+        }
+        const composer = document.querySelector<HTMLElement>(
+          '[data-slot="prompt-textarea"], [data-slot="composer"] textarea',
+        )
+        composer?.focus()
+      })
     })
   })
   const summary = createMemo(() => describePermissionAction(props.perm.tool, props.perm.args))
@@ -375,6 +435,7 @@ function PermissionGateCard(props: {
         }}
       >
         <button
+          ref={allowOnceBtnRef}
           type="button"
           class="btn btn-solid"
           onClick={props.onAllowOnce}
@@ -524,6 +585,9 @@ export function ChatView(props: {
     }))
     props.store.answerQuestion(q.questionID, answers)
     setInlineSel({})
+    queueMicrotask(() => {
+      if (s().pendingPermissions.length === 0) inputRef?.focus()
+    })
   }
 
   // Model selector — sync only on explicit session switch so draft selection sticks
@@ -576,6 +640,7 @@ export function ChatView(props: {
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = createSignal<{
     text: string
     attachments?: AttachmentPayload[]
+    idempotencyKey: string
   } | null>(null)
 
   // Mira Branches & Checkpoints & Live Online Research state
@@ -936,14 +1001,32 @@ export function ChatView(props: {
     })
   })
 
-  // Screen readers: announce only the start and end of a response, not every streamed token.
+  // Screen readers: announce start/end, permission gates, and stream loss transitions concisely.
   const [liveStatus, setLiveStatus] = createSignal('')
   let wasStreaming = false
+  let prevPermCount = 0
+  let prevErrorCode: string | null = null
   createEffect(() => {
     const streaming = !!s().streaming
-    if (streaming && !wasStreaming) setLiveStatus('Mira is responding')
-    else if (!streaming && wasStreaming) setLiveStatus('Response complete')
+    const permCount = s().pendingPermissions.length
+    const errorCode = s().errorCode ?? null
+    if (permCount > prevPermCount) {
+      const latest = s().pendingPermissions[permCount - 1]
+      setLiveStatus(`Permission required for ${latest?.tool ?? 'tool'}`)
+    } else if (
+      errorCode &&
+      errorCode !== prevErrorCode &&
+      (errorCode === 'STREAM_RECOVERY_EXHAUSTED' || errorCode === 'STREAM_INTERRUPTED')
+    ) {
+      setLiveStatus('Stream connection lost')
+    } else if (streaming && !wasStreaming) {
+      setLiveStatus('Mira is responding')
+    } else if (!streaming && wasStreaming) {
+      setLiveStatus('Response complete')
+    }
     wasStreaming = streaming
+    prevPermCount = permCount
+    prevErrorCode = errorCode
   })
 
   const markManualScroll = () => {
@@ -988,13 +1071,21 @@ export function ChatView(props: {
       const attachments = extractAttachmentsPayload(pills)
       const effectiveText = buildEffectivePrompt(props.store.input().trim(), pills)
       if (!effectiveText && attachments.length === 0) return
+      const idempotencyKey = createIdempotencyKey()
       setFilePills([])
+      setLastSubmittedPrompt({
+        text: effectiveText,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        idempotencyKey,
+      })
       setPinned(true)
       scrollToBottom(false)
       void props.store.sendPrompt(
         effectiveText,
         selectedModel() || undefined,
         attachments.length > 0 ? attachments : undefined,
+        undefined,
+        { idempotencyKey },
       )
     }
     if (e.key === 'Escape' && s().streaming) {
@@ -1137,10 +1228,12 @@ export function ChatView(props: {
     const attachments = extractAttachmentsPayload(pills)
     const effectiveText = buildEffectivePrompt(raw, pills)
     if (!effectiveText && attachments.length === 0) return
+    const idempotencyKey = createIdempotencyKey()
     setFilePills([])
     setLastSubmittedPrompt({
       text: effectiveText,
       attachments: attachments.length > 0 ? attachments : undefined,
+      idempotencyKey,
     })
     setPinned(true)
     scrollToBottom(false)
@@ -1148,6 +1241,8 @@ export function ChatView(props: {
       effectiveText,
       selectedModel() || undefined,
       attachments.length > 0 ? attachments : undefined,
+      undefined,
+      { idempotencyKey },
     )
   }
 
@@ -1851,6 +1946,29 @@ export function ChatView(props: {
               }
             >
               <Show when={s().messages.length > 0}>
+                <Show when={s().hasEarlierMessages}>
+                  <div style={{ display: 'flex', 'justify-content': 'center', padding: '4px 0' }}>
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      disabled={s().loadingEarlierMessages}
+                      onClick={() => void props.store.loadEarlierMessages()}
+                      aria-label="Load earlier messages"
+                      style={{
+                        padding: '5px 12px',
+                        'font-size': 'var(--fs-xs)',
+                        border: '1px solid var(--border)',
+                        'border-radius': 'var(--r-md)',
+                        color: 'var(--fg-muted)',
+                      }}
+                    >
+                      {s().loadingEarlierMessages
+                        ? 'Loading earlier messages…'
+                        : 'Load earlier messages'}
+                    </button>
+                  </div>
+                </Show>
+
                 {/* Pinned messages strip */}
                 <Show when={pinnedIds().size > 0}>
                   <div
@@ -2550,6 +2668,7 @@ export function ChatView(props: {
           <div style={{ 'margin-bottom': '8px' }}>
             <ErrorCard
               message={s().error!}
+              errorCode={s().errorCode}
               fallbackModel={fallbackConfiguredModel()}
               onSwitchModel={() => {
                 const next = fallbackConfiguredModel()
@@ -2562,15 +2681,29 @@ export function ChatView(props: {
                 props.store.startDraft()
                 queueMicrotask(() => inputRef?.focus())
               }}
+              onReconnect={() => {
+                props.store.clearError()
+                void props.store.reconnectActiveStream()
+              }}
               onDismiss={() => props.store.clearError()}
               onRetry={() => {
+                const code = s().errorCode
                 props.store.clearError()
                 const prev = lastSubmittedPrompt()
                 if (prev) {
+                  const key =
+                    code === 'IDEMPOTENCY_KEY_CONFLICT'
+                      ? createIdempotencyKey()
+                      : prev.idempotencyKey
+                  if (key !== prev.idempotencyKey) {
+                    setLastSubmittedPrompt({ ...prev, idempotencyKey: key })
+                  }
                   void props.store.sendPrompt(
                     prev.text,
                     selectedModel() || undefined,
                     prev.attachments,
+                    undefined,
+                    { idempotencyKey: key },
                   )
                 } else {
                   queueMicrotask(() => inputRef?.focus())
@@ -2617,10 +2750,12 @@ export function ChatView(props: {
               const attachments = extractAttachmentsPayload(pills)
               const effectiveText = buildEffectivePrompt(raw, pills)
               if (!effectiveText && attachments.length === 0) return
+              const idempotencyKey = createIdempotencyKey()
               setFilePills([])
               setLastSubmittedPrompt({
                 text: effectiveText,
                 attachments: attachments.length > 0 ? attachments : undefined,
+                idempotencyKey,
               })
               setPinned(true)
               scrollToBottom(false)
@@ -2628,6 +2763,8 @@ export function ChatView(props: {
                 effectiveText,
                 selectedModel() || undefined,
                 attachments.length > 0 ? attachments : undefined,
+                undefined,
+                { idempotencyKey },
               )
             }}
             onStop={() => props.store.stopStream()}

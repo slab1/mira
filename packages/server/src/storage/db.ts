@@ -202,10 +202,22 @@ export async function migrate(db: MiraDB) {
       last_sequence INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      closed_at INTEGER
+      closed_at INTEGER,
+      idempotency_key TEXT,
+      request_hash TEXT
     );
     CREATE INDEX IF NOT EXISTS chat_streams_session_idx ON chat_streams(session_id, status);
     CREATE INDEX IF NOT EXISTS chat_streams_updated_idx ON chat_streams(updated_at);
+
+    CREATE TABLE IF NOT EXISTS chat_stream_events (
+      stream_id TEXT NOT NULL REFERENCES chat_streams(id) ON DELETE CASCADE,
+      sequence INTEGER NOT NULL,
+      event TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (stream_id, sequence)
+    );
+    CREATE INDEX IF NOT EXISTS chat_stream_events_created_idx ON chat_stream_events(created_at);
 
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
@@ -341,6 +353,8 @@ export async function migrate(db: MiraDB) {
   addColumn('sessions', 'merged_at', 'INTEGER')
   addColumn('sessions', 'merge_summary', 'TEXT')
   addColumn('jobs', 'workspace_id', 'TEXT')
+  addColumn('chat_streams', 'idempotency_key', 'TEXT')
+  addColumn('chat_streams', 'request_hash', 'TEXT')
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_project_id_idx ON sessions(project_id);`)
   } catch {}
@@ -352,6 +366,9 @@ export async function migrate(db: MiraDB) {
   } catch {}
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS jobs_workspace_idx ON jobs(workspace_id);`)
+  } catch {}
+  try {
+    sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS chat_streams_session_idem_idx ON chat_streams(session_id, idempotency_key) WHERE idempotency_key IS NOT NULL;`)
   } catch {}
   try {
     sqlite.exec(`

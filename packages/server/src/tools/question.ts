@@ -18,6 +18,21 @@ const questionSchema = z.object({
   })),
 })
 
+export interface PendingQuestionRecord {
+  questionID: string
+  sessionID: string
+  questions: z.infer<typeof questionSchema>['questions']
+  createdAt: number
+}
+
+const pendingQuestionsBySession = new Map<string, Map<string, PendingQuestionRecord>>()
+
+export function getPendingQuestionsForSession(sessionID: string): PendingQuestionRecord[] {
+  const map = pendingQuestionsBySession.get(sessionID)
+  if (!map || map.size === 0) return []
+  return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
+}
+
 export const questionTool = {
   name: "question",
   description: "Ask the user a clarifying question. Use when requirements are ambiguous or you need a decision before proceeding. Pauses execution until user replies.",
@@ -29,13 +44,25 @@ export const questionTool = {
       return { asked: false, error: "No bus available — cannot reach user" }
     }
     const questionID = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const now = Date.now()
+    let sessionMap = pendingQuestionsBySession.get(ctx.sessionID)
+    if (!sessionMap) {
+      sessionMap = new Map()
+      pendingQuestionsBySession.set(ctx.sessionID, sessionMap)
+    }
+    sessionMap.set(questionID, {
+      questionID,
+      sessionID: ctx.sessionID,
+      questions,
+      createdAt: now,
+    })
 
     // Publish question event → TUI/web renders interactive prompt
     bus.publish({
       type: "question.ask",
       sessionID: ctx.sessionID,
       payload: { questionID, questions, tool: "question" },
-      timestamp: Date.now(),
+      timestamp: now,
     })
 
     // Pause the loop until the user replies via WS (question.reply with matching id)
@@ -55,6 +82,12 @@ export const questionTool = {
       return { asked: true, questionID, answered: true, answers }
     } catch {
       return { asked: true, questionID, answered: false, note: "User did not answer in time — proceeding with best judgment." }
+    } finally {
+      const map = pendingQuestionsBySession.get(ctx.sessionID)
+      if (map) {
+        map.delete(questionID)
+        if (map.size === 0) pendingQuestionsBySession.delete(ctx.sessionID)
+      }
     }
   },
 } satisfies ToolDef<typeof questionSchema>

@@ -33,7 +33,6 @@ const mockRpc = {
 }
 
 const mockSocket = { ws: undefined, connect: mock(() => {}), send: mock(() => {}) }
-mock.module('../src/rpc/client', () => ({ rpc: mockRpc, createSocket: () => mockSocket }))
 const { createSessionStore } = await import('../src/stores/session')
 
 describe('CHT-03: TUI cross-session stream isolation', () => {
@@ -42,7 +41,7 @@ describe('CHT-03: TUI cross-session stream isolation', () => {
     let dispose!: () => void
     createRoot((d) => {
       dispose = d
-      store = createSessionStore()
+      store = createSessionStore(mockRpc as any, (() => mockSocket) as any)
     })
 
     try {

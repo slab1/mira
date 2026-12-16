@@ -42,12 +42,55 @@ export const streamEventTypeSchema = z.enum([
   'verification_state',
   'completion_report',
   'stream_status',
+  'stream_resync_required',
+  'stream_overflow',
   'finish',
   'aborted',
   'error',
   'usage',
 ])
 export type StreamEventType = z.infer<typeof streamEventTypeSchema>
+
+export const streamResyncReasonSchema = z.enum([
+  'server_restarted',
+  'replay_window_expired',
+  'stream_terminal',
+  'stream_superseded',
+  'idempotent_replay',
+  'cursor_ahead_of_stream',
+])
+export type StreamResyncReason = z.infer<typeof streamResyncReasonSchema>
+
+export const TERMINAL_STREAM_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const)
+
+/** Canonical cross-client check for whether an SSE event denotes stream termination. */
+export function isTerminalStreamEvent(event: string, payload?: JsonValue): boolean {
+  if (event === 'finish' || event === 'aborted') return true
+  if (
+    event === 'error' &&
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    (payload as Record<string, JsonValue>).terminal === true
+  ) {
+    return true
+  }
+  if (
+    event === 'stream_status' &&
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload)
+  ) {
+    const status = (payload as Record<string, JsonValue>).status
+    return typeof status === 'string' && TERMINAL_STREAM_STATUSES.has(status as 'completed')
+  }
+  return false
+}
 
 export const durableStreamEnvelopeSchema = z.object({
   conversation_id: z.string().optional(),

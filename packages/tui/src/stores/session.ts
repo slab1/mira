@@ -13,14 +13,15 @@
 import { createSignal, onCleanup } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import {
-  rpc,
-  createSocket,
+  rpc as defaultRpc,
+  createSocket as defaultCreateSocket,
   type Session,
   type Message,
   type Todo,
   type BusEvent,
   type Part,
   type JsonValue,
+  type StreamStatusSnapshot,
 } from '../rpc/client'
 
 export type PendingPermission = {
@@ -78,7 +79,10 @@ function uid() {
   return Math.random().toString(36).slice(2, 9)
 }
 
-export function createSessionStore() {
+export function createSessionStore(
+  rpc: typeof defaultRpc = defaultRpc,
+  createSocket: typeof defaultCreateSocket = defaultCreateSocket,
+) {
   const [state, setState] = createStore<SessionState>({
     sessions: [],
     currentId: null,
@@ -356,7 +360,7 @@ export function createSessionStore() {
   ) {
     setState('error', null)
     try {
-      const body: Parameters<typeof rpc.createSession>[0] = {}
+      const body: Parameters<typeof defaultRpc.createSession>[0] = {}
       if (title) body.title = title
       if (model) body.model = model
       if (agent) body.agent = agent
@@ -416,7 +420,27 @@ export function createSessionStore() {
       error: null,
       doomLoop: null,
     })
-    await Promise.all([loadMessages(id, generation), loadTodos(id, generation)])
+    const [, , statusRes] = await Promise.all([
+      loadMessages(id, generation),
+      loadTodos(id, generation),
+      rpc.getStreamStatus?.(id).catch(() => null) ?? Promise.resolve(null),
+    ])
+    if (!isCurrentSelection(id, generation)) return
+    if (statusRes?.pendingQuestions && statusRes.pendingQuestions.length > 0) {
+      const pq = statusRes.pendingQuestions[0]!
+      setState('pendingQuestion', {
+        questionID: pq.questionID,
+        sessionID: id,
+        questions: pq.questions,
+      })
+    }
+    if (
+      statusRes?.activeStream?.status === 'running' &&
+      !activeStreams.has(id) &&
+      typeof rpc.attachStream === 'function'
+    ) {
+      void attachExistingStream(id, statusRes.activeStream)
+    }
   }
 
   async function deleteSession(id: string) {
@@ -527,6 +551,7 @@ export function createSessionStore() {
   type ActiveStreamSession = {
     sessionId: string
     asstId: string
+    streamId?: string
     streamText: string
     streamStartAt: number
     streamEvents: StreamEvent[]
@@ -534,6 +559,204 @@ export function createSessionStore() {
   }
 
   const activeStreams = new Map<string, ActiveStreamSession>()
+
+  function upsertTuiToolPart(
+    parts: Part[],
+    nextPart: Part,
+  ): Part[] {
+    const callId = nextPart.toolCallID
+    if (callId) {
+      const idx = parts.findIndex(
+        (p) => p.type === nextPart.type && p.toolCallID === callId,
+      )
+      if (idx !== -1) {
+        const prev = parts[idx]!
+        const copy = [...parts]
+        copy[idx] = {
+          ...prev,
+          ...nextPart,
+          id: prev.id || nextPart.id,
+        }
+        return copy
+      }
+    }
+    return [...parts, nextPart]
+  }
+
+  function handleStreamEvent(
+    targetSessionId: string,
+    streamSession: ActiveStreamSession,
+    event: string,
+    data: JsonValue,
+  ) {
+    const d = (typeof data === 'object' && data !== null && !Array.isArray(data)
+      ? data
+      : {}) as Record<string, JsonValue>
+    const eventItem: StreamEvent = { type: event, data, at: Date.now() }
+    streamSession.streamEvents.push(eventItem)
+
+    if (state.currentId === targetSessionId) {
+      setState('streamEvents', (ev) => [...ev, eventItem])
+    }
+
+    if (event === 'text_delta') {
+      const delta = (d.delta as string) ?? (d.text as string) ?? (d.content as string) ?? ''
+      if (delta) {
+        streamSession.streamText += String(delta)
+        if (state.currentId === targetSessionId) {
+          setState('streamText', streamSession.streamText)
+          setState('messages', (msgs) =>
+            msgs.map((mm) =>
+              mm.id === streamSession.asstId
+                ? {
+                    ...mm,
+                    parts: (mm.parts ?? []).map((p) =>
+                      p.type === 'text' ? { ...p, text: (p.text ?? '') + String(delta) } : p,
+                    ),
+                  }
+                : mm,
+            ),
+          )
+        }
+      }
+    } else if (event === 'tool_call' || event === 'tool_execute') {
+      const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
+      const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? uid()
+      if (state.currentId === targetSessionId) {
+        setState('messages', (msgs) =>
+          msgs.map((mm) =>
+            mm.id === streamSession.asstId
+              ? {
+                  ...mm,
+                  parts: upsertTuiToolPart(mm.parts ?? [], {
+                    id: `p-${uid()}`,
+                    messageID: streamSession.asstId,
+                    sessionID: targetSessionId,
+                    type: 'tool-call',
+                    tool,
+                    toolCallID,
+                    args:
+                      (d.args as Record<string, JsonValue>) ??
+                      (d.input as Record<string, JsonValue>) ??
+                      {},
+                    createdAt: Date.now(),
+                  } as Part),
+                }
+              : mm,
+          ),
+        )
+      }
+    } else if (event === 'tool_result') {
+      const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
+      const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? ''
+      if (state.currentId === targetSessionId) {
+        setState('messages', (msgs) =>
+          msgs.map((mm) =>
+            mm.id === streamSession.asstId
+              ? {
+                  ...mm,
+                  parts: upsertTuiToolPart(mm.parts ?? [], {
+                    id: `p-${uid()}`,
+                    messageID: streamSession.asstId,
+                    sessionID: targetSessionId,
+                    type: 'tool-result',
+                    tool,
+                    toolCallID,
+                    result: (d.result as JsonValue) ?? (d.output as JsonValue) ?? data,
+                    isError: Boolean(d.isError),
+                    createdAt: Date.now(),
+                  } as Part),
+                }
+              : mm,
+          ),
+        )
+      }
+    } else if (event === 'permission_ask') {
+      if (state.currentId === targetSessionId) {
+        setState('pendingPermission', {
+          toolCallID: (d.toolCallID as string) ?? (d.id as string) ?? uid(),
+          tool: (d.tool as string) ?? 'unknown',
+          args: (d.args as Record<string, JsonValue>) ?? {},
+          sessionID: targetSessionId,
+        })
+      }
+    } else if (event === 'stream_resync_required') {
+      scheduleLoadMessages(targetSessionId, true)
+      if (
+        state.currentId === targetSessionId &&
+        (d.reason === 'server_restarted' || d.current_status === 'interrupted')
+      ) {
+        setState('error', 'Stream interrupted by server restart — synced partial transcript.')
+      }
+    } else if (event === 'stream_status') {
+      const status = typeof d.status === 'string' ? d.status : ''
+      if (status === 'failed' || status === 'interrupted') {
+        const msg =
+          typeof d.error === 'string' && d.error
+            ? d.error
+            : status === 'interrupted'
+              ? 'Stream interrupted before completion.'
+              : 'Stream failed before completion.'
+        if (state.currentId === targetSessionId && !state.error) {
+          setState('error', msg)
+        }
+      }
+    }
+  }
+
+  async function attachExistingStream(
+    targetSessionId: string,
+    activeInfo: NonNullable<StreamStatusSnapshot['activeStream']>,
+  ) {
+    if (!targetSessionId || activeStreams.has(targetSessionId)) return
+    if (typeof rpc.attachStream !== 'function') return
+
+    const sessionAbort = new AbortController()
+    const asstId = activeInfo.messageId || `asst-${uid()}`
+    const streamSession: ActiveStreamSession = {
+      sessionId: targetSessionId,
+      asstId,
+      streamId: activeInfo.streamId,
+      streamText: '',
+      streamStartAt: activeInfo.startedAt || Date.now(),
+      streamEvents: [],
+      abort: sessionAbort,
+    }
+    activeStreams.set(targetSessionId, streamSession)
+    if (state.currentId === targetSessionId) {
+      setState({
+        streaming: true,
+        streamStartAt: streamSession.streamStartAt,
+        error: null,
+      })
+    }
+
+    try {
+      await rpc.attachStream(targetSessionId, {
+        streamId: activeInfo.streamId,
+        lastEventId: `${activeInfo.streamId}:0`,
+        signal: sessionAbort.signal,
+        onStreamId: (sid) => {
+          streamSession.streamId = sid
+        },
+        onEvent: (event, data) =>
+          handleStreamEvent(targetSessionId, streamSession, event, data),
+      })
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError' && state.currentId === targetSessionId) {
+        setState('error', (e as Error).message)
+      }
+    } finally {
+      if (activeStreams.get(targetSessionId) === streamSession) {
+        activeStreams.delete(targetSessionId)
+      }
+      if (state.currentId === targetSessionId) {
+        setState({ streaming: false, streamText: '', streamStartAt: null })
+        await loadMessages(targetSessionId)
+      }
+      void loadCost()
+    }
+  }
 
   async function sendPrompt(text?: string, model?: string) {
     const prompt = (text ?? input()).trim()
@@ -617,104 +840,11 @@ export function createSessionStore() {
       await rpc.streamPrompt(targetSessionId, prompt, {
         model,
         signal: sessionAbort.signal,
-        onEvent: (event, data) => {
-          const d = data as Record<string, JsonValue>
-          const eventItem: StreamEvent = { type: event, data, at: Date.now() }
-          streamSession.streamEvents.push(eventItem)
-
-          if (state.currentId === targetSessionId) {
-            setState('streamEvents', (ev) => [...ev, eventItem])
-          }
-
-          if (event === 'text_delta') {
-            const delta = (d.delta as string) ?? (d.text as string) ?? (d.content as string) ?? ''
-            if (delta) {
-              streamSession.streamText += String(delta)
-              if (state.currentId === targetSessionId) {
-                setState('streamText', streamSession.streamText)
-                setState('messages', (msgs) =>
-                  msgs.map((mm) =>
-                    mm.id === asstId
-                      ? {
-                          ...mm,
-                          parts: (mm.parts ?? []).map((p) =>
-                            p.type === 'text' ? { ...p, text: (p.text ?? '') + String(delta) } : p,
-                          ),
-                        }
-                      : mm,
-                  ),
-                )
-              }
-            }
-          } else if (event === 'tool_call' || event === 'tool_execute') {
-            const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
-            const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? uid()
-            if (state.currentId === targetSessionId) {
-              setState('messages', (msgs) =>
-                msgs.map((mm) =>
-                  mm.id === asstId
-                    ? {
-                        ...mm,
-                        parts: [
-                          ...(mm.parts ?? []),
-                          {
-                            id: `p-${uid()}`,
-                            messageID: asstId,
-                            sessionID: targetSessionId,
-                            type: 'tool-call',
-                            tool,
-                            toolCallID,
-                            args:
-                              (d.args as Record<string, JsonValue>) ??
-                              (d.input as Record<string, JsonValue>) ??
-                              {},
-                            createdAt: Date.now(),
-                          } as Part,
-                        ],
-                      }
-                    : mm,
-                ),
-              )
-            }
-          } else if (event === 'tool_result') {
-            const tool = (d.tool as string) ?? (d.name as string) ?? 'tool'
-            const toolCallID = (d.toolCallID as string) ?? (d.id as string) ?? ''
-            if (state.currentId === targetSessionId) {
-              setState('messages', (msgs) =>
-                msgs.map((mm) =>
-                  mm.id === asstId
-                    ? {
-                        ...mm,
-                        parts: [
-                          ...(mm.parts ?? []),
-                          {
-                            id: `p-${uid()}`,
-                            messageID: asstId,
-                            sessionID: targetSessionId,
-                            type: 'tool-result',
-                            tool,
-                            toolCallID,
-                            result: (d.result as JsonValue) ?? (d.output as JsonValue) ?? data,
-                            isError: Boolean(d.isError),
-                            createdAt: Date.now(),
-                          } as Part,
-                        ],
-                      }
-                    : mm,
-                ),
-              )
-            }
-          } else if (event === 'permission_ask') {
-            if (state.currentId === targetSessionId) {
-              setState('pendingPermission', {
-                toolCallID: (d.toolCallID as string) ?? (d.id as string) ?? uid(),
-                tool: (d.tool as string) ?? 'unknown',
-                args: (d.args as Record<string, JsonValue>) ?? {},
-                sessionID: targetSessionId,
-              })
-            }
-          }
+        onStreamId: (sid) => {
+          streamSession.streamId = sid
         },
+        onEvent: (event, data) =>
+          handleStreamEvent(targetSessionId, streamSession, event, data),
       })
     } catch (e) {
       if ((e as Error).name !== 'AbortError' && state.currentId === targetSessionId) {

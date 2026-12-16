@@ -506,11 +506,13 @@ const TOKEN_CLEARED_KEY = 'mira_token_cleared'
 export class ApiError extends Error {
   status: number
   body: string
-  constructor(status: number, message: string, body = '') {
+  code?: string
+  constructor(status: number, message: string, body = '', code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.body = body
+    if (code) this.code = code
   }
 }
 
@@ -674,15 +676,76 @@ const TUI_TERMINAL_STREAM_STATUSES = new Set([
   'interrupted',
 ])
 
+export type StreamStatusSnapshot = {
+  sessionId: string
+  activeStream: {
+    streamId: string
+    sessionId: string
+    messageId: string
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+    currentSequence: number
+    earliestRetainedSeq: number
+    startedAt: number
+    updatedAt: number
+    completedAt?: number | null
+    error?: string | null
+  } | null
+  pendingQuestions: Array<{
+    questionID: string
+    questions: Array<{
+      question: string
+      header: string
+      options: Array<{ label: string; description: string }>
+      multiple?: boolean
+    }>
+  }>
+}
+
+export type TuiStreamProgress = {
+  lastEventId?: string
+  streamId?: string
+  sawTerminal: boolean
+  lastAppliedSeqByStream?: Map<string, number>
+}
+
+function createTuiIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {}
+  return `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function parseTuiSseEventId(eventId: string): { streamId?: string; sequence?: number } {
+  if (!eventId) return {}
+  const colonIdx = eventId.lastIndexOf(':')
+  if (colonIdx > 0) {
+    const streamId = eventId.slice(0, colonIdx)
+    const seq = Number(eventId.slice(colonIdx + 1))
+    return {
+      streamId,
+      ...(Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}),
+    }
+  }
+  const seq = Number(eventId)
+  return Number.isInteger(seq) && seq >= 0 ? { sequence: seq } : {}
+}
+
 async function consumeTuiSseResponse(
   res: Response,
-  opts: { onEvent: (event: string, data: JsonValue) => void },
-  progress: { lastEventId?: string; sawTerminal: boolean },
+  opts: {
+    onEvent: (event: string, data: JsonValue) => void
+    onStreamId?: (streamId: string) => void
+    onEventId?: (eventId: string, streamId?: string) => void
+  },
+  progress: TuiStreamProgress,
 ): Promise<void> {
   if (!res.body) return
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  const seqByStream = (progress.lastAppliedSeqByStream ??= new Map<string, number>())
 
   const processFrame = (frame: string) => {
     if (!frame.trim()) return
@@ -698,10 +761,13 @@ async function consumeTuiSseResponse(
         dataLines.push(data.startsWith(' ') ? data.slice(1) : data)
       }
     }
-    if (eventId) progress.lastEventId = eventId
-    if (dataLines.length === 0) return
+    if (dataLines.length === 0) {
+      if (eventId) progress.lastEventId = eventId
+      return
+    }
     const dataStr = dataLines.join('\n')
     if (dataStr === '[DONE]') {
+      if (eventId) progress.lastEventId = eventId
       progress.sawTerminal = true
       return
     }
@@ -710,15 +776,45 @@ async function consumeTuiSseResponse(
       parsed = JSON.parse(dataStr) as JsonValue
     } catch {}
 
+    const payloadObj =
+      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, JsonValue>)
+        : null
+    const parsedId = parseTuiSseEventId(eventId)
+    const frameStreamId =
+      (typeof payloadObj?.stream_id === 'string' && payloadObj.stream_id) ||
+      parsedId.streamId ||
+      progress.streamId
+    if (frameStreamId && progress.streamId !== frameStreamId) {
+      progress.streamId = frameStreamId
+      opts.onStreamId?.(frameStreamId)
+    }
+
+    const isControlResync =
+      event === 'stream_resync_required' || event === 'stream_overflow'
+    if (isControlResync) {
+      if (event === 'stream_resync_required' && frameStreamId) {
+        seqByStream.delete(frameStreamId)
+      }
+    } else if (eventId) {
+      if (parsedId.sequence !== undefined) {
+        const key = frameStreamId || '_default'
+        const prevSeq = seqByStream.get(key) ?? -1
+        if (parsedId.sequence <= prevSeq) {
+          return
+        }
+        seqByStream.set(key, parsedId.sequence)
+      }
+      progress.lastEventId = eventId
+      opts.onEventId?.(eventId, frameStreamId)
+    }
+
     if (event === 'finish' || event === 'aborted') {
       progress.sawTerminal = true
-    } else if (
-      event === 'stream_status' &&
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      !Array.isArray(parsed)
-    ) {
-      const status = (parsed as Record<string, JsonValue>).status
+    } else if (event === 'error' && payloadObj?.terminal === true) {
+      progress.sawTerminal = true
+    } else if (event === 'stream_status' && payloadObj) {
+      const status = payloadObj.status
       if (typeof status === 'string' && TUI_TERMINAL_STREAM_STATUSES.has(status)) {
         progress.sawTerminal = true
       }
@@ -1102,59 +1198,146 @@ export const rpc = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
+  getStreamStatus: (
+    id: string,
+    opts: { streamId?: string; idempotencyKey?: string } = {},
+  ) => {
+    const q = new URLSearchParams()
+    if (opts.streamId) q.set('streamId', opts.streamId)
+    if (opts.idempotencyKey) q.set('idempotencyKey', opts.idempotencyKey)
+    const qs = q.toString() ? `?${q.toString()}` : ''
+    return req<StreamStatusSnapshot>(
+      `/session/${encodeURIComponent(id)}/stream/status${qs}`,
+    )
+  },
+
   streamPrompt: async (
     id: string,
     prompt: string,
     opts: {
       model?: string
+      idempotencyKey?: string
       onEvent: (event: string, data: JsonValue) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
       signal?: AbortSignal
     },
   ) => {
-    const res = await fetch(`${getBaseUrl()}/session/${id}/prompt`, {
-      method: 'POST',
-      headers: {
-        ...authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
-      },
-      body: JSON.stringify({ prompt, model: opts.model }),
-      signal: opts.signal,
-    })
-    if (!res.ok) {
-      const t = await res.text().catch(() => '')
-      throw new Error(`prompt failed ${res.status}: ${t}`)
-    }
-    if (!res.body) {
-      const t = await res.text()
-      opts.onEvent('text_delta', t as JsonValue)
-      return
+    const idempotencyKey = opts.idempotencyKey || createTuiIdempotencyKey()
+    const sendPromptPost = async () => {
+      const res = await fetch(`${getBaseUrl()}/session/${encodeURIComponent(id)}/prompt`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders({
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            'Idempotency-Key': idempotencyKey,
+          }),
+        },
+        body: JSON.stringify({ prompt, model: opts.model, idempotencyKey }),
+        signal: opts.signal,
+      })
+      if (!res.ok) {
+        const t = await res.text().catch(() => '')
+        let code: string | undefined
+        let msg = `prompt failed ${res.status}: ${t}`
+        try {
+          const parsed = JSON.parse(t) as { code?: string; error?: string; message?: string }
+          if (typeof parsed.code === 'string') code = parsed.code
+          if (typeof parsed.error === 'string' && parsed.error) msg = `${res.status} ${parsed.error}`
+          else if (typeof parsed.message === 'string' && parsed.message)
+            msg = `${res.status} ${parsed.message}`
+        } catch {}
+        throw new ApiError(res.status, msg, t, code)
+      }
+      return res
     }
 
-    const progress: { lastEventId?: string; sawTerminal: boolean } = {
+    const progress: TuiStreamProgress = {
       lastEventId: undefined,
+      streamId: undefined,
       sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
     }
     let initialErr: unknown = null
-    try {
+
+    const runInitial = async () => {
+      const res = await sendPromptPost()
+      if (!res.body) {
+        const t = await res.text()
+        opts.onEvent('text_delta', t as JsonValue)
+        progress.sawTerminal = true
+        return
+      }
       await consumeTuiSseResponse(res, opts, progress)
+    }
+
+    try {
+      await runInitial()
     } catch (err) {
       if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
-      if (!progress.lastEventId) throw err
+      if (err instanceof ApiError) throw err
       initialErr = err
+      if (!progress.lastEventId) {
+        const statusCheck = await rpc
+          .getStreamStatus(id, { idempotencyKey })
+          .catch(() => null)
+        if (statusCheck?.activeStream) {
+          progress.streamId = statusCheck.activeStream.streamId
+          opts.onStreamId?.(statusCheck.activeStream.streamId)
+          if (TUI_TERMINAL_STREAM_STATUSES.has(statusCheck.activeStream.status)) {
+            opts.onEvent('stream_resync_required', {
+              stream_id: statusCheck.activeStream.streamId,
+              message_id: statusCheck.activeStream.messageId,
+              reason:
+                statusCheck.activeStream.status === 'interrupted'
+                  ? 'server_restarted'
+                  : 'idempotent_replay',
+              current_status: statusCheck.activeStream.status,
+              last_sequence: statusCheck.activeStream.currentSequence,
+            })
+            opts.onEvent('stream_status', {
+              stream_id: statusCheck.activeStream.streamId,
+              message_id: statusCheck.activeStream.messageId,
+              status: statusCheck.activeStream.status,
+            })
+            progress.sawTerminal = true
+            return
+          }
+          progress.lastEventId = `${statusCheck.activeStream.streamId}:0`
+          initialErr = null
+        } else {
+          await new Promise((r) => setTimeout(r, 300))
+          if (opts.signal?.aborted) throw err
+          try {
+            await runInitial()
+            initialErr = null
+          } catch (retryErr) {
+            if (opts.signal?.aborted || (retryErr as Error)?.name === 'AbortError') throw retryErr
+            if (retryErr instanceof ApiError) throw retryErr
+            initialErr = retryErr
+          }
+        }
+      }
     }
 
     let attempt = 0
     while (
       !progress.sawTerminal &&
       !opts.signal?.aborted &&
-      progress.lastEventId &&
+      (progress.lastEventId || progress.streamId) &&
       attempt < 3
     ) {
       attempt++
       await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
       if (opts.signal?.aborted) break
+      const cursor = progress.lastEventId ?? `${progress.streamId}:0`
       try {
-        const resumed = await rpc.resumeStream(id, progress.lastEventId, {
+        const resumed = await rpc.resumeStream(id, cursor, {
+          streamId: progress.streamId,
           onEvent: opts.onEvent,
+          onStreamId: opts.onStreamId,
+          onEventId: opts.onEventId,
           signal: opts.signal,
           progress,
         })
@@ -1163,10 +1346,40 @@ export const rpc = {
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
         initialErr = err
+        if (
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 404 || err.status === 409)
+        ) {
+          break
+        }
       }
     }
-    if (initialErr && !progress.sawTerminal && !opts.signal?.aborted) {
-      throw initialErr
+    if (!progress.sawTerminal && !opts.signal?.aborted) {
+      const statusCheck = await rpc
+        .getStreamStatus(id, { streamId: progress.streamId, idempotencyKey })
+        .catch(() => null)
+      const active = statusCheck?.activeStream
+      if (active && TUI_TERMINAL_STREAM_STATUSES.has(active.status)) {
+        opts.onEvent('stream_resync_required', {
+          stream_id: active.streamId,
+          message_id: active.messageId,
+          reason: active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+          current_status: active.status,
+          last_sequence: active.currentSequence,
+        })
+        opts.onEvent('stream_status', {
+          stream_id: active.streamId,
+          message_id: active.messageId,
+          status: active.status,
+        })
+        progress.sawTerminal = true
+        return
+      }
+      const fallbackMsg =
+        initialErr instanceof Error
+          ? initialErr.message
+          : 'Stream disconnected before completion and recovery was exhausted'
+      throw new ApiError(503, fallbackMsg, '', 'STREAM_RECOVERY_EXHAUSTED')
     }
   },
 
@@ -1174,20 +1387,31 @@ export const rpc = {
     id: string,
     lastEventId: string,
     opts: {
+      streamId?: string
       onEvent: (event: string, data: JsonValue) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
       signal?: AbortSignal
-      progress?: { lastEventId?: string; sawTerminal: boolean }
+      progress?: TuiStreamProgress
     },
-  ): Promise<{ lastEventId?: string; sawTerminal: boolean; notFound?: boolean }> => {
-    const progress = opts.progress ?? { lastEventId, sawTerminal: false }
+  ): Promise<TuiStreamProgress & { notFound?: boolean }> => {
+    const progress: TuiStreamProgress = opts.progress ?? {
+      lastEventId,
+      streamId: opts.streamId,
+      sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
+    }
+    const q = new URLSearchParams()
+    if (lastEventId) q.set('lastEventId', lastEventId)
+    if (opts.streamId) q.set('streamId', opts.streamId)
     const res = await fetch(
-      `${getBaseUrl()}/session/${encodeURIComponent(id)}/stream?lastEventId=${encodeURIComponent(lastEventId)}`,
+      `${getBaseUrl()}/session/${encodeURIComponent(id)}/stream?${q.toString()}`,
       {
         method: 'GET',
         headers: {
           ...authHeaders({
             Accept: 'text/event-stream',
-            'Last-Event-ID': lastEventId,
+            ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
           }),
         },
         signal: opts.signal,
@@ -1198,11 +1422,91 @@ export const rpc = {
     }
     if (!res.ok) {
       const t = await res.text().catch(() => '')
-      throw new Error(`resume failed ${res.status}: ${t}`)
+      let code: string | undefined
+      try {
+        const parsed = JSON.parse(t) as { code?: string }
+        if (typeof parsed.code === 'string') code = parsed.code
+      } catch {}
+      throw new ApiError(res.status, `resume failed ${res.status}: ${t}`, t, code)
     }
     if (!res.body) return progress
     await consumeTuiSseResponse(res, opts, progress)
     return progress
+  },
+
+  attachStream: async (
+    id: string,
+    opts: {
+      streamId: string
+      lastEventId?: string
+      onEvent: (event: string, data: JsonValue) => void
+      onStreamId?: (streamId: string) => void
+      onEventId?: (eventId: string, streamId?: string) => void
+      signal?: AbortSignal
+    },
+  ): Promise<void> => {
+    const progress: TuiStreamProgress = {
+      lastEventId: opts.lastEventId || `${opts.streamId}:0`,
+      streamId: opts.streamId,
+      sawTerminal: false,
+      lastAppliedSeqByStream: new Map(),
+    }
+    let lastErr: unknown = null
+    for (let attempt = 0; attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
+        if (opts.signal?.aborted) break
+      }
+      const cursor = progress.lastEventId ?? `${opts.streamId}:0`
+      try {
+        const res = await rpc.resumeStream(id, cursor, {
+          streamId: opts.streamId,
+          onEvent: opts.onEvent,
+          onStreamId: opts.onStreamId,
+          onEventId: opts.onEventId,
+          signal: opts.signal,
+          progress,
+        })
+        lastErr = null
+        if (res.notFound) break
+      } catch (err) {
+        if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
+        lastErr = err
+        if (
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 404 || err.status === 409)
+        ) {
+          break
+        }
+      }
+    }
+    if (!progress.sawTerminal && !opts.signal?.aborted) {
+      const statusCheck = await rpc
+        .getStreamStatus(id, { streamId: opts.streamId })
+        .catch(() => null)
+      const active = statusCheck?.activeStream
+      if (active && TUI_TERMINAL_STREAM_STATUSES.has(active.status)) {
+        opts.onEvent('stream_resync_required', {
+          stream_id: active.streamId,
+          message_id: active.messageId,
+          reason: active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+          current_status: active.status,
+          last_sequence: active.currentSequence,
+        })
+        opts.onEvent('stream_status', {
+          stream_id: active.streamId,
+          message_id: active.messageId,
+          status: active.status,
+        })
+        progress.sawTerminal = true
+        return
+      }
+      const msg =
+        lastErr instanceof Error
+          ? lastErr.message
+          : 'Unable to reattach to active stream'
+      throw new ApiError(503, msg, '', 'STREAM_RECOVERY_EXHAUSTED')
+    }
   },
 }
 

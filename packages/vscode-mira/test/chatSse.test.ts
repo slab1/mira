@@ -83,4 +83,50 @@ describe('Mira chat SSE frames', () => {
     expect(events).toEqual(['delta', 'stream_status'])
     expect(res).toEqual({ lastEventId: 'st1:2', sawTerminal: true })
   })
+
+  test('parses stream_resync_required, stream_overflow, terminal error, and deduplicates replayed sequences', async () => {
+    const resync = parseChatSseFrame(
+      'id: st2:9\nevent: stream_resync_required\ndata: {"stream_id":"st2","reason":"replay_window_expired"}',
+    )
+    expect(resync?.type).toBe('stream_resync_required')
+    expect(resync?.text).toContain('replay_window_expired')
+
+    const overflow = parseChatSseFrame(
+      'event: stream_overflow\ndata: {"code":"SUBSCRIBER_QUEUE_OVERFLOW"}',
+    )
+    expect(overflow?.type).toBe('stream_overflow')
+
+    const termErr = parseChatSseFrame(
+      'id: st2:10\nevent: error\ndata: {"error":"boom","terminal":true}',
+    )
+    expect(termErr?.type).toBe('error')
+    expect(isTerminalChatSseEvent(termErr!)).toBe(true)
+
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'id: st2:5\nevent: stream_resync_required\ndata: {"stream_id":"st2","reason":"replay_window_expired"}\n\n',
+          ),
+        )
+        controller.enqueue(encoder.encode('id: st2:3\nevent: text_delta\ndata: {"delta":"A"}\n\n'))
+        controller.enqueue(encoder.encode('id: st2:3\nevent: text_delta\ndata: {"delta":"DUP"}\n\n'))
+        controller.enqueue(encoder.encode('id: st2:4\nevent: text_delta\ndata: {"delta":"B"}\n\n'))
+        controller.enqueue(
+          encoder.encode('id: st2:5\nevent: error\ndata: {"error":"fatal","terminal":true}\n\n'),
+        )
+        controller.close()
+      },
+    })
+    const seen: Array<{ type: string; text: string }> = []
+    const res = await consumeChatSseStream(stream, (ev) => seen.push({ type: ev.type, text: ev.text }))
+    expect(seen.map((e) => `${e.type}:${e.text}`)).toEqual([
+      'stream_resync_required:Stream resync required (replay_window_expired)',
+      'delta:A',
+      'delta:B',
+      'error:fatal',
+    ])
+    expect(res).toEqual({ lastEventId: 'st2:5', sawTerminal: true })
+  })
 })

@@ -51,6 +51,7 @@ import { initLangfuse } from '../telemetry/langfuse.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { relative } from 'node:path'
 import {
   clampChildAutonomy,
@@ -87,6 +88,8 @@ import type {
   LoopOptions,
   StreamStatus,
   StreamTerminalStatus,
+  StreamResyncReason,
+  StreamStatusSnapshot,
   SequencedStreamEvent,
   StreamSubscriber,
   ActiveStreamRecord,
@@ -102,6 +105,15 @@ import {
   isRetired,
   resolveEffectiveModel,
 } from './helpers.js'
+
+export class IdempotencyConflictError extends Error {
+  readonly code = 'IDEMPOTENCY_KEY_CONFLICT'
+  readonly status = 409
+  constructor(message = 'Idempotency-Key already used with different prompt payload') {
+    super(message)
+    this.name = 'IdempotencyConflictError'
+  }
+}
 
 const INTRO_NON_NAME_WORDS = new Set([
   'a',
@@ -356,11 +368,40 @@ export class SessionPrompt {
       .catch(() => {})
   }
 
+  private static readonly DURABLE_MILESTONE_EVENTS = new Set([
+    'stream_status',
+    'stream_resync_required',
+    'step_start',
+    'step_finish',
+    'tool_call',
+    'tool_execute',
+    'tool_result',
+    'permission_ask',
+    'permission_timeout',
+    'workspace_escalated',
+    'compaction',
+    'doom_loop',
+    'doom_loop_adjusted',
+    'verification_state',
+    'completion_report',
+    'aborted',
+    'error',
+    'finish',
+  ])
+
+  private static readonly TERMINAL_STATUS_SET = new Set<string>([
+    'completed',
+    'failed',
+    'cancelled',
+    'interrupted',
+  ])
+
   /** Active runLoop AbortControllers keyed by sessionID (for POST /session/:id/abort & deleteSession). */
   private activeLoops = new Map<string, Set<AbortController>>()
   /** Durable stream registry (CHT-02: active and recent streams for event sequencing and replay). */
   private activeStreams = new Map<string, ActiveStreamRecord>()
   private sessionToActiveStream = new Map<string, string>()
+  private inFlightIdempotentStarts = new Map<string, Promise<void>>()
   /** Mika-inspired live run inbox (interruption, redirection, cancellation). */
   readonly runInbox: RunInbox
   /** Mika-inspired durable follow-up work queue persisted in SQLite. */
@@ -379,17 +420,117 @@ export class SessionPrompt {
     void this.recoverInterruptedStreams()
   }
 
-  private createSubscriber(writer: WritableStreamDefaultWriter<Uint8Array>): StreamSubscriber {
+  private persistStreamMilestone(
+    streamId: string,
+    sequence: number,
+    event: string,
+    payload: JsonValue,
+    timestamp: number,
+  ): void {
+    if (!SessionPrompt.DURABLE_MILESTONE_EVENTS.has(event)) return
+    try {
+      this.deps.db.sqlite
+        .prepare(
+          'INSERT INTO chat_stream_events (stream_id, sequence, event, payload_json, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(stream_id, sequence) DO NOTHING',
+        )
+        .run(streamId, sequence, event, JSON.stringify(payload), timestamp)
+      this.deps.db.sqlite
+        .prepare('UPDATE chat_streams SET last_sequence = MAX(last_sequence, ?), updated_at = ? WHERE id = ?')
+        .run(sequence, timestamp, streamId)
+    } catch {}
+  }
+
+  private parseReplayCursor(raw?: string | number | null): {
+    valid: boolean
+    streamId?: string
+    fromSeq: number
+  } {
+    if (raw === undefined || raw === null || raw === '') {
+      return { valid: true, fromSeq: 0 }
+    }
+    const str = String(raw).trim()
+    if (!str) return { valid: true, fromSeq: 0 }
+    if (/^\d+$/.test(str)) {
+      const seq = Number(str)
+      if (!Number.isSafeInteger(seq) || seq < 0) return { valid: false, fromSeq: 0 }
+      return { valid: true, fromSeq: seq }
+    }
+    const parts = str.split(':')
+    if (parts.length !== 2 || !parts[0] || !/^\d+$/.test(parts[1])) {
+      return { valid: false, fromSeq: 0 }
+    }
+    const seq = Number(parts[1])
+    if (!Number.isSafeInteger(seq) || seq < 0) return { valid: false, fromSeq: 0 }
+    return { valid: true, streamId: parts[0], fromSeq: seq }
+  }
+
+  private createSubscriber(
+    writer: WritableStreamDefaultWriter<Uint8Array>,
+    opts?: {
+      streamId?: string
+      sessionID?: string
+      getLastSafeSequence?: () => number
+      maxQueueSize?: number
+      onBroken?: (sub: StreamSubscriber, reason: 'overflow' | 'write_error') => void
+    },
+  ): StreamSubscriber {
     const encoder = new TextEncoder()
     let closed = false
+    let overflowed = false
     let writeQueue = Promise.resolve()
-    const MAX_QUEUE_SIZE = 250
+    const envCap = Number(process.env.MIRA_SSE_MAX_QUEUE_SIZE)
+    const MAX_QUEUE_SIZE =
+      opts?.maxQueueSize && opts.maxQueueSize > 0
+        ? opts.maxQueueSize
+        : Number.isFinite(envCap) && envCap > 0
+          ? envCap
+          : 250
     let pendingWrites = 0
     const subId = crypto.randomUUID()
 
-    const send = (line: string): Promise<void> => {
+    const detachAndAbort = (reason: 'overflow' | 'write_error') => {
+      if (closed) return
+      closed = true
+      if (reason === 'overflow') overflowed = true
+      try {
+        opts?.onBroken?.(sub, reason)
+      } catch {}
+      if (reason === 'overflow') {
+        const overflowPayload = {
+          code: 'SUBSCRIBER_QUEUE_OVERFLOW',
+          reason: 'subscriber_backpressure_overflow',
+          ...(opts?.streamId ? { stream_id: opts.streamId } : {}),
+          ...(opts?.sessionID ? { conversation_id: opts.sessionID } : {}),
+          ...(opts?.getLastSafeSequence ? { last_safe_sequence: opts.getLastSafeSequence() } : {}),
+        }
+        const overflowFrame = encoder.encode(
+          `event: stream_overflow\ndata: ${JSON.stringify(overflowPayload)}\n\n`,
+        )
+        writeQueue = writeQueue
+          .catch(() => {})
+          .then(async () => {
+            try {
+              await writer.write(overflowFrame)
+            } catch {}
+            try {
+              await writer.close()
+            } catch {}
+          })
+          .catch(() => {})
+      } else {
+        try {
+          void writer.close().catch(() => {})
+        } catch {}
+      }
+    }
+
+    const send = (line: string, sendOpts?: { isHeartbeat?: boolean }): Promise<void> => {
       if (closed) return Promise.resolve()
+      if (sendOpts?.isHeartbeat && pendingWrites > 0) {
+        return Promise.resolve()
+      }
       if (pendingWrites >= MAX_QUEUE_SIZE) {
+        detachAndAbort('overflow')
         return Promise.resolve()
       }
       pendingWrites++
@@ -397,11 +538,10 @@ export class SessionPrompt {
       writeQueue = writeQueue
         .then(async () => {
           if (closed) return
-          await writer.ready.catch(() => {})
-          if (closed) return
-          await writer.write(chunk).catch(() => {
-            closed = true
-          })
+          await writer.write(chunk)
+        })
+        .catch(() => {
+          detachAndAbort('write_error')
         })
         .finally(() => {
           pendingWrites = Math.max(0, pendingWrites - 1)
@@ -417,14 +557,17 @@ export class SessionPrompt {
       } catch {}
     }
 
-    return {
+    const sub: StreamSubscriber = {
       id: subId,
       writer,
       encoder,
       send,
       close,
       isClosed: () => closed,
+      isOverflowed: () => overflowed,
+      pendingWrites: () => pendingWrites,
     }
+    return sub
   }
 
   private handleSubscriberDisconnect(activeStream: ActiveStreamRecord) {
@@ -436,11 +579,29 @@ export class SessionPrompt {
             activeStream.closedAt = Date.now()
             activeStream.loopAC.abort()
             try {
+              const now = Date.now()
               this.deps.db.sqlite
                 .prepare(
                   "UPDATE chat_streams SET status = 'interrupted', closed_at = ?, updated_at = ? WHERE id = ?",
                 )
-                .run(Date.now(), Date.now(), activeStream.streamId)
+                .run(now, now, activeStream.streamId)
+              const seq = ++activeStream.currentSequence
+              const termId = `${activeStream.streamId}:${seq}`
+              this.persistStreamMilestone(
+                activeStream.streamId,
+                seq,
+                'stream_status',
+                {
+                  conversation_id: activeStream.sessionID,
+                  message_id: activeStream.assistantMessageID,
+                  stream_id: activeStream.streamId,
+                  event_id: termId,
+                  event_sequence: seq,
+                  status: 'interrupted',
+                  created_at: now,
+                },
+                now,
+              )
             } catch {}
           }
         }, 60_000)
@@ -449,14 +610,112 @@ export class SessionPrompt {
   }
 
   /**
+   * Returns current or most recent stream status metadata for active-stream discovery (CHAT-02).
+   */
+  getStreamStatus(
+    sessionID: string,
+    opts?: { streamId?: string; idempotencyKey?: string },
+  ): StreamStatusSnapshot | null {
+    let active: ActiveStreamRecord | undefined
+    if (opts?.streamId) {
+      const candidate = this.activeStreams.get(opts.streamId)
+      if (candidate && candidate.sessionID === sessionID) active = candidate
+    }
+    if (!active && opts?.idempotencyKey) {
+      for (const s of this.activeStreams.values()) {
+        if (s.sessionID === sessionID && s.idempotencyKey === opts.idempotencyKey) {
+          active = s
+          break
+        }
+      }
+    }
+    if (!active && !opts?.streamId && !opts?.idempotencyKey) {
+      const activeId = this.sessionToActiveStream.get(sessionID)
+      if (activeId) active = this.activeStreams.get(activeId)
+      if (!active) {
+        for (const s of this.activeStreams.values()) {
+          if (s.sessionID === sessionID) {
+            if (!active || s.createdAt > active.createdAt) active = s
+          }
+        }
+      }
+    }
+    if (active) {
+      return {
+        streamId: active.streamId,
+        sessionID: active.sessionID,
+        messageId: active.assistantMessageID,
+        status: active.status,
+        currentSequence: active.currentSequence,
+        earliestRetainedSequence:
+          active.earliestRetainedSeq || (active.events[0]?.sequence ?? 1),
+        inMemoryReplayAvailable: true,
+        updatedAt: active.updatedAt,
+        closedAt: active.closedAt,
+        idempotencyKey: active.idempotencyKey,
+      }
+    }
+
+    try {
+      let row:
+        | {
+            id: string
+            session_id: string
+            message_id: string
+            status: StreamStatus
+            last_sequence: number
+            updated_at: number
+            closed_at?: number | null
+            idempotency_key?: string | null
+          }
+        | undefined
+      if (opts?.streamId) {
+        row = this.deps.db.sqlite
+          .prepare(
+            'SELECT id, session_id, message_id, status, last_sequence, updated_at, closed_at, idempotency_key FROM chat_streams WHERE id = ? AND session_id = ? LIMIT 1',
+          )
+          .get(opts.streamId, sessionID) as typeof row
+      } else if (opts?.idempotencyKey) {
+        row = this.deps.db.sqlite
+          .prepare(
+            'SELECT id, session_id, message_id, status, last_sequence, updated_at, closed_at, idempotency_key FROM chat_streams WHERE session_id = ? AND idempotency_key = ? LIMIT 1',
+          )
+          .get(sessionID, opts.idempotencyKey) as typeof row
+      } else {
+        row = this.deps.db.sqlite
+          .prepare(
+            'SELECT id, session_id, message_id, status, last_sequence, updated_at, closed_at, idempotency_key FROM chat_streams WHERE session_id = ? ORDER BY created_at DESC LIMIT 1',
+          )
+          .get(sessionID) as typeof row
+      }
+      if (!row) return null
+      return {
+        streamId: row.id,
+        sessionID: row.session_id,
+        messageId: row.message_id,
+        status: row.status,
+        currentSequence: row.last_sequence,
+        earliestRetainedSequence: row.last_sequence + 1,
+        inMemoryReplayAvailable: false,
+        updatedAt: row.updated_at,
+        closedAt: row.closed_at ?? undefined,
+        idempotencyKey: row.idempotency_key ?? undefined,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * Recovers generations left in 'running' state from prior server runs.
-   * Marks them 'interrupted' in DB and appends notice to the assistant message.
+   * Marks them 'interrupted' in DB, records a durable terminal milestone,
+   * and appends an interruption notice to the assistant message.
    */
   async recoverInterruptedStreams(): Promise<void> {
     try {
       const running = this.deps.db.sqlite
-        .prepare("SELECT id, session_id, message_id FROM chat_streams WHERE status = 'running'")
-        .all() as Array<{ id: string; session_id: string; message_id: string }>
+        .prepare("SELECT id, session_id, message_id, last_sequence FROM chat_streams WHERE status = 'running'")
+        .all() as Array<{ id: string; session_id: string; message_id: string; last_sequence: number }>
 
       if (running && running.length > 0) {
         const now = Date.now()
@@ -467,6 +726,24 @@ export class SessionPrompt {
           .run(now, now)
 
         for (const row of running) {
+          const termSeq = (row.last_sequence ?? 0) + 1
+          const termId = `${row.id}:${termSeq}`
+          this.persistStreamMilestone(
+            row.id,
+            termSeq,
+            'stream_status',
+            {
+              conversation_id: row.session_id,
+              message_id: row.message_id,
+              stream_id: row.id,
+              event_id: termId,
+              event_sequence: termSeq,
+              status: 'interrupted',
+              reason: 'server_restarted',
+              created_at: now,
+            },
+            now,
+          )
           try {
             const existing = await this.deps.db.query.parts.findFirst({
               where: (p, { and, eq }) => and(eq(p.messageID, row.message_id), eq(p.type, 'text')),
@@ -1553,19 +1830,6 @@ export class SessionPrompt {
     const session = await this.getSession(sessionID)
     if (!session) throw new Error('session not found')
     const resolvedSessionCtx = this.resolveSessionProjectContext(session)
-    try {
-      upsertActiveTask(
-        {
-          id: sessionID,
-          task: userText.trim().slice(0, 500) || 'Untitled active task',
-          status: 'in_progress',
-          priority: 'high',
-        },
-        resolvedSessionCtx.cwd,
-      )
-    } catch (error) {
-      console.warn('[session] failed to persist active task:', error)
-    }
 
     // Model resolution: explicit > agent.model > autoModel tier > session default (Kilo K1+K8)
     let effectiveAgent = options?.agent ?? session.agent ?? null
@@ -1579,451 +1843,643 @@ export class SessionPrompt {
       sessionModel: session.model,
       task: 'stream',
     })
-    // Emit model.retired if override was retired and fallback occurred
-    if (modelOverride && isRetired(modelOverride) && modelOverride !== model) {
-      this.deps.bus.publish({
-        type: 'model.retired',
-        sessionID,
-        payload: {
-          originalModel: modelOverride,
-          fallbackModel: model,
-          reason: 'retired',
-          context: 'stream',
-        },
-        timestamp: Date.now(),
-      })
-    }
-    // Enforce local provider credential check for explicit model selection or synced session model
-    const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
-    if (hasLiveGateway) {
-      const targetModel = modelOverride || session.model
-      if (targetModel && targetModel !== 'auto') {
-        const reg = buildRegistry(getConfig())
-        if (
-          !modelOverride &&
-          session.provider &&
-          session.provider !== 'openrouter' &&
-          !reg.hasKey(session.provider)
-        ) {
-          throw new ProviderError({
-            message: `No API key configured for provider "${session.provider}" (model "${targetModel}"). Configure a key for "${session.provider}" on this device or switch to a configured model.`,
-            code: 'NO_API_KEY',
-            provider: session.provider,
-          })
-        }
-        try {
-          const resolved = reg.resolve(targetModel)
-          if (!reg.hasKey(resolved.providerKey)) {
-            throw new ProviderError({
-              message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
-              code: 'NO_API_KEY',
-              provider: resolved.providerKey,
-            })
-          }
-        } catch (err) {
-          if (err instanceof ProviderError && err.code === 'NO_API_KEY') {
-            throw err
-          }
-        }
-      }
-    }
-    const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
-    const presentOwner = options?.callerOwner ?? undefined
-    const activeOwner = presentOwner ?? effectiveOwner
-    let introducedName = extractIntroducedUserName(userText)
-    if (!introducedName && couldBeNameAnswer(userText)) {
-      const previousAssistant = await this.deps.db.query.messages.findFirst({
-        where: (m, { and, eq }) => and(eq(m.sessionID, sessionID), eq(m.role, 'assistant')),
-        with: { parts: true },
-        orderBy: (m, { desc }) => [desc(m.createdAt)],
-      })
-      const previousAssistantText =
-        previousAssistant?.parts
-          .filter((part) => part.type === 'text')
-          .map((part) => part.text ?? '')
-          .join('\n') ?? ''
-      introducedName = extractIntroducedUserName(userText, previousAssistantText)
-    }
-    if (introducedName) {
-      try {
-        const updatedUser = await setUserNameForOwner(this.deps.db, activeOwner, introducedName)
-        this.deps.bus.publish({
-          type: 'me.updated',
-          sessionID,
-          payload: { owner: activeOwner, name: updatedUser.name },
-          timestamp: updatedUser.updatedAt,
-        })
-      } catch (error) {
-        console.error('[session] failed to persist introduced user name', error)
-      }
-    }
 
-    const ownerUser = await getUserByOwner(this.deps.db, effectiveOwner)
-    const presentUserName = presentOwner
-      ? await getUserNameForOwner(this.deps.db, presentOwner)
-      : undefined
-    const rawBasePrompt = await buildSystemPrompt(
-      resolvedSessionCtx.cwd,
-      ownerUser.name,
-      // Who is present this turn (P3.3): same-org member ≠ absent session owner
-      presentUserName,
-    )
-    const profileBio =
-      ownerUser.profile &&
-      typeof ownerUser.profile === 'object' &&
-      typeof ownerUser.profile.bio === 'string'
-        ? ownerUser.profile.bio.trim()
-        : ''
-    const baseWithBio = profileBio
-      ? `${rawBasePrompt}\n\nUser profile note: ${profileBio}`
-      : rawBasePrompt
-    let availableProjectsPrompt = ''
-    if (this.deps.workspaceManager) {
-      try {
-        const actor = session.ownerID
-          ? {
-              ownerId: session.ownerID,
-              orgId: (session as { orgID?: string | null }).orgID ?? null,
-              ownershipEnabled: true,
-            }
-          : undefined
-        const catalog = discoverProjects({
-          manager: this.deps.workspaceManager,
-          actor,
-        }).filter(
-          (p) => !p.isMiraCore || Boolean(resolvedSessionCtx.workspaceContext?.isMiraCoreDev),
-        )
-        if (catalog.length > 0) {
-          availableProjectsPrompt = [
-            '[Available Projects for Delegation]',
-            ...catalog.slice(0, 20).map((p) => {
-              const ref = p.projectId ? `projectId=${p.projectId}` : `path=${p.repositoryRoot}`
-              const branch = p.branch ? ` branch=${p.branch}` : ''
-              return `- ${p.name} (${ref}${branch})`
-            }),
-            'When delegating work to another project via `task` or `orchestrate`, pass `projectId` or `projectName` (and optional `targetFolder`) explicitly.',
-          ].join('\n')
-        }
-      } catch {
-        availableProjectsPrompt = ''
-      }
-    }
-    const baseWithProjects = [
-      baseWithBio,
-      resolvedSessionCtx.projectContext
-        ? formatAgentProjectContextPrompt(resolvedSessionCtx.projectContext)
-        : '',
-      availableProjectsPrompt,
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-    // Agent persona (researcher/coder/reviewer) prepended when set on the session or per-turn
-    const persona = effectiveAgent ? getAgentTemplates()[effectiveAgent]?.system : undefined
-    const systemPrompt = persona ? `${persona}\n\n${baseWithProjects}` : baseWithProjects
-
-    // Persist user message + parts immediately (so TUI/clients see it via bus)
-    const userMessageID = crypto.randomUUID()
-    const now = Date.now()
     const cleanText = typeof userText === 'string' ? userText : ''
     const attachments = this.sanitizeAttachments(options?.attachments)
-    const titleSeed =
-      cleanText.trim() ||
-      (attachments.length > 0 ? `Attachment: ${attachments.map((a) => a.name).join(', ')}` : '')
+    const idempotencyKey =
+      typeof options?.idempotencyKey === 'string' && options.idempotencyKey.trim().length > 0
+        ? options.idempotencyKey.trim().slice(0, 128)
+        : undefined
+    const requestHash = idempotencyKey
+      ? createHash('sha256')
+          .update(
+            JSON.stringify({
+              text: cleanText,
+              model: modelOverride ?? null,
+              agent: effectiveAgent ?? null,
+              attachments: attachments.map((a) => ({
+                name: a.name,
+                mimeType: a.mimeType,
+                size: a.size,
+                kind: a.kind ?? 'file',
+                textContent: a.textContent ?? null,
+                dataUrlHash: a.dataUrl
+                  ? createHash('sha256').update(a.dataUrl).digest('hex')
+                  : null,
+              })),
+            }),
+          )
+          .digest('hex')
+      : undefined
 
-    await this.deps.db.insert(this.deps.db.schema.messages).values({
-      id: userMessageID,
-      sessionID,
-      role: 'user',
-      createdAt: now,
-    })
-    if (cleanText.trim().length > 0 || attachments.length === 0) {
-      await this.deps.db.insert(this.deps.db.schema.parts).values({
-        id: crypto.randomUUID(),
-        messageID: userMessageID,
-        sessionID,
-        type: 'text',
-        text: cleanText,
-        createdAt: now,
-      })
-    }
-    for (let idx = 0; idx < attachments.length; idx++) {
-      const att = attachments[idx]!
-      await this.deps.db.insert(this.deps.db.schema.parts).values({
-        id: crypto.randomUUID(),
-        messageID: userMessageID,
-        sessionID,
-        type: 'file',
-        text:
-          att.kind === 'image'
-            ? (att.dataUrl ?? null)
-            : att.kind === 'text'
-              ? (att.textContent ?? null)
-              : null,
-        args: {
-          name: att.name,
-          mimeType: att.mimeType,
-          size: att.size,
-          kind: att.kind ?? 'file',
-        },
-        createdAt: now + idx + 1,
-      })
-    }
-    // Auto-title (once): a still-default session takes its name from the first
-    // user prompt. Best-effort (never throws) so the updated title is persisted
-    // before the stream returns or status polls run.
-    await maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed)
-    this.deps.bus.publish({
-      type: 'message.created',
-      sessionID,
-      payload: { id: userMessageID, text: titleSeed },
-      timestamp: now,
-    })
-    this.deps.bus.publish({
-      type: 'part.created',
-      sessionID,
-      payload: { text: titleSeed, attachmentsCount: attachments.length },
-      timestamp: now,
-    })
-
-    // Create assistant message placeholder
-    const assistantMessageID = crypto.randomUUID()
-    await this.deps.db.insert(this.deps.db.schema.messages).values({
-      id: assistantMessageID,
-      sessionID,
-      role: 'assistant',
-      createdAt: now,
-    })
-
-    const streamId = crypto.randomUUID()
-    try {
-      this.deps.db.sqlite
-        .prepare(
-          'INSERT INTO chat_streams (id, session_id, message_id, status, last_sequence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(streamId, sessionID, assistantMessageID, 'running', 0, now, now)
-    } catch {}
-
-    const loopAC = new AbortController()
-    const activeStream: ActiveStreamRecord = {
-      streamId,
-      sessionID,
-      assistantMessageID,
-      status: 'running',
-      currentSequence: 0,
-      events: [],
-      subscribers: new Set(),
-      createdAt: now,
-      updatedAt: now,
-      loopAC,
-    }
-    this.activeStreams.set(streamId, activeStream)
-    this.sessionToActiveStream.set(sessionID, streamId)
-
-    const { readable, writable } = new TransformStream()
-    const initialWriter = writable.getWriter()
-    const initialSubscriber = this.createSubscriber(initialWriter)
-    activeStream.subscribers.add(initialSubscriber)
-
-    // SSE heartbeat — intermediaries/proxies idle-timeout silent connections during slow TTFB
-    const HEARTBEAT_MS = 8_000
-    const heartbeat = setInterval(() => {
-      if (activeStream.status !== 'running') {
-        clearInterval(heartbeat)
-        return
+    const idemGateKey = idempotencyKey ? `${sessionID}:${idempotencyKey}` : null
+    if (idemGateKey) {
+      const pendingGate = this.inFlightIdempotentStarts.get(idemGateKey)
+      if (pendingGate) {
+        await pendingGate.catch(() => {})
       }
-      for (const sub of activeStream.subscribers) {
-        if (sub.isClosed()) {
-          activeStream.subscribers.delete(sub)
-        } else {
-          void sub.send(': ping\n\n')
+
+      const existing = this.findStreamByIdempotencyKey(sessionID, idempotencyKey!)
+      if (existing) {
+        if (existing.requestHash && requestHash && existing.requestHash !== requestHash) {
+          throw new IdempotencyConflictError()
         }
-      }
-      if (activeStream.subscribers.size === 0) {
-        this.handleSubscriberDisconnect(activeStream)
-      }
-    }, HEARTBEAT_MS)
-
-    const onInitialDisconnect = () => {
-      initialSubscriber.close()
-      activeStream.subscribers.delete(initialSubscriber)
-      this.handleSubscriberDisconnect(activeStream)
-    }
-    if (options?.signal) {
-      if (options.signal.aborted) onInitialDisconnect()
-      else options.signal.addEventListener('abort', onInitialDisconnect, { once: true })
-    }
-
-    const finishStream = async (terminalStatus: StreamTerminalStatus = 'completed') => {
-      if (activeStream.status !== 'running') return
-      activeStream.status = terminalStatus
-      activeStream.closedAt = Date.now()
-      try {
-        updateTaskStatus(
+        const reattached = await this.resumeStreamResponse(
           sessionID,
-          terminalStatus === 'completed' ? 'completed' : 'cancelled',
+          options?.lastEventId ?? '0',
+          {
+            signal: options?.signal,
+            streamId: existing.streamId,
+            replayReason: 'idempotent_replay',
+            maxSubscriberQueueSize: options?.maxSubscriberQueueSize,
+          },
+        )
+        if (reattached) return reattached
+      }
+    }
+
+    let resolveIdemGate: (() => void) | undefined
+    if (idemGateKey) {
+      const gatePromise = new Promise<void>((resolve) => {
+        resolveIdemGate = resolve
+      })
+      this.inFlightIdempotentStarts.set(idemGateKey, gatePromise)
+    }
+
+    try {
+      try {
+        upsertActiveTask(
+          {
+            id: sessionID,
+            task: userText.trim().slice(0, 500) || 'Untitled active task',
+            status: 'in_progress',
+            priority: 'high',
+          },
           resolvedSessionCtx.cwd,
         )
       } catch (error) {
-        console.warn('[session] failed to update active task:', error)
+        console.warn('[session] failed to persist active task:', error)
       }
-      if (activeStream.disconnectTimer) {
-        clearTimeout(activeStream.disconnectTimer)
-        activeStream.disconnectTimer = undefined
-      }
-      clearInterval(heartbeat)
 
+      // Emit model.retired if override was retired and fallback occurred
+      if (modelOverride && isRetired(modelOverride) && modelOverride !== model) {
+        this.deps.bus.publish({
+          type: 'model.retired',
+          sessionID,
+          payload: {
+            originalModel: modelOverride,
+            fallbackModel: model,
+            reason: 'retired',
+            context: 'stream',
+          },
+          timestamp: Date.now(),
+        })
+      }
+      // Enforce local provider credential check for explicit model selection or synced session model
+      const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
+      if (hasLiveGateway) {
+        const targetModel = modelOverride || session.model
+        if (targetModel && targetModel !== 'auto') {
+          const reg = buildRegistry(getConfig())
+          if (
+            !modelOverride &&
+            session.provider &&
+            session.provider !== 'openrouter' &&
+            !reg.hasKey(session.provider)
+          ) {
+            throw new ProviderError({
+              message: `No API key configured for provider "${session.provider}" (model "${targetModel}"). Configure a key for "${session.provider}" on this device or switch to a configured model.`,
+              code: 'NO_API_KEY',
+              provider: session.provider,
+            })
+          }
+          try {
+            const resolved = reg.resolve(targetModel)
+            if (!reg.hasKey(resolved.providerKey)) {
+              throw new ProviderError({
+                message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
+                code: 'NO_API_KEY',
+                provider: resolved.providerKey,
+              })
+            }
+          } catch (err) {
+            if (err instanceof ProviderError && err.code === 'NO_API_KEY') {
+              throw err
+            }
+          }
+        }
+      }
+      const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
+      const presentOwner = options?.callerOwner ?? undefined
+      const activeOwner = presentOwner ?? effectiveOwner
+      let introducedName = extractIntroducedUserName(userText)
+      if (!introducedName && couldBeNameAnswer(userText)) {
+        const previousAssistant = await this.deps.db.query.messages.findFirst({
+          where: (m, { and, eq }) => and(eq(m.sessionID, sessionID), eq(m.role, 'assistant')),
+          with: { parts: true },
+          orderBy: (m, { desc }) => [desc(m.createdAt)],
+        })
+        const previousAssistantText =
+          previousAssistant?.parts
+            .filter((part) => part.type === 'text')
+            .map((part) => part.text ?? '')
+            .join('\n') ?? ''
+        introducedName = extractIntroducedUserName(userText, previousAssistantText)
+      }
+      if (introducedName) {
+        try {
+          const updatedUser = await setUserNameForOwner(this.deps.db, activeOwner, introducedName)
+          this.deps.bus.publish({
+            type: 'me.updated',
+            sessionID,
+            payload: { owner: activeOwner, name: updatedUser.name },
+            timestamp: updatedUser.updatedAt,
+          })
+        } catch (error) {
+          console.error('[session] failed to persist introduced user name', error)
+        }
+      }
+
+      const ownerUser = await getUserByOwner(this.deps.db, effectiveOwner)
+      const presentUserName = presentOwner
+        ? await getUserNameForOwner(this.deps.db, presentOwner)
+        : undefined
+      const rawBasePrompt = await buildSystemPrompt(
+        resolvedSessionCtx.cwd,
+        ownerUser.name,
+        // Who is present this turn (P3.3): same-org member ≠ absent session owner
+        presentUserName,
+      )
+      const profileBio =
+        ownerUser.profile &&
+        typeof ownerUser.profile === 'object' &&
+        typeof ownerUser.profile.bio === 'string'
+          ? ownerUser.profile.bio.trim()
+          : ''
+      const baseWithBio = profileBio
+        ? `${rawBasePrompt}\n\nUser profile note: ${profileBio}`
+        : rawBasePrompt
+      let availableProjectsPrompt = ''
+      if (this.deps.workspaceManager) {
+        try {
+          const actor = session.ownerID
+            ? {
+                ownerId: session.ownerID,
+                orgId: (session as { orgID?: string | null }).orgID ?? null,
+                ownershipEnabled: true,
+              }
+            : undefined
+          const catalog = discoverProjects({
+            manager: this.deps.workspaceManager,
+            actor,
+          }).filter(
+            (p) => !p.isMiraCore || Boolean(resolvedSessionCtx.workspaceContext?.isMiraCoreDev),
+          )
+          if (catalog.length > 0) {
+            availableProjectsPrompt = [
+              '[Available Projects for Delegation]',
+              ...catalog.slice(0, 20).map((p) => {
+                const ref = p.projectId ? `projectId=${p.projectId}` : `path=${p.repositoryRoot}`
+                const branch = p.branch ? ` branch=${p.branch}` : ''
+                return `- ${p.name} (${ref}${branch})`
+              }),
+              'When delegating work to another project via `task` or `orchestrate`, pass `projectId` or `projectName` (and optional `targetFolder`) explicitly.',
+            ].join('\n')
+          }
+        } catch {
+          availableProjectsPrompt = ''
+        }
+      }
+      const baseWithProjects = [
+        baseWithBio,
+        resolvedSessionCtx.projectContext
+          ? formatAgentProjectContextPrompt(resolvedSessionCtx.projectContext)
+          : '',
+        availableProjectsPrompt,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      // Agent persona (researcher/coder/reviewer) prepended when set on the session or per-turn
+      const persona = effectiveAgent ? getAgentTemplates()[effectiveAgent]?.system : undefined
+      const systemPrompt = persona ? `${persona}\n\n${baseWithProjects}` : baseWithProjects
+
+      // Persist user message + parts immediately (so TUI/clients see it via bus)
+      const userMessageID = crypto.randomUUID()
+      const now = Date.now()
+      const titleSeed =
+        cleanText.trim() ||
+        (attachments.length > 0 ? `Attachment: ${attachments.map((a) => a.name).join(', ')}` : '')
+
+      await this.deps.db.insert(this.deps.db.schema.messages).values({
+        id: userMessageID,
+        sessionID,
+        role: 'user',
+        createdAt: now,
+      })
+      if (cleanText.trim().length > 0 || attachments.length === 0) {
+        await this.deps.db.insert(this.deps.db.schema.parts).values({
+          id: crypto.randomUUID(),
+          messageID: userMessageID,
+          sessionID,
+          type: 'text',
+          text: cleanText,
+          createdAt: now,
+        })
+      }
+      for (let idx = 0; idx < attachments.length; idx++) {
+        const att = attachments[idx]!
+        await this.deps.db.insert(this.deps.db.schema.parts).values({
+          id: crypto.randomUUID(),
+          messageID: userMessageID,
+          sessionID,
+          type: 'file',
+          text:
+            att.kind === 'image'
+              ? (att.dataUrl ?? null)
+              : att.kind === 'text'
+                ? (att.textContent ?? null)
+                : null,
+          args: {
+            name: att.name,
+            mimeType: att.mimeType,
+            size: att.size,
+            kind: att.kind ?? 'file',
+          },
+          createdAt: now + idx + 1,
+        })
+      }
+      // Auto-title (once): a still-default session takes its name from the first
+      // user prompt. Best-effort (never throws) so the updated title is persisted
+      // before the stream returns or status polls run.
+      await maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, titleSeed)
+      this.deps.bus.publish({
+        type: 'message.created',
+        sessionID,
+        payload: { id: userMessageID, text: titleSeed },
+        timestamp: now,
+      })
+      this.deps.bus.publish({
+        type: 'part.created',
+        sessionID,
+        payload: { text: titleSeed, attachmentsCount: attachments.length },
+        timestamp: now,
+      })
+
+      // Create assistant message placeholder
+      const assistantMessageID = crypto.randomUUID()
+      await this.deps.db.insert(this.deps.db.schema.messages).values({
+        id: assistantMessageID,
+        sessionID,
+        role: 'assistant',
+        createdAt: now,
+      })
+
+      const streamId = crypto.randomUUID()
       try {
         this.deps.db.sqlite
           .prepare(
-            'UPDATE chat_streams SET status = ?, last_sequence = ?, closed_at = ?, updated_at = ? WHERE id = ?',
+            'INSERT INTO chat_streams (id, session_id, message_id, status, last_sequence, created_at, updated_at, idempotency_key, request_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           )
-          .run(terminalStatus, activeStream.currentSequence, Date.now(), Date.now(), streamId)
+          .run(
+            streamId,
+            sessionID,
+            assistantMessageID,
+            'running',
+            0,
+            now,
+            now,
+            idempotencyKey ?? null,
+            requestHash ?? null,
+          )
       } catch {}
 
-      const termSeq = ++activeStream.currentSequence
-      const termId = `${streamId}:${termSeq}`
-      const termPayload = {
-        conversation_id: sessionID,
-        message_id: assistantMessageID,
-        stream_id: streamId,
-        event_id: termId,
-        event_sequence: termSeq,
-        status: terminalStatus,
-        created_at: Date.now(),
+      const loopAC = new AbortController()
+      const activeStream: ActiveStreamRecord = {
+        streamId,
+        sessionID,
+        assistantMessageID,
+        status: 'running',
+        currentSequence: 0,
+        earliestRetainedSeq: 0,
+        events: [],
+        subscribers: new Set(),
+        createdAt: now,
+        updatedAt: now,
+        idempotencyKey,
+        requestHash,
+        loopAC,
       }
-      const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
-      const promises: Promise<void>[] = []
-      for (const sub of activeStream.subscribers) {
-        promises.push(sub.send(termFrame).finally(() => sub.close()))
-      }
-      await Promise.all(promises).catch(() => {})
-      activeStream.subscribers.clear()
+      this.activeStreams.set(streamId, activeStream)
+      this.sessionToActiveStream.set(sessionID, streamId)
+      resolveIdemGate?.()
+      if (idemGateKey) this.inFlightIdempotentStarts.delete(idemGateKey)
 
-      if (this.sessionToActiveStream.get(sessionID) === streamId) {
-        this.sessionToActiveStream.delete(sessionID)
-      }
-
-      setTimeout(() => {
-        this.activeStreams.delete(streamId)
-      }, 5 * 60_000)
-    }
-
-    const send = (event: string, data: JsonValue) => {
-      if (activeStream.status !== 'running') return
-      const seq = ++activeStream.currentSequence
-      const eventId = `${streamId}:${seq}`
-      const payload =
-        typeof data === 'object' && data !== null && !Array.isArray(data)
-          ? {
-              ...data,
-              conversation_id: sessionID,
-              message_id: assistantMessageID,
-              stream_id: streamId,
-              event_id: eventId,
-              event_sequence: seq,
-              created_at: Date.now(),
-            }
-          : data
-
-      const seqEvent: SequencedStreamEvent = {
-        id: eventId,
-        sequence: seq,
-        event,
-        data: payload,
-        timestamp: Date.now(),
-      }
-      activeStream.events.push(seqEvent)
-      if (activeStream.events.length > 1000) {
-        activeStream.events.shift()
-      }
-      activeStream.updatedAt = Date.now()
-
-      const frame = `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
-      for (const sub of activeStream.subscribers) {
-        if (sub.isClosed()) {
-          activeStream.subscribers.delete(sub)
-        } else {
-          void sub.send(frame)
-        }
-      }
-      if (activeStream.subscribers.size === 0) {
+      const { readable, writable } = new TransformStream()
+      const initialWriter = writable.getWriter()
+      const detachBrokenSubscriber = (sub: StreamSubscriber) => {
+        activeStream.subscribers.delete(sub)
         this.handleSubscriberDisconnect(activeStream)
       }
+      const initialSubscriber = this.createSubscriber(initialWriter, {
+        streamId,
+        sessionID,
+        getLastSafeSequence: () => activeStream.currentSequence,
+        maxQueueSize: options?.maxSubscriberQueueSize,
+        onBroken: detachBrokenSubscriber,
+      })
+      activeStream.subscribers.add(initialSubscriber)
+
+      // SSE heartbeat — intermediaries/proxies idle-timeout silent connections during slow TTFB
+      const HEARTBEAT_MS = 8_000
+      const heartbeat = setInterval(() => {
+        if (activeStream.status !== 'running') {
+          clearInterval(heartbeat)
+          return
+        }
+        for (const sub of activeStream.subscribers) {
+          if (sub.isClosed()) {
+            activeStream.subscribers.delete(sub)
+          } else {
+            void sub.send(': ping\n\n', { isHeartbeat: true })
+          }
+        }
+        if (activeStream.subscribers.size === 0) {
+          this.handleSubscriberDisconnect(activeStream)
+        }
+      }, HEARTBEAT_MS)
+
+      const onInitialDisconnect = () => {
+        initialSubscriber.close()
+        activeStream.subscribers.delete(initialSubscriber)
+        this.handleSubscriberDisconnect(activeStream)
+      }
+      if (options?.signal) {
+        if (options.signal.aborted) onInitialDisconnect()
+        else options.signal.addEventListener('abort', onInitialDisconnect, { once: true })
+      }
+
+      const finishStream = async (terminalStatus: StreamTerminalStatus = 'completed') => {
+        if (activeStream.status !== 'running') return
+        activeStream.status = terminalStatus
+        const closedAt = Date.now()
+        activeStream.closedAt = closedAt
+        try {
+          updateTaskStatus(
+            sessionID,
+            terminalStatus === 'completed' ? 'completed' : 'cancelled',
+            resolvedSessionCtx.cwd,
+          )
+        } catch (error) {
+          console.warn('[session] failed to update active task:', error)
+        }
+        if (activeStream.disconnectTimer) {
+          clearTimeout(activeStream.disconnectTimer)
+          activeStream.disconnectTimer = undefined
+        }
+        clearInterval(heartbeat)
+
+        const termSeq = ++activeStream.currentSequence
+        const termId = `${streamId}:${termSeq}`
+        const termPayload = {
+          conversation_id: sessionID,
+          message_id: assistantMessageID,
+          stream_id: streamId,
+          event_id: termId,
+          event_sequence: termSeq,
+          status: terminalStatus,
+          created_at: closedAt,
+        }
+        activeStream.events.push({
+          id: termId,
+          sequence: termSeq,
+          event: 'stream_status',
+          data: termPayload,
+          timestamp: closedAt,
+        })
+        if (activeStream.events.length > 1000) {
+          activeStream.events.shift()
+        }
+        activeStream.earliestRetainedSeq = activeStream.events[0]?.sequence ?? termSeq
+        activeStream.updatedAt = closedAt
+
+        try {
+          this.deps.db.sqlite
+            .prepare(
+              'UPDATE chat_streams SET status = ?, last_sequence = ?, closed_at = ?, updated_at = ? WHERE id = ?',
+            )
+            .run(terminalStatus, termSeq, closedAt, closedAt, streamId)
+        } catch {}
+        this.persistStreamMilestone(streamId, termSeq, 'stream_status', termPayload, closedAt)
+
+        const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+        const promises: Promise<void>[] = []
+        for (const sub of activeStream.subscribers) {
+          promises.push(sub.send(termFrame).finally(() => sub.close()))
+        }
+        await Promise.all(promises).catch(() => {})
+        activeStream.subscribers.clear()
+
+        if (this.sessionToActiveStream.get(sessionID) === streamId) {
+          this.sessionToActiveStream.delete(sessionID)
+        }
+
+        setTimeout(() => {
+          this.activeStreams.delete(streamId)
+        }, 5 * 60_000)
+      }
+
+      const send = (event: string, data: JsonValue) => {
+        if (activeStream.status !== 'running') return
+        const seq = ++activeStream.currentSequence
+        const eventId = `${streamId}:${seq}`
+        const ts = Date.now()
+        const payload =
+          typeof data === 'object' && data !== null && !Array.isArray(data)
+            ? {
+                ...data,
+                conversation_id: sessionID,
+                message_id: assistantMessageID,
+                stream_id: streamId,
+                event_id: eventId,
+                event_sequence: seq,
+                created_at: ts,
+              }
+            : data
+
+        const seqEvent: SequencedStreamEvent = {
+          id: eventId,
+          sequence: seq,
+          event,
+          data: payload,
+          timestamp: ts,
+        }
+        activeStream.events.push(seqEvent)
+        if (activeStream.events.length > 1000) {
+          activeStream.events.shift()
+        }
+        activeStream.earliestRetainedSeq = activeStream.events[0]?.sequence ?? seq
+        activeStream.updatedAt = ts
+        this.persistStreamMilestone(streamId, seq, event, payload, ts)
+
+        const frame = `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+        for (const sub of activeStream.subscribers) {
+          if (sub.isClosed()) {
+            activeStream.subscribers.delete(sub)
+          } else {
+            void sub.send(frame)
+          }
+        }
+        if (activeStream.subscribers.size === 0) {
+          this.handleSubscriberDisconnect(activeStream)
+        }
+      }
+
+      // Flush an initial sequenced frame immediately so SSE headers and Last-Event-ID
+      // reach clients before context loading or slow upstream model TTFB.
+      send('stream_status', { status: 'running' })
+
+      // Run loop in background (don't block response headers).
+      // Do NOT pass HTTP request `options.signal` into runLoop: transient client/proxy
+      // disconnects are handled by `onInitialDisconnect` -> 60s resumable grace window
+      // rather than immediately cancelling the active generation.
+      this.runLoop({
+        sessionID,
+        assistantMessageID,
+        userText,
+        model,
+        systemPrompt,
+        send,
+        writer: initialWriter,
+        loopAC,
+        agent: effectiveAgent,
+        maxSteps: options?.maxSteps,
+        compactionThreshold: options?.compactionThreshold,
+        onStreamClosed: finishStream,
+      }).catch(async (err) => {
+        console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
+        send('error', { error: String(err), terminal: true })
+        finishStream('failed')
+      })
+
+      return new Response(readable, {
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      })
+    } finally {
+      resolveIdemGate?.()
+      if (idemGateKey) this.inFlightIdempotentStarts.delete(idemGateKey)
     }
+  }
 
-    // Flush an initial sequenced frame immediately so SSE headers and Last-Event-ID
-    // reach clients before context loading or slow upstream model TTFB.
-    send('stream_status', { status: 'running' })
-
-    // Run loop in background (don't block response headers).
-    // Do NOT pass HTTP request `options.signal` into runLoop: transient client/proxy
-    // disconnects are handled by `onInitialDisconnect` -> 60s resumable grace window
-    // rather than immediately cancelling the active generation.
-    this.runLoop({
-      sessionID,
-      assistantMessageID,
-      userText,
-      model,
-      systemPrompt,
-      send,
-      writer: initialWriter,
-      loopAC,
-      agent: effectiveAgent,
-      maxSteps: options?.maxSteps,
-      compactionThreshold: options?.compactionThreshold,
-      onStreamClosed: finishStream,
-    }).catch(async (err) => {
-      console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
-      send('error', { error: String(err) })
-      finishStream('failed')
-    })
-
-    return new Response(readable, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      },
-    })
+  private findStreamByIdempotencyKey(
+    sessionID: string,
+    idempotencyKey: string,
+  ): { streamId: string; requestHash?: string } | null {
+    for (const s of this.activeStreams.values()) {
+      if (s.sessionID === sessionID && s.idempotencyKey === idempotencyKey) {
+        return { streamId: s.streamId, requestHash: s.requestHash }
+      }
+    }
+    try {
+      const row = this.deps.db.sqlite
+        .prepare(
+          'SELECT id, request_hash FROM chat_streams WHERE session_id = ? AND idempotency_key = ? LIMIT 1',
+        )
+        .get(sessionID, idempotencyKey) as { id: string; request_hash?: string | null } | undefined
+      if (row) {
+        return { streamId: row.id, requestHash: row.request_hash ?? undefined }
+      }
+    } catch {}
+    return null
   }
 
   /**
    * Resumes or reattaches to an active or recent chat stream.
-   * Replays missed events starting after `lastEventId` and streams live tail.
+   * Validates cursor ownership and retention bounds, replays missed events
+   * or emits explicit `stream_resync_required`, and streams the live tail.
    */
   async resumeStreamResponse(
     sessionID: string,
     lastEventId?: string | number | null,
-    options?: { signal?: AbortSignal; streamId?: string },
+    options?: {
+      signal?: AbortSignal
+      streamId?: string
+      replayReason?: StreamResyncReason
+      maxSubscriberQueueSize?: number
+    },
   ): Promise<Response | null> {
+    const cursor = this.parseReplayCursor(lastEventId)
+    if (!cursor.valid) {
+      return Response.json(
+        { error: 'invalid Last-Event-ID cursor', code: 'INVALID_STREAM_CURSOR' },
+        { status: 400 },
+      )
+    }
+    if (options?.streamId && cursor.streamId && options.streamId !== cursor.streamId) {
+      return Response.json(
+        {
+          error: 'Last-Event-ID stream ID does not match requested streamId',
+          code: 'STREAM_CURSOR_MISMATCH',
+          expectedStreamId: options.streamId,
+          requestedStreamId: cursor.streamId,
+        },
+        { status: 409 },
+      )
+    }
+
+    const activeSessionStreamId = this.sessionToActiveStream.get(sessionID)
+    if (
+      cursor.streamId &&
+      activeSessionStreamId &&
+      cursor.streamId !== activeSessionStreamId &&
+      !options?.streamId
+    ) {
+      return Response.json(
+        {
+          error: 'Last-Event-ID stream ID does not match active session stream',
+          code: 'STREAM_CURSOR_MISMATCH',
+          expectedStreamId: activeSessionStreamId,
+          requestedStreamId: cursor.streamId,
+        },
+        { status: 409 },
+      )
+    }
+
+    const requestedStreamId = options?.streamId ?? cursor.streamId
     let stream: ActiveStreamRecord | undefined
-    if (options?.streamId) {
-      stream = this.activeStreams.get(options.streamId)
-    }
-    if (!stream) {
-      const activeStreamId = this.sessionToActiveStream.get(sessionID)
-      if (activeStreamId) {
-        stream = this.activeStreams.get(activeStreamId)
+    if (requestedStreamId) {
+      const candidate = this.activeStreams.get(requestedStreamId)
+      if (candidate) {
+        if (candidate.sessionID !== sessionID) {
+          return Response.json(
+            {
+              error: 'Stream cursor belongs to a different session',
+              code: 'STREAM_CURSOR_MISMATCH',
+              requestedStreamId,
+            },
+            { status: 409 },
+          )
+        }
+        stream = candidate
       }
-    }
-    if (!stream) {
-      for (const s of this.activeStreams.values()) {
-        if (s.sessionID === sessionID) {
-          stream = s
-          break
+    } else {
+      if (activeSessionStreamId) {
+        stream = this.activeStreams.get(activeSessionStreamId)
+      }
+      if (!stream) {
+        for (const s of this.activeStreams.values()) {
+          if (s.sessionID === sessionID) {
+            if (!stream || s.createdAt > stream.createdAt) stream = s
+          }
         }
       }
     }
 
-    let fromSeq = 0
-    if (lastEventId !== undefined && lastEventId !== null && lastEventId !== '') {
-      const parts = String(lastEventId).split(':')
-      const parsed = parseInt(parts[parts.length - 1], 10)
-      if (Number.isFinite(parsed) && parsed >= 0) {
-        fromSeq = parsed
-      }
-    }
+    const fromSeq = cursor.fromSeq
 
     if (stream) {
       if (stream.disconnectTimer) {
@@ -2033,40 +2489,104 @@ export class SessionPrompt {
 
       const { readable, writable } = new TransformStream()
       const writer = writable.getWriter()
-      const subscriber = this.createSubscriber(writer)
+      const detachBrokenSubscriber = (sub: StreamSubscriber) => {
+        stream!.subscribers.delete(sub)
+        this.handleSubscriberDisconnect(stream!)
+      }
+      const subscriber = this.createSubscriber(writer, {
+        streamId: stream.streamId,
+        sessionID,
+        getLastSafeSequence: () => stream!.currentSequence,
+        maxQueueSize: options?.maxSubscriberQueueSize,
+        onBroken: detachBrokenSubscriber,
+      })
 
-      // Replay missed events from buffer
-      for (const ev of stream.events) {
-        if (ev.sequence > fromSeq) {
-          const frame = `id: ${ev.id}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`
-          void subscriber.send(frame)
+      const earliest = stream.earliestRetainedSeq || (stream.events[0]?.sequence ?? 1)
+      const cursorAhead = fromSeq > stream.currentSequence
+      const windowExpired = stream.events.length > 0 && earliest > 1 && fromSeq < earliest - 1
+      const resyncReason: StreamResyncReason | undefined = cursorAhead
+        ? 'cursor_ahead_of_stream'
+        : windowExpired
+          ? 'replay_window_expired'
+          : options?.replayReason
+
+      if (resyncReason) {
+        const resyncPayload = {
+          conversation_id: sessionID,
+          message_id: stream.assistantMessageID,
+          stream_id: stream.streamId,
+          reason: resyncReason,
+          current_status: stream.status,
+          last_sequence: stream.currentSequence,
+          earliest_retained_sequence: earliest,
+          requested_sequence: fromSeq,
+          created_at: Date.now(),
         }
+        const resyncFrame = `id: ${stream.streamId}:${stream.currentSequence}\nevent: stream_resync_required\ndata: ${JSON.stringify(resyncPayload)}\n\n`
+        void subscriber.send(resyncFrame)
+      }
+
+      const replayAfterSeq = cursorAhead ? stream.currentSequence : fromSeq
+      let replayedTerminal = false
+      const replayFrames: string[] = []
+      for (const ev of stream.events) {
+        if (ev.sequence > replayAfterSeq) {
+          if (
+            ev.event === 'stream_status' &&
+            typeof ev.data === 'object' &&
+            ev.data !== null &&
+            !Array.isArray(ev.data) &&
+            SessionPrompt.TERMINAL_STATUS_SET.has(String((ev.data as Record<string, JsonValue>).status))
+          ) {
+            replayedTerminal = true
+          }
+          replayFrames.push(`id: ${ev.id}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`)
+        }
+      }
+      for (let i = 0; i < replayFrames.length; i += 50) {
+        if (subscriber.isClosed()) break
+        void subscriber.send(replayFrames.slice(i, i + 50).join(''))
       }
 
       if (stream.status === 'running') {
-        stream.subscribers.add(subscriber)
+        if (!subscriber.isClosed()) {
+          stream.subscribers.add(subscriber)
+        }
+        const heartbeat = setInterval(() => {
+          if (stream!.status !== 'running' || subscriber.isClosed() || !stream!.subscribers.has(subscriber)) {
+            clearInterval(heartbeat)
+            return
+          }
+          void subscriber.send(': ping\n\n', { isHeartbeat: true })
+        }, 8_000)
         const onDisconnect = () => {
+          clearInterval(heartbeat)
           subscriber.close()
-          stream.subscribers.delete(subscriber)
-          this.handleSubscriberDisconnect(stream)
+          stream!.subscribers.delete(subscriber)
+          this.handleSubscriberDisconnect(stream!)
         }
         if (options?.signal) {
           if (options.signal.aborted) onDisconnect()
           else options.signal.addEventListener('abort', onDisconnect, { once: true })
         }
       } else {
-        const termId = `${stream.streamId}:${stream.currentSequence}`
-        const termPayload = {
-          conversation_id: sessionID,
-          message_id: stream.assistantMessageID,
-          stream_id: stream.streamId,
-          event_id: termId,
-          event_sequence: stream.currentSequence,
-          status: stream.status,
-          created_at: stream.closedAt ?? Date.now(),
+        if (!replayedTerminal) {
+          const termId = `${stream.streamId}:${stream.currentSequence}`
+          const termPayload = {
+            conversation_id: sessionID,
+            message_id: stream.assistantMessageID,
+            stream_id: stream.streamId,
+            event_id: termId,
+            event_sequence: stream.currentSequence,
+            status: stream.status,
+            created_at: stream.closedAt ?? Date.now(),
+          }
+          const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+          void subscriber.send(termFrame).finally(() => subscriber.close())
+        } else {
+          // Wait for queued replay writes to flush before closing stream
+          void subscriber.send('', { isHeartbeat: false }).finally(() => subscriber.close())
         }
-        const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
-        void subscriber.send(termFrame).finally(() => subscriber.close())
       }
 
       return new Response(readable, {
@@ -2079,13 +2599,21 @@ export class SessionPrompt {
       })
     }
 
-    // Check DB for recent stream
+    // Check DB for historical or post-restart stream
     try {
-      const row = this.deps.db.sqlite
-        .prepare(
-          'SELECT id, message_id, status, last_sequence, closed_at FROM chat_streams WHERE session_id = ? ORDER BY created_at DESC LIMIT 1',
-        )
-        .get(sessionID) as
+      const row = (
+        requestedStreamId
+          ? this.deps.db.sqlite
+              .prepare(
+                'SELECT id, message_id, status, last_sequence, closed_at FROM chat_streams WHERE id = ? AND session_id = ? LIMIT 1',
+              )
+              .get(requestedStreamId, sessionID)
+          : this.deps.db.sqlite
+              .prepare(
+                'SELECT id, message_id, status, last_sequence, closed_at FROM chat_streams WHERE session_id = ? ORDER BY created_at DESC LIMIT 1',
+              )
+              .get(sessionID)
+      ) as
         | {
             id: string
             message_id: string
@@ -2095,22 +2623,85 @@ export class SessionPrompt {
           }
         | undefined
 
+      if (!row && requestedStreamId && activeSessionStreamId && requestedStreamId !== activeSessionStreamId) {
+        return Response.json(
+          {
+            error: 'Last-Event-ID stream ID does not match active session stream',
+            code: 'STREAM_CURSOR_MISMATCH',
+            expectedStreamId: activeSessionStreamId,
+            requestedStreamId,
+          },
+          { status: 409 },
+        )
+      }
+
       if (row) {
         const { readable, writable } = new TransformStream()
         const writer = writable.getWriter()
-        const subscriber = this.createSubscriber(writer)
-        const termId = `${row.id}:${row.last_sequence}`
-        const termPayload = {
+        const subscriber = this.createSubscriber(writer, {
+          maxQueueSize: options?.maxSubscriberQueueSize,
+        })
+        const now = Date.now()
+        const resyncReason: StreamResyncReason =
+          options?.replayReason ??
+          (row.status === 'interrupted'
+            ? 'server_restarted'
+            : activeSessionStreamId && activeSessionStreamId !== row.id
+              ? 'stream_superseded'
+              : 'stream_terminal')
+
+        const resyncPayload = {
           conversation_id: sessionID,
           message_id: row.message_id,
           stream_id: row.id,
-          event_id: termId,
-          event_sequence: row.last_sequence,
-          status: row.status,
-          created_at: row.closed_at ?? Date.now(),
+          reason: resyncReason,
+          current_status: row.status,
+          last_sequence: row.last_sequence,
+          requested_sequence: fromSeq,
+          created_at: now,
         }
-        const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
-        void subscriber.send(termFrame).finally(() => subscriber.close())
+        void subscriber.send(
+          `id: ${row.id}:${row.last_sequence}\nevent: stream_resync_required\ndata: ${JSON.stringify(resyncPayload)}\n\n`,
+        )
+
+        let replayedTerminal = false
+        try {
+          const durableEvents = this.deps.db.sqlite
+            .prepare(
+              'SELECT sequence, event, payload_json FROM chat_stream_events WHERE stream_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT 500',
+            )
+            .all(row.id, fromSeq) as Array<{ sequence: number; event: string; payload_json: string }>
+          for (const ev of durableEvents) {
+            if (subscriber.isClosed()) break
+            if (ev.event === 'stream_status') {
+              try {
+                const parsed = JSON.parse(ev.payload_json) as { status?: string }
+                if (parsed?.status && SessionPrompt.TERMINAL_STATUS_SET.has(parsed.status)) {
+                  replayedTerminal = true
+                }
+              } catch {}
+            }
+            const frame = `id: ${row.id}:${ev.sequence}\nevent: ${ev.event}\ndata: ${ev.payload_json}\n\n`
+            void subscriber.send(frame)
+          }
+        } catch {}
+
+        if (!replayedTerminal) {
+          const termId = `${row.id}:${row.last_sequence}`
+          const termPayload = {
+            conversation_id: sessionID,
+            message_id: row.message_id,
+            stream_id: row.id,
+            event_id: termId,
+            event_sequence: row.last_sequence,
+            status: row.status,
+            created_at: row.closed_at ?? now,
+          }
+          const termFrame = `id: ${termId}\nevent: stream_status\ndata: ${JSON.stringify(termPayload)}\n\n`
+          void subscriber.send(termFrame).finally(() => subscriber.close())
+        } else {
+          void subscriber.send('').finally(() => subscriber.close())
+        }
 
         return new Response(readable, {
           headers: {
@@ -3439,10 +4030,11 @@ export class SessionPrompt {
           : 'completed'
       if (opts.onStreamClosed) {
         await opts.onStreamClosed(termStatus)
+      } else {
+        try {
+          await writer.close()
+        } catch {}
       }
-      try {
-        await writer.close()
-      } catch {}
 
       // ── Drain queued messages or auto-dispatch FollowUpQueue items ──
       if (!turnHadError && !loopSignal.aborted) {

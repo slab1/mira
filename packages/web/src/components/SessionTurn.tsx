@@ -15,13 +15,11 @@ import {
   extractMessageDisplayText,
   extractMessageTextOnly,
   formatAttachmentSize,
+  reconcileLiveToolParts,
+  type LiveStreamEvent,
 } from './promptHelpers'
 
-export type LiveStreamEvent = {
-  type: string
-  payload: Record<string, unknown>
-  timestamp: number
-}
+export { reconcileLiveToolParts, type LiveStreamEvent }
 
 type ChangedFileEntry = {
   path: string
@@ -1213,7 +1211,14 @@ export function SessionTurn(props: {
 
                 {/* Tool parts inline (collapsible) */}
                 <Show when={msgToolParts().length > 0}>
-                  <CollapsibleTools parts={msgToolParts()} defaultOpen={false} />
+                  <CollapsibleTools
+                    parts={
+                      isLatestStreamingMessage()
+                        ? reconcileLiveToolParts(msgToolParts(), props.liveStreamEvents)
+                        : msgToolParts()
+                    }
+                    defaultOpen={false}
+                  />
                 </Show>
 
                 {/* Citations + memory provenance (expandable sources) */}
@@ -1394,12 +1399,40 @@ export function TurnList(props: {
     return ids.length > 0 ? ids[ids.length - 1] : undefined
   }
 
+  const [visibleLimit, setVisibleLimit] = createSignal(50)
+  const visibleTurnIds = createMemo(() => {
+    const ids = turnIds()
+    const limit = visibleLimit()
+    if (ids.length <= limit) return ids
+    return ids.slice(ids.length - limit)
+  })
+  const hiddenTurnCount = () => Math.max(0, turnIds().length - visibleTurnIds().length)
+
   return (
     <div
       data-slot="turn-list"
       style={{ display: 'flex', 'flex-direction': 'column', gap: 'var(--sp-5)' }}
     >
-      <For each={turnIds()}>
+      <Show when={hiddenTurnCount() > 0}>
+        <div style={{ display: 'flex', 'justify-content': 'center' }}>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => setVisibleLimit((n) => n + 50)}
+            aria-label={`Show ${hiddenTurnCount()} earlier turns`}
+            style={{
+              padding: '5px 12px',
+              'font-size': 'var(--fs-xs)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-md)',
+              color: 'var(--fg-muted)',
+            }}
+          >
+            Show {Math.min(50, hiddenTurnCount())} earlier turns ({hiddenTurnCount()} hidden)
+          </button>
+        </div>
+      </Show>
+      <For each={visibleTurnIds()}>
         {(turnId) => (
           <Show when={turnsById().get(turnId)}>
             {(t) => (

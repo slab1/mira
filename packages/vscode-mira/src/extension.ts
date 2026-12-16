@@ -1,6 +1,11 @@
 import * as vscode from 'vscode'
-import { randomBytes } from 'node:crypto'
-import { consumeChatSseStream, type ChatSseEvent } from './chatSse'
+import { randomBytes, randomUUID } from 'node:crypto'
+import {
+  consumeChatSseStream,
+  TERMINAL_CHAT_STREAM_STATUSES,
+  type ChatSseEvent,
+  type ChatSseProgress,
+} from './chatSse'
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
@@ -249,6 +254,10 @@ async function createChatWebview(
     else if(m.type==='stream_status') {
       if(m.text && m.text !== 'completed') log.textContent += '\\n● stream ' + String(m.text);
     }
+    else if(m.type==='stream_resync_required' || m.type==='stream_overflow') {
+      inReasoning = false;
+      log.textContent += '\\n↻ ' + String(m.text || m.type) + '\\n';
+    }
     else if(m.type==='error') { inReasoning = false; log.textContent += '\\n✗ ' + String(m.text || 'Request failed'); }
     log.scrollTop = log.scrollHeight;
   });
@@ -266,6 +275,104 @@ async function createChatWebview(
     post({ type: ev.type, text: ev.text })
   }
 
+  const fetchStreamStatus = async (
+    sid: string,
+    opts?: { streamId?: string; idempotencyKey?: string },
+  ): Promise<{
+    activeStream?: {
+      streamId: string
+      status: string
+      currentSequence: number
+    } | null
+  } | null> => {
+    try {
+      const q = new URLSearchParams()
+      if (opts?.streamId) q.set('streamId', opts.streamId)
+      if (opts?.idempotencyKey) q.set('idempotencyKey', opts.idempotencyKey)
+      const qs = q.toString() ? `?${q.toString()}` : ''
+      const res = await miraFetch(
+        context,
+        `/session/${encodeURIComponent(sid)}/stream/status${qs}`,
+      )
+      if (!res.ok) return null
+      return (await res.json()) as {
+        activeStream?: { streamId: string; status: string; currentSequence: number } | null
+      }
+    } catch {
+      return null
+    }
+  }
+
+  const runResumeLoop = async (
+    sid: string,
+    progress: ChatSseProgress,
+    controller: AbortController,
+    idempotencyKey?: string,
+  ): Promise<void> => {
+    let resumeAttempt = 0
+    let lastResumeErr: unknown = null
+    while (
+      !progress.sawTerminal &&
+      !controller.signal.aborted &&
+      (progress.lastEventId || progress.streamId) &&
+      resumeAttempt < 3
+    ) {
+      resumeAttempt++
+      const delayMs = 400 * 2 ** (resumeAttempt - 1)
+      await new Promise((r) => setTimeout(r, delayMs))
+      if (controller.signal.aborted) break
+      const cursor = progress.lastEventId ?? `${progress.streamId}:0`
+      try {
+        const q = new URLSearchParams()
+        if (cursor) q.set('lastEventId', cursor)
+        if (progress.streamId) q.set('streamId', progress.streamId)
+        const resumeRes = await miraFetch(
+          context,
+          `/session/${encodeURIComponent(sid)}/stream?${q.toString()}`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'text/event-stream',
+              'Last-Event-ID': cursor,
+            },
+            signal: controller.signal,
+          },
+        )
+        if (resumeRes.status === 404 || resumeRes.status === 409) break
+        if (!resumeRes.ok || !resumeRes.body) {
+          lastResumeErr = new Error(`Resume failed ${resumeRes.status} ${resumeRes.statusText}`)
+          continue
+        }
+        await consumeChatSseStream(resumeRes.body, emitSseEvent, progress)
+        lastResumeErr = null
+      } catch (err) {
+        if (controller.signal.aborted || (err as Error)?.name === 'AbortError') break
+        lastResumeErr = err
+      }
+    }
+
+    if (!progress.sawTerminal && !controller.signal.aborted) {
+      const statusCheck = await fetchStreamStatus(sid, {
+        streamId: progress.streamId,
+        idempotencyKey,
+      })
+      const active = statusCheck?.activeStream
+      if (active && TERMINAL_CHAT_STREAM_STATUSES.has(active.status)) {
+        post({
+          type: 'stream_status',
+          text: active.status,
+        })
+        progress.sawTerminal = true
+        return
+      }
+      const msg =
+        lastResumeErr instanceof Error
+          ? lastResumeErr.message
+          : 'STREAM_RECOVERY_EXHAUSTED: stream disconnected before completion'
+      throw new Error(msg)
+    }
+  }
+
   panel.webview.onDidReceiveMessage(async (message: unknown) => {
     if (!message || typeof message !== 'object') return
     const data = message as Record<string, unknown>
@@ -280,6 +387,31 @@ async function createChatWebview(
         })
       } catch {
         post({ type: 'status', text: '✗ cannot reach Mira' })
+      }
+      if (sessionID) {
+        const statusCheck = await fetchStreamStatus(sessionID)
+        if (statusCheck?.activeStream?.status === 'running') {
+          activeController?.abort()
+          const controller = new AbortController()
+          activeController = controller
+          post({ type: 'stream_state', streaming: true })
+          try {
+            const progress: ChatSseProgress = {
+              streamId: statusCheck.activeStream.streamId,
+              lastEventId: `${statusCheck.activeStream.streamId}:0`,
+              sawTerminal: false,
+              lastAppliedSeqByStream: new Map(),
+            }
+            await runResumeLoop(sessionID, progress, controller)
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              post({ type: 'error', text: String(err) })
+            }
+          } finally {
+            if (activeController === controller) activeController = null
+            post({ type: 'stream_state', streaming: false })
+          }
+        }
       }
       return
     }
@@ -307,6 +439,7 @@ async function createChatWebview(
     const controller = new AbortController()
     activeController = controller
     post({ type: 'stream_state', streaming: true })
+    const idempotencyKey = randomUUID()
 
     try {
       if (!sessionID) {
@@ -314,63 +447,62 @@ async function createChatWebview(
         sessionID = session.id
         post({ type: 'session', id: session.id })
       }
-      const res = await miraFetch(context, `/session/${encodeURIComponent(sessionID)}/prompt`, {
-        method: 'POST',
-        headers: { Accept: 'text/event-stream' },
-        body: JSON.stringify({ prompt }),
-        signal: controller.signal,
-      })
-      if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`)
 
-      const progress: { lastEventId?: string; sawTerminal: boolean } = {
-        lastEventId: undefined,
-        sawTerminal: false,
+      const sendPromptPost = async () => {
+        const res = await miraFetch(
+          context,
+          `/session/${encodeURIComponent(sessionID!)}/prompt`,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'text/event-stream',
+              'Idempotency-Key': idempotencyKey,
+            },
+            body: JSON.stringify({ prompt, idempotencyKey }),
+            signal: controller.signal,
+          },
+        )
+        if (!res.ok || !res.body) {
+          const text = await res.text().catch(() => '')
+          throw new Error(`${res.status} ${res.statusText}${text ? `: ${text}` : ''}`)
+        }
+        return res
       }
-      let initialStreamErr: unknown = null
+
+      const progress: ChatSseProgress = {
+        lastEventId: undefined,
+        streamId: undefined,
+        sawTerminal: false,
+        lastAppliedSeqByStream: new Map(),
+      }
+      const runInitial = async () => {
+        const res = await sendPromptPost()
+        await consumeChatSseStream(res.body!, emitSseEvent, progress)
+      }
+
       try {
-        await consumeChatSseStream(res.body, emitSseEvent, progress)
+        await runInitial()
       } catch (err) {
         if (controller.signal.aborted || (err as Error)?.name === 'AbortError') throw err
-        if (!progress.lastEventId) throw err
-        initialStreamErr = err
-      }
-
-      // Automatically attempt to resume if connection dropped before a terminal event
-      let resumeAttempt = 0
-      while (
-        !progress.sawTerminal &&
-        !controller.signal.aborted &&
-        progress.lastEventId &&
-        resumeAttempt < 3
-      ) {
-        resumeAttempt++
-        const delayMs = 400 * 2 ** (resumeAttempt - 1)
-        await new Promise((r) => setTimeout(r, delayMs))
-        if (controller.signal.aborted) break
-        try {
-          const resumeRes = await miraFetch(
-            context,
-            `/session/${encodeURIComponent(sessionID)}/stream?lastEventId=${encodeURIComponent(progress.lastEventId)}`,
-            {
-              method: 'GET',
-              headers: {
-                Accept: 'text/event-stream',
-                'Last-Event-ID': progress.lastEventId,
-              },
-              signal: controller.signal,
-            },
-          )
-          if (resumeRes.status === 404 || !resumeRes.ok || !resumeRes.body) break
-          await consumeChatSseStream(resumeRes.body, emitSseEvent, progress)
-          initialStreamErr = null
-        } catch (err) {
-          if (controller.signal.aborted || (err as Error)?.name === 'AbortError') break
-          initialStreamErr = err
+        if (!progress.lastEventId) {
+          const statusCheck = await fetchStreamStatus(sessionID, { idempotencyKey })
+          if (statusCheck?.activeStream) {
+            progress.streamId = statusCheck.activeStream.streamId
+            if (TERMINAL_CHAT_STREAM_STATUSES.has(statusCheck.activeStream.status)) {
+              post({ type: 'stream_status', text: statusCheck.activeStream.status })
+              progress.sawTerminal = true
+              return
+            }
+            progress.lastEventId = `${statusCheck.activeStream.streamId}:0`
+          } else {
+            await new Promise((r) => setTimeout(r, 300))
+            if (controller.signal.aborted) throw err
+            await runInitial()
+          }
         }
       }
-      if (initialStreamErr && !progress.sawTerminal && !controller.signal.aborted) {
-        throw initialStreamErr
-      }
+
+      await runResumeLoop(sessionID, progress, controller, idempotencyKey)
     } catch (error) {
       if (!controller.signal.aborted && (error as Error)?.name !== 'AbortError') {
         post({ type: 'error', text: String(error) })

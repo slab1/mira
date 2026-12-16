@@ -412,3 +412,93 @@ export function normalizeCwdCacheKey(propCwd?: string | null, storedCwd?: string
   return '__default__'
 }
 
+export type LiveStreamEvent = {
+  type: string
+  payload: Record<string, unknown>
+  timestamp: number
+}
+
+/**
+ * Reconcile persisted message parts with live SSE tool lifecycle events keyed by
+ * `toolCallID` so overlapping resync/reload frames update existing tool calls
+ * in-place rather than rendering duplicate rows (`REG-11`).
+ */
+export function reconcileLiveToolParts(
+  parts: Part[],
+  liveEvents?: LiveStreamEvent[],
+): Part[] {
+  const out: Part[] = parts.map((p) => ({ ...p }))
+  const callIndexById = new Map<string, number>()
+  const resultIndexById = new Map<string, number>()
+
+  out.forEach((p, idx) => {
+    const t = String(p.type)
+    const callId = typeof p.toolCallID === 'string' && p.toolCallID ? p.toolCallID : ''
+    if (!callId) return
+    if (t === 'tool_call' || t === 'tool-call') {
+      if (!callIndexById.has(callId)) callIndexById.set(callId, idx)
+    } else if (t === 'tool_result' || t === 'tool-result') {
+      if (!resultIndexById.has(callId)) resultIndexById.set(callId, idx)
+    }
+  })
+
+  for (const ev of liveEvents ?? []) {
+    const p = ev.payload ?? {}
+    const rawId = p.toolCallID ?? p.id
+    const callId = typeof rawId === 'string' && rawId ? rawId : ''
+    const tool = typeof p.tool === 'string' ? p.tool : typeof p.name === 'string' ? p.name : 'tool'
+
+    if (ev.type === 'tool_call' || ev.type === 'tool_execute' || ev.type === 'permission_ask') {
+      const input = (p.input ?? p.args) as Part['input']
+      if (callId && callIndexById.has(callId)) {
+        const idx = callIndexById.get(callId)!
+        const prev = out[idx]!
+        out[idx] = {
+          ...prev,
+          tool: prev.tool || tool,
+          input: prev.input !== undefined ? prev.input : input,
+          ...(ev.type === 'permission_ask' && typeof p.reason === 'string'
+            ? { reason: p.reason }
+            : {}),
+        }
+      } else {
+        const next: Part = {
+          type: 'tool_call',
+          tool,
+          ...(callId ? { toolCallID: callId } : {}),
+          ...(input !== undefined ? { input } : {}),
+          ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
+        }
+        if (callId) callIndexById.set(callId, out.length)
+        out.push(next)
+      }
+    } else if (ev.type === 'tool_result') {
+      const output = (p.output ?? p.result) as Part['output']
+      const isError = Boolean(p.isError ?? p.error)
+      if (callId && resultIndexById.has(callId)) {
+        const idx = resultIndexById.get(callId)!
+        const prev = out[idx]!
+        out[idx] = {
+          ...prev,
+          tool: prev.tool || tool,
+          output: output !== undefined ? output : prev.output,
+          ...(isError ? { isError: true } : {}),
+        }
+      } else {
+        const next: Part = {
+          type: 'tool_result',
+          tool,
+          ...(callId ? { toolCallID: callId } : {}),
+          ...(output !== undefined ? { output } : {}),
+          ...(isError ? { isError: true } : {}),
+        }
+        if (callId) resultIndexById.set(callId, out.length)
+        out.push(next)
+      }
+    }
+  }
+
+  return out
+}
+
+
