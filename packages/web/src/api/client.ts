@@ -68,6 +68,8 @@ export type Message = {
   createdAt: string
   /** optimistic flag — message is queued, not yet processed by the agent */
   queued?: boolean
+  /** Stable render key: survives the optimistic-id → server-id swap so the DOM is not remounted. */
+  clientKey?: string
   provenance?: Array<{
     nodeId: string
     label: string
@@ -1508,12 +1510,7 @@ export type StreamProgress = {
   lastAppliedSeqByStream?: Map<string, number>
 }
 
-export const TERMINAL_STREAM_STATUSES = new Set([
-  'completed',
-  'failed',
-  'cancelled',
-  'interrupted',
-])
+export const TERMINAL_STREAM_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 
 export function createIdempotencyKey(): string {
   try {
@@ -1773,8 +1770,7 @@ export const api = {
     const messages = Array.isArray(raw) ? raw : (raw?.messages ?? [])
     const totalHdr = Number(res.headers.get('X-Total-Count'))
     const hasMoreHdr = res.headers.get('X-Has-More')
-    const hasMore =
-      hasMoreHdr === 'true' ? true : hasMoreHdr === 'false' ? false : false
+    const hasMore = hasMoreHdr === 'true' ? true : hasMoreHdr === 'false' ? false : false
     return {
       messages,
       hasMore,
@@ -1786,9 +1782,7 @@ export const api = {
     if (opts.streamId) q.set('streamId', opts.streamId)
     if (opts.idempotencyKey) q.set('idempotencyKey', opts.idempotencyKey)
     const qs = q.toString() ? `?${q}` : ''
-    return req<StreamStatusResponse>(
-      `/session/${encodeURIComponent(id)}/stream/status${qs}`,
-    )
+    return req<StreamStatusResponse>(`/session/${encodeURIComponent(id)}/stream/status${qs}`)
   },
   getTodos: (id: string) =>
     req<Todo[] | { todos: Todo[] }>(`/session/${id}/todo`).then((r) =>
@@ -2561,9 +2555,7 @@ export const api = {
       prompt,
       model: opts.model,
       idempotencyKey,
-      ...(opts.attachments && opts.attachments.length > 0
-        ? { attachments: opts.attachments }
-        : {}),
+      ...(opts.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
     })
 
     const sendPromptPost = async () => {
@@ -2620,9 +2612,7 @@ export const api = {
       // Connection dropped before the first SSE id: frame arrived — check if the server
       // already accepted and started the turn under this Idempotency-Key before retrying POST.
       if (!progress.lastEventId) {
-        const statusCheck = await api
-          .getStreamStatus(id, { idempotencyKey })
-          .catch(() => null)
+        const statusCheck = await api.getStreamStatus(id, { idempotencyKey }).catch(() => null)
         if (statusCheck?.activeStream) {
           progress.streamId = statusCheck.activeStream.streamId
           opts.onStreamId?.(statusCheck.activeStream.streamId)
@@ -2695,7 +2685,10 @@ export const api = {
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
         initialErr = err
-        if (err instanceof ApiError && (err.status === 400 || err.status === 404 || err.status === 409)) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 404 || err.status === 409)
+        ) {
           break
         }
       }
@@ -2712,8 +2705,7 @@ export const api = {
           payload: {
             stream_id: active.streamId,
             message_id: active.messageId,
-            reason:
-              active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+            reason: active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
             current_status: active.status,
             last_sequence: active.currentSequence,
           },
@@ -2821,7 +2813,11 @@ export const api = {
       lastAppliedSeqByStream: new Map(),
     }
     let lastErr: unknown = null
-    for (let attempt = 0; attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted; attempt++) {
+    for (
+      let attempt = 0;
+      attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted;
+      attempt++
+    ) {
       if (attempt > 0) {
         await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
         if (opts.signal?.aborted) break
@@ -2842,7 +2838,10 @@ export const api = {
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
         lastErr = err
-        if (err instanceof ApiError && (err.status === 400 || err.status === 404 || err.status === 409)) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 400 || err.status === 404 || err.status === 409)
+        ) {
           break
         }
       }
@@ -2858,8 +2857,7 @@ export const api = {
           payload: {
             stream_id: active.streamId,
             message_id: active.messageId,
-            reason:
-              active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
+            reason: active.status === 'interrupted' ? 'server_restarted' : 'stream_terminal',
             current_status: active.status,
             last_sequence: active.currentSequence,
           },
@@ -3801,4 +3799,3 @@ export type SandboxStatusReport = {
   diagnostics: string[]
   remediation: string[]
 }
-
