@@ -455,6 +455,8 @@ const miraConfigPatchSchema = z
         injectTodosIntoLoadContext: z.boolean().optional(),
         enforceLaneContracts: z.boolean().optional(),
         perAgentPermissionProfiles: z.boolean().optional(),
+        /** Defer MCP tool schemas behind tool_search (default off). */
+        toolSearch: z.boolean().optional(),
       })
       .optional(),
     tools: z

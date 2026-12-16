@@ -2497,7 +2497,11 @@ export class SessionPrompt {
             const stream = await this.deps.gateway.stream({
               model,
               messages: streamMessages,
-              tools: this.filterToolsForAgent(opts.agent), // lane-contract enforcement (agent allowlist)
+              tools: this.deps.tools.applyToolSearch(
+                this.filterToolsForAgent(opts.agent), // lane-contract enforcement (agent allowlist)
+                sessionID,
+                opts.agent,
+              ) as ReturnType<ToolRegistry['toAISDKTools']>,
               system: effectiveSystemPrompt,
               signal: loopSignal,
               sessionID,
