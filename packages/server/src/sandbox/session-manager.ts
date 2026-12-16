@@ -422,6 +422,7 @@ export class OciWarmSandboxSession implements SandboxSession {
     void pumpStream(proc.stderr, errHandlers)
 
     return {
+      exited: proc.exited,
       writeLine(line: string) {
         const text = line.endsWith('\n') ? line : `${line}\n`
         void proc.stdin?.write(text)

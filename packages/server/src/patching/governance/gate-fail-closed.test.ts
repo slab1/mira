@@ -55,8 +55,7 @@ const observingRunner = (
   const router = new VariantRouter()
   let i = 0
   const sleep = async () => {
-    const s =
-      opts.cycle && samples.length > 0 ? samples[i++ % samples.length] : samples[i++]
+    const s = opts.cycle && samples.length > 0 ? samples[i++ % samples.length] : samples[i++]
     if (s) t.record(s.ms, 'proposal_x', 'trace', s.error ?? false)
     await new Promise((r) => setTimeout(r, 2))
   }
@@ -566,15 +565,19 @@ describe('§3.5: configured traffic is actually routed', () => {
 
 describe('§3.5: the configured duration is actually observed', () => {
   test('the canary keeps observing for durationMs instead of reading once', async () => {
-    const t = new LatencyTracker()
+    // Virtual clock: the sample window and the observation deadline must not depend on
+    // real scheduling (a stalled CI runner used to push early samples out of the window).
+    let clock = 1_000_000
+    const now = () => clock
+    const t = new LatencyTracker({}, { now })
     let ticks = 0
-    const sleep = async () => {
+    const sleep = async (ms: number) => {
       ticks++
       if (ticks <= 3) t.record(10, 'proposal_x', 'trace', false) // traffic arrives late
-      await new Promise((r) => setTimeout(r, 3))
+      clock += Math.min(Math.max(ms, 1), 10) // small fixed steps so the loop iterates
     }
     const router = new VariantRouter()
-    const r = new CanaryRunner(t, { sleep, router, executesCandidate: true })
+    const r = new CanaryRunner(t, { sleep, now, router, executesCandidate: true })
     r.route('proposal_x', { trafficPct: 100, resolveVariant: () => 'v' })
 
     const out = await r.start('proposal_x', {
@@ -592,15 +595,17 @@ describe('§3.5: the configured duration is actually observed', () => {
   })
 
   test('a slow candidate is caught by observing, even when early samples look fine', async () => {
-    const t = new LatencyTracker()
+    let clock = 1_000_000
+    const now = () => clock
+    const t = new LatencyTracker({}, { now })
     let n = 0
-    const sleep = async () => {
+    const sleep = async (ms: number) => {
       // first two observations are fast, then it degrades
       t.record(n++ < 2 ? 10 : 9000, 'proposal_x', 'trace', false)
-      await new Promise((r) => setTimeout(r, 3))
+      clock += Math.min(Math.max(ms, 1), 10) // small fixed steps so the loop iterates
     }
     const router = new VariantRouter()
-    const r = new CanaryRunner(t, { sleep, router, executesCandidate: true })
+    const r = new CanaryRunner(t, { sleep, now, router, executesCandidate: true })
     r.route('proposal_x', { trafficPct: 100, resolveVariant: () => 'v' })
 
     const out = await r.start('proposal_x', {

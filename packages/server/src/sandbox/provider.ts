@@ -11,11 +11,7 @@ import type { NetworkMode } from '../workspace/network-policy.js'
 import type { ExecutionProfile } from './isolation.js'
 
 export type SandboxProviderKind =
-  | 'sidecar'
-  | 'container'
-  | 'embedded-rootfs'
-  | 'bwrap'
-  | 'scoped-host'
+  'sidecar' | 'container' | 'embedded-rootfs' | 'bwrap' | 'scoped-host'
 
 export interface SandboxExecRequest {
   command: string
@@ -76,6 +72,8 @@ export interface SandboxRpcStream {
   onLine(handler: (line: string) => void): () => void
   onErrorLine(handler: (line: string) => void): () => void
   close(): Promise<number>
+  /** Resolves with the exit code when the underlying process ends (any cause). Lets callers fail fast instead of waiting on a dead stream. */
+  readonly exited?: Promise<number>
 }
 
 export interface SandboxSession {

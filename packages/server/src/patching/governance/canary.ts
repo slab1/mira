@@ -33,6 +33,8 @@ export interface CanaryDeps {
   workspace?: VariantWorkspace
   /** Injected for tests; defaults to a real timer. */
   sleep?: (ms: number) => Promise<void>
+  /** Injected for tests (virtual clock shared with the LatencyTracker); defaults to Date.now. */
+  now?: () => number
   /**
    * Declares that candidate-arm requests actually EXECUTE candidate code
    * (tool execution bound to the variant root). Defaults to
@@ -46,6 +48,7 @@ export class CanaryRunner {
   private readonly router?: VariantRouter
   private readonly workspace?: VariantWorkspace
   private readonly sleep: (ms: number) => Promise<void>
+  private readonly now: () => number
   /** Declared by the deployment: candidate-arm requests execute candidate code. */
   private readonly executesCandidate: boolean
 
@@ -56,6 +59,7 @@ export class CanaryRunner {
     this.router = deps.router
     this.workspace = deps.workspace
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+    this.now = deps.now ?? Date.now
     this.executesCandidate =
       deps.executesCandidate ?? process.env.MIRA_CANARY_CANDIDATE_EXEC === '1'
   }
@@ -217,9 +221,9 @@ export class CanaryRunner {
     // Observe for the configured duration. Previously a single instantaneous
     // read stood in for `durationMs`, so a canary could pass on one lucky
     // request instead of sustained observation.
-    const deadline = Date.now() + durationMs
-    while (Date.now() < deadline) {
-      await this.sleep(Math.min(250, deadline - Date.now()))
+    const deadline = this.now() + durationMs
+    while (this.now() < deadline) {
+      await this.sleep(Math.min(250, deadline - this.now()))
       stats = this.latency.stats(durationMs, route)
       count = Number(stats.count ?? 0)
       if (!Number.isFinite(count)) break
