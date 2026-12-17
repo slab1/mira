@@ -20,6 +20,23 @@ import { WORKFLOW_COMMAND } from './client-source.js'
 
 export const WORKFLOW_DEFAULT_IMAGE = 'oven/bun:1.4.0-alpine'
 
+/**
+ * Manual install guidance only. Mira never installs a container runtime itself: doing so
+ * needs root and changes the host's security posture, so the user must do it deliberately.
+ */
+export function containerInstallHint(platform: NodeJS.Platform = process.platform): string {
+  switch (platform) {
+    case 'darwin':
+      return 'Install Docker Desktop (https://docs.docker.com/desktop/setup/install/mac-install/) or `brew install podman && podman machine init && podman machine start`, then retry.'
+    case 'win32':
+      return 'Install Docker Desktop with the WSL2 backend (https://docs.docker.com/desktop/setup/install/windows-install/), then retry.'
+    case 'linux':
+      return 'Install Docker Engine (https://docs.docker.com/engine/install/) or Podman (`sudo apt install podman` / `sudo dnf install podman`), make sure the daemon is running, then retry.'
+    default:
+      return 'Install Docker or Podman for your platform and make sure it is running, then retry.'
+  }
+}
+
 export class WorkflowContainerError extends Error {
   constructor(
     readonly code: 'RUNTIME_UNAVAILABLE' | 'IMAGE_REJECTED' | 'START_FAILED',
