@@ -36,8 +36,19 @@ describe('promptHelpers (attachments & audio)', () => {
         content: '',
         createdAt: '2026-12-09T00:00:00Z',
         parts: [
-          { type: 'tool-call' as never, tool: 'read', toolCallID: 'call-1', args: { path: 'a.ts' } },
-          { type: 'tool-result' as never, tool: 'read', toolCallID: 'call-1', result: { ok: true }, isError: false },
+          {
+            type: 'tool-call' as never,
+            tool: 'read',
+            toolCallID: 'call-1',
+            args: { path: 'a.ts' },
+          },
+          {
+            type: 'tool-result' as never,
+            tool: 'read',
+            toolCallID: 'call-1',
+            result: { ok: true },
+            isError: false,
+          },
         ] as never,
       },
     ])
@@ -129,6 +140,11 @@ describe('AppStore attachment sending & queueing', () => {
       spyOn(api, 'getMessages').mockResolvedValue([]),
       spyOn(api, 'getTodos').mockResolvedValue([]),
       spyOn(api, 'listPendingPermissions').mockResolvedValue({ pending: [] }),
+      spyOn(api, 'getStreamStatus').mockResolvedValue({
+        sessionId: 's',
+        activeStream: null,
+        pendingQuestions: [],
+      } as never),
     )
   })
 
