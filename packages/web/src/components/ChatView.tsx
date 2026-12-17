@@ -1,13 +1,4 @@
-import {
-  For,
-  Show,
-  createSignal,
-  createEffect,
-  createMemo,
-  onMount,
-  onCleanup,
-  createResource,
-} from 'solid-js'
+import { For, Show, createSignal, createEffect, createMemo, onMount, onCleanup } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
 import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } from '../api/client'
@@ -886,11 +877,26 @@ export function ChatView(props: {
   const [pinned, setPinned] = createSignal(true)
 
   // Background jobs — poll every 4s while a session is active
-  const [jobs, { refetch: refetchJobs }] = createResource(
-    () => s().currentId,
-    (id) => api.listJobs(id).catch(() => [] as Job[]),
-    { initialValue: [] },
-  )
+  // NOTE: a plain signal, NOT createResource. A resource read under the app's Suspense
+  // boundary flips it to its fallback on every refetch, which unmounted the whole chat
+  // every 4s (screen flash, lost input focus, dropped keystrokes).
+  const [jobs, setJobs] = createSignal<Job[]>([])
+  let jobsRequestSeq = 0
+  const refetchJobs = async (): Promise<void> => {
+    const id = s().currentId
+    const seq = ++jobsRequestSeq
+    if (!id) {
+      setJobs([])
+      return
+    }
+    const next = await api.listJobs(id).catch(() => [] as Job[])
+    // Drop stale responses (session switched or a newer request started).
+    if (seq === jobsRequestSeq && s().currentId === id) setJobs(next)
+  }
+  createEffect(() => {
+    void s().currentId
+    void refetchJobs()
+  })
   let jobsTimer: number | undefined
   // Register cleanup at component level so the interval is always cleared on unmount,
   // regardless of whether currentId changed before unmount (fixes leak when component
