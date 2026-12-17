@@ -185,7 +185,13 @@ starts one container through the real launcher and client with a fake in-memory 
 files), inspects it while it runs (mounts, network, read-only root, caps, user, tmpfs noexec),
 probes isolation from inside (no network, root not writable, no host mounts, uid 65534), and
 checks that a missing runtime fails closed. It exits non-zero if anything fails. A stopped
-daemon (step 4) is still a manual check.
+daemon (step 4) is checked too (`--expect-runtime-unhealthy`, after stopping Docker).
+
+**CI:** `.github/workflows/workflow-container.yml` runs both on a real Docker daemon (GitHub-hosted
+Ubuntu) for changes to the workflow code. First run (2026-12-17, image `oven/bun:1.4.0-alpine`): 16/16
+checks passed and the stopped-daemon check failed closed. This does not cover Podman, other images, or
+your own host's Docker (Desktop, rootless, user namespaces); run the script there once before enabling
+`MIRA_WORKFLOWS=1` in that environment.
 
 1. Run a trivial workflow from an agent that lists `run_workflow` and confirm it returns.
 2. `docker inspect` a running `mira-wf-*` container: `Mounts` must be empty (only the
