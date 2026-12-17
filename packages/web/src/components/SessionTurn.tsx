@@ -10,6 +10,7 @@ import {
 } from './MarkdownContent'
 import { ProvenancePanel } from './ProvenancePanel'
 import { uxMode } from '../stores/uxMode'
+import { createStableFlag } from '../hooks/stableFlag'
 import {
   extractFilePartMeta,
   extractMessageDisplayText,
@@ -209,8 +210,11 @@ function TurnProgress(props: {
   parts: Part[]
 }) {
   const info = createMemo(() => deriveLiveStage(props.liveEvents, props.parts))
+  // Debounced at both edges: never paints for an instant start, and does not blink out/in
+  // when the stream hands over between steps.
+  const visible = createStableFlag(() => props.streaming, { showDelayMs: 120, hideDelayMs: 150 })
   return (
-    <Show when={props.streaming}>
+    <Show when={visible()}>
       <div data-slot="turn-progress" class="mira-live-stage" role="status" aria-live="polite">
         <div class="streaming-indicator" aria-label="Working">
           <span class="streaming-dot" />
@@ -575,7 +579,9 @@ function AssistantTurnActions(props: {
       ref={rootRef}
       class="msg-actions"
       data-slot="turn-assistant-actions"
-      style={{ position: 'relative' }}
+      // Reserve the row while the latest message streams (hidden, not unmounted) so it
+      // appearing at the end of the turn does not shift the layout.
+      style={{ position: 'relative', visibility: props.isStreamingLatest ? 'hidden' : 'visible' }}
     >
       <CopyButton text={props.msgText} onCopy={props.onCopy} />
       <Show when={textForSpeech(props.msgText)}>

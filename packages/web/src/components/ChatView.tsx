@@ -1,4 +1,3 @@
-import { createStableFlag } from '../hooks/stableFlag'
 import {
   For,
   Show,
@@ -15,7 +14,7 @@ import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } fr
 import { api, createIdempotencyKey, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
 import { toast } from './Toast'
-import { TurnList, deriveLiveStage } from './SessionTurn'
+import { TurnList } from './SessionTurn'
 import { resolveScrollPinState } from './scrollHelpers'
 import { EMPTY_LIVE_SNAPSHOT, nextLiveStatus, type LiveSnapshot } from './liveStatus'
 import { PromptInput, type FilePill } from './PromptInput'
@@ -1372,17 +1371,6 @@ export function ChatView(props: {
     return out
   })
 
-  const liveStageInfo = createMemo(() => deriveLiveStage(s().liveStreamEvents, []))
-  // The frame is held for the whole silent phase and only debounced at the edges, so it
-  // never paints for an instant start and never blinks out/in around the first text delta.
-  const stageWanted = createMemo(
-    () =>
-      s().streaming &&
-      !s().streamText &&
-      !s().error &&
-      !s().messages[s().messages.length - 1]?.content,
-  )
-  const stageVisible = createStableFlag(stageWanted, { showDelayMs: 160, hideDelayMs: 120 })
   const starterPrompts = createMemo(() =>
     currentCwd() ? WORKSPACE_STARTER_PROMPTS : GENERAL_STARTER_PROMPTS,
   )
@@ -2414,46 +2402,6 @@ export function ChatView(props: {
           >
             ⏳ {s().queued.length} message{s().queued.length === 1 ? '' : 's'} queued — will run
             after the current turn
-          </div>
-        </Show>
-        {/* live execution stage while streaming before text deltas */}
-        <Show when={stageVisible()}>
-          <div class="mira-silent-sse" role="status" aria-live="polite">
-            <span
-              class="dot dot-pulse"
-              style={{ background: 'var(--accent)', width: '8px', height: '8px', flex: 'none' }}
-            />
-            <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-              {liveStageInfo().stage}
-            </span>
-            <Show when={liveStageInfo().detail}>
-              <span
-                style={{
-                  'font-family': 'var(--font-mono)',
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-muted)',
-                  overflow: 'hidden',
-                  'text-overflow': 'ellipsis',
-                  'white-space': 'nowrap',
-                }}
-              >
-                {liveStageInfo().detail}
-              </span>
-            </Show>
-            <Show when={liveStageInfo().steps > 0}>
-              <span
-                class="tabular-nums"
-                style={{
-                  'margin-left': 'auto',
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                  'flex-shrink': '0',
-                }}
-              >
-                Step {liveStageInfo().steps}
-              </span>
-            </Show>
           </div>
         </Show>
         {/* inline tool permission gates */}
