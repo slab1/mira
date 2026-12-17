@@ -22,11 +22,53 @@ export function isDeferredName(name: string): boolean {
   return name.startsWith('mcp__')
 }
 
+const STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'that',
+  'this',
+  'what',
+  'why',
+  'how',
+  'who',
+  'is',
+  'it',
+  'in',
+  'on',
+  'of',
+  'to',
+  'a',
+  'an',
+  'my',
+  'me',
+  'we',
+  'do',
+  'be',
+  'at',
+  'or',
+  'are',
+  'was',
+  'will',
+  'can',
+  'any',
+  'all',
+  'show',
+  'give',
+  'get',
+  'their',
+  'there',
+  'now',
+])
+
 function tokens(s: string): string[] {
   return s
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 1)
+    .filter((t) => t.length > 1 && !STOPWORDS.has(t))
 }
 
 /** Keyword rank over name (weight 3) and description (weight 1). `select:a,b` loads exact names. */
@@ -52,7 +94,7 @@ export function rankTools(tools: SearchableTool[], query: string, limit: number)
     let score = 0
     for (const tok of qt) {
       if (nameTokens.has(tok)) score += 3
-      else if (t.name.toLowerCase().includes(tok)) score += 2
+      else if (tok.length >= 4 && t.name.toLowerCase().includes(tok)) score += 2
       if (descTokens.has(tok)) score += 1
     }
     if (score > 0) scored.push({ t, score })
