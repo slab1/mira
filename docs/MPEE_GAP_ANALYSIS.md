@@ -180,6 +180,13 @@ dropped, unprivileged user) and run the real container-side client as a local pr
 They do not start Docker or Podman. On a host with a healthy runtime, before setting
 `MIRA_WORKFLOWS=1`:
 
+**Scripted version of steps 1-4:** `cd packages/server && bun scripts/check-workflow-container.ts`
+starts one container through the real launcher and client with a fake in-memory `read` tool (no host
+files), inspects it while it runs (mounts, network, read-only root, caps, user, tmpfs noexec),
+probes isolation from inside (no network, root not writable, no host mounts, uid 65534), and
+checks that a missing runtime fails closed. It exits non-zero if anything fails. A stopped
+daemon (step 4) is still a manual check.
+
 1. Run a trivial workflow from an agent that lists `run_workflow` and confirm it returns.
 2. `docker inspect` a running `mira-wf-*` container: `Mounts` must be empty (only the
    tmpfs), `NetworkMode` must be `none`, `ReadonlyRootfs` true, `CapDrop` ALL.
