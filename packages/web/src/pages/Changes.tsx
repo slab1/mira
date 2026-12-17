@@ -321,25 +321,25 @@ export default function ChangesPage(props: { store?: AppStore }) {
                     ● {m().state}
                   </span>
                   <span>·</span>
-                  <span>{m().diff.changedFiles.length} changed files</span>
+                  <span>{(m().diff?.changedFiles ?? []).length} changed files</span>
                   <span>·</span>
-                  <span>{m().items.length} tracked items</span>
+                  <span>{(m().items ?? []).length} tracked items</span>
                   <span>·</span>
-                  <span>{m().graph.indexedFiles} CodeGraph files</span>
+                  <span>{m().graph?.indexedFiles ?? 0} CodeGraph files</span>
                   <Show when={m().candidateHash}>
                     <span>·</span>
                     <span title={m().candidateHash}>fp:{m().candidateHash?.slice(0, 12)}</span>
                   </Show>
                 </div>
 
-                <Show when={m().blockers.length > 0}>
+                <Show when={(m().blockers ?? []).length > 0}>
                   <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--warn)' }}>
-                    Remaining: {m().blockers.join(' · ')}
+                    Remaining: {(m().blockers ?? []).join(' · ')}
                   </div>
                 </Show>
 
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                  <For each={m().sections}>
+                  <For each={m().sections ?? []}>
                     {(sec) => (
                       <div
                         style={{
@@ -360,10 +360,10 @@ export default function ChangesPage(props: { store?: AppStore }) {
                             {SECTION_TITLES[sec.id] ?? sec.id}
                           </div>
                           <div style={{ color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
-                            {sec.candidatePaths.length > 0
-                              ? sec.candidatePaths.slice(0, 4).join(', ') +
-                                (sec.candidatePaths.length > 4
-                                  ? ` (+${sec.candidatePaths.length - 4} more)`
+                            {(sec.candidatePaths ?? []).length > 0
+                              ? (sec.candidatePaths ?? []).slice(0, 4).join(', ') +
+                                ((sec.candidatePaths ?? []).length > 4
+                                  ? ` (+${(sec.candidatePaths ?? []).length - 4} more)`
                                   : '')
                               : sec.reason || 'No candidate files'}
                           </div>

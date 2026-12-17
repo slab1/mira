@@ -21,7 +21,7 @@ function sessionStatus(session: { id: string }, store: AppStore): StatusInfo {
   const s = store.state
   const isActive = s.currentId === session.id
   const isStreaming = isActive && s.streaming
-  const isQueued = s.queued.length > 0 && isActive
+  const isQueued = (s.queued?.length ?? 0) > 0 && isActive
   if (isStreaming)
     return {
       label: 'streaming',

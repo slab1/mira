@@ -131,24 +131,24 @@ export default function DashboardPage() {
       list.push(
         {
           label: 'Total Agents',
-          value: dash.agents.total || agentTemplates().length || 0,
-          sub: `avg reliability ${(dash.agents.avgReliability * 100).toFixed(0)}%`,
+          value: dash.agents?.total || agentTemplates().length || 0,
+          sub: `avg reliability ${((dash.agents?.avgReliability ?? 0) * 100).toFixed(0)}%`,
         },
-        { label: 'Top Performer', value: dash.agents.topPerformer ?? '—' },
+        { label: 'Top Performer', value: dash.agents?.topPerformer ?? '—' },
         {
           label: 'Proposals',
-          value: dash.governance.totalProposals,
-          sub: `${Object.keys(dash.governance.byState).length} states`,
+          value: dash.governance?.totalProposals ?? 0,
+          sub: `${Object.keys(dash.governance?.byState ?? {}).length} states`,
         },
         {
           label: 'Memories',
-          value: dash.learning.totalMemories,
-          sub: `${dash.learning.retirementCandidates} to retire`,
+          value: dash.learning?.totalMemories ?? 0,
+          sub: `${dash.learning?.retirementCandidates ?? 0} to retire`,
         },
         {
           label: 'Total Cost',
-          value: `${(dash.cost.totalTokens / 1000000).toFixed(1)}M`,
-          sub: `tokens across ${dash.cost.totalRuns} runs`,
+          value: `${((dash.cost?.totalTokens ?? 0) / 1000000).toFixed(1)}M`,
+          sub: `tokens across ${dash.cost?.totalRuns ?? 0} runs`,
         },
       )
     }
@@ -616,14 +616,14 @@ export default function DashboardPage() {
                 sub="Per-agent run counts and reliability scores from telemetry"
               >
                 <Show
-                  when={dash().agents.stats.length > 0}
+                  when={(dash().agents?.stats ?? []).length > 0}
                   fallback={
                     <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
                       No agent execution runs recorded yet.
                     </div>
                   }
                 >
-                  <For each={dash().agents.stats}>
+                  <For each={dash().agents?.stats ?? []}>
                     {(a) => (
                       <div
                         style={{
@@ -651,14 +651,14 @@ export default function DashboardPage() {
               {/* Governance Proposals by State */}
               <DetailsSection title="Governance Proposals by State" sub="Current proposal distribution">
                 <Show
-                  when={Object.keys(dash().governance.byState).length > 0}
+                  when={Object.keys(dash().governance?.byState ?? {}).length > 0}
                   fallback={
                     <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
                       No governance proposals recorded yet.
                     </div>
                   }
                 >
-                  <For each={Object.entries(dash().governance.byState)}>
+                  <For each={Object.entries(dash().governance?.byState ?? {})}>
                     {([state, count]) => (
                       <div
                         style={{ display: 'flex', 'justify-content': 'space-between', padding: '4px 0' }}
@@ -678,14 +678,14 @@ export default function DashboardPage() {
               {/* Memory Quality */}
               <DetailsSection title="Memory Quality" sub="Quality scores and recommendations">
                 <Show
-                  when={dash().learning.qualityScores.length > 0}
+                  when={(dash().learning?.qualityScores ?? []).length > 0}
                   fallback={
                     <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
                       No memory quality scores evaluated yet.
                     </div>
                   }
                 >
-                  <For each={dash().learning.qualityScores.slice(0, 10)}>
+                  <For each={(dash().learning?.qualityScores ?? []).slice(0, 10)}>
                     {(m) => (
                       <div
                         style={{ display: 'flex', 'justify-content': 'space-between', padding: '4px 0' }}

@@ -276,7 +276,7 @@ function PermissionGateCard(props: {
     const previousFocus =
       typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
     queueMicrotask(() => {
-      if (allowOnceBtnRef && !document.activeElement?.closest?.('.approval-gate [role="dialog"]')) {
+      if (allowOnceBtnRef && !document.activeElement?.closest?.('.approval-gate[role="dialog"]')) {
         allowOnceBtnRef.focus()
       }
     })
@@ -487,6 +487,209 @@ function PermissionGateCard(props: {
   )
 }
 
+function QuestionGateCard(props: {
+  question: {
+    questionID: string
+    questions: Array<{
+      question: string
+      header: string
+      options: Array<{ label: string; description: string }>
+      multiple?: boolean
+    }>
+  }
+  selections: Record<string, string[]>
+  onToggle: (header: string, label: string, multiple: boolean) => void
+  onSubmit: () => void
+  onDefer: () => void
+}) {
+  let gateRef: HTMLDivElement | undefined
+  onMount(() => {
+    const previousFocus =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
+    queueMicrotask(() => {
+      if (gateRef && !document.activeElement?.closest?.('.approval-gate[role="dialog"]')) {
+        const firstOpt = gateRef.querySelector<HTMLElement>('button:not([disabled])')
+        firstOpt?.focus()
+      }
+    })
+    onCleanup(() => {
+      queueMicrotask(() => {
+        if (typeof document === 'undefined') return
+        const nextGateBtn = document.querySelector<HTMLElement>(
+          '.approval-gate button:not([disabled])',
+        )
+        if (nextGateBtn) {
+          nextGateBtn.focus()
+          return
+        }
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          typeof previousFocus.focus === 'function'
+        ) {
+          previousFocus.focus()
+          return
+        }
+        const composer = document.querySelector<HTMLElement>(
+          '[data-slot="prompt-textarea"], [data-slot="composer"] textarea',
+        )
+        composer?.focus()
+      })
+    })
+  })
+
+  const handleGroupKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const group = e.currentTarget as HTMLElement | null
+    if (!group) return
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
+    if (buttons.length === 0) return
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (idx === -1) return
+    e.preventDefault()
+    const nextIdx =
+      e.key === 'ArrowDown'
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length
+    buttons[nextIdx]?.focus()
+  }
+
+  return (
+    <div
+      ref={gateRef}
+      class="approval-gate"
+      role="dialog"
+      aria-labelledby="mira-question-title"
+      data-slot="question-gate"
+      style={{ 'margin-bottom': '8px' }}
+      onKeyDown={(e) => {
+        // Escape defers the question (it stays pending) and returns focus to the composer.
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          props.onDefer()
+        }
+      }}
+    >
+      <div class="approval-gate-title" id="mira-question-title">
+        ▣ Mira needs your input · {(props.question.questionID ?? '').slice(0, 8)}
+      </div>
+      <For each={props.question.questions ?? []}>
+        {(qq) => (
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+            <div
+              style={{
+                display: 'flex',
+                gap: '8px',
+                'align-items': 'baseline',
+                'flex-wrap': 'wrap',
+              }}
+            >
+              <span
+                class="pill pill-accent"
+                style={{ 'font-size': 'var(--fs-2xs)', padding: '1px 7px' }}
+              >
+                {qq.header}
+              </span>
+              <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
+                {qq.question}
+              </span>
+              <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                {qq.multiple ? 'select all that apply' : 'select one'}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label={`${qq.header}: ${qq.question}`}
+              onKeyDown={handleGroupKeyDown}
+              style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}
+            >
+              <For each={qq.options ?? []}>
+                {(opt) => {
+                  const selected = () => (props.selections[qq.header] ?? []).includes(opt.label)
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => props.onToggle(qq.header, opt.label, !!qq.multiple)}
+                      aria-pressed={selected() ? 'true' : 'false'}
+                      style={{
+                        display: 'flex',
+                        gap: '10px',
+                        'align-items': 'flex-start',
+                        'text-align': 'left',
+                        padding: '9px 12px',
+                        'border-radius': 'var(--r-md)',
+                        border: selected()
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid var(--border-strong)',
+                        background: selected() ? 'var(--accent-soft)' : 'var(--bg-app)',
+                        color: 'var(--fg)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '15px',
+                          height: '15px',
+                          'border-radius': qq.multiple ? '4px' : '50%',
+                          border: selected()
+                            ? '1px solid var(--accent)'
+                            : '1px solid var(--border-strong)',
+                          background: selected() ? 'var(--accent)' : 'transparent',
+                          display: 'grid',
+                          'place-items': 'center',
+                          color: 'var(--on-accent)',
+                          'font-size': '9px',
+                          flex: 'none',
+                          'margin-top': '2px',
+                        }}
+                      >
+                        {selected() ? '✓' : ''}
+                      </span>
+                      <span style={{ flex: '1' }}>
+                        <span
+                          style={{
+                            display: 'block',
+                            'font-size': 'var(--fs-sm)',
+                            'font-weight': '600',
+                          }}
+                        >
+                          {opt.label}
+                        </span>
+                        <Show when={opt.description}>
+                          <span
+                            style={{
+                              display: 'block',
+                              'font-size': 'var(--fs-xs)',
+                              color: 'var(--fg-subtle)',
+                              'margin-top': '2px',
+                            }}
+                          >
+                            {opt.description}
+                          </span>
+                        </Show>
+                      </span>
+                    </button>
+                  )
+                }}
+              </For>
+            </div>
+          </div>
+        )}
+      </For>
+      <button
+        type="button"
+        class="btn btn-solid"
+        onClick={props.onSubmit}
+        disabled={Object.values(props.selections).every((a) => a.length === 0)}
+        style={{ padding: '9px', 'font-size': 'var(--fs-sm)', 'margin-top': '4px' }}
+      >
+        Reply →
+      </button>
+    </div>
+  )
+}
+
 // ── Main ChatView ─────────────────────────────────────────────────────
 
 export function ChatView(props: {
@@ -585,15 +788,12 @@ export function ChatView(props: {
   const submitInline = () => {
     const q = s().pendingQuestion
     if (!q) return
-    const answers = q.questions.map((qq) => ({
+    const answers = (q.questions ?? []).map((qq) => ({
       header: qq.header,
       selections: inlineSel()[qq.header] ?? [],
     }))
     props.store.answerQuestion(q.questionID, answers)
     setInlineSel({})
-    queueMicrotask(() => {
-      if (s().pendingPermissions.length === 0) inputRef?.focus()
-    })
   }
 
   // Model selector — sync only on explicit session switch so draft selection sticks
@@ -2110,8 +2310,8 @@ export function ChatView(props: {
                           'border-radius': 'var(--r-sm)',
                         }}
                       >
-                        {r.query.slice(0, 28)}
-                        {r.query.length > 28 ? '…' : ''} · {r.status.replace('_', ' ')}
+                        {(r.query ?? '').slice(0, 28)}
+                        {(r.query ?? '').length > 28 ? '…' : ''} · {(r.status ?? '').replace('_', ' ')}
                       </button>
                     )}
                   </For>
@@ -2252,8 +2452,8 @@ export function ChatView(props: {
                     }}
                   >
                     {job.agent ? `${job.agent}: ` : ''}
-                    {job.prompt.slice(0, 100)}
-                    {job.prompt.length > 100 ? '…' : ''}
+                    {(job.prompt ?? '').slice(0, 100)}
+                    {(job.prompt ?? '').length > 100 ? '…' : ''}
                   </span>
                   <button
                     type="button"
@@ -2443,136 +2643,13 @@ export function ChatView(props: {
         {/* inline HITL — same wiring as floating QuestionPrompt, but anchored above composer so mobile keeps it visible */}
         <Show when={s().pendingQuestion}>
           {(q) => (
-            <div
-              class="approval-gate"
-              role="dialog"
-              aria-labelledby="mira-question-title"
-              data-slot="question-gate"
-              style={{ 'margin-bottom': '8px' }}
-              onKeyDown={(e) => {
-                // Escape defers the question (it stays pending) and returns focus to the composer.
-                if (e.key === 'Escape') {
-                  e.stopPropagation()
-                  inputRef?.focus()
-                }
-              }}
-            >
-              <div class="approval-gate-title" id="mira-question-title">
-                ▣ Mira needs your input · {q().questionID.slice(0, 8)}
-              </div>
-              <For each={q().questions}>
-                {(qq) => (
-                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '8px',
-                        'align-items': 'baseline',
-                        'flex-wrap': 'wrap',
-                      }}
-                    >
-                      <span
-                        class="pill pill-accent"
-                        style={{ 'font-size': 'var(--fs-2xs)', padding: '1px 7px' }}
-                      >
-                        {qq.header}
-                      </span>
-                      <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
-                        {qq.question}
-                      </span>
-                      <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
-                        {qq.multiple ? 'select all that apply' : 'select one'}
-                      </span>
-                    </div>
-                    <div
-                      role="group"
-                      aria-label={`${qq.header}: ${qq.question}`}
-                      style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}
-                    >
-                      <For each={qq.options}>
-                        {(opt) => {
-                          const selected = () => (inlineSel()[qq.header] ?? []).includes(opt.label)
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => toggleInline(qq.header, opt.label, !!qq.multiple)}
-                              aria-pressed={selected() ? 'true' : 'false'}
-                              style={{
-                                display: 'flex',
-                                gap: '10px',
-                                'align-items': 'flex-start',
-                                'text-align': 'left',
-                                padding: '9px 12px',
-                                'border-radius': 'var(--r-md)',
-                                border: selected()
-                                  ? '1px solid var(--accent-border)'
-                                  : '1px solid var(--border-strong)',
-                                background: selected() ? 'var(--accent-soft)' : 'var(--bg-app)',
-                                color: 'var(--fg)',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              <span
-                                aria-hidden="true"
-                                style={{
-                                  width: '15px',
-                                  height: '15px',
-                                  'border-radius': qq.multiple ? '4px' : '50%',
-                                  border: selected()
-                                    ? '1px solid var(--accent)'
-                                    : '1px solid var(--border-strong)',
-                                  background: selected() ? 'var(--accent)' : 'transparent',
-                                  display: 'grid',
-                                  'place-items': 'center',
-                                  color: 'var(--on-accent)',
-                                  'font-size': '9px',
-                                  flex: 'none',
-                                  'margin-top': '2px',
-                                }}
-                              >
-                                {selected() ? '✓' : ''}
-                              </span>
-                              <span style={{ flex: '1' }}>
-                                <span
-                                  style={{
-                                    display: 'block',
-                                    'font-size': 'var(--fs-sm)',
-                                    'font-weight': '600',
-                                  }}
-                                >
-                                  {opt.label}
-                                </span>
-                                <Show when={opt.description}>
-                                  <span
-                                    style={{
-                                      display: 'block',
-                                      'font-size': 'var(--fs-xs)',
-                                      color: 'var(--fg-subtle)',
-                                      'margin-top': '2px',
-                                    }}
-                                  >
-                                    {opt.description}
-                                  </span>
-                                </Show>
-                              </span>
-                            </button>
-                          )
-                        }}
-                      </For>
-                    </div>
-                  </div>
-                )}
-              </For>
-              <button
-                type="button"
-                class="btn btn-solid"
-                onClick={submitInline}
-                disabled={Object.values(inlineSel()).every((a) => a.length === 0)}
-                style={{ padding: '9px', 'font-size': 'var(--fs-sm)', 'margin-top': '4px' }}
-              >
-                Reply →
-              </button>
-            </div>
+            <QuestionGateCard
+              question={q()}
+              selections={inlineSel()}
+              onToggle={toggleInline}
+              onSubmit={submitInline}
+              onDefer={() => inputRef?.focus()}
+            />
           )}
         </Show>
         <Show when={!s().error && missingKeyProvider()}>
