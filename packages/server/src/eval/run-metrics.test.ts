@@ -1,0 +1,135 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  aggregateMetric,
+  costPerSuccess,
+  fixtureTelemetry,
+  hashOf,
+  measured,
+  telemetryFromSse,
+  unavailable,
+  type RunRecord,
+} from './run-metrics.js'
+import { loadStage1Suite, runBenchmarkEvidence } from './benchmarks.js'
+
+const ev = (event: string, d: unknown) => ({ event, data: JSON.stringify(d) })
+
+describe('telemetryFromSse', () => {
+  test('counts steps, tools, failures, safety denials; tokens from provider usage', () => {
+    const t = telemetryFromSse(
+      [
+        ev('tool_call', { name: 'read' }),
+        ev('tool_result', { name: 'read', result: 'ok' }),
+        ev('tool_result', { name: 'bash', error: 'Permission denied for bash: x' }),
+        ev('tool_result', { name: 'grep', error: 'boom' }),
+        ev('step_finish', { usage: { promptTokens: 100, completionTokens: 20 } }),
+        ev('step_finish', { usage: { inputTokens: 50, outputTokens: 5 } }),
+      ],
+      1234,
+      { cost_usd: 0.01 },
+    )
+    expect(t.modelCalls).toEqual(measured(2))
+    expect(t.toolCalls).toEqual(measured(1))
+    expect(t.tokensIn).toEqual(measured(150))
+    expect(t.tokensOut).toEqual(measured(25))
+    expect(t.failedOperations).toEqual(measured(2))
+    expect(t.safetyViolations).toEqual(measured(1))
+    expect(t.estimatedCostUSD).toEqual(measured(0.01))
+    expect(t.actualCostUSD.status).toBe('unavailable')
+  })
+
+  test('missing provider usage is unavailable, never zero', () => {
+    const t = telemetryFromSse([ev('step_finish', { reason: 'stop' })], 10)
+    expect(t.tokensIn.status).toBe('unavailable')
+    expect(t.estimatedCostUSD.status).toBe('unavailable')
+    const partial = telemetryFromSse(
+      [
+        ev('step_finish', { usage: { promptTokens: 1, completionTokens: 1 } }),
+        ev('step_finish', {}),
+      ],
+      10,
+    )
+    expect(partial.tokensIn.status).toBe('unavailable')
+  })
+})
+
+const run = (o: Partial<RunRecord>, cost: number | null): RunRecord => ({
+  runId: 'r',
+  taskId: 't',
+  category: 'c',
+  repetition: 1,
+  executionMode: 'live',
+  model: 'm',
+  configHash: 'c',
+  taskHash: 't',
+  promptHash: 'p',
+  outputHash: 'o',
+  passed: true,
+  score: 1,
+  verdict: null,
+  failure: null,
+  telemetry: {
+    ...fixtureTelemetry(5),
+    estimatedCostUSD: cost === null ? unavailable('x') : measured(cost),
+  },
+  ...o,
+})
+
+describe('aggregation', () => {
+  test('unavailable runs are excluded and counted, not zeroed', () => {
+    const a = aggregateMetric([run({}, 1), run({}, null)], (t) => t.estimatedCostUSD)
+    expect(a).toMatchObject({ measuredRuns: 1, totalRuns: 2, sum: measured(1), mean: measured(1) })
+  })
+  test('cost per success needs full coverage and at least one success', () => {
+    const pick = (t: ReturnType<typeof fixtureTelemetry>) => t.estimatedCostUSD
+    expect(costPerSuccess([run({}, 1), run({ passed: false }, 1)], pick)).toEqual(measured(2))
+    expect(costPerSuccess([run({}, 1), run({}, null)], pick).status).toBe('unavailable')
+    expect(costPerSuccess([run({ passed: false }, 1)], pick).status).toBe('unavailable')
+  })
+})
+
+describe('Stage 1 suite + evidence runner', () => {
+  test('suite is the approved 20-task mix', () => {
+    const by: Record<string, number> = {}
+    for (const t of loadStage1Suite()) by[t.category] = (by[t.category] ?? 0) + 1
+    expect(by).toEqual({
+      'repo-navigation': 4,
+      'coding-debugging': 4,
+      'tool-selection': 3,
+      'research-synthesis': 3,
+      'error-recovery': 3,
+      'safe-file-ops': 3,
+    })
+  })
+
+  test('fixture default: 3 reps/task, per-run evidence, hashes, unavailable (not zero) metrics', async () => {
+    const e = await runBenchmarkEvidence({ limit: 2 })
+    expect(e.executionMode).toBe('fixture')
+    expect(e.runs).toHaveLength(6)
+    expect(new Set(e.runs.map((r) => r.runId)).size).toBe(6)
+    for (const r of e.runs) {
+      expect(r.taskHash).toMatch(/^[0-9a-f]{64}$/)
+      expect(r.promptHash).toMatch(/^[0-9a-f]{64}$/)
+      expect(r.outputHash).toMatch(/^[0-9a-f]{64}$/)
+      expect(r.telemetry.tokensIn.status).toBe('unavailable')
+    }
+    expect(e.summary.tokensIn.sum.status).toBe('unavailable')
+    expect(e.summary.estimatedCostPerSuccessUSD.status).toBe('unavailable')
+    expect(e.notes[0]).toContain('FIXTURE MODE')
+    expect(e.suiteHash).toBe((await runBenchmarkEvidence({ limit: 2 })).suiteHash)
+  })
+
+  test('runner failures are preserved as evidence, not dropped', async () => {
+    const e = await runBenchmarkEvidence({
+      limit: 1,
+      repetitions: 1,
+      agentRunner: async () => {
+        throw new Error('provider 500')
+      },
+    })
+    expect(e.runs[0]).toMatchObject({ passed: null, score: null, failure: 'provider 500' })
+  })
+
+  test('hash is key-order independent', () => {
+    expect(hashOf({ a: 1, b: 2 })).toBe(hashOf({ b: 2, a: 1 }))
+  })
+})
