@@ -1,6 +1,8 @@
 // @ts-nocheck
 import { describe, expect, test } from 'bun:test'
-import { consumeTuiSseResponse } from '../src/rpc/client'
+// Real module instance, immune to mock.module of '../src/rpc/client' in other test files.
+const { consumeTuiSseResponse } =
+  (await import('../src/rpc/client.ts?real')) as typeof import('../src/rpc/client')
 import { SSE_CONFORMANCE_VECTORS } from '../../shared/src/utils/sse'
 
 describe('TUI SSE consumer conforms to the shared contract', () => {
