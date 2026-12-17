@@ -10,7 +10,14 @@ mock.module('../components/Toast', () => ({
   },
 }))
 
-import { api, ApiError, parseHttpErrorBody, type Session, type Message, type Todo } from '../api/client'
+import {
+  api,
+  ApiError,
+  parseHttpErrorBody,
+  type Session,
+  type Message,
+  type Todo,
+} from '../api/client'
 const { createAppStore } = await import('./app')
 
 function deferred<T>() {
@@ -47,6 +54,11 @@ describe('AppStore session selection integrity', () => {
 
     spies.push(
       spyOn(api, 'devHealth').mockResolvedValue({ ok: true } as never),
+      spyOn(api, 'getStreamStatus').mockResolvedValue({
+        sessionId: 's',
+        activeStream: null,
+        pendingQuestions: [],
+      } as never),
       spyOn(api, 'getConfig').mockResolvedValue({} as never),
       spyOn(api, 'getSession').mockResolvedValue(null as never),
       spyOn(api, 'getQueue').mockResolvedValue([]),
@@ -78,7 +90,9 @@ describe('AppStore session selection integrity', () => {
       }),
       spyOn(api, 'getTodos').mockImplementation((id: string) => {
         if (id === 'sess-a') return slowTodosA.promise
-        return Promise.resolve([{ id: 'tb', content: 'Todo B', status: 'pending', priority: 'high' }])
+        return Promise.resolve([
+          { id: 'tb', content: 'Todo B', status: 'pending', priority: 'high' },
+        ])
       }),
     )
 
@@ -98,7 +112,9 @@ describe('AppStore session selection integrity', () => {
           createdAt: '2026-11-15T00:00:00Z',
         },
       ])
-      slowTodosA.resolve([{ id: 'ta', content: 'STALE TODO A', status: 'pending', priority: 'low' }])
+      slowTodosA.resolve([
+        { id: 'ta', content: 'STALE TODO A', status: 'pending', priority: 'low' },
+      ])
       await pA
 
       expect(store.state.currentId).toBe('sess-b')
@@ -111,8 +127,18 @@ describe('AppStore session selection integrity', () => {
   test('loadSessions restores persisted currentSessionId instead of jumping to sessions[0]', async () => {
     storageMap.set('mira.currentSessionId', 'sess-2')
     const sessions: Session[] = [
-      { id: 'sess-1', title: 'First', createdAt: '2026-11-15T01:00:00Z', updatedAt: '2026-11-15T01:00:00Z' },
-      { id: 'sess-2', title: 'Second', createdAt: '2026-11-15T00:00:00Z', updatedAt: '2026-11-15T00:00:00Z' },
+      {
+        id: 'sess-1',
+        title: 'First',
+        createdAt: '2026-11-15T01:00:00Z',
+        updatedAt: '2026-11-15T01:00:00Z',
+      },
+      {
+        id: 'sess-2',
+        title: 'Second',
+        createdAt: '2026-11-15T00:00:00Z',
+        updatedAt: '2026-11-15T00:00:00Z',
+      },
     ]
     spies.push(
       spyOn(api, 'listSessions').mockResolvedValue(sessions),
@@ -130,7 +156,12 @@ describe('AppStore session selection integrity', () => {
 
   test('loadSessions recovers cleanly when currentId disappears from server list', async () => {
     const sessions: Session[] = [
-      { id: 'sess-fresh', title: 'Fresh', createdAt: '2026-11-15T01:00:00Z', updatedAt: '2026-11-15T01:00:00Z' },
+      {
+        id: 'sess-fresh',
+        title: 'Fresh',
+        createdAt: '2026-11-15T01:00:00Z',
+        updatedAt: '2026-11-15T01:00:00Z',
+      },
     ]
     spies.push(
       spyOn(api, 'listSessions').mockResolvedValue(sessions),
@@ -174,7 +205,12 @@ describe('AppStore session selection integrity', () => {
 
   test('startDraft preserves workspace/agent setup, stays in draft across loadSessions, and lazily binds them on first prompt', async () => {
     const sessions: Session[] = [
-      { id: 'sess-1', title: 'Existing', createdAt: '2026-11-15T01:00:00Z', updatedAt: '2026-11-15T01:00:00Z' },
+      {
+        id: 'sess-1',
+        title: 'Existing',
+        createdAt: '2026-11-15T01:00:00Z',
+        updatedAt: '2026-11-15T01:00:00Z',
+      },
     ]
     const createdBodies: Array<Record<string, unknown>> = []
     const streamedCalls: Array<{ id: string; prompt: string; model?: string }> = []
@@ -274,7 +310,11 @@ describe('AppStore session selection integrity', () => {
       spyOn(api, 'addWorkspace').mockImplementation(async (p: string) => {
         calls.push(p)
         if (p === '/') {
-          throw new ApiError(403, '403 Forbidden', '<html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1></body></html>')
+          throw new ApiError(
+            403,
+            '403 Forbidden',
+            '<html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1></body></html>',
+          )
         }
         return {
           workspace: { id: 'ws-1', path: p, name: 'my-repo', addedAt: 1, projectId: 'proj-1' },
@@ -296,5 +336,3 @@ describe('AppStore session selection integrity', () => {
     })
   })
 })
-
-
