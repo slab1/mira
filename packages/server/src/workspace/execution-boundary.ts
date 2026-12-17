@@ -48,6 +48,7 @@ import {
 import { buildIsolatedMounts } from './mount-manager.js'
 import { dockerNetworkFlags, resolveNetworkPolicy, sandboxProxyEnv } from './network-policy.js'
 import type { WorkspaceContext } from './context.js'
+import { containerInstallHint } from '../workflow/container.js'
 
 export interface ExecutionRequest {
   command: string
@@ -162,7 +163,9 @@ export class ExecutionBoundary {
       }
     } else {
       diagnostics.push('No container runtime (docker or podman) found on PATH.')
-      remediation.push('Install Docker or Podman for rootless read-only container isolation.')
+      remediation.push(
+        `Install Docker or Podman for rootless read-only container isolation. ${containerInstallHint()}`,
+      )
     }
 
     if (!availability.bwrapAvailable) {
