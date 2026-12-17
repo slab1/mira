@@ -51,3 +51,26 @@ describe('ToolRegistry.execute callers', () => {
     expect(body.indexOf('authorizeToolCall')).toBeLessThan(body.indexOf('this.execute('))
   })
 })
+
+describe('direct tool-object execute callers', () => {
+  const DIRECT =
+    /\b(?:todoTool|todowriteTool|websearchTool|webfetchTool|brioTool)\s*\.\s*execute\s*\(/
+  // deep_research composes websearch/webfetch inside an already-authorized call.
+  const ALLOWED_DIRECT = new Set(['tools/websearch.ts', 'tools/internal-call.ts'])
+  test('system-origin callers go through runInternalTool', () => {
+    const offenders: string[] = []
+    const files = [...new Bun.Glob('**/*.ts').scanSync({ cwd: SRC })].filter(
+      (f) => !f.endsWith('.test.ts') && !f.includes('node_modules'),
+    )
+    for (const f of files) {
+      if (ALLOWED_DIRECT.has(f)) continue
+      readFileSync(join(SRC, f), 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          if (/^\s*(\/\/|\*)/.test(line)) return
+          if (DIRECT.test(line)) offenders.push(`${f}:${i + 1}`)
+        })
+    }
+    expect(offenders).toEqual([])
+  })
+})

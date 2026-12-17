@@ -18,6 +18,8 @@
  * | 10 | Known limitations | Implemented | mock upgrade |
  */
 
+import { runInternalTool } from '../tools/internal-call.js'
+const BENCH_CTX = { sessionID: 'planning-bench', messageID: 'planning-bench' }
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'
 import {
   VerifiedArtifactUpgrader,
@@ -158,10 +160,13 @@ export class PlanningEngine implements MiraEngine {
         }
         const parsed = todoTool.schema.safeParse(planInput)
         if (parsed.success) {
-          const res = await todoTool.execute(
+          const res = (await runInternalTool(
+            todoTool as never,
+            'todowrite',
             parsed.data as { todos: Array<Record<string, unknown>> },
-            {},
-          )
+            BENCH_CTX,
+            'planning',
+          )) as { ok?: boolean; count?: number }
           if (res?.ok === true && res.count === 2) passes++
         }
       } catch {}
@@ -186,24 +191,30 @@ export class PlanningEngine implements MiraEngine {
         }
         const parsed = todoTool.schema.safeParse(transitionInput)
         if (parsed.success) {
-          const res = await todoTool.execute(
+          const res = (await runInternalTool(
+            todoTool as never,
+            'todowrite',
             parsed.data as { todos: Array<Record<string, unknown>> },
-            {},
-          )
+            BENCH_CTX,
+            'planning',
+          )) as { ok?: boolean; count?: number }
           if (res?.ok === true && res.count === 2) passes++
         }
       } catch {}
 
       // 3. Verify invariant guard rejects multiple concurrent in_progress todos
       try {
-        await todoTool.execute(
+        await runInternalTool(
+          todoTool as never,
+          'todowrite',
           {
             todos: [
               { id: `bench-${i}-a`, content: 'Task A', status: 'in_progress', priority: 'high' },
               { id: `bench-${i}-b`, content: 'Task B', status: 'in_progress', priority: 'medium' },
             ],
           },
-          {},
+          BENCH_CTX,
+          'planning',
         )
       } catch {
         passes++
