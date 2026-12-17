@@ -12,6 +12,7 @@
  * Never fabricates results or silently succeeds when live sources are unavailable.
  */
 import { randomUUID } from 'node:crypto'
+import { runInternalTool } from '../tools/internal-call.js'
 import { desc, eq } from 'drizzle-orm'
 import { GoogleGenAI } from '@google/genai'
 import type { MiraDB } from '../storage/db.js'
@@ -32,12 +33,7 @@ import {
 
 export type ResearchMode = 'quick-grounded' | 'deep-investigation'
 export type ResearchStatus =
-  | 'planning'
-  | 'awaiting_approval'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
+  'planning' | 'awaiting_approval' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface ResearchPlanTrack {
   id: string
@@ -170,7 +166,9 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function rowToDTO(row: typeof import('../storage/schema.js').researchRuns.$inferSelect): ResearchRunDTO {
+function rowToDTO(
+  row: typeof import('../storage/schema.js').researchRuns.$inferSelect,
+): ResearchRunDTO {
   return {
     id: row.id,
     sessionID: row.sessionID ?? null,
@@ -273,7 +271,11 @@ export class OnlineResearchService {
     })
     return rows
       .filter((r) => {
-        if (opts?.sessionID && r.sessionID !== opts.sessionID && r.branchSessionID !== opts.sessionID)
+        if (
+          opts?.sessionID &&
+          r.sessionID !== opts.sessionID &&
+          r.branchSessionID !== opts.sessionID
+        )
           return false
         if (opts?.strictOwnership || opts?.ownerID !== undefined) {
           if (!opts.ownerID) return false
@@ -377,7 +379,11 @@ export class OnlineResearchService {
       const tracks = await this.buildPlanTracks(run.query)
       const latestBeforeSave = await this.getRun(id)
       if (!latestBeforeSave || latestBeforeSave.status === 'cancelled') return
-      steps[0] = { ...steps[0], status: 'done', detail: `${tracks.length} tracks prepared for review` }
+      steps[0] = {
+        ...steps[0],
+        status: 'done',
+        detail: `${tracks.length} tracks prepared for review`,
+      }
       const updated = await this.savePatch(id, {
         planJson: JSON.stringify(tracks),
         stepsJson: JSON.stringify(steps),
@@ -391,7 +397,14 @@ export class OnlineResearchService {
         error: msg,
         stepsJson: JSON.stringify([
           ...steps,
-          { id: randomUUID().slice(0, 8), kind: 'error', title: 'Plan generation failed', detail: msg, status: 'failed', at: Date.now() },
+          {
+            id: randomUUID().slice(0, 8),
+            kind: 'error',
+            title: 'Plan generation failed',
+            detail: msg,
+            status: 'failed',
+            at: Date.now(),
+          },
         ]),
       })
       if (updated) this.emit(updated, 'error', { error: msg })
@@ -440,7 +453,11 @@ export class OnlineResearchService {
             config: { responseMimeType: 'application/json' },
           })
           const raw = (res.text ?? '').trim()
-          const parsed = JSON.parse(raw) as Array<{ title?: string; query?: string; focus?: string }>
+          const parsed = JSON.parse(raw) as Array<{
+            title?: string
+            query?: string
+            focus?: string
+          }>
           if (Array.isArray(parsed) && parsed.length > 0) {
             return parsed.slice(0, 4).map((t, i) => ({
               id: `track_${i + 1}`,
@@ -480,7 +497,12 @@ export class OnlineResearchService {
     signal: AbortSignal,
   ): Promise<{
     answer: string
-    sources: Array<{ title: string; url: string; snippet?: string; trust: 'grounded' | 'websearch' | 'webfetch' }>
+    sources: Array<{
+      title: string
+      url: string
+      snippet?: string
+      trust: 'grounded' | 'websearch' | 'webfetch'
+    }>
     provider: string
     model: string
     tokensIn: number
@@ -512,7 +534,12 @@ export class OnlineResearchService {
 
           const text = (response.text ?? '').trim()
           const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? []
-          const sources: Array<{ title: string; url: string; snippet?: string; trust: 'grounded' | 'websearch' | 'webfetch' }> = []
+          const sources: Array<{
+            title: string
+            url: string
+            snippet?: string
+            trust: 'grounded' | 'websearch' | 'webfetch'
+          }> = []
           const seen = new Set<string>()
           for (const ch of rawChunks) {
             const uri = ch?.web?.uri
@@ -542,7 +569,11 @@ export class OnlineResearchService {
             markInvalidGeminiKey(geminiKey)
             break
           }
-          if (/429|RESOURCE_EXHAUSTED|quota|404|NOT_FOUND|not found|no longer available/i.test(geminiErrorMsg)) {
+          if (
+            /429|RESOURCE_EXHAUSTED|quota|404|NOT_FOUND|not found|no longer available/i.test(
+              geminiErrorMsg,
+            )
+          ) {
             markGeminiModelCooldown(model)
             continue
           }
@@ -551,9 +582,12 @@ export class OnlineResearchService {
     }
 
     // Fallback: Mira native websearch (Firecrawl / Tavily / DuckDuckGo) + sanitized webfetch
-    const searchOut = (await websearchTool.execute(
+    const searchOut = (await runInternalTool(
+      websearchTool,
+      'websearch',
       { query, count: 6 },
       { sessionID: 'research', messageID: 'research' },
+      'research',
     )) as {
       provider?: string
       results?: Array<{ title?: string; url?: string; snippet?: string }>
@@ -562,7 +596,9 @@ export class OnlineResearchService {
     const results = (searchOut.results ?? []).filter((r) => isSafeHttpUrl(r.url))
     if (results.length === 0) {
       if (geminiErrorMsg) {
-        const isAuthErr = /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|403|401/i.test(geminiErrorMsg)
+        const isAuthErr = /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|403|401/i.test(
+          geminiErrorMsg,
+        )
         throw new Error(
           isAuthErr
             ? `Gemini Search API key rejected — check GEMINI_API_KEY in Settings > Secrets, or configure FIRECRAWL_API_KEY / TAVILY_API_KEY. Fallback search returned no results for "${query.slice(0, 60)}".`
@@ -575,16 +611,24 @@ export class OnlineResearchService {
       )
     }
 
-    const sources: Array<{ title: string; url: string; snippet?: string; trust: 'grounded' | 'websearch' | 'webfetch' }> = []
+    const sources: Array<{
+      title: string
+      url: string
+      snippet?: string
+      trust: 'grounded' | 'websearch' | 'webfetch'
+    }> = []
     const excerpts: string[] = []
     for (const r of results.slice(0, 4)) {
       if (signal.aborted) break
       const url = r.url!
       let excerpt = sanitizeResearchContent(r.snippet ?? '')
       try {
-        const fetched = (await webfetchTool.execute(
+        const fetched = (await runInternalTool(
+          webfetchTool,
+          'webfetch',
           { url, maxChars: 4000 },
           { sessionID: 'research', messageID: 'research' },
+          'research',
         )) as { content?: string }
         if (fetched?.content) {
           excerpt = sanitizeResearchContent(fetched.content).slice(0, 1200)
@@ -608,10 +652,13 @@ export class OnlineResearchService {
       try {
         const cfg = getConfig()
         const synthModel = cfg.smallModel || cfg.model || 'openrouter/google/gemini-2.5-flash'
-        const citationIndex = sources.map((s, idx) => `[${idx + 1}] ${s.title} (${s.url})`).join('\n')
+        const citationIndex = sources
+          .map((s, idx) => `[${idx + 1}] ${s.title} (${s.url})`)
+          .join('\n')
         const gwRes = await this.deps.gateway.complete({
           model: synthModel,
-          system: 'Synthesize a concise, factual answer strictly grounded in the provided web sources with inline [1], [2] citations.',
+          system:
+            'Synthesize a concise, factual answer strictly grounded in the provided web sources with inline [1], [2] citations.',
           prompt: `Question: ${query}\n\nSources:\n${citationIndex}\n\nExcerpts:\n${excerpts.join('\n\n').slice(0, 6000)}`,
           maxTokens: 1200,
         })
@@ -709,7 +756,16 @@ export class OnlineResearchService {
           ...steps.map((s) => (s.status === 'running' ? { ...s, status: 'failed' as const } : s)),
           ...(ac.signal.aborted
             ? []
-            : [{ id: randomUUID().slice(0, 8), kind: 'error' as const, title: 'Research failed', detail: msg, status: 'failed' as const, at: Date.now() }]),
+            : [
+                {
+                  id: randomUUID().slice(0, 8),
+                  kind: 'error' as const,
+                  title: 'Research failed',
+                  detail: msg,
+                  status: 'failed' as const,
+                  at: Date.now(),
+                },
+              ]),
         ]),
         durationMs: Date.now() - startedAt,
       })
@@ -853,7 +909,10 @@ ${dossier}`
             tokensOut += synth.usageMetadata?.candidatesTokenCount ?? 0
             if (finalReport) break
           } catch (err) {
-            console.warn(`[research] Gemini deep synthesis failed with ${model}:`, err instanceof Error ? err.message : String(err))
+            console.warn(
+              `[research] Gemini deep synthesis failed with ${model}:`,
+              err instanceof Error ? err.message : String(err),
+            )
           }
         }
       }
@@ -914,7 +973,14 @@ ${dossier}`
         error: ac.signal.aborted ? null : msg,
         stepsJson: JSON.stringify([
           ...steps.map((s) => (s.status === 'running' ? { ...s, status: 'failed' as const } : s)),
-          { id: randomUUID().slice(0, 8), kind: 'error', title: 'Investigation failed', detail: msg, status: 'failed', at: Date.now() },
+          {
+            id: randomUUID().slice(0, 8),
+            kind: 'error',
+            title: 'Investigation failed',
+            detail: msg,
+            status: 'failed',
+            at: Date.now(),
+          },
         ]),
         durationMs: Date.now() - startedAt,
       })

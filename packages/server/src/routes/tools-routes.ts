@@ -221,12 +221,22 @@ export function mountToolsRoutes(
     const rawDecision = body?.decision ?? body?.action
     const decision = rawDecision === 'allow' ? 'allow' : rawDecision === 'deny' ? 'deny' : null
     if (!toolCallID || !nonce || !decision) {
-      return c.json({ ok: false, error: 'toolCallID, nonce, and decision ("allow"|"deny") required' }, 400)
+      return c.json(
+        { ok: false, error: 'toolCallID, nonce, and decision ("allow"|"deny") required' },
+        400,
+      )
     }
     const result = bus.resolvePermissionReply({ toolCallID, nonce, decision })
     if (!result.ok) {
       return c.json(
-        { ok: false, status: result.status, error: result.status === 'nonce_mismatch' ? 'Invalid nonce' : 'Permission request not found or already resolved' },
+        {
+          ok: false,
+          status: result.status,
+          error:
+            result.status === 'nonce_mismatch'
+              ? 'Invalid nonce'
+              : 'Permission request not found or already resolved',
+        },
         result.status === 'nonce_mismatch' ? 403 : 404,
       )
     }
@@ -273,14 +283,36 @@ export function mountToolsRoutes(
   // Also aliased to POST /v1/brio for direct colibri-compatible path via Mira.
   const brioHandler = async (c: Context) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
-    if (!body || typeof body !== 'object') return c.json({ ok: false, error: 'body required', hint: 'POST {state, question, options} or {state, questions[]} or {state, schema, task}' }, 400)
+    if (!body || typeof body !== 'object')
+      return c.json(
+        {
+          ok: false,
+          error: 'body required',
+          hint: 'POST {state, question, options} or {state, questions[]} or {state, schema, task}',
+        },
+        400,
+      )
     try {
       const { brioTool } = await import('../tools/brio.js')
-      const out = (await brioTool.execute(body as never, { sessionID: 'brio', messageID: 'brio' } as never)) as Record<string, unknown>
+      const { runInternalTool } = await import('../tools/internal-call.js')
+      const out = (await runInternalTool(
+        brioTool,
+        'brio',
+        body,
+        { sessionID: 'brio', messageID: 'brio' },
+        'route:brio',
+      )) as Record<string, unknown>
       // out.ok false still returns 200 so web can show hint without 4xx error flash
       return c.json(out, 200)
     } catch (e) {
-      return c.json({ ok: false, error: String(e), hint: 'Is colibri running? `COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000`' }, 500)
+      return c.json(
+        {
+          ok: false,
+          error: String(e),
+          hint: 'Is colibri running? `COLI_MODEL=/data/olmoe ./colibri/c/coli serve --port 8000`',
+        },
+        500,
+      )
     }
   }
   app.post('/tools/brio', brioHandler)
