@@ -62,7 +62,7 @@ const script = `
   try { await Bun.write('/etc/mira-probe', 'x'); probe.rootWrite = 'WRITABLE' } catch { probe.rootWrite = 'read-only' }
   try { probe.mounts = (await Bun.file('/proc/self/mountinfo').text()).split('\\n').filter(l => /\\s(\\/workspace|\\/home|\\/Users|\\/host)/.test(l)).length } catch { probe.mounts = 'unknown' }
   const r = await tools.read({ path: 'a.txt' })
-  await new Promise((res) => setTimeout(res, 4000))
+  await new Promise((res) => setTimeout(res, 8000))
   return { probe, read: r.content, uid: process.getuid?.() }`
 
 const stream = openWorkflowContainerStream({ runtime, image })
@@ -70,8 +70,13 @@ const dispatcher = new WorkflowDispatcher({ execute: exec })
 const running = runWorkflow({ stream, dispatcher, script, totalTimeoutMs: 60_000 })
 
 // 2. inspect the live container while the script sleeps
-await Bun.sleep(2500)
-const inspect = Bun.spawnSync([runtime, 'inspect', stream.containerName])
+// docker run can take a few seconds to create the container (first start on a cold runner), so
+// poll until it exists rather than guessing a delay.
+let inspect = Bun.spawnSync([runtime, 'inspect', stream.containerName])
+for (let i = 0; i < 40 && inspect.exitCode !== 0; i++) {
+  await Bun.sleep(250)
+  inspect = Bun.spawnSync([runtime, 'inspect', stream.containerName])
+}
 if (inspect.exitCode !== 0) {
   add('docker inspect running container', false, inspect.stderr.toString().trim().slice(0, 200))
 } else {
