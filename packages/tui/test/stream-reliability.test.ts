@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { ApiError, rpc } from '../src/rpc/client'
+// Other TUI test files replace '../src/rpc/client' with mock.module, which is process-wide in
+// bun and leaks into every later file (so this file's results depended on file order, and the
+// CI runner's directory order differs from a local run). The query string loads a separate,
+// real instance that mock.module does not match.
+const { ApiError, rpc } =
+  (await import('../src/rpc/client.ts?real')) as typeof import('../src/rpc/client')
 
 const originalFetch = globalThis.fetch
 
@@ -20,7 +25,9 @@ describe('TUI SSE stream reliability (REG-04, REG-06, REG-08, REG-09)', () => {
         seenKeys.push(headers.get('Idempotency-Key'))
         const body = new ReadableStream<Uint8Array>({
           start(c) {
-            c.enqueue(encoder.encode('id: s-tui:1\nevent: text_delta\ndata: {"delta":"Part 1"}\n\n'))
+            c.enqueue(
+              encoder.encode('id: s-tui:1\nevent: text_delta\ndata: {"delta":"Part 1"}\n\n'),
+            )
             c.close() // simulated transient disconnect
           },
         })
@@ -35,9 +42,15 @@ describe('TUI SSE stream reliability (REG-04, REG-06, REG-08, REG-09)', () => {
                 'id: s-tui:3\nevent: stream_resync_required\ndata: {"stream_id":"s-tui","reason":"replay_window_expired"}\n\n',
               ),
             )
-            c.enqueue(encoder.encode('id: s-tui:2\nevent: text_delta\ndata: {"delta":" Part 2"}\n\n'))
+            c.enqueue(
+              encoder.encode('id: s-tui:2\nevent: text_delta\ndata: {"delta":" Part 2"}\n\n'),
+            )
             c.enqueue(encoder.encode('id: s-tui:2\nevent: text_delta\ndata: {"delta":" DUP"}\n\n'))
-            c.enqueue(encoder.encode('id: s-tui:3\nevent: stream_status\ndata: {"stream_id":"s-tui","status":"completed"}\n\n'))
+            c.enqueue(
+              encoder.encode(
+                'id: s-tui:3\nevent: stream_status\ndata: {"stream_id":"s-tui","status":"completed"}\n\n',
+              ),
+            )
             c.close()
           },
         })
@@ -71,7 +84,9 @@ describe('TUI SSE stream reliability (REG-04, REG-06, REG-08, REG-09)', () => {
       if (url.includes('/prompt')) {
         const body = new ReadableStream<Uint8Array>({
           start(c) {
-            c.enqueue(encoder.encode('id: st-1:1\nevent: text_delta\ndata: {"delta":"partial"}\n\n'))
+            c.enqueue(
+              encoder.encode('id: st-1:1\nevent: text_delta\ndata: {"delta":"partial"}\n\n'),
+            )
             c.close()
           },
         })
@@ -79,10 +94,13 @@ describe('TUI SSE stream reliability (REG-04, REG-06, REG-08, REG-09)', () => {
       }
       if (url.includes('/stream/status')) {
         statusCalls++
-        return new Response(JSON.stringify({ sessionId: 's-tui-404', activeStream: null, pendingQuestions: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        return new Response(
+          JSON.stringify({ sessionId: 's-tui-404', activeStream: null, pendingQuestions: [] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )
       }
       if (url.includes('/stream')) {
         return new Response('missing', { status: 404 })
