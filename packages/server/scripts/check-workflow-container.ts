@@ -27,6 +27,26 @@ const exec: DispatchExecute = async (tool, args) => {
   throw new Error(`unexpected tool ${tool}`)
 }
 
+// `--expect-runtime-unhealthy`: step 4 of the docs check. Run it after stopping the daemon; it
+// passes only if the launcher refuses to start anything.
+if (process.argv.includes('--expect-runtime-unhealthy')) {
+  try {
+    const rt = resolveWorkflowRuntime()
+    openWorkflowContainerStream({
+      runtime: rt,
+      image: resolveWorkflowImage({ NODE_ENV: 'development' }),
+    })
+    add('stopped daemon fails closed', false, 'a container stream was opened')
+  } catch (e) {
+    add(
+      'stopped daemon fails closed (WORKFLOW_CONTAINER_UNAVAILABLE path)',
+      e instanceof WorkflowContainerError && e.code === 'RUNTIME_UNAVAILABLE',
+      e instanceof Error ? e.message.slice(0, 160) : String(e),
+    )
+  }
+  process.exit(checks.every((c) => c.ok) ? 0 : 1)
+}
+
 const runtime = resolveWorkflowRuntime()
 const image = process.env.MIRA_WORKFLOW_IMAGE
   ? resolveWorkflowImage()
