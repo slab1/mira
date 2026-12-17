@@ -25,6 +25,7 @@ import { recordIsolationAudit } from '../workspace/isolation-audit.js'
 import {
   openWorkflowContainerStream,
   WorkflowContainerError,
+  containerInstallHint,
   type WorkflowStream,
 } from '../workflow/container.js'
 import { WorkflowDispatcher } from '../workflow/dispatcher.js'
@@ -142,7 +143,7 @@ export function createRunWorkflowTool(deps: RunWorkflowToolDeps): ToolDef<typeof
         })
         throw toolError(
           'WORKFLOW_CONTAINER_UNAVAILABLE',
-          `workflow not run (fail closed): ${message}`,
+          `workflow not run (fail closed): ${message}${code === 'RUNTIME_UNAVAILABLE' ? ` ${containerInstallHint()}` : ''}`,
         )
       }
 
