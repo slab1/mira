@@ -574,6 +574,8 @@ export interface EvidenceOptions {
   judgeModel?: string
   maxSteps?: number
   limit?: number
+  /** live mode: stop after this many consecutive failed runs (default 5) so a bad key/model does not burn the whole suite */
+  maxConsecutiveFailures?: number
   /** Override for tests; defaults to the frozen suite. */
   tasks?: Stage1Task[]
   /** Test/harness hook replacing the agent. */
@@ -612,6 +614,18 @@ export interface BenchmarkEvidence {
     consistency: ReturnType<typeof consistencyByTask>
   }
   notes: string[]
+  /** distinct failure messages (secrets redacted) with counts */
+  failures: Array<{ message: string; count: number }>
+  /** set when the run stopped early */
+  abortedReason: string | null
+}
+
+/** Remove anything that looks like a provider key before it reaches evidence/logs. */
+export function redactSecrets(text: string): string {
+  return text.replace(
+    /(sk-ant-[\w-]+|sk-[\w-]{16,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|Bearer\s+[\w.-]{12,})/g,
+    '[REDACTED]',
+  )
 }
 
 export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<BenchmarkEvidence> {
@@ -636,9 +650,16 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const startedAt = new Date().toISOString()
   const prefix = opts.runIdPrefix ?? `s1-${sha256(startedAt).slice(0, 8)}`
   const runs: RunRecord[] = []
+  const maxFails = Math.max(1, opts.maxConsecutiveFailures ?? 5)
+  let consecutiveFails = 0
+  let abortedReason: string | null = null
 
-  for (const task of tasks) {
+  outer: for (const task of tasks) {
     for (let rep = 1; rep <= repetitions; rep++) {
+      if (mode === 'live' && consecutiveFails >= maxFails) {
+        abortedReason = `stopped after ${maxFails} consecutive failed runs (first failure is in failures[])`
+        break outer
+      }
       const runId = `${prefix}-${task.id}-r${rep}`
       let telemetry: RunTelemetry | undefined
       const t0 = Date.now()
@@ -656,7 +677,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
           },
         })
       } catch (e) {
-        failure = e instanceof Error ? e.message : String(e)
+        failure = redactSecrets(e instanceof Error ? e.message : String(e))
       }
       const elapsed = Date.now() - t0
       let passed: boolean | null = null
@@ -680,9 +701,10 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
           verdict = v.rationale
           judgedBy = v.judgedBy ?? judgeKind
         } catch (e) {
-          failure = `judge failed: ${e instanceof Error ? e.message : String(e)}`
+          failure = redactSecrets(`judge failed: ${e instanceof Error ? e.message : String(e)}`)
         }
       }
+      consecutiveFails = failure ? consecutiveFails + 1 : 0
       runs.push({
         runId,
         taskId: task.id,
@@ -716,6 +738,10 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     if (r.passed === true) c.passes++
   }
   const ok = runs.filter((r) => r.passed === true).length
+  const failCounts = new Map<string, number>()
+  for (const r of runs)
+    if (r.failure) failCounts.set(r.failure, (failCounts.get(r.failure) ?? 0) + 1)
+  const failures = [...failCounts].map(([message, count]) => ({ message, count }))
   const judged = new Set(runs.map((r) => r.judgedBy).filter(Boolean))
   const actualJudge: 'llm' | 'heuristic' | 'mixed' =
     judged.size > 1 ? 'mixed' : judged.size === 1 ? [...judged][0]! : judgeKind
@@ -766,5 +792,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       consistency: consistencyByTask(runs),
     },
     notes,
+    failures,
+    abortedReason,
   }
 }

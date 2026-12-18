@@ -156,3 +156,26 @@ describe('Stage 1 suite + evidence runner', () => {
     expect(hashOf({ a: 1, b: 2 })).toBe(hashOf({ b: 2, a: 1 }))
   })
 })
+
+describe('live evidence failure handling', () => {
+  test('redacts keys and aborts after consecutive failures', async () => {
+    const { runBenchmarkEvidence, redactSecrets } = await import('./benchmarks')
+    expect(redactSecrets('bad sk-ant-usr-abcdef123456 and AIzaSyA1234567890abcdefghij')).toBe(
+      'bad [REDACTED] and [REDACTED]',
+    )
+    const e = await runBenchmarkEvidence({
+      mode: 'live',
+      model: 'x/y',
+      repetitions: 1,
+      limit: 8,
+      maxConsecutiveFailures: 2,
+      agentRunner: async () => {
+        throw new Error('401 key sk-ant-usr-abcdef123456')
+      },
+    })
+    expect(e.runs.length).toBe(2)
+    expect(e.abortedReason).toContain('2 consecutive')
+    expect(e.failures[0]!.message).toContain('[REDACTED]')
+    expect(e.failures[0]!.count).toBe(2)
+  })
+})
