@@ -27,6 +27,7 @@ describe('uxMode progressive presets', () => {
     expect(visibleWorkspaces('professional')).toEqual([
       'work',
       'missions',
+      'playbooks',
       'intelligence',
       'changes',
       'system',
@@ -47,6 +48,7 @@ describe('uxMode progressive presets', () => {
     expect(visibleWorkspaces('expert')).toEqual([
       'work',
       'missions',
+      'playbooks',
       'intelligence',
       'changes',
       'system',
