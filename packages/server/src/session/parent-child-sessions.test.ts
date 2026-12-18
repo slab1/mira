@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Hono } from 'hono'
 import { createDatabase, migrate } from '../storage/db.js'
-import { SessionPrompt } from './prompt.js'
+import { SessionPrompt, SubagentNeedsClarificationError } from './prompt.js'
 import { Bus } from '../bus/index.js'
 import { PermissionManager } from '../permission/index.js'
 import { ToolRegistry } from '../tools/registry.js'
@@ -127,7 +127,7 @@ describe('Parent and child session lifecycle', () => {
 
     let earlyChildID = ''
     const res = await sp.runSubagent({
-      prompt: 'Inspect architecture',
+      prompt: 'Say hello to the parent',
       parentID: parent.id,
       title: 'Inspect arch',
       onSessionCreated: async (childID) => {
@@ -166,6 +166,50 @@ describe('Parent and child session lifecycle', () => {
       depthErr = e
     }
     expect((depthErr as { code?: string })?.code).toBe('MAX_DEPTH_EXCEEDED')
+  })
+
+  test('a subagent prompt that matches a playbook trigger fails with a structured clarification error without calling the model', async () => {
+    // Playbook pre-flight gating also applies to subagents. They cannot ask the user, so the run
+    // fails with a typed error (not prose posing as a completed result). The gate is unchanged:
+    // the model is never called without the required details.
+    const dir = mkdtempSync(join(tmpdir(), 'mira-subagent-playbook-'))
+    const db = createDatabase(join(dir, 'subagent.db'))
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({})
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+    let streamed = false
+    const gateway: Gateway = {
+      ...stubGateway,
+      stream: () => {
+        streamed = true
+        return Promise.resolve(
+          (async function* () {
+            yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+          })(),
+        )
+      },
+    }
+    const sp = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const parent = await sp.createSession({
+      title: 'Parent',
+      model: 'openai/gpt-4o',
+      cwd: '/tmp/repo-root',
+    })
+    const err = await sp
+      .runSubagent({ prompt: 'Inspect architecture', parentID: parent.id, title: 'Audit' })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect(err).toBeInstanceOf(SubagentNeedsClarificationError)
+    const e = err as SubagentNeedsClarificationError
+    expect(e.code).toBe('SUBAGENT_NEEDS_CLARIFICATION')
+    expect(e.playbookId).toBe('repository-audit')
+    expect(e.missingFields.join(' ')).toContain('Which directories')
+    expect(e.message).toContain('include the required details')
+    expect(streamed).toBe(false)
+    expect(await sp.getSession(e.childSessionID)).toBeTruthy()
   })
 
   test('taskTool emits job.created, links childSessionID immediately via onSessionCreated, and propagates fg abort', async () => {
@@ -222,7 +266,11 @@ describe('Parent and child session lifecycle', () => {
         db,
         bus,
         subagentRunner: async (o) => {
-          return await (tools as unknown as { subagentRunner: (x: typeof o) => Promise<{ sessionID: string; text: string }> }).subagentRunner(o)
+          return await (
+            tools as unknown as {
+              subagentRunner: (x: typeof o) => Promise<{ sessionID: string; text: string }>
+            }
+          ).subagentRunner(o)
         },
       },
     )
@@ -356,7 +404,11 @@ describe('Parent and child session lifecycle', () => {
         db,
         bus,
         subagentRunner: async (o) =>
-          await (tools as unknown as { subagentRunner: (x: typeof o) => Promise<{ sessionID: string; text: string }> }).subagentRunner(o),
+          await (
+            tools as unknown as {
+              subagentRunner: (x: typeof o) => Promise<{ sessionID: string; text: string }>
+            }
+          ).subagentRunner(o),
       },
     )
 
@@ -402,11 +454,18 @@ describe('Parent and child session lifecycle', () => {
     const bearerOf = (h?: string) => (h?.startsWith('Bearer ') ? h.slice(7) : '')
     const orgOfOwner = () => undefined
     const orgOfSession = async (id: string) => (await sp.getSession(id))?.orgID ?? null
-    const authorizedSession = async (id: string, c: { req: { header: (n: string) => string | undefined } }) => {
+    const authorizedSession = async (
+      id: string,
+      c: { req: { header: (n: string) => string | undefined } },
+    ) => {
       const s = await sp.getSession(id)
       if (!s) return null
       const caller = resolveOwner(bearerOf(c.req.header('Authorization')))
-      return sessionVisibleTo({ ownerID: s.ownerID ?? null, orgID: s.orgID ?? null }, caller, orgOfOwner)
+      return sessionVisibleTo(
+        { ownerID: s.ownerID ?? null, orgID: s.orgID ?? null },
+        caller,
+        orgOfOwner,
+      )
         ? s
         : null
     }
