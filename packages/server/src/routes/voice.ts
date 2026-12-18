@@ -1,6 +1,6 @@
 import type { Hono, Context } from 'hono'
 import { GoogleGenAI } from '@google/genai'
-import { readMiraEnv } from '../providers/auth.js'
+import { isRejectedAqKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 
 function isUsableGeminiApiKey(value: string | undefined | null): boolean {
@@ -10,7 +10,7 @@ function isUsableGeminiApiKey(value: string | undefined | null): boolean {
     t &&
     t !== '***' &&
     !t.includes('{env:') &&
-    !t.startsWith('AQ.') &&
+    !isRejectedAqKey(t) &&
     !t.startsWith('__') &&
     !t.endsWith('__') &&
     !t.includes('AISTUDIO_SECRET'),

@@ -66,7 +66,9 @@ describe('providers/auth key validation & placeholder rejection', () => {
       'Gateway 401: {"status":401,"title":"Unauthorized","detail":"Invalid JWT serialization: Missing dot delimiter(s)"}'
     expect(isApiKeyAuthError(msg)).toBe(true)
     expect(KeyRing.isRotatableError(401, msg)).toBe(true)
-    expect(KeyRing.isRotatableError(undefined, 'Invalid JWT serialization: Missing dot delimiter(s)')).toBe(true)
+    expect(
+      KeyRing.isRotatableError(undefined, 'Invalid JWT serialization: Missing dot delimiter(s)'),
+    ).toBe(true)
   })
 
   test('expandApiKey skips placeholder env vars and returns empty', () => {
@@ -86,7 +88,9 @@ describe('providers/auth key validation & placeholder rejection', () => {
       else process.env.GEMINI_API_KEY = prevGemini
       if (prevMiraDir === undefined) delete process.env.MIRA_DIR
       else process.env.MIRA_DIR = prevMiraDir
-      try { rmSync(tempDir, { recursive: true, force: true }) } catch {}
+      try {
+        rmSync(tempDir, { recursive: true, force: true })
+      } catch {}
     }
   })
 })
@@ -150,6 +154,21 @@ describe('GET /providers placeholder env isolation', () => {
       else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGenAi
       if (prevMiraDir === undefined) delete process.env.MIRA_DIR
       else process.env.MIRA_DIR = prevMiraDir
+    }
+  })
+})
+
+describe('AQ. Google keys', () => {
+  test('rejected by default, accepted with MIRA_ALLOW_AQ_KEYS=1', () => {
+    const prev = process.env.MIRA_ALLOW_AQ_KEYS
+    try {
+      delete process.env.MIRA_ALLOW_AQ_KEYS
+      expect(isValidApiKey('AQ.Ab8RN6ExampleContainerTokenValue')).toBe(false)
+      process.env.MIRA_ALLOW_AQ_KEYS = '1'
+      expect(isValidApiKey('AQ.Ab8RN6ExampleContainerTokenValue')).toBe(true)
+    } finally {
+      if (prev === undefined) delete process.env.MIRA_ALLOW_AQ_KEYS
+      else process.env.MIRA_ALLOW_AQ_KEYS = prev
     }
   })
 })

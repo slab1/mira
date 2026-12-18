@@ -61,6 +61,8 @@ jobs:
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Google's newer API keys start with AQ.; Mira rejects that prefix unless opted in.
+      MIRA_ALLOW_AQ_KEYS: '1'
       MIRA_JUDGE_MODE: ${{ inputs.judge }}
       MIRA_JUDGE_MODEL: ${{ inputs.judge_model }}
     steps:

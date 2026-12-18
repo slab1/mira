@@ -20,7 +20,7 @@ import type { Bus } from '../bus/index.js'
 import type { KnowledgeBase } from '../learning/knowledge.js'
 import type { Gateway } from '../gateway/index.js'
 import { sanitizeResearchContent } from '../evolution/research.js'
-import { readMiraEnv } from '../providers/auth.js'
+import { isRejectedAqKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 import {
   websearchTool,
@@ -96,7 +96,7 @@ export function isUsableGeminiApiKey(value: string | undefined | null): boolean 
     !t ||
     t === '***' ||
     t.includes('{env:') ||
-    t.startsWith('AQ.') ||
+    isRejectedAqKey(t) ||
     t.startsWith('__') ||
     t.endsWith('__') ||
     t.includes('AISTUDIO_SECRET') ||
