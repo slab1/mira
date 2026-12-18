@@ -344,10 +344,13 @@ async function executeSessionPromptTask(
       edit: 'allow',
       glob: 'allow',
       grep: 'allow',
-      bash: 'allow',
+      // bash runs on the host (a CI runner with provider keys in its env), so it is opt-in.
+      bash: process.env.MIRA_EVAL_ALLOW_BASH === '1' ? 'allow' : 'deny',
     })
     const gateway = opts.gateway ?? createGateway(config)
     const tools = new ToolRegistry({ db, bus, permissions, gateway })
+    // Without this the model is offered NO tools and every task runs as plain chat.
+    await tools.registerAll()
     const prompt = new SessionPrompt({ db, bus, gateway, tools, permissions })
 
     const session = await prompt.createSession({
