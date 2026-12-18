@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { GoogleGenAI } from '@google/genai'
 import type { ToolDef } from './registry.js'
 import { sanitizeResearchContent } from '../evolution/research.js'
-import { expandApiKey, readMiraEnv } from '../providers/auth.js'
+import { expandApiKey, isRejectedAqKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
@@ -64,13 +64,13 @@ function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   const t = value.trim()
   return Boolean(
     t &&
-      t !== '***' &&
-      !t.includes('{env:') &&
-      !t.startsWith('AQ.') &&
-      !t.startsWith('__') &&
-      !t.endsWith('__') &&
-      !t.includes('AISTUDIO_SECRET') &&
-      !invalidGeminiKeys.has(t),
+    t !== '***' &&
+    !t.includes('{env:') &&
+    !isRejectedAqKey(t) &&
+    !t.startsWith('__') &&
+    !t.endsWith('__') &&
+    !t.includes('AISTUDIO_SECRET') &&
+    !invalidGeminiKeys.has(t),
   )
 }
 
@@ -183,13 +183,11 @@ export const websearchTool = {
         })
         if (res.ok) {
           const data = (await res.json()) as { data?: SearchRow[]; results?: SearchRow[] }
-          const results = (data.data ?? data.results ?? [])
-            .slice(0, count_)
-            .map((r) => ({
-              title: r.title ?? r.metadata?.title ?? r.url,
-              url: r.url,
-              snippet: sanitizeResearchContent(r.description ?? r.metadata?.description ?? ''),
-            }))
+          const results = (data.data ?? data.results ?? []).slice(0, count_).map((r) => ({
+            title: r.title ?? r.metadata?.title ?? r.url,
+            url: r.url,
+            snippet: sanitizeResearchContent(r.description ?? r.metadata?.description ?? ''),
+          }))
           if (results.length) return { query, provider: 'firecrawl', results }
         }
       } catch {}
@@ -258,7 +256,9 @@ export const websearchTool = {
             invalidGeminiKeys.add(geminiKey)
             break
           }
-          if (/429|RESOURCE_EXHAUSTED|quota|404|NOT_FOUND|not found|no longer available/i.test(msg)) {
+          if (
+            /429|RESOURCE_EXHAUSTED|quota|404|NOT_FOUND|not found|no longer available/i.test(msg)
+          ) {
             markGeminiModelCooldown(model)
             continue
           }
@@ -279,7 +279,8 @@ export const websearchTool = {
       try {
         const parsed = new URL(url)
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-        if (/duckduckgo\.com$/i.test(parsed.hostname) && parsed.pathname.startsWith('/y.js')) return null
+        if (/duckduckgo\.com$/i.test(parsed.hostname) && parsed.pathname.startsWith('/y.js'))
+          return null
         return parsed.toString()
       } catch {
         return null
@@ -318,13 +319,16 @@ export const websearchTool = {
 
     if (Date.now() >= ddgCooldownUntil) {
       try {
-        const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
-            Accept: 'text/html,application/xhtml+xml',
+        const res = await fetch(
+          `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
+              Accept: 'text/html,application/xhtml+xml',
+            },
+            signal: AbortSignal.timeout(12_000),
           },
-          signal: AbortSignal.timeout(12_000),
-        })
+        )
         if (res.status === 200) {
           const html = await res.text()
           const results = parseDdgHtml(html)
@@ -337,13 +341,16 @@ export const websearchTool = {
 
     if (Date.now() >= ddgCooldownUntil) {
       try {
-        const res = await fetch(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
-            Accept: 'text/html',
+        const res = await fetch(
+          `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`,
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; Mira/0.1; +https://mira.ai)',
+              Accept: 'text/html',
+            },
+            signal: AbortSignal.timeout(12_000),
           },
-          signal: AbortSignal.timeout(12_000),
-        })
+        )
         if (res.status === 200) {
           const html = await res.text()
           const results: Array<{ title: string; url: string; snippet: string }> = []
@@ -509,7 +516,10 @@ export const websearchTool = {
 
 const webfetchSchema = z.object({
   url: z.string().url().describe('URL to fetch'),
-  extract: z.enum(['markdown', 'text', 'html']).optional().describe('Output format (default markdown)'),
+  extract: z
+    .enum(['markdown', 'text', 'html'])
+    .optional()
+    .describe('Output format (default markdown)'),
   maxChars: z.number().optional().describe('Max chars (default 15000)'),
   sanitize: z.boolean().optional().describe('Strip untrusted injection patterns (default true)'),
 })
@@ -519,10 +529,22 @@ function htmlToReadableMarkdown(html: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
-    .replace(/<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => `\n${'#'.repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, '').trim()}\n`)
-    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => `\n- ${inner.replace(/<[^>]+>/g, '').trim()}`)
-    .replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, (_, inner) => `\n${inner.replace(/<[^>]+>/g, '').trim()}\n`)
-    .replace(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => `[${label.replace(/<[^>]+>/g, '').trim()}](${href})`)
+    .replace(
+      /<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi,
+      (_, lvl, inner) => `\n${'#'.repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, '').trim()}\n`,
+    )
+    .replace(
+      /<li[^>]*>([\s\S]*?)<\/li>/gi,
+      (_, inner) => `\n- ${inner.replace(/<[^>]+>/g, '').trim()}`,
+    )
+    .replace(
+      /<p[^>]*>([\s\S]*?)<\/p>/gi,
+      (_, inner) => `\n${inner.replace(/<[^>]+>/g, '').trim()}\n`,
+    )
+    .replace(
+      /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi,
+      (_, href, label) => `[${label.replace(/<[^>]+>/g, '').trim()}](${href})`,
+    )
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
@@ -583,7 +605,9 @@ export const webfetchTool = {
       const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
       const netCheck = validateOutboundAccess(url, netSpec)
       if (!netCheck.allowed) {
-        throw new Error(netCheck.reason ?? 'Outbound network access blocked by workspace network policy')
+        throw new Error(
+          netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
+        )
       }
     }
     const safeUrl = assertSafePublicHttpUrl(url)
@@ -597,7 +621,12 @@ export const webfetchTool = {
       extract === 'html'
         ? html
         : extract === 'text'
-          ? html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+          ? html
+              .replace(/<script[\s\S]*?<\/script>/gi, '')
+              .replace(/<style[\s\S]*?<\/style>/gi, '')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
           : htmlToReadableMarkdown(html)
     if (sanitize) extracted = sanitizeResearchContent(extracted)
     return {
@@ -612,7 +641,10 @@ export const webfetchTool = {
 
 const deepResearchSchema = z.object({
   query: z.string().describe('Detailed research question or comparison goal'),
-  queries: z.array(z.string()).optional().describe('Optional 2-4 sub-queries to investigate in parallel'),
+  queries: z
+    .array(z.string())
+    .optional()
+    .describe('Optional 2-4 sub-queries to investigate in parallel'),
 })
 
 export const deepResearchTool = {
@@ -664,7 +696,9 @@ export const deepResearchTool = {
           citations.push({ title: r.title ?? r.url, url: r.url, provider: o.provider ?? 'web' })
         }
         if (!o.summary && (r.snippet || r.title)) {
-          summaries.push(`- **${r.title ?? r.url}** (${r.url}): ${r.snippet || 'No snippet provided.'}`)
+          summaries.push(
+            `- **${r.title ?? r.url}** (${r.url}): ${r.snippet || 'No snippet provided.'}`,
+          )
         }
       }
     }

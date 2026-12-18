@@ -132,6 +132,14 @@ export function isPlaceholderApiKey(value: unknown): boolean {
   return PLACEHOLDER_API_KEY_PATTERNS.some((re) => re.test(t))
 }
 
+/**
+ * Google `AQ.` keys: AI Studio containers inject non-working `AQ.` tokens, so they are rejected
+ * by default. Google's newer real API keys also use this prefix, so MIRA_ALLOW_AQ_KEYS=1 opts in.
+ */
+export function isRejectedAqKey(t: string): boolean {
+  return t.startsWith('AQ.') && process.env.MIRA_ALLOW_AQ_KEYS !== '1'
+}
+
 export function isValidApiKey(key: unknown): boolean {
   if (typeof key !== 'string') return false
   const t = key.trim()
@@ -139,7 +147,7 @@ export function isValidApiKey(key: unknown): boolean {
   if (isMaskedApiKey(t)) return false
   if (/^\{env:[^}]+\}$/.test(t)) return false
   if (isPlaceholderApiKey(t)) return false
-  if (t.startsWith('AQ.')) return false
+  if (isRejectedAqKey(t)) return false
   if (/^ey[Jj]/i.test(t)) {
     const dotCount = (t.match(/\./g) || []).length
     if (dotCount < 2) return false
@@ -299,10 +307,7 @@ export function classifyError(status: number, message: string): 'retryable' | 'f
  */
 export function chatCompletionsUrl(baseURL: string): string {
   const trimmed = baseURL.replace(/\/+$/, '')
-  if (
-    trimmed.includes('generativelanguage.googleapis.com') &&
-    !/\/openai$/i.test(trimmed)
-  ) {
+  if (trimmed.includes('generativelanguage.googleapis.com') && !/\/openai$/i.test(trimmed)) {
     return `${trimmed}/openai/chat/completions`
   }
   return `${trimmed}/chat/completions`
