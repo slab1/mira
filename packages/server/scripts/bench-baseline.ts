@@ -60,7 +60,12 @@ const md = [
   '',
   `cost per successful task (actual): ${fmt(s.actualCostPerSuccessUSD, 4)}`,
   `cost per successful task (estimated): ${fmt(s.estimatedCostPerSuccessUSD, 4)}`,
+  ...(e.abortedReason ? ['', `ABORTED: ${e.abortedReason}`] : []),
+  ...(e.failures.length
+    ? ['', '## Failures', ...e.failures.map((f) => `- x${f.count}: ${f.message.slice(0, 400)}`)]
+    : []),
 ].join('\n')
 writeFileSync(join(out, 'report.md'), md)
 console.log(md)
+if (e.abortedReason || s.successfulRuns === 0) process.exitCode = 1
 console.log(`\nper-run evidence: ${join(out, 'evidence.json')}`)
