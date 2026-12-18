@@ -253,7 +253,7 @@ Return JSON ONLY with shape:
     rationale: parsed.rationale ?? '',
     judgedBy: 'llm',
     raw: parsed,
-    latencyMs: Date.now() - (Date.now() - baseElapsed),
+    latencyMs: Date.now() - startedAt,
     costUsd: cost,
   }
 }
@@ -339,14 +339,6 @@ async function callAnthropic(
     content: text,
     promptTokens: data.usage?.input_tokens ?? 0,
     completionTokens: data.usage?.output_tokens ?? 0,
-    caseId: case_.id,
-    passed,
-    score: weighted,
-    dimensionScores: dimScores,
-    rationale: parsed.rationale ?? '',
-    raw: parsed,
-    latencyMs: Date.now() - startedAt,
-    costUsd: cost,
   }
 }
 
