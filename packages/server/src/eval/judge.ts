@@ -151,7 +151,7 @@ function heuristicJudge(case_: JudgeCase, rubric: JudgeRubric, elapsed: number):
   // Very small deterministic heuristic so PR tier never needs a key
   const out = case_.output.toLowerCase()
   const exp = (case_.expected ?? '').toLowerCase()
-  let correctness = 0.5
+  let correctness: number
   if (exp) {
     // token overlap
     const expTokens = new Set(exp.split(/\W+/).filter(Boolean))
