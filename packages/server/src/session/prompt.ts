@@ -288,6 +288,28 @@ function couldBeNameAnswer(text: string): boolean {
 // ── Types ──────────────────────────────────────────────────────────
 
 /** One turn-context message fed back into gateway.stream (loop working set). */
+/**
+ * Thrown by runSubagent when the child run stops at a playbook pre-flight gate that needs
+ * clarification. A subagent has no user to ask, so this is a structured failure for the parent
+ * (job status "failed", with details) rather than prose masquerading as a completed result.
+ * The gate itself is unchanged: the child still never runs without its required details.
+ */
+export class SubagentNeedsClarificationError extends Error {
+  readonly code = 'SUBAGENT_NEEDS_CLARIFICATION'
+  constructor(
+    readonly playbookId: string,
+    readonly missingFields: string[],
+    readonly childSessionID: string,
+  ) {
+    super(
+      `Subagent paused: playbook "${playbookId}" needs clarification before it can run` +
+        (missingFields.length ? ` (${missingFields.join('; ')})` : '') +
+        '. Subagents cannot ask the user; include the required details in the task prompt and retry.',
+    )
+    this.name = 'SubagentNeedsClarificationError'
+  }
+}
+
 export class SessionPrompt {
   private doomDetectors = new Map<string, DoomLoopDetector>()
   private getDoomDetector(sessionID: string): DoomLoopDetector {
@@ -462,7 +484,9 @@ export class SessionPrompt {
         )
         .run(streamId, sequence, event, JSON.stringify(payload), timestamp)
       this.deps.db.sqlite
-        .prepare('UPDATE chat_streams SET last_sequence = MAX(last_sequence, ?), updated_at = ? WHERE id = ?')
+        .prepare(
+          'UPDATE chat_streams SET last_sequence = MAX(last_sequence, ?), updated_at = ? WHERE id = ?',
+        )
         .run(sequence, timestamp, streamId)
     } catch {}
   }
@@ -674,8 +698,7 @@ export class SessionPrompt {
         messageId: active.assistantMessageID,
         status: active.status,
         currentSequence: active.currentSequence,
-        earliestRetainedSequence:
-          active.earliestRetainedSeq || (active.events[0]?.sequence ?? 1),
+        earliestRetainedSequence: active.earliestRetainedSeq || (active.events[0]?.sequence ?? 1),
         inMemoryReplayAvailable: true,
         updatedAt: active.updatedAt,
         closedAt: active.closedAt,
@@ -741,8 +764,15 @@ export class SessionPrompt {
   async recoverInterruptedStreams(): Promise<void> {
     try {
       const running = this.deps.db.sqlite
-        .prepare("SELECT id, session_id, message_id, last_sequence FROM chat_streams WHERE status = 'running'")
-        .all() as Array<{ id: string; session_id: string; message_id: string; last_sequence: number }>
+        .prepare(
+          "SELECT id, session_id, message_id, last_sequence FROM chat_streams WHERE status = 'running'",
+        )
+        .all() as Array<{
+        id: string
+        session_id: string
+        message_id: string
+        last_sequence: number
+      }>
 
       if (running && running.length > 0) {
         const now = Date.now()
@@ -1758,7 +1788,26 @@ export class SessionPrompt {
     }
     let text = ''
     // No-op sink: collect only the final text (no SSE transport needed)
-    const send = (_event: string, data: JsonValue) => {
+    let clarification: { playbookId: string; missingFields: string[] } | null = null
+    const send = (event: string, data: JsonValue) => {
+      if (
+        event === 'playbook_preflight_pause' &&
+        typeof data === 'object' &&
+        data !== null &&
+        !Array.isArray(data)
+      ) {
+        const mf = Array.isArray(data.missingFields) ? data.missingFields : []
+        clarification = {
+          playbookId: String(data.playbookId ?? 'unknown'),
+          missingFields: mf
+            .map((m) =>
+              m && typeof m === 'object' && !Array.isArray(m) && typeof m.prompt === 'string'
+                ? m.prompt
+                : '',
+            )
+            .filter(Boolean),
+        }
+      }
       if (
         typeof data === 'object' &&
         data !== null &&
@@ -1825,7 +1874,12 @@ export class SessionPrompt {
         agent: agent ?? s.agent,
         signal: opts.signal,
       })
+      if (clarification) {
+        const c = clarification as { playbookId: string; missingFields: string[] }
+        throw new SubagentNeedsClarificationError(c.playbookId, c.missingFields, s.id)
+      }
     } catch (err) {
+      if (err instanceof SubagentNeedsClarificationError) throw err
       // Prefer a signal-abort over a generic error message so an explicitly
       // cancelled job reports "cancelled" rather than a misleading stack trace.
       text = opts.signal?.aborted ? '[subagent cancelled]' : `[subagent error] ${String(err)}`
@@ -1911,16 +1965,12 @@ export class SessionPrompt {
         if (existing.requestHash && requestHash && existing.requestHash !== requestHash) {
           throw new IdempotencyConflictError()
         }
-        const reattached = await this.resumeStreamResponse(
-          sessionID,
-          options?.lastEventId ?? '0',
-          {
-            signal: options?.signal,
-            streamId: existing.streamId,
-            replayReason: 'idempotent_replay',
-            maxSubscriberQueueSize: options?.maxSubscriberQueueSize,
-          },
-        )
+        const reattached = await this.resumeStreamResponse(sessionID, options?.lastEventId ?? '0', {
+          signal: options?.signal,
+          streamId: existing.streamId,
+          replayReason: 'idempotent_replay',
+          maxSubscriberQueueSize: options?.maxSubscriberQueueSize,
+        })
         if (reattached) return reattached
       }
     }
@@ -2566,11 +2616,15 @@ export class SessionPrompt {
             typeof ev.data === 'object' &&
             ev.data !== null &&
             !Array.isArray(ev.data) &&
-            SessionPrompt.TERMINAL_STATUS_SET.has(String((ev.data as Record<string, JsonValue>).status))
+            SessionPrompt.TERMINAL_STATUS_SET.has(
+              String((ev.data as Record<string, JsonValue>).status),
+            )
           ) {
             replayedTerminal = true
           }
-          replayFrames.push(`id: ${ev.id}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`)
+          replayFrames.push(
+            `id: ${ev.id}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`,
+          )
         }
       }
       for (let i = 0; i < replayFrames.length; i += 50) {
@@ -2583,7 +2637,11 @@ export class SessionPrompt {
           stream.subscribers.add(subscriber)
         }
         const heartbeat = setInterval(() => {
-          if (stream!.status !== 'running' || subscriber.isClosed() || !stream!.subscribers.has(subscriber)) {
+          if (
+            stream!.status !== 'running' ||
+            subscriber.isClosed() ||
+            !stream!.subscribers.has(subscriber)
+          ) {
             clearInterval(heartbeat)
             return
           }
@@ -2653,7 +2711,12 @@ export class SessionPrompt {
           }
         | undefined
 
-      if (!row && requestedStreamId && activeSessionStreamId && requestedStreamId !== activeSessionStreamId) {
+      if (
+        !row &&
+        requestedStreamId &&
+        activeSessionStreamId &&
+        requestedStreamId !== activeSessionStreamId
+      ) {
         return Response.json(
           {
             error: 'Last-Event-ID stream ID does not match active session stream',
@@ -2700,7 +2763,11 @@ export class SessionPrompt {
             .prepare(
               'SELECT sequence, event, payload_json FROM chat_stream_events WHERE stream_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT 500',
             )
-            .all(row.id, fromSeq) as Array<{ sequence: number; event: string; payload_json: string }>
+            .all(row.id, fromSeq) as Array<{
+            sequence: number
+            event: string
+            payload_json: string
+          }>
           for (const ev of durableEvents) {
             if (subscriber.isClosed()) break
             if (ev.event === 'stream_status') {
@@ -2984,7 +3051,8 @@ export class SessionPrompt {
 
         if (
           preflight.gateLevel > 0 &&
-          (preflight.missingFields.length > 0 || (preflight.requiresHitlConfirmation && !opts.hitlConfirmed))
+          (preflight.missingFields.length > 0 ||
+            (preflight.requiresHitlConfirmation && !opts.hitlConfirmed))
         ) {
           preflightBlocked = true
           const planLines = [
@@ -4182,8 +4250,7 @@ export class SessionPrompt {
 
       // Independent Playbook Proof Bundle evaluation (never trusts model completion claims)
       let playbookProofSettlement:
-        | { verdict: string; proofId: string; risks?: string[] }
-        | undefined
+        { verdict: string; proofId: string; risks?: string[] } | undefined
       if (activePlaybookEntry && !preflightBlocked && !loopSignal.aborted) {
         try {
           const runCostEstimate =
@@ -4225,7 +4292,9 @@ export class SessionPrompt {
           send('playbook_proof', proofPayload as unknown as JsonValue)
           send('verification_state', {
             state: proofBundle.verdict,
-            evidence: Object.entries(parsedChecks).map(([check, passed]) => `${check}:${passed ? 'pass' : 'fail'}`),
+            evidence: Object.entries(parsedChecks).map(
+              ([check, passed]) => `${check}:${passed ? 'pass' : 'fail'}`,
+            ),
           })
           this.deps.bus.publish({
             type: 'playbook.proof',
@@ -4304,7 +4373,8 @@ export class SessionPrompt {
       // Phase 4: settle utility & provenance for any knowledge entries we injected into this turn
       this.settleInjectedMemories(
         sessionID,
-        finishSuccess && (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true),
+        finishSuccess &&
+          (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true),
         playbookProofSettlement,
       )
       trace.update({ steps: step })
@@ -4466,7 +4536,8 @@ export class SessionPrompt {
     for (const [name, def] of Object.entries(filtered)) {
       if (pbAllow && !pbAllow.has(name)) continue
       if (pbDeny.has(name)) continue
-      if (playbookBox.permissionsCap === 'readonly' && (mutating.has(name) || name === 'bash')) continue
+      if (playbookBox.permissionsCap === 'readonly' && (mutating.has(name) || name === 'bash'))
+        continue
       if (playbookBox.permissionsCap === 'restricted' && mutating.has(name)) continue
       narrowed[name] = def
     }
