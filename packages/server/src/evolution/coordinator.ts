@@ -1112,6 +1112,15 @@ export class EvolutionCoordinator {
               verified: verification.verified,
               measured: true,
               provenance: 'measured',
+              // Honest provenance: cost is copied from the baseline (not measured) and
+              // regression is derived from a boolean flag. Surfaced via gatesNotMeasured.
+              metricProvenance: {
+                successRate: 'measured',
+                latencyMs: 'measured',
+                costPerTask: 'unavailable',
+                regressionRate: 'derived',
+                securityViolations: 'derived',
+              },
             }
           : undefined
         evaluation = evaluate(verification, baseline, candMetrics)

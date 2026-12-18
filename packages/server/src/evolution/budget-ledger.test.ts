@@ -104,7 +104,10 @@ describe('§9: reserve before spend, reconcile after', () => {
     const l = new DurableBudgetLedger(db)
     l.reserve({ cost: 0.9, agent: 'a', missionID: 'm', caps: CAPS, now: DAY - 10 * 60_000 })
     // even 10 minutes later the budget has not silently come back
-    expect(l.getSpend({ agent: 'a', missionID: 'm' }).daily).toBeCloseTo(0.9, 6)
+    // Look up the UTC day the reservation was made on: 10 minutes before DAY can fall on the
+    // previous UTC day (this test used to fail between 00:00 and 00:10 UTC).
+    const reservedDay = new Date(DAY - 10 * 60_000).toISOString().slice(0, 10)
+    expect(l.getSpend({ agent: 'a', missionID: 'm', day: reservedDay }).daily).toBeCloseTo(0.9, 6)
     expect(l.staleReservations(60_000, DAY).length).toBe(1)
   })
 })
