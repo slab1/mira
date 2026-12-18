@@ -39,7 +39,7 @@ const md = [
   `# Stage 1 baseline (${e.executionMode})`,
   ...e.notes.map((n) => `> ${n}`),
   '',
-  `suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
+  `judge ${e.judge}; suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
   `runs ${s.totalRuns}, successes ${s.successfulRuns}, pass rate ${(s.passRate * 100).toFixed(1)}%`,
   '',
   '| metric | measured runs | total | mean |',
