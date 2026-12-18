@@ -3,7 +3,14 @@ import { For } from 'solid-js'
 import type { JSX } from 'solid-js'
 
 export type WorkspaceId =
-  'work' | 'missions' | 'intelligence' | 'changes' | 'system' | 'evolution' | 'dashboard'
+  | 'work'
+  | 'missions'
+  | 'intelligence'
+  | 'changes'
+  | 'system'
+  | 'evolution'
+  | 'dashboard'
+  | 'playbooks'
 export type WorkSubTab = 'chat' | 'brio'
 
 export const WORKSPACES: Array<{
@@ -15,6 +22,7 @@ export const WORKSPACES: Array<{
 }> = [
   { id: 'work', label: 'Work', icon: '◈', desc: 'Chat, files & Brio scoring' },
   { id: 'missions', label: 'Missions', icon: '⬢', desc: 'Autonomous execution' },
+  { id: 'playbooks', label: 'Playbooks', icon: '📖', desc: 'Operational procedures & proof' },
   { id: 'intelligence', label: 'Intelligence', icon: '◎', desc: 'Memory & research' },
   { id: 'changes', label: 'Changes', icon: '⟡', desc: 'Diffs & snapshots' },
   { id: 'system', label: 'System', icon: '⬣', desc: 'Health & config' },

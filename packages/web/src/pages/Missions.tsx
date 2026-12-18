@@ -33,6 +33,7 @@ import {
 } from 'solid-js'
 import {
   api,
+  req,
   sessionParentId,
   type Job,
   type Message,
@@ -47,7 +48,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { toast } from '../components/Toast'
 
 // ── Constants ─────────────────────────────────────────────────────────
-type TabId = 'overview' | 'tools' | 'files' | 'transcript'
+type TabId = 'overview' | 'tools' | 'files' | 'transcript' | 'proof'
 type MissionState = 'running' | 'failed' | 'idle'
 type ConfirmState =
   | { kind: 'abort'; sessionId: string; label: string }
@@ -58,6 +59,7 @@ const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'tools', label: 'Tool activity' },
   { id: 'files', label: 'Files changed' },
   { id: 'transcript', label: 'Transcript' },
+  { id: 'proof', label: 'Preflight & Proof' },
 ]
 const TRANSCRIPT_LIMIT = 150
 const TOOL_LIMIT = 8
@@ -474,6 +476,9 @@ export default function MissionsPage(props: {
   const [cost, setCost] = createSignal<SessionCost | null>(null)
   const [costLoading, setCostLoading] = createSignal(false)
   const [costError, setCostError] = createSignal<string | null>(null)
+  const [missionProof, setMissionProof] = createSignal<any | null>(null)
+  const [missionPreflight, setMissionPreflight] = createSignal<any | null>(null)
+  const [proofLoading, setProofLoading] = createSignal(false)
 
   // Actions
   const [confirm, setConfirm] = createSignal<ConfirmState | null>(null)
@@ -644,16 +649,40 @@ export default function MissionsPage(props: {
     }
   }
 
+  const loadProofFor = async (id: string) => {
+    if (!id) return
+    setProofLoading(true)
+    try {
+      const res = await req<{ ok: boolean; proof: any | null; preflight: any | null }>(
+        `/missions/${encodeURIComponent(id)}/proof`,
+      )
+      if (selectedId() === id && res?.ok) {
+        setMissionProof(res.proof ?? null)
+        setMissionPreflight(res.preflight ?? null)
+      }
+    } catch {
+      if (selectedId() === id) {
+        setMissionProof(null)
+        setMissionPreflight(null)
+      }
+    } finally {
+      if (selectedId() === id) setProofLoading(false)
+    }
+  }
+
   async function loadDetail(id: string) {
     setMessages([])
     setSnapshots([])
     setCost(null)
+    setMissionProof(null)
+    setMissionPreflight(null)
     setJobsBySession((prev) => ({ ...prev, [id]: prev[id] ?? [] }))
     setJobsLoading(true)
     await Promise.allSettled([
       loadMessagesFor(id),
       loadSnapshotsFor(id),
       loadCostFor(id),
+      loadProofFor(id),
       pollJobs(id),
     ])
     setJobsLoading(false)
@@ -1426,6 +1455,15 @@ export default function MissionsPage(props: {
                             }}
                           >
                             {meta()}
+                            <Show when={missionProof() || missionPreflight()}>
+                              {' · '}playbook:{(missionProof() ?? missionPreflight())?.playbookId}@{(missionProof() ?? missionPreflight())?.playbookVersion}
+                              <Show when={missionProof()}>
+                                {' · '}
+                                <span style={{ color: missionProof().verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)', 'font-weight': 700 }}>
+                                  {missionProof().verdict}
+                                </span>
+                              </Show>
+                            </Show>
                           </div>
                         </div>
 
@@ -2266,6 +2304,137 @@ export default function MissionsPage(props: {
                               >
                                 <TurnList messages={transcriptMessages()} streaming={false} />
                               </div>
+                            </Show>
+                          </Show>
+                        </div>
+                      </Show>
+
+                      {/* ── Preflight & Proof ── */}
+                      <Show when={tab() === 'proof'}>
+                        <div
+                          id="mc-panel-proof"
+                          role="tabpanel"
+                          aria-labelledby="mc-tab-proof"
+                          tabIndex={0}
+                          style={{
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '12px',
+                            outline: 'none',
+                          }}
+                        >
+                          <Show when={proofLoading()}>
+                            <SkeletonRows rows={3} height="48px" />
+                          </Show>
+                          <Show
+                            when={!proofLoading() && (missionPreflight() || missionProof())}
+                            fallback={
+                              <Show when={!proofLoading()}>
+                                <EmptyBox>
+                                  No playbook preflight or proof bundle recorded for this mission.
+                                </EmptyBox>
+                              </Show>
+                            }
+                          >
+                            <Show when={missionPreflight()}>
+                              {(pf) => {
+                                const parsed = () => {
+                                  try {
+                                    return JSON.parse(pf().assessmentJson)
+                                  } catch {
+                                    return null
+                                  }
+                                }
+                                return (
+                                  <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+                                    <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+                                      <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
+                                        Pre-flight Gate Assessment · {pf().playbookId}@{pf().playbookVersion}
+                                      </span>
+                                      <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: pf().gateLevel === 0 ? 'var(--ok)' : 'var(--warn)', 'font-weight': 700 }}>
+                                        Gate Level L{pf().gateLevel}
+                                      </span>
+                                    </div>
+                                    <Show when={pf().stopExplanation}>
+                                      <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--warn)', padding: '8px', border: '1px solid var(--warn-border)', 'border-radius': 'var(--r-sm)' }}>
+                                        {pf().stopExplanation}
+                                      </div>
+                                    </Show>
+                                    <Show when={parsed()?.factors}>
+                                      <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))', gap: '6px' }}>
+                                        <For each={parsed().factors}>
+                                          {(f: any) => (
+                                            <div style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)' }}>
+                                              <span style={{ 'font-weight': 700, color: f.satisfied ? 'var(--ok)' : 'var(--warn)' }}>
+                                                {f.satisfied ? '✓' : '○'} {f.dimension}
+                                              </span>
+                                              <div style={{ color: 'var(--fg-subtle)', 'margin-top': '2px' }}>{f.summary}</div>
+                                            </div>
+                                          )}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                )
+                              }}
+                            </Show>
+
+                            <Show when={missionProof()}>
+                              {(pr) => {
+                                const checks = () => {
+                                  try {
+                                    return Object.entries(JSON.parse(pr().checksJson) as Record<string, boolean>)
+                                  } catch {
+                                    return []
+                                  }
+                                }
+                                const risks = () => {
+                                  try {
+                                    return JSON.parse(pr().unresolvedRisksJson) as string[]
+                                  } catch {
+                                    return []
+                                  }
+                                }
+                                const compliance = () => {
+                                  try {
+                                    return JSON.parse(pr().toolComplianceJson) as { mutatingCount?: number; snapshotCount?: number; gitDiffEmpty?: boolean }
+                                  } catch {
+                                    return {}
+                                  }
+                                }
+                                return (
+                                  <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+                                    <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+                                      <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
+                                        Independent Proof Bundle · sha:{pr().playbookHash?.slice(0, 12)}
+                                      </span>
+                                      <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', 'font-weight': 700, color: pr().verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)' }}>
+                                        {pr().verdict}
+                                      </span>
+                                    </div>
+                                    <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
+                                      mutatingCalls:{compliance().mutatingCount ?? 0} · snapshots:{compliance().snapshotCount ?? 0} · gitClean:{String(compliance().gitDiffEmpty ?? true)}
+                                    </div>
+                                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                                      <For each={checks()}>
+                                        {([name, passed]) => (
+                                          <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '5px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
+                                            <span>{name}</span>
+                                            <span style={{ color: passed ? 'var(--ok)' : 'var(--danger)', 'font-weight': 700 }}>
+                                              {passed ? 'PASS' : 'FAIL'}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </For>
+                                    </div>
+                                    <Show when={risks().length > 0}>
+                                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--danger)', padding: '6px 8px', border: '1px solid var(--danger-border)', 'border-radius': 'var(--r-sm)' }}>
+                                        {risks().join(' · ')}
+                                      </div>
+                                    </Show>
+                                  </div>
+                                )
+                              }}
                             </Show>
                           </Show>
                         </div>

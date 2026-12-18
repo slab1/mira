@@ -39,6 +39,7 @@ import { mountBranchRoutes } from '../routes/branches.js'
 import { mountCheckpointRoutes } from '../routes/checkpoints.js'
 import { mountLearningRoutes } from '../learning/index.js'
 import { mountMemoryEvolutionRoutes } from '../routes/memory-evolution.js'
+import { mountPlaybookRoutes } from '../routes/playbooks-routes.js'
 import { mountMiddleware } from '../middleware/index.js'
 import { canaryAttribution } from '../patching/governance/attribution.js'
 import { sessionVisibleTo } from '../auth/session-access.js'
@@ -425,6 +426,14 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     resolveRole,
     requireAuth,
     shadowMira: shadow ?? undefined,
+  })
+
+  mountPlaybookRoutes(app, {
+    db,
+    bus,
+    resolveOwner,
+    resolveRole,
+    requireAuth,
   })
 
   mountEngineRoutes(app, { registry: engineRegistry })

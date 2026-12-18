@@ -17,8 +17,8 @@ const UX_MODE_KEY = 'mira_ux_mode'
 
 const MODE_WORKSPACES: Record<UXMode, WorkspaceId[]> = {
   beginner: ['work', 'changes'],
-  professional: ['work', 'missions', 'intelligence', 'changes', 'system'],
-  expert: ['work', 'missions', 'intelligence', 'changes', 'system', 'evolution', 'dashboard'],
+  professional: ['work', 'missions', 'playbooks', 'intelligence', 'changes', 'system'],
+  expert: ['work', 'missions', 'playbooks', 'intelligence', 'changes', 'system', 'evolution', 'dashboard'],
 }
 
 const MODE_WORK_SUBTABS: Record<UXMode, WorkSubTabKey[]> = {

@@ -1,0 +1,326 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Hono } from 'hono'
+import type { MiraDB } from '../storage/db.js'
+import type { Bus } from '../bus/index.js'
+import type { Role } from '../auth/roles.js'
+import { isProduction } from '../auth/dev-mode.js'
+import type { JsonValue } from '../types/index.js'
+import {
+  PLAYBOOKS_DIR,
+  loadPlaybooks,
+  loadPlaybookById,
+  validatePlaybookYaml,
+} from '../playbooks/loader.js'
+import {
+  getMissionPreflightRecord,
+  getMissionProofBundle,
+  listPlaybookAuditTrail,
+  listPlaybookExecutionHistory,
+  listPlaybookRevisions,
+  proposePlaybookRevision,
+  transitionPlaybookRevision,
+  type PlaybookApprovalAction,
+} from '../playbooks/store.js'
+
+export interface PlaybookRouteDeps {
+  db: MiraDB
+  bus?: Bus
+  resolveOwner?: (token: string) => string | undefined
+  resolveRole?: (token: string) => Role
+  requireAuth?: boolean
+}
+
+const VALID_ACTIONS = new Set<PlaybookApprovalAction>([
+  'approve',
+  'request_changes',
+  'reject',
+  'suspend',
+  'restore',
+])
+
+export function mountPlaybookRoutes(
+  app: Hono<{ Variables: { requestId: string } }>,
+  deps: PlaybookRouteDeps,
+) {
+  const strictAuth = Boolean(deps.requireAuth || isProduction())
+
+  const enforcePlaybookAuth = (
+    c: {
+      req: { header: (name: string) => string | undefined }
+      json: (body: unknown, status?: 400 | 401 | 403 | 404 | 409 | 500) => Response
+    },
+    mutating: boolean,
+    reason: string,
+  ): { owner: string; role: string } | Response => {
+    const authHeader = c.req.header('authorization') ?? ''
+    const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    if (strictAuth) {
+      const owner = bearerTok && deps.resolveOwner ? deps.resolveOwner(bearerTok) : undefined
+      if (!owner) {
+        return c.json({ ok: false, error: `${reason} requires an authenticated caller` }, 401)
+      }
+      const role = deps.resolveRole?.(bearerTok) ?? 'operator'
+      if (mutating && role === 'viewer') {
+        return c.json({ ok: false, error: `forbidden: viewer role cannot ${reason}` }, 403)
+      }
+      return { owner, role }
+    }
+    if (bearerTok && deps.resolveOwner) {
+      const owner = deps.resolveOwner(bearerTok)
+      if (!owner) {
+        return c.json({ ok: false, error: 'invalid or expired authentication token' }, 401)
+      }
+      const role = deps.resolveRole?.(bearerTok) ?? 'operator'
+      if (mutating && role === 'viewer') {
+        return c.json({ ok: false, error: `forbidden: viewer role cannot ${reason}` }, 403)
+      }
+      return { owner, role }
+    }
+    return { owner: 'operator', role: 'operator' }
+  }
+
+  app.get('/playbooks', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'list playbooks')
+    if (auth instanceof Response) return auth
+    try {
+      const map = await loadPlaybooks(undefined, deps.db)
+      const allRevs = listPlaybookRevisions(deps.db)
+      const list = Array.from(map.values()).map((p) => {
+        const revs = allRevs.filter((r) => r.playbookId === p.def.id)
+        const pendingCount = revs.filter((r) => r.state === 'draft' || r.state === 'under_review').length
+        return {
+          id: p.def.id,
+          version: p.def.version,
+          title: p.def.title,
+          category: p.def.category,
+          state: p.def.state,
+          permissionsCap: p.def.toolbox.permissionsCap,
+          riskTier: p.def.preflight.riskTier,
+          artifactHash: p.hash,
+          triggers: p.def.metadata.triggers ?? [],
+          pendingRevisions: pendingCount,
+          requiredChecks: p.def.proof.requiredChecks,
+        }
+      })
+      return c.json({ ok: true, playbooks: list, count: list.length })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+
+  app.get('/playbooks/approvals/pending', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'list pending playbook approvals')
+    if (auth instanceof Response) return auth
+    try {
+      await loadPlaybooks(undefined, deps.db)
+      const allRevs = listPlaybookRevisions(deps.db)
+      const pending = allRevs.filter((r) => r.state === 'draft' || r.state === 'under_review')
+      const items = pending.map((rev) => {
+        const baseline = allRevs.find(
+          (b) => b.playbookId === rev.playbookId && b.state === 'approved',
+        )
+        return {
+          ...rev,
+          baselineVersion: baseline?.version ?? null,
+          baselineYamlContent: baseline?.yamlContent ?? null,
+        }
+      })
+      return c.json({ ok: true, pending: items, count: items.length })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+
+  app.get('/playbooks/history/executions', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'list playbook execution history')
+    if (auth instanceof Response) return auth
+    try {
+      const limitRaw = Number(c.req.query('limit') ?? 50)
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50
+      const history = listPlaybookExecutionHistory(deps.db, limit)
+      return c.json({ ok: true, history, count: history.length })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+
+  app.get('/playbooks/proposals/list', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'list playbook evolution proposals')
+    if (auth instanceof Response) return auth
+    try {
+      await loadPlaybooks(undefined, deps.db)
+      const allRevs = listPlaybookRevisions(deps.db)
+      const proposals = allRevs.filter(
+        (r) => r.state === 'draft' || r.state === 'under_review' || r.state === 'rejected' || Boolean(r.parentVersion),
+      )
+      return c.json({ ok: true, proposals, count: proposals.length })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+
+  app.get('/playbooks/:id', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'inspect playbook')
+    if (auth instanceof Response) return auth
+    try {
+      const id = c.req.param('id')
+      const item = await loadPlaybookById(id, undefined, deps.db)
+      const revisions = listPlaybookRevisions(deps.db, id)
+      const auditTrail = listPlaybookAuditTrail(deps.db, id)
+      if (!item && revisions.length === 0) {
+        return c.json({ ok: false, error: 'Playbook not found' }, 404)
+      }
+      return c.json({
+        ok: true,
+        playbook: item?.def ?? null,
+        yamlContent: item?.content ?? revisions[0]?.yamlContent ?? '',
+        artifactHash: item?.hash ?? revisions[0]?.artifactHash ?? '',
+        revisions,
+        auditTrail,
+      })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+
+  app.post('/playbooks/:id/proposals', async (c) => {
+    const auth = enforcePlaybookAuth(c, true, 'propose playbook revision')
+    if (auth instanceof Response) return auth
+    try {
+      const id = c.req.param('id')
+      const body = (await c.req.json().catch(() => ({}))) as {
+        yamlContent?: string
+        parentVersion?: string
+        evidence?: Record<string, unknown>
+        submitForReview?: boolean
+      }
+      if (!body.yamlContent || typeof body.yamlContent !== 'string') {
+        return c.json({ ok: false, error: 'yamlContent is required' }, 400)
+      }
+      const validation = validatePlaybookYaml(body.yamlContent, id)
+      if (!validation.ok) {
+        return c.json({ ok: false, error: validation.error }, 400)
+      }
+      if (validation.def.id !== id) {
+        return c.json(
+          { ok: false, error: `YAML id "${validation.def.id}" does not match route id "${id}"` },
+          400,
+        )
+      }
+      await loadPlaybooks(undefined, deps.db)
+      const rev = proposePlaybookRevision(deps.db, {
+        playbookId: id,
+        version: validation.def.version,
+        yamlContent: body.yamlContent,
+        parentVersion: body.parentVersion,
+        createdBy: auth.owner,
+        evidence: body.evidence,
+        submitForReview: body.submitForReview ?? true,
+      })
+      deps.bus?.publish({
+        type: 'playbook.governance',
+        payload: {
+          event: 'proposal_created',
+          playbookId: id,
+          version: rev.version,
+          state: rev.state,
+          actor: auth.owner,
+        } as JsonValue,
+        timestamp: Date.now(),
+      })
+      return c.json({ ok: true, revision: rev }, 201)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const status = msg.includes('immutable') ? 409 : 400
+      return c.json({ ok: false, error: msg }, status)
+    }
+  })
+
+  app.post('/playbooks/:id/revisions/:version/decision', async (c) => {
+    const auth = enforcePlaybookAuth(c, true, 'decide playbook revision')
+    if (auth instanceof Response) return auth
+    try {
+      const id = c.req.param('id')
+      const version = c.req.param('version')
+      const body = (await c.req.json().catch(() => ({}))) as {
+        action?: PlaybookApprovalAction
+        rationale?: string
+        evidenceRefs?: string[]
+      }
+      if (!body.action || !VALID_ACTIONS.has(body.action)) {
+        return c.json(
+          {
+            ok: false,
+            error: `Invalid action "${String(body.action ?? '')}". Expected one of: approve, request_changes, reject, suspend, restore`,
+          },
+          400,
+        )
+      }
+      const rationale = typeof body.rationale === 'string' ? body.rationale.trim() : ''
+      if (!rationale) {
+        return c.json({ ok: false, error: 'A non-empty rationale is required for governance actions' }, 400)
+      }
+
+      await loadPlaybooks(undefined, deps.db)
+      const result = transitionPlaybookRevision(deps.db, {
+        playbookId: id,
+        version,
+        action: body.action,
+        actorId: auth.owner,
+        actorRole: auth.role,
+        rationale,
+        evidenceRefs: body.evidenceRefs,
+      })
+
+      // Sync canonical YAML file on disk when promoting or restoring an approved revision
+      if (result.revision.state === 'approved') {
+        const validation = validatePlaybookYaml(result.revision.yamlContent, id)
+        if (validation.ok) {
+          try {
+            writeFileSync(join(PLAYBOOKS_DIR, `${id}.yaml`), result.revision.yamlContent, 'utf-8')
+          } catch (fsErr) {
+            console.warn(`[playbooks] Could not sync canonical YAML file for ${id}:`, fsErr)
+          }
+        }
+      }
+
+      deps.bus?.publish({
+        type: 'playbook.governance',
+        payload: {
+          event: 'revision_transition',
+          playbookId: id,
+          version,
+          action: body.action,
+          fromState: result.audit.fromState,
+          toState: result.audit.toState,
+          actor: auth.owner,
+        } as JsonValue,
+        timestamp: Date.now(),
+      })
+
+      return c.json({ ok: true, ...result })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const status = msg.includes('not found')
+        ? 404
+        : msg.includes('Self-approval')
+          ? 403
+          : 400
+      return c.json({ ok: false, error: msg }, status)
+    }
+  })
+
+  app.get('/missions/:id/proof', async (c) => {
+    const auth = enforcePlaybookAuth(c, false, 'inspect mission proof bundle')
+    if (auth instanceof Response) return auth
+    try {
+      const sessionID = c.req.param('id')
+      const proof = getMissionProofBundle(deps.db, sessionID)
+      const preflight = getMissionPreflightRecord(deps.db, sessionID)
+      return c.json({ ok: true, proof: proof ?? null, preflight: preflight ?? null })
+    } catch (err) {
+      return c.json({ ok: false, error: String(err) }, 500)
+    }
+  })
+}

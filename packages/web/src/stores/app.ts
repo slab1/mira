@@ -86,6 +86,44 @@ type AppState = {
   }>
   /** live job patches from BusEvent stream (job.created / job.updated / job.cancelled) */
   liveJobs: Record<string, Partial<Job>>
+  /** active bound operational playbook for the current session */
+  activePlaybook: {
+    playbookId: string
+    version: string
+    hash: string
+    category?: string
+    permissionsCap?: string
+    gateLevel?: number
+  } | null
+  /** pending Level 1 / Level 2 preflight clarification pause awaiting user reply */
+  pendingPreflight: {
+    playbookId: string
+    version: string
+    gateLevel: number
+    originalPrompt: string
+    stopExplanation: string | null
+    missingFields: Array<{
+      key: string
+      prompt: string
+      options?: string[]
+      levelIfMissing?: number
+    }>
+    approvedPlan?: {
+      scope?: string
+      permissions?: string
+      procedure?: string[]
+      verificationCriteria?: string[]
+    }
+  } | null
+  /** deterministic playbook proof verdict at end of turn */
+  lastPlaybookProof: {
+    proofId: string
+    playbookId: string
+    playbookVersion: string
+    verdict: string
+    checks: Record<string, boolean>
+    unresolvedRisks: string[]
+  } | null
 }
 
 function uid() {
@@ -194,6 +232,9 @@ export function createAppStore(
     costCap: null,
     liveStreamEvents: [],
     liveJobs: {},
+    activePlaybook: null,
+    pendingPreflight: null,
+    lastPlaybookProof: null,
   })
 
   const [input, setInput] = createSignal('')
@@ -299,6 +340,9 @@ export function createAppStore(
       budgetWarning: null,
       liveJobs: {},
       liveStreamEvents: [],
+      activePlaybook: null,
+      pendingPreflight: null,
+      lastPlaybookProof: null,
     })
   }
 
@@ -993,6 +1037,9 @@ export function createAppStore(
       liveJobs: {},
       liveStreamEvents: active?.events ?? [],
       pendingPermissions: [],
+      activePlaybook: null,
+      pendingPreflight: null,
+      lastPlaybookProof: null,
     })
     const [, , , , statusRes] = await Promise.all([
       loadMessages(id, seq),
@@ -1482,6 +1529,51 @@ export function createAppStore(
           const tool = p?.tool ?? 'tool'
           const reason = p?.reason ?? 'repeating pattern'
           toast.info(`Loop detected (${reason}) on "${tool}" — agent adjusting strategy`)
+        } else if (event.type === 'playbook_bound') {
+          const p = event.payload as AppState['activePlaybook'] | null
+          if (p?.playbookId) {
+            setState({ activePlaybook: p, lastPlaybookProof: null })
+          }
+        } else if (event.type === 'playbook_preflight_pause') {
+          const p = event.payload as {
+            playbookId?: string
+            version?: string
+            gateLevel?: number
+            stopExplanation?: string | null
+            missingFields?: Array<{
+              key: string
+              prompt: string
+              options?: string[]
+              levelIfMissing?: number
+            }>
+            approvedPlan?: {
+              scope?: string
+              permissions?: string
+              procedure?: string[]
+              verificationCriteria?: string[]
+            }
+          } | null
+          if (p?.playbookId) {
+            const lastUser = [...state.messages].reverse().find((m) => m.role === 'user')
+            const origPrompt =
+              lastUser?.content ||
+              (lastUser?.parts ?? []).find((pt) => pt.type === 'text')?.text ||
+              ''
+            setState('pendingPreflight', {
+              playbookId: p.playbookId,
+              version: p.version ?? '1.0.0',
+              gateLevel: p.gateLevel ?? 1,
+              originalPrompt: origPrompt,
+              stopExplanation: p.stopExplanation ?? null,
+              missingFields: Array.isArray(p.missingFields) ? p.missingFields : [],
+              approvedPlan: p.approvedPlan,
+            })
+          }
+        } else if (event.type === 'playbook_proof') {
+          const p = event.payload as AppState['lastPlaybookProof'] | null
+          if (p?.playbookId) {
+            setState('lastPlaybookProof', p)
+          }
         }
       },
     }
@@ -1646,7 +1738,12 @@ export function createAppStore(
     model?: string,
     attachments?: AttachmentPayload[],
     agent?: string,
-    opts?: { idempotencyKey?: string },
+    opts?: {
+      idempotencyKey?: string
+      playbookId?: string
+      preflightAnswers?: Record<string, string>
+      hitlConfirmed?: boolean
+    },
   ) {
     const prompt = (text ?? input()).trim()
     const cleanAttachments = (attachments ?? []).filter((a) => Boolean(a && a.name))
@@ -1773,6 +1870,9 @@ export function createAppStore(
         model,
         attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
         ...(opts?.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+        ...(opts?.playbookId ? { playbookId: opts.playbookId } : {}),
+        ...(opts?.preflightAnswers ? { preflightAnswers: opts.preflightAnswers } : {}),
+        ...(opts?.hitlConfirmed !== undefined ? { hitlConfirmed: opts.hitlConfirmed } : {}),
         signal: controller.signal,
         ...createStreamHandlers(sessionId, stream),
       })
@@ -1851,6 +1951,26 @@ export function createAppStore(
   ) {
     socket.send({ type: 'question.reply', payload: { questionID, answers }, timestamp: Date.now() })
     setState('pendingQuestion', null)
+  }
+
+  /** Submit clarification answers & HITL confirmation for a paused Playbook Preflight Gate */
+  async function submitPreflightPause(
+    answers: Record<string, string>,
+    hitlConfirmed = true,
+  ) {
+    const pf = state.pendingPreflight
+    if (!pf) return
+    setState('pendingPreflight', null)
+    const promptToRun = pf.originalPrompt.trim() || `/playbook ${pf.playbookId}`
+    await sendPrompt(promptToRun, undefined, undefined, undefined, {
+      playbookId: pf.playbookId,
+      preflightAnswers: answers,
+      hitlConfirmed,
+    })
+  }
+
+  function dismissPreflightPause() {
+    setState('pendingPreflight', null)
   }
 
   /** Answer a pending tool permission gate via WS + REST fallback */
@@ -1977,6 +2097,8 @@ export function createAppStore(
     sendPrompt,
     stopStream,
     answerQuestion,
+    submitPreflightPause,
+    dismissPreflightPause,
     answerPermission,
     loadPendingPermissions,
     undoLastMutation,

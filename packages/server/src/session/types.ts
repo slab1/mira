@@ -7,6 +7,7 @@
 import type { JsonValue } from '../types/index.js'
 import type { MiraDB } from '../storage/db.js'
 import type { MemoryScope } from '../memory/scope.js'
+import type { EvidenceRef } from '../memory/provenance.js'
 import type { Bus } from '../bus/index.js'
 import type { ToolRegistry } from '../tools/registry.js'
 import type { PermissionManager } from '../permission/index.js'
@@ -104,11 +105,17 @@ export interface SessionPromptDeps {
       opts: {
         query: string
         limit?: number
+        verifiedOnly?: boolean
       },
       scope?: MemoryScope,
     ): Promise<Array<{ id: string; title: string; content: string }>>
     /** utility feedback loop: id \u2208 [insight.id from online, parse id] */
     bumpUtility?: (id: string, delta: number) => void
+    corroborateEntry?: (
+      id: string,
+      ref: EvidenceRef,
+    ) => void
+    deprecateEntry?: (id: string, reason?: string) => void
   }
   /** usage learner (injected from learning system) */
   usage?: {
@@ -185,6 +192,12 @@ export interface LoopOptions {
   lastEventId?: string
   /** optional test/config override for subscriber pending-write cap (default: 250) */
   maxSubscriberQueueSize?: number
+  /** explicit playbook ID binding for the mission turn */
+  playbookId?: string
+  /** pre-flight answers provided by the user or client UI */
+  preflightAnswers?: Record<string, string>
+  /** explicit HITL confirmation for Gate Level 2 playbooks */
+  hitlConfirmed?: boolean
 }
 
 // Re-export for compatibility

@@ -690,6 +690,181 @@ function QuestionGateCard(props: {
   )
 }
 
+function PlaybookPreflightGateCard(props: {
+  preflight: NonNullable<AppStore['state']['pendingPreflight']>
+  onConfirm: (answers: Record<string, string>) => void
+  onDismiss: () => void
+}) {
+  const [answers, setAnswers] = createSignal<Record<string, string>>({})
+  let gateRef: HTMLDivElement | undefined
+
+  onMount(() => {
+    queueMicrotask(() => {
+      const target = gateRef?.querySelector<HTMLElement>('input, button:not([disabled])')
+      target?.focus()
+    })
+  })
+
+  const missingUnanswered = () =>
+    props.preflight.missingFields.some((f) => !(answers()[f.key] ?? '').trim())
+
+  return (
+    <div
+      ref={gateRef}
+      class="approval-gate"
+      role="dialog"
+      aria-labelledby="mira-preflight-title"
+      data-slot="playbook-preflight-gate"
+      style={{ 'margin-bottom': '8px' }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          props.onDismiss()
+        }
+      }}
+    >
+      <div class="approval-gate-title" id="mira-preflight-title">
+        ▣ Pre-flight Gate L{props.preflight.gateLevel} · {props.preflight.playbookId}@
+        {props.preflight.version}
+      </div>
+      <Show when={props.preflight.stopExplanation}>
+        {(exp) => (
+          <div
+            data-slot="preflight-stop-banner"
+            style={{
+              padding: '8px 10px',
+              background: 'var(--warn-soft)',
+              border: '1px solid var(--warn-border)',
+              'border-radius': 'var(--r-sm)',
+              'font-size': 'var(--fs-xs)',
+              color: 'var(--fg)',
+              'line-height': '1.45',
+            }}
+          >
+            {exp()}
+          </div>
+        )}
+      </Show>
+      <Show when={props.preflight.approvedPlan}>
+        {(plan) => (
+          <div
+            data-slot="approved-mission-plan"
+            style={{
+              padding: '8px 10px',
+              background: 'var(--bg-app)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-sm)',
+              'font-size': 'var(--fs-xs)',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '4px',
+            }}
+          >
+            <div style={{ 'font-weight': '600', color: 'var(--fg)' }}>
+              Approved Mission Plan Preview
+            </div>
+            <div style={{ color: 'var(--fg-muted)', 'font-family': 'var(--font-mono)' }}>
+              Scope: {plan().scope ?? 'workspace'} · Permissions:{' '}
+              {plan().permissions ?? 'readonly'}
+            </div>
+            <Show when={(plan().procedure ?? []).length > 0}>
+              <div style={{ color: 'var(--fg-subtle)' }}>
+                Procedure: {(plan().procedure ?? []).join(' → ')}
+              </div>
+            </Show>
+            <Show when={(plan().verificationCriteria ?? []).length > 0}>
+              <div style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
+                Proof: {(plan().verificationCriteria ?? []).join(' · ')}
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <For each={props.preflight.missingFields}>
+        {(field) => (
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '5px' }}>
+            <label
+              style={{
+                'font-size': 'var(--fs-xs)',
+                'font-weight': '600',
+                color: 'var(--fg)',
+              }}
+            >
+              {field.prompt}{' '}
+              <span style={{ 'font-family': 'var(--font-mono)', color: 'var(--fg-faint)' }}>
+                ({field.key})
+              </span>
+            </label>
+            <Show when={(field.options ?? []).length > 0}>
+              <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>
+                <For each={field.options ?? []}>
+                  {(opt) => {
+                    const active = () => (answers()[field.key] ?? '') === opt
+                    return (
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        onClick={() =>
+                          setAnswers((prev) => ({ ...prev, [field.key]: opt }))
+                        }
+                        style={{
+                          padding: '4px 10px',
+                          'font-size': 'var(--fs-xs)',
+                          border: active()
+                            ? '1px solid var(--accent-border)'
+                            : '1px solid var(--border-strong)',
+                          background: active() ? 'var(--accent-soft)' : 'var(--bg-app)',
+                        }}
+                      >
+                        {opt}
+                      </button>
+                    )
+                  }}
+                </For>
+              </div>
+            </Show>
+            <input
+              type="text"
+              value={answers()[field.key] ?? ''}
+              onInput={(e) =>
+                setAnswers((prev) => ({ ...prev, [field.key]: e.currentTarget.value }))
+              }
+              placeholder={`Enter ${field.key}…`}
+              style={{
+                padding: '7px 10px',
+                'border-radius': 'var(--r-sm)',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-app)',
+                color: 'var(--fg)',
+                'font-size': 'var(--fs-xs)',
+              }}
+            />
+          </div>
+        )}
+      </For>
+      <div style={{ display: 'flex', gap: '8px', 'margin-top': '4px' }}>
+        <button
+          type="button"
+          class="btn btn-solid"
+          disabled={missingUnanswered()}
+          onClick={() => props.onConfirm(answers())}
+          style={{ flex: '1', padding: '8px 12px', 'font-size': 'var(--fs-xs)' }}
+        >
+          Confirm & Execute Plan →
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          onClick={props.onDismiss}
+          style={{ padding: '8px 12px', 'font-size': 'var(--fs-xs)' }}
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── Main ChatView ─────────────────────────────────────────────────────
 
 export function ChatView(props: {
@@ -1042,6 +1217,11 @@ export function ChatView(props: {
       {
         name: '/checkpoint',
         description: 'Save a named session checkpoint (files, chat & todos): /checkpoint [label]',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/playbook',
+        description: 'Bind an approved operational playbook: /playbook <id> <prompt>',
         source: 'built-in' as const,
       },
     ]
@@ -2651,6 +2831,82 @@ export function ChatView(props: {
               onDefer={() => inputRef?.focus()}
             />
           )}
+        </Show>
+        {/* inline Playbook Preflight Gate — 3-part stop explanation, Approved Plan preview & HITL confirm */}
+        <Show when={s().pendingPreflight}>
+          {(pf) => (
+            <PlaybookPreflightGateCard
+              preflight={pf()}
+              onConfirm={(ans) => void props.store.submitPreflightPause(ans, true)}
+              onDismiss={() => {
+                props.store.dismissPreflightPause()
+                inputRef?.focus()
+              }}
+            />
+          )}
+        </Show>
+        {/* inline Active Playbook & Independent Proof strip */}
+        <Show when={s().activePlaybook || s().lastPlaybookProof}>
+          <div
+            data-slot="playbook-status-strip"
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'space-between',
+              'flex-wrap': 'wrap',
+              gap: '8px',
+              padding: '6px 10px',
+              'margin-bottom': '8px',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-sm)',
+              'font-size': 'var(--fs-xs)',
+              color: 'var(--fg-muted)',
+              'font-family': 'var(--font-mono)',
+            }}
+          >
+            <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+              <Show when={s().activePlaybook}>
+                {(pb) => (
+                  <span>
+                    Playbook {pb().playbookId}@{pb().version} · {pb().permissionsCap ?? 'readonly'} ·
+                    Preflight L{pb().gateLevel ?? 0}
+                  </span>
+                )}
+              </Show>
+              <Show when={s().lastPlaybookProof}>
+                {(pr) => (
+                  <span
+                    style={{
+                      color:
+                        pr().verdict === 'VERIFIED'
+                          ? 'var(--ok)'
+                          : pr().verdict === 'FAILED_VERIFICATION'
+                            ? 'var(--danger)'
+                            : 'var(--warn)',
+                      'font-weight': '600',
+                    }}
+                  >
+                    · Proof {pr().verdict}
+                  </span>
+                )}
+              </Show>
+            </div>
+            <Show when={s().activePlaybook}>
+              {(pb) => (
+                <a
+                  href={`#/playbooks/${encodeURIComponent(pb().playbookId)}`}
+                  style={{
+                    color: 'var(--accent)',
+                    'text-decoration': 'none',
+                    'font-size': 'var(--fs-xs)',
+                  }}
+                >
+                  Inspect Playbook →
+                </a>
+              )}
+            </Show>
+          </div>
         </Show>
         <Show when={!s().error && missingKeyProvider()}>
           {(mkp) => {

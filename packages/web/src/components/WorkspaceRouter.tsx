@@ -10,6 +10,7 @@ const IntelligencePage = lazyWithRetry(() => import('../pages/Intelligence'));
 const ChangesPage = lazyWithRetry(() => import('../pages/Changes'));
 const SystemPage = lazyWithRetry(() => import('../pages/System'));
 const DashboardPage = lazyWithRetry(() => import('../pages/Dashboard'));
+const PlaybooksPage = lazyWithRetry(() => import('../pages/Playbooks'));
 
 function PageLoadingFallback() {
   return (
@@ -73,6 +74,10 @@ export function WorkspaceRouter(props: {
 
         <Match when={props.workspace === 'dashboard'}>
           <DashboardPage />
+        </Match>
+
+        <Match when={props.workspace === 'playbooks'}>
+          <PlaybooksPage store={props.store} />
         </Match>
 
         <Match when={props.workspace === 'work'}>

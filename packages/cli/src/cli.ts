@@ -262,6 +262,10 @@ Usage:
   mira checkpoint delete --session <id> --id <chkId>      Delete checkpoint
   mira agent list                                         List 15 agents (code/ask/plan + lane)
   mira agent preview <name>                               Preview allowlist for agent
+  mira playbook list | inspect <id> | pending | history   Manage operational playbooks
+  mira playbook propose <id> --file <yaml> [--submit]     Propose a new playbook revision
+  mira playbook approve|reject|suspend|restore <id> <ver> --reason "..."  Govern playbook revision
+  mira mission proof <sessionId>                          Inspect mission preflight & proof bundle
   mira skill list                                         List skills (SKILL.md packs)
   mira command list                                       List slash commands (/new, /compact, /models...)
   mira tool list                                          List 21 tools (read, write, orchestrate, browser...)
@@ -592,6 +596,125 @@ async function cmdSkillList(): Promise<void> {
     return
   }
   for (const s of data) console.log(s)
+}
+
+async function cmdPlaybookList(): Promise<void> {
+  const res = await apiFetch('/playbooks')
+  if (!res.ok) {
+    console.error(`playbook list failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    playbooks?: Array<{
+      id: string
+      version: string
+      title: string
+      category: string
+      state: string
+      permissionsCap: string
+    }>
+  }
+  const list = data.playbooks ?? []
+  if (list.length === 0) {
+    console.log('No playbooks registered')
+    return
+  }
+  for (const p of list) {
+    console.log(
+      `${p.id.padEnd(20)} v${p.version.padEnd(8)} [${p.state}] (${p.permissionsCap})  ${p.title}`,
+    )
+  }
+}
+
+async function cmdPlaybookInspect(opts: Record<string, string | boolean>): Promise<void> {
+  const id = String(opts['1'] ?? opts['id'] ?? opts['name'] ?? '').trim()
+  if (!id) {
+    console.error('playbook inspect requires <id>')
+    process.exit(1)
+  }
+  const res = await apiFetch(`/playbooks/${encodeURIComponent(id)}`)
+  if (!res.ok) {
+    console.error(`playbook inspect failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdPlaybookPending(): Promise<void> {
+  const res = await apiFetch('/playbooks/approvals/pending')
+  if (!res.ok) {
+    console.error(`playbook pending failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdPlaybookHistory(): Promise<void> {
+  const res = await apiFetch('/playbooks/history/executions')
+  if (!res.ok) {
+    console.error(`playbook history failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdPlaybookPropose(opts: Record<string, string | boolean>): Promise<void> {
+  const id = String(opts['1'] ?? opts['id'] ?? '').trim()
+  const file = String(opts['file'] ?? opts['f'] ?? '').trim()
+  if (!id || !file) {
+    console.error('playbook propose requires <id> --file <yaml-path>')
+    process.exit(1)
+  }
+  const yamlContent = await Bun.file(file).text()
+  const submitForReview = opts['draft'] ? false : true
+  const res = await apiFetch(`/playbooks/${encodeURIComponent(id)}/proposals`, {
+    method: 'POST',
+    body: JSON.stringify({ yamlContent, submitForReview }),
+  })
+  if (!res.ok) {
+    console.error(`playbook propose failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdPlaybookDecision(
+  action: 'approve' | 'reject' | 'suspend' | 'restore' | 'request_changes',
+  opts: Record<string, string | boolean>,
+): Promise<void> {
+  const id = String(opts['1'] ?? opts['id'] ?? '').trim()
+  const version = String(opts['2'] ?? opts['version'] ?? '').trim()
+  const rationale = String(opts['reason'] ?? opts['rationale'] ?? '').trim()
+  if (!id || !version || !rationale) {
+    console.error(`playbook ${action} requires <id> <version> --reason "..."`)
+    process.exit(1)
+  }
+  const res = await apiFetch(
+    `/playbooks/${encodeURIComponent(id)}/revisions/${encodeURIComponent(version)}/decision`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ action, rationale }),
+    },
+  )
+  if (!res.ok) {
+    console.error(`playbook ${action} failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdMissionProof(opts: Record<string, string | boolean>): Promise<void> {
+  const sessionID = String(opts['1'] ?? opts['id'] ?? opts['session'] ?? '').trim()
+  if (!sessionID) {
+    console.error('mission proof requires <sessionId>')
+    process.exit(1)
+  }
+  const res = await apiFetch(`/missions/${encodeURIComponent(sessionID)}/proof`)
+  if (!res.ok) {
+    console.error(`mission proof failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
 }
 
 async function cmdCommandList(): Promise<void> {
@@ -1485,6 +1608,36 @@ async function main(): Promise<void> {
       if (sub === 'list' || sub === null) await cmdSkillList()
       else {
         console.error(`unknown skill subcommand: ${sub}`)
+        process.exit(1)
+      }
+      return
+    case 'playbook':
+    case 'playbooks':
+      if (sub === 'list' || sub === null) await cmdPlaybookList()
+      else if (sub === 'inspect') await cmdPlaybookInspect(opts)
+      else if (sub === 'pending') await cmdPlaybookPending()
+      else if (sub === 'history') await cmdPlaybookHistory()
+      else if (sub === 'propose') await cmdPlaybookPropose(opts)
+      else if (
+        sub === 'approve' ||
+        sub === 'reject' ||
+        sub === 'suspend' ||
+        sub === 'restore' ||
+        sub === 'request_changes'
+      ) {
+        await cmdPlaybookDecision(sub, opts)
+      } else {
+        console.error(
+          `unknown playbook subcommand: ${sub ?? ''} — try: list, inspect, pending, history, propose, approve, reject, suspend, restore`,
+        )
+        process.exit(1)
+      }
+      return
+    case 'mission':
+    case 'missions':
+      if (sub === 'proof') await cmdMissionProof(opts)
+      else {
+        console.error(`unknown mission subcommand: ${sub ?? ''} — try: proof <sessionId>`)
         process.exit(1)
       }
       return

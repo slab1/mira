@@ -152,6 +152,8 @@ export default function EvolutionPage() {
   const [stateFilter, setStateFilter] = createSignal('')
   const [rollbackTarget, setRollbackTarget] = createSignal<PatchProposal | null>(null)
   const [rollbackReason, setRollbackReason] = createSignal('')
+  const [playbookPendingCount, setPlaybookPendingCount] = createSignal(0)
+  const [playbookProposalCount, setPlaybookProposalCount] = createSignal(0)
 
   const summary = createMemo<HealthSummary>(() => {
     const healthy = engines().filter((e) => e.healthy).length
@@ -419,12 +421,36 @@ export default function EvolutionPage() {
       // Proposals — own signal + quiet "unavailable" fallback, never fails the page
       promises.push(loadProposals())
 
+      promises.push(
+        req<{ ok: boolean; pending: any[] }>('/playbooks/approvals/pending')
+          .then((res) => {
+            if (res?.ok && Array.isArray(res.pending)) setPlaybookPendingCount(res.pending.length)
+          })
+          .catch(() => setPlaybookPendingCount(0)),
+      )
+      promises.push(
+        req<{ ok: boolean; proposals: any[] }>('/playbooks/proposals/list')
+          .then((res) => {
+            if (res?.ok && Array.isArray(res.proposals)) setPlaybookProposalCount(res.proposals.length)
+          })
+          .catch(() => setPlaybookProposalCount(0)),
+      )
+
       await Promise.allSettled(promises)
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setLoading(false)
     }
+  }
+
+  const navigateToPlaybooks = (tab: 'approvals' | 'proposals') => {
+    window.location.hash = `/playbooks/${tab}`
+    window.dispatchEvent(
+      new CustomEvent('mira:navigate-workspace', {
+        detail: { workspace: 'playbooks', hash: `/playbooks/${tab}` },
+      }),
+    )
   }
 
   onMount(() => void fetchAll())
@@ -899,6 +925,72 @@ export default function EvolutionPage() {
                 approval authority. Renders the server's durable pending
                 queue; approve/deny carry the session token server-side. */}
             <ApprovalQueue />
+
+            {/* Playbook Operational Governance & Revisions Card */}
+            <section
+              class="card"
+              aria-labelledby="evolution-playbook-governance-title"
+              style={{
+                padding: '16px',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '12px',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', 'flex-wrap': 'wrap' }}>
+                <div>
+                  <div
+                    id="evolution-playbook-governance-title"
+                    style={{
+                      'font-size': 'var(--fs-sm)',
+                      'font-weight': '700',
+                      'letter-spacing': '-0.01em',
+                      color: 'var(--fg)',
+                    }}
+                  >
+                    Playbook Governance & Evolution
+                  </div>
+                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
+                    Version-controlled YAML procedures, 2-person approval gates, and HMAC-SHA256 audit receipts.
+                  </div>
+                </div>
+                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+                  <span>{playbookPendingCount()} pending review</span>
+                  <span style={{ margin: '0 6px', color: 'var(--fg-faint)' }}>·</span>
+                  <span>{playbookProposalCount()} proposals</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  onClick={() => navigateToPlaybooks('approvals')}
+                  style={{
+                    padding: '8px 14px',
+                    'font-size': 'var(--fs-xs)',
+                    'font-weight': '600',
+                  }}
+                >
+                  Review Playbook Revisions →
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => navigateToPlaybooks('proposals')}
+                  style={{
+                    padding: '8px 14px',
+                    'font-size': 'var(--fs-xs)',
+                    'font-weight': '600',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  Evolution Proposals →
+                </button>
+              </div>
+            </section>
 
             {/* §24: open investigations — proposals with no honest fix yet,
                 surfaced with what is needed to act on them. */}

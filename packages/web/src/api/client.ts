@@ -2536,6 +2536,9 @@ export const api = {
       model?: string
       attachments?: AttachmentPayload[]
       idempotencyKey?: string
+      playbookId?: string
+      preflightAnswers?: Record<string, string>
+      hitlConfirmed?: boolean
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
       onStreamId?: (streamId: string) => void
@@ -2556,6 +2559,9 @@ export const api = {
       model: opts.model,
       idempotencyKey,
       ...(opts.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
+      ...(opts.playbookId ? { playbookId: opts.playbookId } : {}),
+      ...(opts.preflightAnswers ? { preflightAnswers: opts.preflightAnswers } : {}),
+      ...(opts.hitlConfirmed !== undefined ? { hitlConfirmed: opts.hitlConfirmed } : {}),
     })
 
     const sendPromptPost = async () => {

@@ -38,8 +38,10 @@ import type { JsonValue } from '../types/index.js'
 import {
   backfillEvidence,
   cautionFlag,
+  corroborate,
   effectiveConfidence,
   normalizeProvenance,
+  provenanceDimensions,
   verifyUserQuoteOrigin,
   type EvidenceRef,
   type SourceKind,
@@ -136,6 +138,8 @@ export interface RetrieveOptions {
   /** provenance gate (§4): drop results whose effective confidence is below
    *  this. P0 ships it unset (= off) — retrieval flags, never hides by default. */
   minConfidence?: number
+  /** When true (operational playbook execution), allow only verified or corroborated claims. */
+  verifiedOnly?: boolean
   scope?: MemoryScope
 }
 
@@ -544,6 +548,29 @@ export class KnowledgeBase {
     this.persist(e).catch(() => {})
   }
 
+  /** Corroborate an entry with independent execution proof evidence. */
+  corroborateEntry(id: string, ref: EvidenceRef): void {
+    const e = this.entries.get(id)
+    if (!e || e.metadata.tombstone === 1) return
+    const updated = corroborate(e, ref)
+    this.entries.set(id, updated)
+    this.persist(updated).catch(() => {})
+  }
+
+  /** Deprecate a memory entry when independent execution proof fails or refutes it. */
+  deprecateEntry(id: string, reason?: string): void {
+    const e = this.entries.get(id)
+    if (!e) return
+    e.confidence = Math.max(0.1, (e.confidence ?? 0.5) - 0.15)
+    e.metadata = {
+      ...e.metadata,
+      deprecatedByProof: true,
+      ...(reason ? { deprecationReason: reason.slice(0, 240) } : {}),
+    }
+    e.updatedAt = Date.now()
+    this.persist(e).catch(() => {})
+  }
+
   /**
    * Phase 3 lifecycle — 60-day expiry sweep: entries whose `lastSeen` (or, for
    * legacy rows without one, `updatedAt`) is older than `maxAgeMs` get
@@ -620,6 +647,10 @@ export class KnowledgeBase {
       // §4 optional provenance gate — unset by default (flag, don't hide)
       if (opts.minConfidence !== undefined && effectiveConfidence(e, now) < opts.minConfidence)
         continue
+      if (opts.verifiedOnly) {
+        const cv = provenanceDimensions(e, now).claimVerification
+        if (cv !== 'verified' && cv !== 'corroborated') continue
+      }
       const emb = e.embedding ?? embedKeyword(e.title + ' ' + e.content)
       const s = cosine(qEmb, emb)
       // Tag overlap bonus
@@ -671,6 +702,10 @@ export class KnowledgeBase {
           if (seen.has(linkId)) continue
           const n = this.entries.get(linkId)
           if (n && n.metadata.tombstone !== 1) {
+            if (opts.verifiedOnly) {
+              const cv = provenanceDimensions(n, now).claimVerification
+              if (cv !== 'verified' && cv !== 'corroborated') continue
+            }
             seen.add(linkId)
             const nEmb = n.embedding ?? embedKeyword(n.title + ' ' + n.content)
             const raw = cosine(qEmb, nEmb) * 0.7

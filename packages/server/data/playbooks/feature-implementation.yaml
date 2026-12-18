@@ -1,0 +1,90 @@
+id: feature-implementation
+version: 1.0.0
+title: Feature Implementation
+category: development
+state: draft
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: targetScope
+      prompt: Which files or modules are within the authorized implementation scope?
+      levelIfMissing: 2
+    - key: acceptanceCriteria
+      prompt: What deterministic test or acceptance criteria prove the feature works?
+      levelIfMissing: 2
+  riskTier: high
+  explainStopTemplate: "Mira paused feature implementation because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: standard
+  leanProfile: false
+  allowedTools:
+    - read
+    - glob
+    - grep
+    - edit
+    - write
+    - patch
+    - bash
+    - diagnose
+  deniedTools: []
+  bashAllowlist:
+    - bun test
+    - npm test
+    - yarn test
+    - pnpm test
+    - tsc --noEmit
+    - bun run build
+    - npm run build
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 60
+    maxWallClockMs: 300000
+    maxCostUSD: 2.00
+steps:
+  - id: analyze-specification
+    title: Read and analyze requirements and target scope
+    instructions: Inspect relevant source files and existing test coverage using read, glob, and grep.
+    requiredTools:
+      - read
+      - glob
+    stopOnFailure: true
+  - id: implement-changes
+    title: Implement minimal changes strictly within authorized scope
+    instructions: Apply surgical edits using edit, write, or patch. Prefer minimal diffs. Never edit files outside targetScope.
+    requiredTools:
+      - edit
+    stopOnFailure: true
+  - id: verify-build-and-tests
+    title: Verify build and execute test suite
+    instructions: Run typechecks and unit tests using diagnose or approved bash commands to verify the feature and prevent regressions.
+    requiredTools:
+      - bash
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - approved_commands_only
+    - test_exit_codes
+    - scoped_diff_verified
+  failMissionOnUnverified: true
+metadata:
+  owner: engineering-governance
+  tags:
+    - development
+    - controlled-modification
+    - phase-2
+  triggers:
+    - implement feature
+    - build feature
+    - add feature
+    - create new module
+  negativeTriggers:
+    - audit only
+    - read only
+instructions: |
+  Implement the requested feature strictly within authorized files. Keep diffs minimal and surgical. All tests and type checks must pass cleanly.

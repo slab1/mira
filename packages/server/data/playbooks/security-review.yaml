@@ -1,0 +1,76 @@
+id: security-review
+version: 1.0.0
+title: Security Review
+category: security
+state: approved
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: securityScope
+      prompt: Which authentication, authorization, or isolation boundaries require review?
+      levelIfMissing: 2
+  riskTier: security-sensitive
+  explainStopTemplate: "Mira paused the security review because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: readonly
+  leanProfile: true
+  allowedTools:
+    - read
+    - glob
+    - grep
+    - review_coverage
+  deniedTools:
+    - write
+    - edit
+    - patch
+    - bash
+  bashAllowlist: []
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 50
+    maxWallClockMs: 150000
+    maxCostUSD: 1.20
+steps:
+  - id: inspect-boundaries
+    title: Inspect security boundaries and permission enforcement
+    instructions: Review auth, RBAC, path confinement, and sandbox isolation logic using read and grep.
+    requiredTools:
+      - read
+      - grep
+    stopOnFailure: true
+  - id: review-manifest
+    title: Record review coverage findings
+    instructions: Use review_coverage to generate a manifest and log security findings with evidence.
+    requiredTools:
+      - review_coverage
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - zero_mutations
+    - security_boundaries_checked
+    - review_coverage_complete
+  failMissionOnUnverified: true
+metadata:
+  owner: security-governance
+  tags:
+    - security
+    - auth
+    - isolation
+    - read-only
+  triggers:
+    - security review
+    - audit auth
+    - check permissions
+    - security vulnerability
+    - isolation check
+  negativeTriggers:
+    - modify security
+    - patch auth
+instructions: |
+  Inspect authentication, authorization, permission checks, and isolation boundaries. Never bypass security controls or modify files.

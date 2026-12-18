@@ -1,0 +1,81 @@
+id: repository-audit
+version: 1.0.0
+title: Repository Audit
+category: audit
+state: approved
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: targetScope
+      prompt: Which directories, modules, or subsystems should be audited?
+      levelIfMissing: 1
+  riskTier: low
+  explainStopTemplate: "Mira paused the repository audit because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: readonly
+  leanProfile: true
+  allowedTools:
+    - read
+    - glob
+    - grep
+    - review_coverage
+  deniedTools:
+    - write
+    - edit
+    - patch
+    - bash
+  bashAllowlist: []
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 50
+    maxWallClockMs: 120000
+    maxCostUSD: 1.00
+steps:
+  - id: analyze-structure
+    title: Inspect repository architecture and module layout
+    instructions: Use glob and read to examine workspace layout, package manifests, and architecture docs.
+    requiredTools:
+      - glob
+      - read
+    stopOnFailure: true
+  - id: check-gaps
+    title: Identify implementation gaps and incomplete wiring
+    instructions: Use grep to find TODOs, placeholders, stubbed modules, and unexported symbols.
+    requiredTools:
+      - grep
+    stopOnFailure: true
+  - id: review-coverage-manifest
+    title: Generate review coverage manifest
+    instructions: Call review_coverage with action 'generate' to track audit scope and findings.
+    requiredTools:
+      - review_coverage
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - zero_mutations
+    - citations_verified
+    - review_coverage_complete
+  failMissionOnUnverified: true
+metadata:
+  owner: core-governance
+  tags:
+    - audit
+    - architecture
+    - read-only
+  triggers:
+    - audit repository
+    - codebase audit
+    - inspect architecture
+    - review structure
+  negativeTriggers:
+    - fix code
+    - write patch
+    - modify files
+instructions: |
+  Perform a comprehensive, non-mutating repository audit. Every finding must cite verified file paths and line numbers observed in tool output. Zero modifications are permitted.

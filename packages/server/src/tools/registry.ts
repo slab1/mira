@@ -44,6 +44,11 @@ import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
 import {
+  isPathInAllowlist,
+  isPlaybookBashAllowed,
+  type PlaybookToolboxEnvelope,
+} from '../playbooks/types.js'
+import {
   buildAgentProjectContext,
   getEffectiveIsolatedCwd,
   type AgentProjectContext,
@@ -215,6 +220,7 @@ export interface ToolContext {
   workspaceContext?: WorkspaceContext
   projectContext?: AgentProjectContext
   workspaceManager?: WorkspaceManager
+  playbookBox?: PlaybookToolboxEnvelope
   /** injected by ToolRegistry — spawns an isolated subagent session */
   /** injected by ToolRegistry — backs the tool_search tool */
   toolSearch?: (args: { query: string; limit: number }) => JsonValue
@@ -651,6 +657,63 @@ export class ToolRegistry {
     )
   }
 
+  private checkPlaybookToolboxViolation(
+    toolName: string,
+    argsObj: Record<string, JsonValue>,
+    pBox: PlaybookToolboxEnvelope,
+    cwd: string,
+  ): { code: string; message: string } | null {
+    if (pBox.allowedTools.length > 0 && !pBox.allowedTools.includes(toolName)) {
+      return {
+        code: 'PLAYBOOK_TOOL_NOT_ALLOWED',
+        message: `Playbook "${pBox.playbookId}@${pBox.playbookVersion}" disallows tool "${toolName}"`,
+      }
+    }
+    if (pBox.deniedTools.includes(toolName)) {
+      return {
+        code: 'PLAYBOOK_TOOL_DENIED',
+        message: `Playbook "${pBox.playbookId}@${pBox.playbookVersion}" explicitly denies tool "${toolName}"`,
+      }
+    }
+    const mutatingTools = new Set(['write', 'edit', 'patch', 'todowrite'])
+    if (pBox.permissionsCap === 'readonly') {
+      if (mutatingTools.has(toolName) || toolName === 'bash') {
+        return {
+          code: 'PLAYBOOK_READONLY_VIOLATION',
+          message: `Playbook "${pBox.playbookId}" permissionsCap is readonly; tool "${toolName}" is forbidden`,
+        }
+      }
+    } else if (pBox.permissionsCap === 'restricted' && mutatingTools.has(toolName)) {
+      return {
+        code: 'PLAYBOOK_RESTRICTED_VIOLATION',
+        message: `Playbook "${pBox.playbookId}" permissionsCap is restricted; mutating tool "${toolName}" is forbidden`,
+      }
+    }
+    if (toolName === 'bash' && (pBox.permissionsCap === 'restricted' || pBox.bashAllowlist.length > 0)) {
+      const cmd = typeof argsObj.command === 'string' ? argsObj.command : ''
+      if (!isPlaybookBashAllowed(cmd, pBox.bashAllowlist)) {
+        return {
+          code: 'PLAYBOOK_BASH_NOT_ALLOWED',
+          message: `Playbook "${pBox.playbookId}" bash allowlist disallows command: ${cmd.slice(0, 80)}`,
+        }
+      }
+    }
+    if (pBox.pathAllowlist.length > 0) {
+      const candidatePath =
+        (typeof argsObj.filePath === 'string' && argsObj.filePath) ||
+        (typeof argsObj.path === 'string' && argsObj.path) ||
+        (typeof argsObj.target === 'string' && argsObj.target) ||
+        undefined
+      if (candidatePath && !isPathInAllowlist(candidatePath, pBox.pathAllowlist, cwd)) {
+        return {
+          code: 'PLAYBOOK_PATH_NOT_ALLOWED',
+          message: `Playbook "${pBox.playbookId}" pathAllowlist forbids access to "${candidatePath}"`,
+        }
+      }
+    }
+    return null
+  }
+
   /**
    * Shared authorization boundary (lane contracts + PermissionManager + L0->L2
    * workspace escalation gate) used by both SessionPrompt and programmatic callers.
@@ -663,6 +726,8 @@ export class ToolRegistry {
     workspaceContext?: WorkspaceContext
     workspaceManager?: WorkspaceManager
     enforcePerAgentProfiles?: boolean
+    playbookBox?: PlaybookToolboxEnvelope
+    cwd?: string
   }): Promise<{ decision: PermissionDecision; pendingWriteEscalation: boolean }> {
     let perm: PermissionDecision | null = null
     const enforceProfiles =
@@ -703,6 +768,35 @@ export class ToolRegistry {
             }
           }
         }
+      }
+    }
+
+    // Playbook narrow-only envelope check (Phase 1 Security Invariant: can only restrict, never widen)
+    if (!perm && opts.playbookBox) {
+      const pBox = opts.playbookBox
+      const violation = this.checkPlaybookToolboxViolation(
+        opts.tool,
+        argsObj,
+        pBox,
+        opts.cwd ?? this.defaultCtx.cwd ?? process.cwd(),
+      )
+      if (violation) {
+        perm = {
+          action: 'deny',
+          reason: violation.message,
+        }
+        this.deps.bus.publish({
+          type: 'playbook.tool.denied',
+          sessionID: opts.sessionID,
+          payload: {
+            playbookId: pBox.playbookId,
+            playbookVersion: pBox.playbookVersion,
+            tool: opts.tool,
+            code: violation.code,
+            reason: violation.message,
+          },
+          timestamp: Date.now(),
+        })
       }
     }
 
@@ -781,6 +875,8 @@ export class ToolRegistry {
       agent: ctx.agent ?? this.defaultCtx.agent,
       workspaceContext: activeWorkspace,
       workspaceManager: wsManager,
+      playbookBox: ctx.playbookBox ?? this.defaultCtx.playbookBox,
+      cwd: ctx.cwd ?? this.defaultCtx.cwd,
     })
 
     const hasValidApproval =
@@ -899,6 +995,37 @@ export class ToolRegistry {
             }
           }
         }
+      }
+    }
+
+    // Playbook Narrow-Only Toolbox Enforcement (Phase 1 Security Invariant)
+    if (fullCtx.playbookBox) {
+      const pBox = fullCtx.playbookBox
+      const argsObj =
+        args && typeof args === 'object' && !Array.isArray(args)
+          ? (args as Record<string, JsonValue>)
+          : {}
+      const violation = this.checkPlaybookToolboxViolation(
+        name,
+        argsObj,
+        pBox,
+        fullCtx.cwd ?? process.cwd(),
+      )
+      if (violation) {
+        const bus = fullCtx.bus ?? this.deps.bus
+        bus?.publish({
+          type: 'playbook.tool.denied',
+          sessionID: ctx.sessionID,
+          payload: {
+            playbookId: pBox.playbookId,
+            playbookVersion: pBox.playbookVersion,
+            tool: name,
+            code: violation.code,
+            reason: violation.message,
+          },
+          timestamp: Date.now(),
+        })
+        throw toolError(violation.code, violation.message)
       }
     }
 

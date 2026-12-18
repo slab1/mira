@@ -142,6 +142,11 @@ export type BusEventType =
   | 'session.checkpoint.restored'
   | 'session.checkpoint.deleted'
   | 'workspace.escalated'
+  | 'playbook.bound'
+  | 'playbook.preflight'
+  | 'playbook.proof'
+  | 'playbook.tool.denied'
+  | 'playbook.governance'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType

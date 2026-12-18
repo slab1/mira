@@ -109,6 +109,7 @@ import { mountSymbolRoutes } from '../routes/symbol.js'
 import { mountDashboardRoutes } from '../routes/dashboard.js'
 import { mountStaticRoutes } from '../routes/static.js'
 import { mountEvolutionRoutes } from '../routes/evolution.js'
+import { mountPlaybookRoutes } from '../routes/playbooks-routes.js'
 import { ImprovementLedger } from '../evolution/ledger.js'
 import { createLlmCandidateSynthesizer } from '../evolution/synthesizer.js'
 import { EvolutionObserver } from '../evolution/observer.js'
@@ -1166,6 +1167,14 @@ async function main() {
   } catch (e) {
     warn('evolution init failed:', String(e))
   }
+
+  mountPlaybookRoutes(app, {
+    db: db as unknown as import('../storage/db.js').MiraDB,
+    bus,
+    resolveOwner,
+    resolveRole,
+    requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
+  })
 
   // Phase 3 Engine Registry — 9 modular engines per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_ENGINE_REGISTRY.md
   try {

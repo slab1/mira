@@ -51,7 +51,7 @@ export function buildUrl(workspace: string, resourceId: string | null = null): s
  * Check if a workspace ID is valid.
  */
 export function isValidWorkspace(workspace: string): boolean {
-  const valid = ['work', 'missions', 'intelligence', 'changes', 'system', 'evolution', 'dashboard']
+  const valid = ['work', 'missions', 'playbooks', 'intelligence', 'changes', 'system', 'evolution', 'dashboard']
   return valid.includes(workspace)
 }
 

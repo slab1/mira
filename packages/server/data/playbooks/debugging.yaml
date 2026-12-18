@@ -1,0 +1,77 @@
+id: debugging
+version: 1.2.0
+title: Read-Only Debugging
+category: debug
+state: approved
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: symptoms
+      prompt: What error message, log output, or unexpected behavior is observed?
+      levelIfMissing: 1
+    - key: reproSteps
+      prompt: What steps or conditions trigger the defect?
+      levelIfMissing: 2
+  riskTier: low
+  explainStopTemplate: "Mira paused debugging because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: readonly
+  leanProfile: true
+  allowedTools:
+    - read
+    - glob
+    - grep
+  deniedTools:
+    - write
+    - edit
+    - patch
+    - bash
+  bashAllowlist: []
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 60
+    maxWallClockMs: 180000
+    maxCostUSD: 1.50
+steps:
+  - id: investigate-symptoms
+    title: Investigate reported symptoms and trace execution paths
+    instructions: Locate relevant source files using glob and inspect call/data paths using read and grep.
+    requiredTools:
+      - glob
+      - read
+      - grep
+    stopOnFailure: true
+  - id: separate-causes-and-hypotheses
+    title: Separate confirmed causes from hypotheses
+    instructions: Distinguish defects backed by explicit code/log evidence from speculative hypotheses. Do not modify files.
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - zero_mutations
+    - citations_verified
+    - confirmed_vs_hypothesis
+  failMissionOnUnverified: true
+metadata:
+  owner: core-governance
+  tags:
+    - debug
+    - read-only
+    - diagnosis
+  triggers:
+    - debug
+    - troubleshoot
+    - fix error
+    - investigate defect
+    - why is this failing
+  negativeTriggers:
+    - apply fix
+    - patch file
+    - write code
+instructions: |
+  Investigate and diagnose defects without modifying workspace files. Explicitly separate confirmed causes (grounded in tool evidence) from hypotheses.

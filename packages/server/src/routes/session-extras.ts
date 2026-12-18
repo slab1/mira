@@ -208,6 +208,14 @@ export function mountSessionExtrasRoutes(
     // the session's creator — agents address whoever is actually here.
     const callerOwner = deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? null
     try {
+      const playbookId = typeof rawBody.playbookId === 'string' ? rawBody.playbookId : undefined
+      const preflightAnswers =
+        rawBody.preflightAnswers &&
+        typeof rawBody.preflightAnswers === 'object' &&
+        !Array.isArray(rawBody.preflightAnswers)
+          ? (rawBody.preflightAnswers as Record<string, string>)
+          : undefined
+      const hitlConfirmed = typeof rawBody.hitlConfirmed === 'boolean' ? rawBody.hitlConfirmed : undefined
       return await prompt.streamResponse(id, cleanText, model as string | undefined, {
         maxSteps: maxSteps as number | undefined,
         agent: (agent as string | undefined) ?? undefined,
@@ -216,6 +224,9 @@ export function mountSessionExtrasRoutes(
         lastEventId,
         signal,
         callerOwner,
+        playbookId,
+        preflightAnswers,
+        hitlConfirmed,
       })
     } catch (err) {
       if (err instanceof IdempotencyConflictError) {

@@ -44,6 +44,15 @@ import { createCheckpoint } from '../storage/checkpoints.js'
 import { getUserByOwner, getUserNameForOwner, setUserNameForOwner } from '../storage/users.js'
 import { maybeAutoTitle } from './title.js'
 import { loadSkills, recommendSkills } from '../skills/loader.js'
+import {
+  loadPlaybookById,
+  recommendPlaybooks,
+  type LoadedPlaybookEntry,
+} from '../playbooks/loader.js'
+import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
+import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
+import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
+import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
@@ -298,11 +307,29 @@ export class SessionPrompt {
     this.injectedMemories.get(sessionID)!.push(doc)
   }
   /** After a turn finishes, bump/decrement the utility of injected memory rows. */
-  private settleInjectedMemories(sessionID: string, success: boolean): void {
+  private settleInjectedMemories(
+    sessionID: string,
+    success: boolean,
+    proofRef?: { verdict: string; proofId: string; risks?: string[] },
+  ): void {
     const docs = this.injectedMemories.get(sessionID)
-    if (!docs?.length || !this.deps.knowledge?.bumpUtility) return
+    if (!docs?.length) return
     const delta = success ? 1 : -1
-    for (const d of docs) this.deps.knowledge.bumpUtility!(d.id, delta)
+    for (const d of docs) {
+      this.deps.knowledge?.bumpUtility?.(d.id, delta)
+      if (proofRef?.verdict === 'VERIFIED') {
+        this.deps.knowledge?.corroborateEntry?.(d.id, {
+          kind: 'session',
+          ref: `session:${sessionID}#proof:${proofRef.proofId}`,
+          at: Date.now(),
+        })
+      } else if (proofRef?.verdict === 'FAILED_VERIFICATION') {
+        this.deps.knowledge?.deprecateEntry?.(
+          d.id,
+          proofRef.risks?.[0] ?? `Failed proof ${proofRef.proofId}`,
+        )
+      }
+    }
     this.injectedMemories.delete(sessionID)
   }
 
@@ -2354,6 +2381,9 @@ export class SessionPrompt {
         agent: effectiveAgent,
         maxSteps: options?.maxSteps,
         compactionThreshold: options?.compactionThreshold,
+        playbookId: options?.playbookId,
+        preflightAnswers: options?.preflightAnswers,
+        hitlConfirmed: options?.hitlConfirmed,
         onStreamClosed: finishStream,
       }).catch(async (err) => {
         console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
@@ -2729,6 +2759,9 @@ export class SessionPrompt {
     agent?: string | null
     maxSteps?: number
     compactionThreshold?: number
+    playbookId?: string
+    preflightAnswers?: Record<string, string>
+    hitlConfirmed?: boolean
     onStreamClosed?: (status?: StreamTerminalStatus) => Promise<void> | void
     signal?: AbortSignal
   }) {
@@ -2788,8 +2821,47 @@ export class SessionPrompt {
       totalTokensOut = 0
 
     try {
-      // Load conversation history
-      let messages = await this.loadContext(sessionID, systemPrompt)
+      // Load conversation history (deferred until after playbook binding so verifiedOnly memory applies)
+      let activePlaybookEntry: LoadedPlaybookEntry | null = null
+      let activePlaybookBox: PlaybookToolboxEnvelope | undefined
+      let playbookSystemNotice: string | null = null
+      let preflightBlocked = false
+      const observedPlaybookToolCalls: ProofToolCallRecord[] = []
+      let playbookMutatingCallCount = 0
+
+      if (opts.playbookId) {
+        const loaded = await loadPlaybookById(opts.playbookId, undefined, this.deps.db)
+        if (!loaded) {
+          const msg = `Requested playbook "${opts.playbookId}" was not found.`
+          turnHadError = true
+          accumulatedText = msg
+          send('error', { error: msg })
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+          preflightBlocked = true
+        } else if (loaded.def.state !== 'approved') {
+          const msg = `Playbook "${loaded.def.id}@${loaded.def.version}" is in state "${loaded.def.state}" and cannot run until approved.`
+          turnHadError = true
+          accumulatedText = msg
+          send('error', { error: msg })
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+          preflightBlocked = true
+        } else {
+          activePlaybookEntry = loaded
+        }
+      } else if (opts.userText.trim().length > 0) {
+        const candidates = await recommendPlaybooks(opts.userText, {
+          db: this.deps.db,
+          onlyApproved: true,
+        })
+        const top = candidates[0]
+        if (top && top.matchedTriggers.length > 0) {
+          activePlaybookEntry = top
+        }
+      }
+
+      let messages = await this.loadContext(sessionID, systemPrompt, {
+        verifiedMemoryOnly: Boolean(activePlaybookEntry),
+      })
       // Resolve session cwd, isolated workspace context, and verified AgentProjectContext
       let sessionCwd: string | undefined
       let sessionWorkspaceId: string | undefined
@@ -2817,15 +2889,138 @@ export class SessionPrompt {
       // Fetch session base cost for perSession cap (session tokens + current run)
       let sessionBaseCost = 0
       try {
-        const s = await this.getSession(sessionID)
-        if (s)
+        const sessRow = await this.getSession(sessionID)
+        if (sessRow)
           sessionBaseCost = estimateCostUSD(
-            (s as { model?: string }).model ?? model,
-            (s as { tokensIn?: number | null }).tokensIn ?? 0,
-            (s as { tokensOut?: number | null }).tokensOut ?? 0,
+            (sessRow as { model?: string }).model ?? model,
+            (sessRow as { tokensIn?: number | null }).tokensIn ?? 0,
+            (sessRow as { tokensOut?: number | null }).tokensOut ?? 0,
           )
       } catch {}
-      loop: while (step < MAX_STEPS) {
+
+      const clampedPlaybookCaps = activePlaybookEntry
+        ? clampMissionCaps(DEFAULT_MISSION_CAPS, activePlaybookEntry.def.toolbox.budgetCaps)
+        : null
+
+      if (activePlaybookEntry && !preflightBlocked) {
+        const pb = activePlaybookEntry.def
+        const targetScopeRaw = opts.preflightAnswers?.targetScope?.trim()
+        const explicitScopePaths = targetScopeRaw
+          ? targetScopeRaw
+              .split(/[\s,]+/)
+              .map((tok) => tok.trim())
+              .filter(
+                (tok) =>
+                  /^(?:packages|src|apps|tests?)\/[a-zA-Z0-9_./-]+$/.test(tok) ||
+                  /^[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,6}$/.test(tok),
+              )
+          : []
+        const effectivePathAllowlist =
+          explicitScopePaths.length > 0
+            ? pb.toolbox.pathAllowlist.length > 0
+              ? explicitScopePaths.filter((ep) =>
+                  pb.toolbox.pathAllowlist.some(
+                    (base) => ep === base || ep.startsWith(`${base.replace(/\/+$/, '')}/`),
+                  ),
+                )
+              : explicitScopePaths
+            : pb.toolbox.pathAllowlist
+        activePlaybookBox = {
+          playbookId: pb.id,
+          playbookVersion: pb.version,
+          permissionsCap: pb.toolbox.permissionsCap,
+          leanProfile: pb.toolbox.leanProfile,
+          allowedTools: pb.toolbox.allowedTools,
+          deniedTools: pb.toolbox.deniedTools,
+          bashAllowlist: pb.toolbox.bashAllowlist,
+          pathAllowlist: effectivePathAllowlist,
+          budgetCaps: pb.toolbox.budgetCaps,
+        }
+
+        const preflight = assessPreflight(pb, opts.userText, opts.preflightAnswers ?? {}, {
+          hitlConfirmed: opts.hitlConfirmed,
+        })
+        recordAndPersistPreflight(
+          this.deps.db,
+          sessionID,
+          pb,
+          activePlaybookEntry.hash,
+          preflight,
+          { agent: opts.agent ?? null, permissionsCap: pb.toolbox.permissionsCap },
+        )
+
+        const boundPayload = {
+          playbookId: pb.id,
+          version: pb.version,
+          hash: activePlaybookEntry.hash,
+          category: pb.category,
+          permissionsCap: pb.toolbox.permissionsCap,
+          gateLevel: preflight.gateLevel,
+        }
+        send('playbook_bound', boundPayload)
+        this.deps.bus.publish({
+          type: 'playbook.bound',
+          sessionID,
+          payload: boundPayload as JsonValue,
+          timestamp: Date.now(),
+        })
+
+        const preflightPayload = {
+          playbookId: pb.id,
+          version: pb.version,
+          gateLevel: preflight.gateLevel,
+          factors: preflight.factors,
+          missingFields: preflight.missingFields,
+          stopExplanation: preflight.stopExplanation ?? null,
+          approvedPlan: preflight.approvedPlan,
+        }
+        send('playbook_preflight', preflightPayload as unknown as JsonValue)
+        this.deps.bus.publish({
+          type: 'playbook.preflight',
+          sessionID,
+          payload: preflightPayload as unknown as JsonValue,
+          timestamp: Date.now(),
+        })
+
+        if (
+          preflight.gateLevel > 0 &&
+          (preflight.missingFields.length > 0 || (preflight.requiresHitlConfirmation && !opts.hitlConfirmed))
+        ) {
+          preflightBlocked = true
+          const planLines = [
+            preflight.stopExplanation ??
+              `Mira paused playbook "${pb.title}" at pre-flight Gate Level ${preflight.gateLevel}.`,
+            '',
+            `Approved Mission Plan Preview (${pb.id}@${pb.version}):`,
+            `- Scope: ${preflight.approvedPlan.scope}`,
+            `- Permissions: ${preflight.approvedPlan.permissions}`,
+            `- Procedure: ${preflight.approvedPlan.procedure.join(' -> ')}`,
+            `- Verification Criteria: ${preflight.approvedPlan.verificationCriteria.join(', ')}`,
+          ]
+          if (preflight.missingFields.length > 0) {
+            planLines.push(
+              '',
+              'Please clarify:',
+              ...preflight.missingFields.map((m) => `- ${m.prompt}`),
+            )
+          }
+          accumulatedText = planLines.join('\n')
+          send('playbook_preflight_pause', preflightPayload as unknown as JsonValue)
+          send('text_delta', { delta: accumulatedText, step: 0 })
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+        } else {
+          playbookSystemNotice = [
+            `[Active Operational Playbook: ${pb.id}@${pb.version} (${pb.toolbox.permissionsCap})]`,
+            pb.instructions.trim(),
+            `Steps:\n${pb.steps.map((st, idx) => `${idx + 1}. ${st.title}: ${st.instructions}`).join('\n')}`,
+            `Required Proof Checks: ${pb.proof.requiredChecks.join(', ')}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        }
+      }
+
+      loop: while (!preflightBlocked && step < MAX_STEPS) {
         step++
         let stepDoomed = false
         let stepAdjusted = false
@@ -2927,6 +3122,31 @@ export class SessionPrompt {
             }
           }
         } catch {}
+
+        // ── Playbook narrow-only budget caps (maxToolCalls, maxWallClockMs, maxCostUSD) ──
+        if (activePlaybookEntry && clampedPlaybookCaps) {
+          const elapsedMs = Date.now() - t0
+          const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+          if (toolCallCount >= clampedPlaybookCaps.maxToolCalls) {
+            const msg = `Playbook "${activePlaybookEntry.def.id}" tool-call budget reached (${toolCallCount}/${clampedPlaybookCaps.maxToolCalls}). Stopping execution cleanly.`
+            accumulatedText += `\n\n[System: ${msg}]\n`
+            send('text_delta', { delta: `\n\n[System: ${msg}]\n`, step })
+            break loop
+          }
+          if (elapsedMs >= clampedPlaybookCaps.maxWallClockMs) {
+            const msg = `Playbook "${activePlaybookEntry.def.id}" wall-clock budget reached (${Math.round(elapsedMs / 1000)}s/${Math.round(clampedPlaybookCaps.maxWallClockMs / 1000)}s). Stopping execution cleanly.`
+            accumulatedText += `\n\n[System: ${msg}]\n`
+            send('text_delta', { delta: `\n\n[System: ${msg}]\n`, step })
+            break loop
+          }
+          if (curCost > clampedPlaybookCaps.maxCostUSD) {
+            const msg = `Playbook "${activePlaybookEntry.def.id}" cost budget exceeded ($${curCost.toFixed(4)} > $${clampedPlaybookCaps.maxCostUSD.toFixed(2)}).`
+            turnHadError = true
+            send('error', { error: msg })
+            accumulatedText += `\n\n[System: ${msg}]\n`
+            break loop
+          }
+        }
 
         // ── Compaction check ──
         const contextLimit = limits.contextLimit
@@ -3065,6 +3285,9 @@ export class SessionPrompt {
         if (executionCapabilityNotice) {
           guidanceSections.push(executionCapabilityNotice)
         }
+        if (playbookSystemNotice) {
+          guidanceSections.push(playbookSystemNotice)
+        }
         if (activeDoomGuidance) {
           guidanceSections.push(`[DOOM-LOOP DETECTED — ADJUST STRATEGY NOW]\n${activeDoomGuidance}`)
         } else if (doomAdjustmentHistory.length > 0) {
@@ -3089,7 +3312,7 @@ export class SessionPrompt {
               model,
               messages: streamMessages,
               tools: this.deps.tools.applyToolSearch(
-                this.filterToolsForAgent(opts.agent), // lane-contract enforcement (agent allowlist)
+                this.filterToolsForAgent(opts.agent, activePlaybookBox), // lane + playbook contract intersection
                 sessionID,
                 opts.agent,
               ) as ReturnType<ToolRegistry['toAISDKTools']>,
@@ -3267,8 +3490,14 @@ export class SessionPrompt {
             send('aborted', { step, reason: 'cancelled' })
             break loop
           }
-          if (['write', 'edit', 'patch', 'bash'].includes(tc.name)) {
+          if (['write', 'edit', 'patch'].includes(tc.name)) {
             mutatingToolCallCount++
+            playbookMutatingCallCount++
+          } else if (tc.name === 'bash') {
+            mutatingToolCallCount++
+            if (activePlaybookBox?.permissionsCap !== 'restricted') {
+              playbookMutatingCallCount++
+            }
           }
           if (stepAdjusted) {
             const skipped =
@@ -3399,7 +3628,7 @@ export class SessionPrompt {
             break loop
           }
 
-          // Shared tool authorization boundary (lane contract + PermissionManager + L0->L2 escalation check)
+          // Shared tool authorization boundary (lane contract + Playbook envelope + PermissionManager + L0->L2 escalation check)
           const authOutcome = await this.deps.tools.authorizeToolCall({
             sessionID,
             tool: tc.name,
@@ -3407,12 +3636,21 @@ export class SessionPrompt {
             agent: opts.agent,
             workspaceContext: sessionWorkspaceContext,
             workspaceManager: this.deps.workspaceManager,
+            playbookBox: activePlaybookBox,
+            cwd: sessionCwd ?? process.cwd(),
           })
           const perm = authOutcome.decision
           const pendingWriteEscalation = authOutcome.pendingWriteEscalation
 
           if (perm.action === 'deny') {
             const err = `Permission denied for ${tc.name}: ${perm.reason}`
+            observedPlaybookToolCalls.push({
+              tool: tc.name,
+              args: tc.args,
+              result: { error: err },
+              status: 'error',
+              createdAt: Date.now(),
+            })
             send('tool_result', { toolCallID: tc.id, name: tc.name, error: err })
             await this.persistToolResult(assistantMessageID, sessionID, tc, { error: err }, true)
             toolResults.push({
@@ -3613,6 +3851,7 @@ export class SessionPrompt {
               workspaceId: sessionWorkspaceId,
               workspaceContext: sessionWorkspaceContext,
               workspaceManager: this.deps.workspaceManager,
+              playbookBox: activePlaybookBox,
             })
             send('tool_result', { toolCallID: tc.id, name: tc.name, result })
           } catch (err) {
@@ -3793,6 +4032,13 @@ export class SessionPrompt {
             }
           }
 
+          observedPlaybookToolCalls.push({
+            tool: tc.name,
+            args: tc.args,
+            result,
+            status: isError ? 'error' : 'ok',
+            createdAt: tTool,
+          })
           await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
           toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
           this.deps.bus.publish({
@@ -3901,7 +4147,7 @@ export class SessionPrompt {
       // evidence or be reported honestly as partial/unverified.
       let verificationState:
         'UNVERIFIED' | 'PARTIALLY_VERIFIED' | 'VERIFIED' | 'FAILED_VERIFICATION' | undefined
-      if (mutatingToolCallCount > 0 && !loopSignal.aborted) {
+      if (mutatingToolCallCount > 0 && !loopSignal.aborted && !activePlaybookEntry) {
         try {
           const verification = await buildVerificationPatch(this.deps.db, sessionID)
           const gate = evaluateMutatingCompletion(mutatingToolCallCount, verification)
@@ -3931,6 +4177,74 @@ export class SessionPrompt {
           accumulatedText += gateNote
           send('verification_state', { state: verificationState, evidence: [] })
           send('text_delta', { delta: gateNote, step })
+        }
+      }
+
+      // Independent Playbook Proof Bundle evaluation (never trusts model completion claims)
+      let playbookProofSettlement:
+        | { verdict: string; proofId: string; risks?: string[] }
+        | undefined
+      if (activePlaybookEntry && !preflightBlocked && !loopSignal.aborted) {
+        try {
+          const runCostEstimate =
+            totalTokensIn || totalTokensOut
+              ? estimateCostUSD(model, totalTokensIn, totalTokensOut)
+              : undefined
+          const proofBundle = await evaluateAndPersistProof(this.deps.db, {
+            sessionID,
+            playbook: activePlaybookEntry.def,
+            playbookHash: activePlaybookEntry.hash,
+            mutatingToolCallCount: playbookMutatingCallCount,
+            toolCalls: observedPlaybookToolCalls,
+            assistantOutput: accumulatedText,
+            cwd: sessionCwd ?? process.cwd(),
+            turnStartedAt: t0,
+            durationMs: Date.now() - t0,
+            tokensIn: totalTokensIn > 0 ? totalTokensIn : undefined,
+            tokensOut: totalTokensOut > 0 ? totalTokensOut : undefined,
+            modelCalls: step,
+            estimatedCostUSD: runCostEstimate,
+          })
+          verificationState = proofBundle.verdict
+          const parsedChecks = JSON.parse(proofBundle.checksJson) as Record<string, boolean>
+          const parsedRisks = JSON.parse(proofBundle.unresolvedRisksJson) as string[]
+          playbookProofSettlement = {
+            verdict: proofBundle.verdict,
+            proofId: proofBundle.id,
+            risks: parsedRisks,
+          }
+          const proofPayload = {
+            proofId: proofBundle.id,
+            playbookId: proofBundle.playbookId,
+            playbookVersion: proofBundle.playbookVersion,
+            verdict: proofBundle.verdict,
+            checks: parsedChecks,
+            unresolvedRisks: parsedRisks,
+            telemetry: JSON.parse(proofBundle.telemetryJson),
+          }
+          send('playbook_proof', proofPayload as unknown as JsonValue)
+          send('verification_state', {
+            state: proofBundle.verdict,
+            evidence: Object.entries(parsedChecks).map(([check, passed]) => `${check}:${passed ? 'pass' : 'fail'}`),
+          })
+          this.deps.bus.publish({
+            type: 'playbook.proof',
+            sessionID,
+            payload: proofPayload as unknown as JsonValue,
+            timestamp: Date.now(),
+          })
+          if (proofBundle.verdict !== 'VERIFIED') {
+            const proofNotice = `\n\n[Playbook Proof ${proofBundle.verdict} (${proofBundle.playbookId}@${proofBundle.playbookVersion}): ${parsedRisks.join(' ') || 'One or more required verification checks failed.'}]`
+            accumulatedText += proofNotice
+            send('text_delta', { delta: proofNotice, step })
+            await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+            if (activePlaybookEntry.def.proof.failMissionOnUnverified) {
+              turnHadError = true
+            }
+          }
+        } catch (err) {
+          console.warn('[playbooks] Independent proof evaluation failed:', err)
+          verificationState = 'UNVERIFIED'
         }
       }
 
@@ -3987,8 +4301,12 @@ export class SessionPrompt {
           })
           .catch(() => {})
       }
-      // Phase 4: settle utility for any knowledge entries we injected into this turn
-      this.settleInjectedMemories(sessionID, finishSuccess)
+      // Phase 4: settle utility & provenance for any knowledge entries we injected into this turn
+      this.settleInjectedMemories(
+        sessionID,
+        finishSuccess && (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true),
+        playbookProofSettlement,
+      )
       trace.update({ steps: step })
       trace.end()
       // Persist per-session spend (tokens observed from provider usage chunks)
@@ -4115,24 +4433,51 @@ export class SessionPrompt {
    * that declares a `tools` allowlist, restrict the LLM-visible toolset to it.
    * No template / no allowlist → full registry (general agent).
    */
-  private filterToolsForAgent(agent?: string | null): ReturnType<ToolRegistry['toAISDKTools']> {
+  private filterToolsForAgent(
+    agent?: string | null,
+    playbookBox?: PlaybookToolboxEnvelope,
+  ): ReturnType<ToolRegistry['toAISDKTools']> {
     const all = this.deps.tools.toAISDKTools()
+    let filtered: ReturnType<ToolRegistry['toAISDKTools']> = all
     // Feature flag: enforceLaneContracts (default true). Off = every session sees the full registry.
-    if (getConfig().features?.enforceLaneContracts === false) return all
-    if (!agent) return all
-    // Validate agent known — unknown agents get empty toolset
-    if (!isKnownAgent(agent)) return {}
-    const tpl = getAgentTemplates()[agent]
-    if (!tpl) return {}
-    if (!tpl.tools?.length) return all
-    const allow = new Set<string>(tpl.tools)
-    return {
-      ...Object.fromEntries(Object.entries(all).filter(([name]) => allow.has(name))),
-      ...this.deps.tools.optInToolDefs(tpl.tools),
+    if (getConfig().features?.enforceLaneContracts !== false && agent) {
+      if (!isKnownAgent(agent)) {
+        filtered = {}
+      } else {
+        const tpl = getAgentTemplates()[agent]
+        if (!tpl) {
+          filtered = {}
+        } else if (tpl.tools?.length) {
+          const allow = new Set<string>(tpl.tools)
+          filtered = {
+            ...Object.fromEntries(Object.entries(all).filter(([name]) => allow.has(name))),
+            ...this.deps.tools.optInToolDefs(tpl.tools),
+          }
+        }
+      }
     }
+
+    if (!playbookBox) return filtered
+
+    const pbAllow = playbookBox.allowedTools.length > 0 ? new Set(playbookBox.allowedTools) : null
+    const pbDeny = new Set(playbookBox.deniedTools)
+    const mutating = new Set(['write', 'edit', 'patch', 'todowrite'])
+    const narrowed: ReturnType<ToolRegistry['toAISDKTools']> = {}
+    for (const [name, def] of Object.entries(filtered)) {
+      if (pbAllow && !pbAllow.has(name)) continue
+      if (pbDeny.has(name)) continue
+      if (playbookBox.permissionsCap === 'readonly' && (mutating.has(name) || name === 'bash')) continue
+      if (playbookBox.permissionsCap === 'restricted' && mutating.has(name)) continue
+      narrowed[name] = def
+    }
+    return narrowed
   }
 
-  private async loadContext(sessionID: string, systemPrompt: string): Promise<LoopMessage[]> {
+  private async loadContext(
+    sessionID: string,
+    systemPrompt: string,
+    opts?: { verifiedMemoryOnly?: boolean },
+  ): Promise<LoopMessage[]> {
     const messages = await this.getMessages(sessionID)
     const session = await this.getSession(sessionID)
     const sessionCwd = this.resolveSessionProjectContext(session).cwd
@@ -4241,10 +4586,14 @@ export class SessionPrompt {
       try {
         const docs = this.deps.knowledge
           ? await this.deps.knowledge.retrieve(
-              { query: lastUserText, limit: 3 },
+              { query: lastUserText, limit: 3, verifiedOnly: opts?.verifiedMemoryOnly },
               sessionScopeFromDb(this.deps.db, sessionID),
             )
-          : await searchKnowledge(lastUserText, 3)
+          : await sharedKnowledge().retrieve({
+              query: lastUserText,
+              limit: 3,
+              verifiedOnly: opts?.verifiedMemoryOnly,
+            })
         if (docs.length) {
           // Phase 4 utility-feedback: remember which memory rows entered the
           // prompt; after the turn resolves we credit/blame them on success.

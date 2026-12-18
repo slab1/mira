@@ -1,0 +1,81 @@
+id: test-verification
+version: 0.9.0
+title: Test Verification
+category: verification
+state: approved
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: testSuite
+      prompt: Which test suite or verification commands should be executed?
+      levelIfMissing: 1
+  riskTier: medium
+  explainStopTemplate: "Mira paused test verification because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: restricted
+  leanProfile: false
+  allowedTools:
+    - read
+    - glob
+    - grep
+    - bash
+  deniedTools:
+    - write
+    - edit
+    - patch
+  bashAllowlist:
+    - bun test
+    - npm test
+    - yarn test
+    - pnpm test
+    - pytest
+    - tsc --noEmit
+    - bun run build
+    - npm run build
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 40
+    maxWallClockMs: 180000
+    maxCostUSD: 1.00
+steps:
+  - id: discover-tests
+    title: Discover existing test files and suites
+    instructions: Locate test files using glob.
+    requiredTools:
+      - glob
+    stopOnFailure: true
+  - id: execute-approved-tests
+    title: Execute approved test commands
+    instructions: Run approved test commands via bash (restricted strictly to the bashAllowlist). Never modify source code to make tests pass.
+    requiredTools:
+      - bash
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - zero_mutations
+    - approved_commands_only
+    - test_exit_codes
+  failMissionOnUnverified: true
+metadata:
+  owner: qa-governance
+  tags:
+    - testing
+    - verification
+    - restricted-execution
+  triggers:
+    - run tests
+    - verify tests
+    - test suite
+    - check test results
+  negativeTriggers:
+    - edit test
+    - write test fix
+    - modify source
+instructions: |
+  Discover and execute approved test commands. Zero source or test file modifications are permitted (`git diff` must be empty). Only commands matching the allowlist may be executed.

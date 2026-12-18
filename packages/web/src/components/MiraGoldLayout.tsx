@@ -73,6 +73,23 @@ function NavIcon(props: { name: string; size?: number }) {
           <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
         </svg>
       )
+    case 'playbooks':
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+          <path d="M9 10l2 2 4-4" />
+        </svg>
+      )
     case 'intelligence':
       return (
         <svg
@@ -444,6 +461,34 @@ export function MiraGoldLayout(props: {
     }
     window.addEventListener('popstate', handlePopState)
 
+    const handleHash = () => {
+      const h = window.location.hash.replace(/^#\/?/, '')
+      const parts = h.split('/').filter(Boolean)
+      if (parts.length > 0 && isValidWorkspace(parts[0])) {
+        setCurrentWorkspace(parts[0] as WorkspaceId)
+      }
+    }
+    window.addEventListener('hashchange', handleHash)
+    handleHash()
+
+    const onNavigateWorkspace = (e: Event) => {
+      const detail = (e as CustomEvent<{ workspace: WorkspaceId; subTab?: WorkSubTabId; hash?: string; path?: string }>).detail
+      if (detail?.workspace && isValidWorkspace(detail.workspace)) {
+        setCurrentWorkspace(detail.workspace)
+        if (detail.subTab && detail.workspace === 'work') {
+          setActiveSubTab(detail.subTab)
+        }
+        if (detail.hash) {
+          window.location.hash = detail.hash
+        } else if (detail.path) {
+          updateUrl(detail.workspace, detail.path)
+        } else {
+          updateUrl(detail.workspace)
+        }
+      }
+    }
+    window.addEventListener('mira:navigate-workspace', onNavigateWorkspace)
+
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
       if (showProfileMenu() && !target?.closest('[data-slot="profile-menu-root"]')) {
@@ -484,6 +529,8 @@ export function MiraGoldLayout(props: {
       window.removeEventListener('resize', handleResize)
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('popstate', handlePopState)
+      window.removeEventListener('hashchange', handleHash)
+      window.removeEventListener('mira:navigate-workspace', onNavigateWorkspace)
       document.removeEventListener('mousedown', handleOutsideClick)
     })
   })
@@ -491,6 +538,7 @@ export function MiraGoldLayout(props: {
   const navItems: Array<{ id: WorkspaceId; label: string; desc: string }> = [
     { id: 'work', label: 'Work', desc: 'Chat, workspace files, and tools' },
     { id: 'missions', label: 'Missions', desc: 'Autonomous execution cockpit' },
+    { id: 'playbooks', label: 'Playbooks', desc: 'Operational procedures & proof' },
     { id: 'intelligence', label: 'Intelligence', desc: 'Memory & knowledge graph' },
     { id: 'changes', label: 'Changes', desc: 'File diffs & snapshots' },
     { id: 'evolution', label: 'Evolution', desc: 'Proposals & canary gates' },

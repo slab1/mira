@@ -1,0 +1,90 @@
+id: debugging-fix
+version: 1.0.0
+title: Debugging & Controlled Fix
+category: development
+state: draft
+preflight:
+  dimensions:
+    - intent
+    - scope
+    - constraints
+    - permissions
+    - risk
+    - proof
+  requiredFields:
+    - key: targetScope
+      prompt: Which buggy files or functions are authorized for modification?
+      levelIfMissing: 2
+    - key: reproductionCommand
+      prompt: What command reproduces the bug or verifies the fix?
+      levelIfMissing: 1
+  riskTier: high
+  explainStopTemplate: "Mira paused debugging fix because {reason}. Missing: {missing}. Required: {needed}."
+toolbox:
+  permissionsCap: standard
+  leanProfile: false
+  allowedTools:
+    - read
+    - glob
+    - grep
+    - edit
+    - write
+    - patch
+    - bash
+    - diagnose
+  deniedTools: []
+  bashAllowlist:
+    - bun test
+    - npm test
+    - yarn test
+    - pnpm test
+    - tsc --noEmit
+    - bun run build
+    - npm run build
+  pathAllowlist: []
+  budgetCaps:
+    maxToolCalls: 50
+    maxWallClockMs: 240000
+    maxCostUSD: 1.50
+steps:
+  - id: reproduce-and-diagnose
+    title: Reproduce issue and identify root cause
+    instructions: Execute reproduction command and inspect relevant stack traces and files using read and grep.
+    requiredTools:
+      - read
+      - grep
+    stopOnFailure: true
+  - id: apply-root-cause-fix
+    title: Apply minimal root-cause patch
+    instructions: Patch root cause surgically using edit or patch. Avoid superficial workarounds.
+    requiredTools:
+      - edit
+    stopOnFailure: true
+  - id: verify-fix-and-regression
+    title: Verify fix and ensure no regressions
+    instructions: Run reproduction command and complete test suite to prove the bug is resolved.
+    requiredTools:
+      - bash
+    stopOnFailure: true
+proof:
+  requiredChecks:
+    - approved_commands_only
+    - test_exit_codes
+    - scoped_diff_verified
+  failMissionOnUnverified: true
+metadata:
+  owner: engineering-governance
+  tags:
+    - debugging
+    - bugfix
+    - phase-2
+  triggers:
+    - fix bug
+    - repair bug
+    - resolve error
+    - apply bugfix
+  negativeTriggers:
+    - audit only
+    - diagnose only
+instructions: |
+  Diagnose the root cause of the failure and apply a surgical fix. Avoid superficial patches. Verify with reproduction tests before completing.

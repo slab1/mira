@@ -76,6 +76,36 @@ function withDerivedReserves(caps: MissionBudgetCaps): MissionBudgetCaps {
   return out
 }
 
+export interface PlaybookBudgetCaps {
+  maxToolCalls?: number
+  maxWallClockMs?: number
+  maxCostUSD?: number
+  maxAgents?: number
+  maxRetries?: number
+}
+
+/**
+ * Narrow-only budget intersection: a Playbook may lower mission limits,
+ * never raise them above `baseCaps`.
+ */
+export function clampMissionCaps(
+  baseCaps: MissionBudgetCaps,
+  playbookCaps?: PlaybookBudgetCaps | null,
+): MissionBudgetCaps {
+  if (!playbookCaps) return withDerivedReserves({ ...baseCaps })
+  const minOpt = (base: number, cap?: number) =>
+    typeof cap === 'number' && Number.isFinite(cap) && cap > 0 ? Math.min(base, cap) : base
+
+  return withDerivedReserves({
+    ...baseCaps,
+    maxToolCalls: minOpt(baseCaps.maxToolCalls, playbookCaps.maxToolCalls),
+    maxWallClockMs: minOpt(baseCaps.maxWallClockMs, playbookCaps.maxWallClockMs),
+    maxCostUSD: minOpt(baseCaps.maxCostUSD, playbookCaps.maxCostUSD),
+    maxAgents: minOpt(baseCaps.maxAgents, playbookCaps.maxAgents),
+    maxRetries: minOpt(baseCaps.maxRetries, playbookCaps.maxRetries),
+  })
+}
+
 export interface MissionUsage {
   agents: number
   retries: number
