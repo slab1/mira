@@ -56,7 +56,9 @@ jobs:
     environment: ${{ inputs.environment }}
     env:
       # Secrets ONLY. Variables are not masked and would print the key in the job log.
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      # Mira's google provider config reads GOOGLE_API_KEY (not GEMINI_API_KEY), so map either
+      # secret onto it.
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       MIRA_JUDGE_MODE: ${{ inputs.judge }}
