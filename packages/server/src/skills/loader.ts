@@ -15,6 +15,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { SEEDED_SKILLS } from './seeded-skills.js'
+import { activeSkillOverride } from './skill-evolution-runtime.js'
 import {
   computeSkillContentHash,
   escapeYamlScalar,
@@ -59,10 +60,7 @@ export function ensureSkillsSeeded(dir = SKILLS_DIR): void {
 ensureSkillsSeeded()
 
 export type SkillSourceKind =
-  | 'packaged'
-  | 'seeded-fallback'
-  | 'local-project'
-  | 'community-installed'
+  'packaged' | 'seeded-fallback' | 'local-project' | 'community-installed'
 
 export interface SkillProvenance {
   sourceKind: SkillSourceKind
@@ -580,8 +578,7 @@ export async function loadSkillsWithDiagnostics(
     if (seenDirs.has(absDir)) continue
     seenDirs.add(absDir)
 
-    const sourceKind: SkillSourceKind =
-      absDir === packagedResolved ? 'packaged' : 'local-project'
+    const sourceKind: SkillSourceKind = absDir === packagedResolved ? 'packaged' : 'local-project'
 
     let entries: string[]
     try {
@@ -612,6 +609,8 @@ export async function loadSkillsWithDiagnostics(
           return
         }
 
+        // Opt-in (MIRA_SKILL_EVOLUTION=1): serve the registry-approved version if one is active.
+        raw = activeSkillOverride(fallbackId) ?? raw
         const result = buildPack(fallbackId, raw, sourceKind, candidatePath)
         warnings.push(...result.warnings)
         if (result.quarantined) {
