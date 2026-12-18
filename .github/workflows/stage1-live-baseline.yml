@@ -8,12 +8,22 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'GitHub environment that holds the provider key secret (GOOGLE_API_KEY)'
+        description: 'GitHub environment holding the provider keys (GOOGLE_API_KEY, ANTHROPIC_API_KEY)'
         required: true
         type: string
       model:
         description: 'Exact model id to evaluate, e.g. google/gemini-2.5-flash (recorded in the evidence)'
         required: true
+        type: string
+      judge:
+        description: 'llm = Anthropic LLM judge (extra paid calls); heuristic = free word-overlap proxy'
+        required: true
+        type: choice
+        options: [llm, heuristic]
+        default: llm
+      judge_model:
+        description: 'Anthropic judge model id (empty = claude-haiku-5-5)'
+        required: false
         type: string
       repetitions:
         description: 'Repetitions per task'
@@ -45,11 +55,13 @@ jobs:
     timeout-minutes: 90
     environment: ${{ inputs.environment }}
     env:
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      # The LLM judge only recognises OpenRouter/OpenAI/Anthropic keys, so with a Google key
-      # the heuristic judge is used. Pinned explicitly so the evidence is unambiguous.
-      MIRA_JUDGE_MODE: heuristic
+      # Secrets are preferred. A Variable with the same name is accepted as a fallback, but
+      # Variables are NOT masked in logs, so move keys to environment Secrets.
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || vars.GOOGLE_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || vars.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || vars.ANTHROPIC_API_KEY }}
+      MIRA_JUDGE_MODE: ${{ inputs.judge }}
+      MIRA_JUDGE_MODEL: ${{ inputs.judge_model }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -63,6 +75,10 @@ jobs:
         run: |
           if [ -z "$GOOGLE_API_KEY" ] && [ -z "$GEMINI_API_KEY" ]; then
             echo "::error::No GOOGLE_API_KEY or GEMINI_API_KEY secret in environment '${{ inputs.environment }}'"
+            exit 1
+          fi
+          if [ "$MIRA_JUDGE_MODE" = "llm" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::judge=llm needs ANTHROPIC_API_KEY (Secret or Variable) in environment '${{ inputs.environment }}'"
             exit 1
           fi
       - name: Run baseline (live)
