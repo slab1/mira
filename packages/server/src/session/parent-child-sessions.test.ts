@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Hono } from 'hono'
 import { createDatabase, migrate } from '../storage/db.js'
-import { SessionPrompt } from './prompt.js'
+import { SessionPrompt, SubagentNeedsClarificationError } from './prompt.js'
 import { Bus } from '../bus/index.js'
 import { PermissionManager } from '../permission/index.js'
 import { ToolRegistry } from '../tools/registry.js'
@@ -168,10 +168,10 @@ describe('Parent and child session lifecycle', () => {
     expect((depthErr as { code?: string })?.code).toBe('MAX_DEPTH_EXCEEDED')
   })
 
-  test('a subagent prompt that matches a playbook trigger pauses at pre-flight without calling the model', async () => {
-    // Documents current behaviour: playbook auto-binding and its pre-flight gate also apply to
-    // subagents, which cannot answer a clarification. Whether that is desired is a product
-    // decision; this test makes the behaviour explicit instead of accidental.
+  test('a subagent prompt that matches a playbook trigger fails with a structured clarification error without calling the model', async () => {
+    // Playbook pre-flight gating also applies to subagents. They cannot ask the user, so the run
+    // fails with a typed error (not prose posing as a completed result). The gate is unchanged:
+    // the model is never called without the required details.
     const dir = mkdtempSync(join(tmpdir(), 'mira-subagent-playbook-'))
     const db = createDatabase(join(dir, 'subagent.db'))
     await migrate(db)
@@ -196,13 +196,20 @@ describe('Parent and child session lifecycle', () => {
       model: 'openai/gpt-4o',
       cwd: '/tmp/repo-root',
     })
-    const res = await sp.runSubagent({
-      prompt: 'Inspect architecture',
-      parentID: parent.id,
-      title: 'Audit',
-    })
+    const err = await sp
+      .runSubagent({ prompt: 'Inspect architecture', parentID: parent.id, title: 'Audit' })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect(err).toBeInstanceOf(SubagentNeedsClarificationError)
+    const e = err as SubagentNeedsClarificationError
+    expect(e.code).toBe('SUBAGENT_NEEDS_CLARIFICATION')
+    expect(e.playbookId).toBe('repository-audit')
+    expect(e.missingFields.join(' ')).toContain('Which directories')
+    expect(e.message).toContain('include the required details')
     expect(streamed).toBe(false)
-    expect(res.text).toContain('pre-flight clarification')
+    expect(await sp.getSession(e.childSessionID)).toBeTruthy()
   })
 
   test('taskTool emits job.created, links childSessionID immediately via onSessionCreated, and propagates fg abort', async () => {
