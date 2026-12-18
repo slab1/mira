@@ -588,6 +588,8 @@ export interface BenchmarkEvidence {
   executionMode: 'fixture' | 'live'
   model: string | null
   configHash: string
+  /** which judge graded the runs; heuristic = word-overlap vs expected, NOT LLM-graded quality */
+  judge: 'llm' | 'heuristic'
   repetitions: number
   startedAt: string
   runs: RunRecord[]
@@ -619,13 +621,15 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const repetitions = Math.max(1, Math.floor(opts.repetitions ?? 3))
   const all = opts.tasks ?? loadStage1Suite()
   const tasks = typeof opts.limit === 'number' ? all.slice(0, opts.limit) : all
-  const { judge } = await import('./judge.js')
+  const { judge, resolveJudgeKind } = await import('./judge.js')
+  const judgeKind = resolveJudgeKind()
   const model = opts.model ?? null
   const config = {
     mode,
     repetitions,
     model,
     judgeModel: opts.judgeModel ?? null,
+    judge: judgeKind,
     maxSteps: opts.maxSteps ?? 6,
   }
   const configHash = hashOf(config)
@@ -713,6 +717,9 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     mode === 'fixture'
       ? "FIXTURE MODE: no model or tools ran. Scores validate harness plumbing only and say nothing about Mira's capability."
       : 'LIVE MODE: real model calls. Token counts come from provider usage on the stream; actual billed cost is not exposed, so only an estimate is reported.',
+    judgeKind === 'heuristic'
+      ? 'JUDGE: heuristic (word-overlap against the expected answer). Pass rates are a coarse proxy, not LLM-graded quality; set an OpenRouter/OpenAI/Anthropic key for the LLM judge.'
+      : 'JUDGE: LLM judge.',
     'Metrics marked unavailable were not exposed and are excluded from sums/means (never counted as zero).',
   ]
   return {
@@ -728,6 +735,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     executionMode: mode,
     model,
     configHash,
+    judge: judgeKind,
     repetitions,
     startedAt,
     runs,

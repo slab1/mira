@@ -1,0 +1,88 @@
+name: Stage 1 live baseline (manual, paid)
+
+# MANUAL ONLY. Never runs on push, PR or schedule. Every run makes real model calls and costs
+# money: 20 tasks x repetitions (default 3) = 60 model-backed runs plus judge. It uses a provider
+# key from a GitHub *environment* (so you can require reviewers on that environment), never
+# prints it, and uploads only the evidence files.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'GitHub environment that holds the provider key secret (GOOGLE_API_KEY)'
+        required: true
+        type: string
+      model:
+        description: 'Exact model id to evaluate, e.g. google/gemini-2.5-flash (recorded in the evidence)'
+        required: true
+        type: string
+      repetitions:
+        description: 'Repetitions per task'
+        required: true
+        type: string
+        default: '3'
+      limit:
+        description: 'Only run the first N tasks (empty = all 20)'
+        required: false
+        type: string
+      confirm_spend:
+        description: 'Tick to confirm this makes paid live model calls'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage1-live-baseline
+  cancel-in-progress: false
+
+jobs:
+  baseline:
+    name: live baseline
+    if: ${{ inputs.confirm_spend }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: ${{ inputs.environment }}
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      # The LLM judge only recognises OpenRouter/OpenAI/Anthropic keys, so with a Google key
+      # the heuristic judge is used. Pinned explicitly so the evidence is unambiguous.
+      MIRA_JUDGE_MODE: heuristic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+          cache: true
+          cache-dependency-path: bun.lock
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check a provider key is present (value never printed)
+        run: |
+          if [ -z "$GOOGLE_API_KEY" ] && [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::No GOOGLE_API_KEY or GEMINI_API_KEY secret in environment '${{ inputs.environment }}'"
+            exit 1
+          fi
+      - name: Run baseline (live)
+        working-directory: packages/server
+        env:
+          MODEL: ${{ inputs.model }}
+          REPS: ${{ inputs.repetitions }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          args=(--live --model "$MODEL" --reps "$REPS" --out ../../eval-out)
+          if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          bun scripts/bench-baseline.ts "${args[@]}"
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f eval-out/report.md ]; then cat eval-out/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: stage1-baseline-evidence
+          path: eval-out/
+          if-no-files-found: warn
+          retention-days: 30

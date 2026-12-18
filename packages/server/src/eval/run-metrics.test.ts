@@ -118,6 +118,29 @@ describe('Stage 1 suite + evidence runner', () => {
     expect(e.suiteHash).toBe((await runBenchmarkEvidence({ limit: 2 })).suiteHash)
   })
 
+  test('evidence records which judge graded the runs (a Google key alone does not enable the LLM judge)', async () => {
+    const keys = [
+      'OPENROUTER_API_KEY',
+      'OPENAI_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'MIRA_JUDGE_MODE',
+    ] as const
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+    try {
+      for (const k of keys) delete process.env[k]
+      process.env.GOOGLE_API_KEY = 'x'.repeat(10)
+      const e = await runBenchmarkEvidence({ limit: 1, repetitions: 1 })
+      expect(e.judge).toBe('heuristic')
+      expect(e.notes.join(' ')).toContain('JUDGE: heuristic')
+    } finally {
+      delete process.env.GOOGLE_API_KEY
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    }
+  })
+
   test('runner failures are preserved as evidence, not dropped', async () => {
     const e = await runBenchmarkEvidence({
       limit: 1,
