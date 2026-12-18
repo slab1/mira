@@ -27,11 +27,29 @@ interface PlaybookRevisionRow {
   parentVersion?: string
   createdBy: string
   evidenceJson?: string
+  approvers?: string[]
+  requiredApprovals?: number
   createdAt: number
   updatedAt: number
   baselineVersion?: string | null
   baselineYamlContent?: string | null
 }
+
+type ConfirmDecisionState = {
+  playbookId: string
+  version: string
+  action: 'reject' | 'suspend' | 'restore'
+  label: string
+  initialRationale: string
+}
+
+const SECTION_TABS: Array<{ id: 'registry' | 'detail' | 'approvals' | 'history' | 'proposals'; label: string }> = [
+  { id: 'registry', label: 'Registry' },
+  { id: 'detail', label: 'Playbook Detail' },
+  { id: 'approvals', label: 'Approval Center' },
+  { id: 'history', label: 'Execution History' },
+  { id: 'proposals', label: 'Evolution Proposals' },
+]
 
 function stateColor(state: string): string {
   switch (state) {
@@ -46,6 +64,58 @@ function stateColor(state: string): string {
       return 'var(--danger)'
     default:
       return 'var(--fg-faint)'
+  }
+}
+
+function stateIcon(state: string): string {
+  switch (state) {
+    case 'approved':
+      return '✓'
+    case 'under_review':
+      return '◔'
+    case 'draft':
+      return '✎'
+    case 'deprecated':
+      return '↺'
+    case 'suspended':
+      return '⏸'
+    case 'rejected':
+      return '✕'
+    default:
+      return '●'
+  }
+}
+
+function extractYamlList(raw: string, key: string): string[] {
+  const inline = raw.match(new RegExp(`^\\s*${key}:\\s*\\[([^\\]]*)\\]`, 'm'))
+  if (inline) {
+    return inline[1]
+      .split(',')
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+      .filter(Boolean)
+  }
+  const block = raw.match(new RegExp(`^([ \\t]*)${key}:\\s*\\n((?:\\1[ \\t]+-.*\\n?)*)`, 'm'))
+  if (!block) return []
+  return block[2]
+    .split('\n')
+    .map((line) => line.replace(/^\s*-\s*/, '').trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean)
+}
+
+function parseYamlSummary(raw: string | null | undefined): {
+  permissionsCap?: string
+  riskTier?: string
+  deniedTools?: string[]
+  bashAllowlist?: string[]
+} {
+  if (!raw) return {}
+  const capMatch = raw.match(/^\s*permissionsCap:\s*['"]?([a-zA-Z0-9_-]+)['"]?/m)
+  const riskMatch = raw.match(/^\s*riskTier:\s*['"]?([a-zA-Z0-9_-]+)['"]?/m)
+  return {
+    permissionsCap: capMatch?.[1],
+    riskTier: riskMatch?.[1],
+    deniedTools: extractYamlList(raw, 'deniedTools'),
+    bashAllowlist: extractYamlList(raw, 'bashAllowlist'),
   }
 }
 
@@ -76,28 +146,39 @@ export default function PlaybooksPage(_props: { store?: any }) {
   const [historyRows, setHistoryRows] = createSignal<any[]>([])
   const [proposals, setProposals] = createSignal<PlaybookRevisionRow[]>([])
   const [loading, setLoading] = createSignal<boolean>(true)
+  const [fetchError, setFetchError] = createSignal<string>('')
+  const [callerRole, setCallerRole] = createSignal<string>('operator')
+  const [viewerNotice, setViewerNotice] = createSignal<string>('')
   const [subTab, setSubTab] = createSignal<'registry' | 'detail' | 'approvals' | 'history' | 'proposals'>('registry')
+  const [detailTab, setDetailTab] = createSignal<'overview' | 'preflight' | 'toolbox' | 'proof' | 'versions'>('overview')
   const [search, setSearch] = createSignal<string>('')
   const [stateFilter, setStateFilter] = createSignal<string>('all')
+  const [modeFilter, setModeFilter] = createSignal<string>('all')
 
   // Governance action state
   const [rationales, setRationales] = createSignal<Record<string, string>>({})
   const [busyDecision, setBusyDecision] = createSignal<string | null>(null)
+  const [confirmDecision, setConfirmDecision] = createSignal<ConfirmDecisionState | null>(null)
+  const [confirmRationale, setConfirmRationale] = createSignal<string>('')
   const [showProposeForm, setShowProposeForm] = createSignal(false)
   const [proposeYaml, setProposeYaml] = createSignal('')
   const [proposeSubmitting, setProposeSubmitting] = createSignal(false)
 
+  const isViewer = () => callerRole() === 'viewer' || Boolean(viewerNotice())
+
   const fetchAll = async () => {
     setLoading(true)
+    setFetchError('')
     try {
       const [regRes, pendingRes, histRes, propRes] = await Promise.all([
-        req<{ ok: boolean; playbooks: PlaybookSummary[] }>('/playbooks'),
+        req<{ ok: boolean; playbooks: PlaybookSummary[]; callerRole?: string }>('/playbooks'),
         req<{ ok: boolean; pending: PlaybookRevisionRow[] }>('/playbooks/approvals/pending'),
         req<{ ok: boolean; history: any[] }>('/playbooks/history/executions'),
         req<{ ok: boolean; proposals: PlaybookRevisionRow[] }>('/playbooks/proposals/list'),
       ])
       if (regRes?.ok && Array.isArray(regRes.playbooks)) {
         setPlaybooks(regRes.playbooks)
+        if (regRes.callerRole) setCallerRole(regRes.callerRole)
         if (!selectedId() && regRes.playbooks.length > 0) {
           setSelectedId(regRes.playbooks[0].id)
         }
@@ -112,7 +193,9 @@ export default function PlaybooksPage(_props: { store?: any }) {
         setProposals(propRes.proposals)
       }
     } catch (e) {
-      toast.error(`Failed to load playbooks: ${(e as Error).message}`)
+      const msg = (e as Error).message
+      setFetchError(msg)
+      toast.error(`Failed to load playbooks: ${msg}`)
     } finally {
       setLoading(false)
     }
@@ -162,15 +245,16 @@ export default function PlaybooksPage(_props: { store?: any }) {
     } else if (target === 'registry') {
       setSubTab('registry')
     } else if (target.startsWith('detail/')) {
-      const pid = target.slice('detail/'.length)
+      const pid = decodeURIComponent(target.slice('detail/'.length))
       if (pid) {
         setSelectedId(pid)
         void fetchDetail(pid)
         setSubTab('detail')
       }
     } else {
-      setSelectedId(target)
-      void fetchDetail(target)
+      const pid = decodeURIComponent(target)
+      setSelectedId(pid)
+      void fetchDetail(pid)
       setSubTab('detail')
     }
   }
@@ -209,6 +293,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
     const q = search().toLowerCase()
     return playbooks().filter((p) => {
       if (stateFilter() !== 'all' && p.state !== stateFilter()) return false
+      if (modeFilter() !== 'all' && p.permissionsCap !== modeFilter()) return false
       if (
         q &&
         !p.title.toLowerCase().includes(q) &&
@@ -219,6 +304,23 @@ export default function PlaybooksPage(_props: { store?: any }) {
       }
       return true
     })
+  }
+
+  const onTabKeyDown = (e: KeyboardEvent) => {
+    const order = SECTION_TABS.map((t) => t.id)
+    const idx = order.indexOf(subTab())
+    let nextIdx = -1
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = order.length - 1
+    if (nextIdx >= 0) {
+      e.preventDefault()
+      const nextTab = order[nextIdx]
+      setSubTab(nextTab)
+      window.location.hash = `/playbooks/${nextTab}`
+      document.querySelector<HTMLButtonElement>(`[data-pb-tab="${nextTab}"]`)?.focus()
+    }
   }
 
   const handlePropose = async (id: string) => {
@@ -243,7 +345,11 @@ export default function PlaybooksPage(_props: { store?: any }) {
       await Promise.all([fetchAll(), fetchDetail(id)])
       setSubTab('approvals')
     } catch (e) {
-      toast.error(`Proposal rejected: ${(e as Error).message}`)
+      const msg = (e as Error).message
+      if (msg.includes('403') || msg.toLowerCase().includes('forbidden') || msg.toLowerCase().includes('viewer')) {
+        setViewerNotice('Read-only role: server-side governance forbids proposing or approving playbook revisions (403).')
+      }
+      toast.error(`Proposal rejected: ${msg}`)
     } finally {
       setProposeSubmitting(false)
     }
@@ -253,30 +359,70 @@ export default function PlaybooksPage(_props: { store?: any }) {
     playbookId: string,
     version: string,
     action: 'approve' | 'request_changes' | 'reject' | 'suspend' | 'restore',
+    explicitRationale?: string,
   ) => {
     const key = `${playbookId}@${version}`
-    const rationale = (rationales()[key] ?? '').trim()
+    const rationale = (explicitRationale ?? rationales()[key] ?? '').trim()
     if (!rationale) {
       toast.error('Governance decision requires a non-empty rationale')
-      return
+      return false
     }
     setBusyDecision(`${key}:${action}`)
     try {
-      await req(
+      const res = await req<{ pendingSecondApproval?: boolean; approvers?: string[]; requiredApprovals?: number }>(
         `/playbooks/${encodeURIComponent(playbookId)}/revisions/${encodeURIComponent(version)}/decision`,
         {
           method: 'POST',
           body: JSON.stringify({ action, rationale }),
         },
       )
-      toast.success(`Playbook ${key}: ${action} recorded`)
+      if (res?.pendingSecondApproval) {
+        toast.success(
+          `Playbook ${key}: first approval recorded (${res.approvers?.length ?? 1}/${res.requiredApprovals ?? 2}); awaiting second operator`,
+        )
+      } else {
+        toast.success(`Playbook ${key}: ${action} recorded`)
+      }
       setRationales((prev) => ({ ...prev, [key]: '' }))
       await fetchAll()
       if (selectedId() === playbookId) await fetchDetail(playbookId)
+      return true
     } catch (e) {
-      toast.error(`Governance action failed: ${(e as Error).message}`)
+      const msg = (e as Error).message
+      if (msg.includes('403') || msg.toLowerCase().includes('forbidden') || msg.toLowerCase().includes('viewer')) {
+        setViewerNotice('Read-only role: governance decisions require an authorized operator or admin (403 server-enforced).')
+      }
+      toast.error(`Governance action failed: ${msg}`)
+      return false
     } finally {
       setBusyDecision(null)
+    }
+  }
+
+  const openConfirmDecision = (
+    playbookId: string,
+    version: string,
+    action: 'reject' | 'suspend' | 'restore',
+    label: string,
+  ) => {
+    const key = `${playbookId}@${version}`
+    setConfirmRationale((rationales()[key] ?? '').trim())
+    setConfirmDecision({
+      playbookId,
+      version,
+      action,
+      label,
+      initialRationale: (rationales()[key] ?? '').trim(),
+    })
+  }
+
+  const submitConfirmedDecision = async () => {
+    const c = confirmDecision()
+    if (!c) return
+    const ok = await handleDecision(c.playbookId, c.version, c.action, confirmRationale())
+    if (ok) {
+      setConfirmDecision(null)
+      setConfirmRationale('')
     }
   }
 
@@ -348,30 +494,35 @@ export default function PlaybooksPage(_props: { store?: any }) {
               </div>
             </div>
 
-            {/* Five interface sections */}
+            {/* Five interface sections with keyboard arrow-key navigation */}
             <div
               role="tablist"
               aria-label="Playbooks sections"
+              onKeyDown={onTabKeyDown}
               style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'border-top': '1px solid var(--border)', 'padding-top': '10px' }}
             >
-              <For
-                each={[
-                  { id: 'registry', label: 'Registry' },
-                  { id: 'detail', label: 'Playbook Detail' },
-                  { id: 'approvals', label: `Approval Center (${pendingApprovals().length})` },
-                  { id: 'history', label: `Execution History (${historyRows().length})` },
-                  { id: 'proposals', label: `Evolution Proposals (${proposals().length})` },
-                ]}
-              >
+              <For each={SECTION_TABS}>
                 {(t) => {
                   const active = () => subTab() === t.id
+                  const label = () =>
+                    t.id === 'approvals'
+                      ? `Approval Center (${pendingApprovals().length})`
+                      : t.id === 'history'
+                        ? `Execution History (${historyRows().length})`
+                        : t.id === 'proposals'
+                          ? `Evolution Proposals (${proposals().length})`
+                          : t.label
                   return (
                     <button
                       type="button"
                       role="tab"
+                      data-pb-tab={t.id}
+                      id={`pb-tab-${t.id}`}
                       aria-selected={active() ? 'true' : 'false'}
+                      aria-controls={`pb-panel-${t.id}`}
+                      tabIndex={active() ? 0 : -1}
                       onClick={() => {
-                        setSubTab(t.id as any)
+                        setSubTab(t.id)
                         window.location.hash = `/playbooks/${t.id}`
                       }}
                       style={{
@@ -385,7 +536,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                         cursor: 'pointer',
                       }}
                     >
-                      {t.label}
+                      {label()}
                     </button>
                   )
                 }}
@@ -393,9 +544,54 @@ export default function PlaybooksPage(_props: { store?: any }) {
             </div>
           </div>
 
+          <Show when={isViewer()}>
+            <div
+              role="status"
+              data-slot="viewer-readonly-notice"
+              style={{
+                padding: '10px 14px',
+                border: '1px solid var(--warn-border)',
+                background: 'var(--warn-soft)',
+                'border-radius': 'var(--r-md)',
+                'font-size': 'var(--fs-xs)',
+                color: 'var(--fg)',
+              }}
+            >
+              {viewerNotice() || 'Read-only access (viewer role): you can inspect playbooks, revisions, and proof bundles, while governance proposals and approvals remain disabled and 403 server-enforced.'}
+            </div>
+          </Show>
+
+          <Show when={fetchError()}>
+            <div
+              role="alert"
+              style={{
+                padding: '10px 14px',
+                border: '1px solid var(--danger-border)',
+                background: 'var(--bg-surface)',
+                'border-radius': 'var(--r-md)',
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'center',
+                gap: '10px',
+                'font-size': 'var(--fs-xs)',
+                color: 'var(--danger)',
+              }}
+            >
+              <span>Unable to load Playbooks registry: {fetchError()}</span>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={() => void fetchAll()}
+                style={{ padding: '4px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
+              >
+                ↻ Retry
+              </button>
+            </div>
+          </Show>
+
           {/* Section 1: Registry */}
           <Show when={subTab() === 'registry'}>
-            <div class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+            <div id="pb-panel-registry" role="tabpanel" aria-labelledby="pb-tab-registry" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
               <div style={{ display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
                 <input
                   type="text"
@@ -414,6 +610,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                   }}
                 />
                 <select
+                  aria-label="Filter by state"
                   value={stateFilter()}
                   onChange={(e) => setStateFilter(e.currentTarget.value)}
                   style={{
@@ -433,72 +630,122 @@ export default function PlaybooksPage(_props: { store?: any }) {
                   <option value="suspended">Suspended</option>
                   <option value="rejected">Rejected</option>
                 </select>
+                <select
+                  aria-label="Filter by permission mode"
+                  value={modeFilter()}
+                  onChange={(e) => setModeFilter(e.currentTarget.value)}
+                  style={{
+                    padding: '8px 10px',
+                    'border-radius': 'var(--r-md)',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-app)',
+                    color: 'var(--fg)',
+                    'font-size': 'var(--fs-xs)',
+                  }}
+                >
+                  <option value="all">All Modes</option>
+                  <option value="readonly">Read-only</option>
+                  <option value="restricted">Restricted execution</option>
+                  <option value="standard">Standard</option>
+                </select>
               </div>
 
-              <Show when={!loading() && filtered().length === 0}>
-                <div style={{ padding: '24px', color: 'var(--fg-faint)', 'text-align': 'center', 'font-size': 'var(--fs-xs)' }}>
-                  No playbooks match the current filter.
+              <Show when={loading()}>
+                <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+                  <For each={[1, 2, 3, 4]}>
+                    {() => <div class="skeleton" style={{ height: '96px', 'border-radius': 'var(--r-md)' }} />}
+                  </For>
                 </div>
               </Show>
 
-              <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
-                <For each={filtered()}>
-                  {(p) => (
-                    <div
-                      class="card"
-                      onClick={() => {
-                        setSelectedId(p.id)
-                        void fetchDetail(p.id)
-                        setSubTab('detail')
-                        window.location.hash = `/playbooks/${p.id}`
-                      }}
-                      style={{
-                        padding: '14px',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        'flex-direction': 'column',
-                        gap: '8px',
-                        border: selectedId() === p.id ? '1px solid var(--accent-border)' : '1px solid var(--border)',
-                        background: 'var(--bg-surface)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' }}>
-                        <span style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                          {p.title}
-                        </span>
-                        <span
-                          style={{
-                            'font-size': 'var(--fs-2xs)',
-                            'font-weight': 700,
-                            color: stateColor(p.state),
-                            'font-family': 'var(--font-mono)',
-                          }}
-                        >
-                          ● {p.state}
-                        </span>
+              <Show when={!loading() && filtered().length === 0}>
+                <div style={{ padding: '24px', color: 'var(--fg-faint)', 'text-align': 'center', 'font-size': 'var(--fs-xs)', display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '8px' }}>
+                  <span>No matching playbooks for the active search or filters.</span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() => {
+                      setSearch('')
+                      setStateFilter('all')
+                      setModeFilter('all')
+                    }}
+                    style={{ padding: '5px 12px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={!loading() && filtered().length > 0}>
+                <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+                  <For each={filtered()}>
+                    {(p) => (
+                      <div
+                        class="card"
+                        tabIndex={0}
+                        onClick={() => {
+                          setSelectedId(p.id)
+                          void fetchDetail(p.id)
+                          setSubTab('detail')
+                          window.location.hash = `/playbooks/${p.id}`
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setSelectedId(p.id)
+                            void fetchDetail(p.id)
+                            setSubTab('detail')
+                            window.location.hash = `/playbooks/${p.id}`
+                          }
+                        }}
+                        style={{
+                          padding: '14px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '8px',
+                          border: selectedId() === p.id ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                          background: 'var(--bg-surface)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' }}>
+                          <span style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+                            {p.title}
+                          </span>
+                          <span
+                            style={{
+                              'font-size': 'var(--fs-2xs)',
+                              'font-weight': 700,
+                              color: stateColor(p.state),
+                              'font-family': 'var(--font-mono)',
+                            }}
+                          >
+                            {stateIcon(p.state)} {p.state}
+                          </span>
+                        </div>
+                        <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+                          {p.id} · v{p.version} · {p.permissionsCap === 'readonly' ? 'Read-only' : p.permissionsCap === 'restricted' ? 'Restricted execution' : p.permissionsCap} · risk:{p.riskTier ?? 'low'}
+                        </div>
+                        <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
+                          Proof: {(p.requiredChecks ?? []).join(' · ')}
+                        </div>
+                        <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+                          sha256:{p.artifactHash?.slice(0, 12)}
+                          <Show when={(p.pendingRevisions ?? 0) > 0}>
+                            {' '}· {p.pendingRevisions} pending revision
+                          </Show>
+                        </div>
                       </div>
-                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
-                        {p.id} · v{p.version} · {p.permissionsCap} · risk:{p.riskTier ?? 'low'}
-                      </div>
-                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
-                        Proof: {(p.requiredChecks ?? []).join(' · ')}
-                      </div>
-                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
-                        sha256:{p.artifactHash?.slice(0, 12)}
-                        <Show when={(p.pendingRevisions ?? 0) > 0}>
-                          {' '}· {p.pendingRevisions} pending revision
-                        </Show>
-                      </div>
-                    </div>
-                  )}
-                </For>
-              </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </div>
           </Show>
 
           {/* Section 2: Playbook Detail */}
           <Show when={subTab() === 'detail'}>
-            <div class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
+            <div id="pb-panel-detail" role="tabpanel" aria-labelledby="pb-tab-detail" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
               <Show
                 when={selectedDetail()?.playbook}
                 fallback={
@@ -509,7 +756,6 @@ export default function PlaybooksPage(_props: { store?: any }) {
               >
                 {(d) => {
                   const pb = () => d().playbook
-                  const revKey = () => `${pb().id}@${pb().version}`
                   return (
                     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
                       <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'flex-start', 'flex-wrap': 'wrap', gap: '10px' }}>
@@ -518,13 +764,14 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             {pb().title}
                           </h2>
                           <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', 'margin-top': '4px' }}>
-                            {pb().id} · v{pb().version} · <span style={{ color: stateColor(pb().state), 'font-weight': 700 }}>{pb().state}</span> · {pb().toolbox.permissionsCap} · risk:{pb().preflight.riskTier}
+                            {pb().id} · v{pb().version} · <span style={{ color: stateColor(pb().state), 'font-weight': 700 }}>{stateIcon(pb().state)} {pb().state}</span> · {pb().toolbox.permissionsCap} · risk:{pb().preflight.riskTier}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
                           <button
                             type="button"
                             class="btn btn-ghost"
+                            disabled={isViewer()}
                             onClick={() => setShowProposeForm(!showProposeForm())}
                             style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
                           >
@@ -534,14 +781,15 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             <button
                               type="button"
                               class="btn btn-danger-ghost"
-                              disabled={busyDecision() !== null}
-                              onClick={() => {
-                                setRationales((prev) => ({
-                                  ...prev,
-                                  [revKey()]: prev[revKey()] || 'Suspended via governance console',
-                                }))
-                                void handleDecision(pb().id, pb().version, 'suspend')
-                              }}
+                              disabled={busyDecision() !== null || isViewer()}
+                              onClick={() =>
+                                openConfirmDecision(
+                                  pb().id,
+                                  pb().version,
+                                  'suspend',
+                                  `Suspend ${pb().id}@${pb().version}`,
+                                )
+                              }
                               style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--danger-border)' }}
                             >
                               Suspend Version
@@ -550,9 +798,42 @@ export default function PlaybooksPage(_props: { store?: any }) {
                         </div>
                       </div>
 
-                      <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0, 'line-height': 1.5 }}>
-                        {pb().instructions}
-                      </p>
+                      {/* Inspector sub-tabs */}
+                      <div role="tablist" aria-label="Playbook detail sections" style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'border-bottom': '1px solid var(--border)', 'padding-bottom': '8px' }}>
+                        <For
+                          each={[
+                            { id: 'overview', label: 'Instructions & Steps' },
+                            { id: 'preflight', label: 'Preflight Rules' },
+                            { id: 'toolbox', label: 'Toolbox Envelope' },
+                            { id: 'proof', label: 'Proof Criteria' },
+                            { id: 'versions', label: `Versions & Audit (${(d().revisions ?? []).length})` },
+                          ]}
+                        >
+                          {(st) => {
+                            const active = () => detailTab() === st.id
+                            return (
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={active() ? 'true' : 'false'}
+                                onClick={() => setDetailTab(st.id as any)}
+                                style={{
+                                  padding: '4px 10px',
+                                  'border-radius': 'var(--r-sm)',
+                                  border: active() ? '1px solid var(--accent-border)' : '1px solid transparent',
+                                  background: active() ? 'var(--accent-soft)' : 'transparent',
+                                  color: active() ? 'var(--accent)' : 'var(--fg-muted)',
+                                  'font-size': 'var(--fs-xs)',
+                                  'font-weight': active() ? 700 : 500,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {st.label}
+                              </button>
+                            )
+                          }}
+                        </For>
+                      </div>
 
                       <Show when={showProposeForm()}>
                         <div style={{ padding: '12px', border: '1px solid var(--accent-border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
@@ -578,7 +859,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             <button
                               type="button"
                               class="btn btn-primary"
-                              disabled={proposeSubmitting()}
+                              disabled={proposeSubmitting() || isViewer()}
                               onClick={() => void handlePropose(pb().id)}
                               style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
                             >
@@ -588,107 +869,121 @@ export default function PlaybooksPage(_props: { store?: any }) {
                         </div>
                       </Show>
 
-                      {/* Preflight, Toolbox, Steps, Proof Grid */}
-                      <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
-                        <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)' }}>
-                          <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)', 'margin-bottom': '6px' }}>
-                            Toolbox Contract (Narrow-Only)
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', 'line-height': 1.6 }}>
-                            <div>allowed: {pb().toolbox.allowedTools.join(', ') || 'all'}</div>
-                            <div>denied: {pb().toolbox.deniedTools.join(', ') || 'none'}</div>
-                            <div>bashAllowlist: {pb().toolbox.bashAllowlist.join(', ') || 'none'}</div>
-                            <div>
-                              caps: calls={pb().toolbox.budgetCaps?.maxToolCalls ?? 'default'} · cost=${pb().toolbox.budgetCaps?.maxCostUSD ?? 'default'}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)' }}>
-                          <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)', 'margin-bottom': '6px' }}>
-                            Preflight & Proof Gates
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', 'line-height': 1.6 }}>
-                            <div>dimensions: {pb().preflight.dimensions.join(', ')}</div>
-                            <div>requiredFields: {pb().preflight.requiredFields.map((r: any) => `${r.key}(L${r.levelIfMissing})`).join(', ') || 'none'}</div>
-                            <div>proofChecks: {pb().proof.requiredChecks.join(', ')}</div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Ordered Steps */}
-                      <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                        <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
-                          Procedure Steps
-                        </div>
-                        <For each={pb().steps ?? []}>
-                          {(st: any, idx) => (
-                            <div style={{ padding: '8px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-app)' }}>
-                              <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
-                                {idx() + 1}. {st.title}
-                              </div>
-                              <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
-                                {st.instructions}
-                              </div>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-
-                      {/* Revisions & Audit History */}
-                      <Show when={(d().revisions ?? []).length > 0}>
+                      <Show when={detailTab() === 'overview'}>
+                        <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0, 'line-height': 1.5 }}>
+                          {pb().instructions}
+                        </p>
                         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                           <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
-                            Revision Ledger ({d().revisions.length})
+                            Procedure Steps
                           </div>
-                          <For each={d().revisions}>
-                            {(rev: PlaybookRevisionRow) => (
-                              <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', padding: '7px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
-                                <span>
-                                  v{rev.version} · <strong style={{ color: stateColor(rev.state) }}>{rev.state}</strong> · by {rev.createdBy} · sha:{rev.artifactHash.slice(0, 10)}
-                                </span>
-                                <Show when={rev.state === 'deprecated' || rev.state === 'suspended'}>
-                                  <button
-                                    type="button"
-                                    class="btn btn-ghost"
-                                    onClick={() => {
-                                      setRationales((prev) => ({
-                                        ...prev,
-                                        [`${rev.playbookId}@${rev.version}`]: 'Restored from governance ledger',
-                                      }))
-                                      void handleDecision(rev.playbookId, rev.version, 'restore')
-                                    }}
-                                    style={{ padding: '3px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)' }}
-                                  >
-                                    Restore
-                                  </button>
-                                </Show>
+                          <For each={pb().steps ?? []}>
+                            {(st: any, idx) => (
+                              <div style={{ padding: '8px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-app)' }}>
+                                <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
+                                  {idx() + 1}. {st.title}
+                                </div>
+                                <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
+                                  {st.instructions}
+                                </div>
                               </div>
                             )}
                           </For>
                         </div>
                       </Show>
 
-                      <div>
-                        <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)', 'margin-bottom': '4px' }}>
-                          Canonical YAML Source (Git Canonical · sha256:{d().artifactHash?.slice(0, 12)})
+                      <Show when={detailTab() === 'preflight'}>
+                        <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                          <div>riskTier: {pb().preflight.riskTier}</div>
+                          <div>dimensions: {pb().preflight.dimensions.join(', ')}</div>
+                          <div>requiredFields: {pb().preflight.requiredFields.map((r: any) => `${r.key}(L${r.levelIfMissing})`).join(', ') || 'none'}</div>
+                          <div>explainStopTemplate: {pb().preflight.explainStopTemplate}</div>
                         </div>
-                        <pre
-                          style={{
-                            padding: '12px',
-                            background: 'var(--bg-app)',
-                            border: '1px solid var(--border)',
-                            'border-radius': 'var(--r-md)',
-                            'font-family': 'var(--font-mono)',
-                            'font-size': 'var(--fs-2xs)',
-                            overflow: 'auto',
-                            'max-height': '320px',
-                            color: 'var(--fg)',
-                          }}
-                        >
+                      </Show>
+
+                      <Show when={detailTab() === 'toolbox'}>
+                        <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', 'line-height': 1.6 }}>
+                          <div>permissionsCap: {pb().toolbox.permissionsCap} · leanProfile: {String(pb().toolbox.leanProfile)}</div>
+                          <div>allowed: {pb().toolbox.allowedTools.join(', ') || 'all'}</div>
+                          <div>denied: {pb().toolbox.deniedTools.join(', ') || 'none'}</div>
+                          <div>bashAllowlist: {pb().toolbox.bashAllowlist.join(', ') || 'none'}</div>
+                          <div>pathAllowlist: {pb().toolbox.pathAllowlist.join(', ') || 'workspace-wide'}</div>
+                          <div>caps: calls={pb().toolbox.budgetCaps?.maxToolCalls ?? 'default'} · wall={pb().toolbox.budgetCaps?.maxWallClockMs ?? 'default'}ms · cost=${pb().toolbox.budgetCaps?.maxCostUSD ?? 'default'}</div>
+                        </div>
+                      </Show>
+
+                      <Show when={detailTab() === 'proof'}>
+                        <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                          <div>requiredChecks: {pb().proof.requiredChecks.join(', ')}</div>
+                          <div>failMissionOnUnverified: {String(pb().proof.failMissionOnUnverified)}</div>
+                          <div>canonical sha256: {d().artifactHash}</div>
+                        </div>
+                        <pre style={{ padding: '12px', background: 'var(--bg-app)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-2xs)', overflow: 'auto', 'max-height': '320px', color: 'var(--fg)' }}>
                           {d().yamlContent}
                         </pre>
-                      </div>
+                      </Show>
+
+                      <Show when={detailTab() === 'versions'}>
+                        <Show when={(d().revisions ?? []).length > 0}>
+                          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                            <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
+                              Immutable Revision Ledger ({d().revisions.length})
+                            </div>
+                            <For each={d().revisions}>
+                              {(rev: PlaybookRevisionRow) => (
+                                <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px', padding: '7px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
+                                  <span>
+                                    v{rev.version} · <strong style={{ color: stateColor(rev.state) }}>{stateIcon(rev.state)} {rev.state}</strong> · by {rev.createdBy} · sha:{rev.artifactHash.slice(0, 10)}
+                                  </span>
+                                  <Show when={rev.state === 'deprecated' || rev.state === 'suspended'}>
+                                    <button
+                                      type="button"
+                                      class="btn btn-ghost"
+                                      disabled={busyDecision() !== null || isViewer()}
+                                      onClick={() =>
+                                        openConfirmDecision(
+                                          rev.playbookId,
+                                          rev.version,
+                                          'restore',
+                                          `Restore ${rev.playbookId}@${rev.version}`,
+                                        )
+                                      }
+                                      style={{ padding: '3px 8px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)' }}
+                                    >
+                                      Restore Version
+                                    </button>
+                                  </Show>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+
+                        <Show when={(d().auditTrail ?? []).length > 0}>
+                          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                            <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': 700, 'text-transform': 'uppercase', color: 'var(--fg-muted)' }}>
+                              Governance Audit Log ({d().auditTrail.length})
+                            </div>
+                            <For each={d().auditTrail}>
+                              {(au: any) => (
+                                <div style={{ padding: '8px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-app)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', display: 'flex', 'flex-direction': 'column', gap: '3px' }}>
+                                  <div style={{ display: 'flex', 'justify-content': 'space-between', 'flex-wrap': 'wrap', gap: '6px' }}>
+                                    <span>
+                                      <strong>{au.action}</strong> · v{au.version} ({au.fromState} → {au.toState}) · actor:{au.actorId} ({au.actorRole})
+                                    </span>
+                                    <span style={{ color: 'var(--fg-faint)' }}>
+                                      {au.signature ? 'HMAC-signed · ' : ''}{new Date(au.createdAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-sans)' }}>
+                                    {au.rationale}
+                                  </div>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </Show>
                     </div>
                   )
                 }}
@@ -698,16 +993,16 @@ export default function PlaybooksPage(_props: { store?: any }) {
 
           {/* Section 3: Approval Center */}
           <Show when={subTab() === 'approvals'}>
-            <div class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+            <div id="pb-panel-approvals" role="tabpanel" aria-labelledby="pb-tab-approvals" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
               <div style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)' }}>Playbook Approval Center</div>
               <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0 }}>
-                Review YAML diffs, enforce two-person governance & rationale logging, and promote or reject proposed revisions.
+                Side-by-side version comparison, security impact review, quorum enforcement, and rationale-logged decisions.
               </p>
               <Show
                 when={pendingApprovals().length > 0}
                 fallback={
                   <div style={{ padding: '16px', background: 'var(--bg-app)', border: '1px dashed var(--border)', 'border-radius': 'var(--r-md)', 'text-align': 'center', color: 'var(--fg-faint)', 'font-size': 'var(--fs-xs)' }}>
-                    No pending playbook revisions awaiting approval. All active playbooks are verified.
+                    No pending approvals. All active playbooks are verified.
                   </div>
                 }
               >
@@ -715,6 +1010,12 @@ export default function PlaybooksPage(_props: { store?: any }) {
                   {(rev) => {
                     const key = () => `${rev.playbookId}@${rev.version}`
                     const diffLines = () => buildLineDiff(rev.baselineYamlContent, rev.yamlContent)
+                    const baseMeta = () => parseYamlSummary(rev.baselineYamlContent)
+                    const propMeta = () => parseYamlSummary(rev.yamlContent)
+                    const capEscalated = () =>
+                      baseMeta().permissionsCap &&
+                      propMeta().permissionsCap &&
+                      baseMeta().permissionsCap !== propMeta().permissionsCap
                     return (
                       <div style={{ padding: '14px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
                         <div style={{ display: 'flex', 'justify-content': 'space-between', 'flex-wrap': 'wrap', gap: '8px' }}>
@@ -722,7 +1023,24 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             {rev.playbookId} · v{rev.version}
                           </div>
                           <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: stateColor(rev.state) }}>
-                            ● {rev.state} · author: {rev.createdBy} · baseline: {rev.baselineVersion ?? 'none'}
+                            {stateIcon(rev.state)} {rev.state} · author: {rev.createdBy} · approvals: {(rev.approvers ?? []).length}/{rev.requiredApprovals ?? 1}
+                          </div>
+                        </div>
+
+                        {/* Version comparison & security impact summary */}
+                        <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
+                          <div style={{ padding: '8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-surface)' }}>
+                            <div style={{ color: 'var(--fg-faint)' }}>Existing Approved</div>
+                            <div>{rev.baselineVersion ? `v${rev.baselineVersion}` : 'none'} · cap:{baseMeta().permissionsCap ?? '—'} · risk:{baseMeta().riskTier ?? '—'}</div>
+                          </div>
+                          <div style={{ padding: '8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-surface)' }}>
+                            <div style={{ color: 'var(--fg-faint)' }}>Proposed Revision</div>
+                            <div>
+                              v{rev.version} · cap:{propMeta().permissionsCap ?? '—'} · risk:{propMeta().riskTier ?? '—'}
+                              <Show when={capEscalated()}>
+                                {' · '}<span style={{ color: 'var(--warn)', 'font-weight': 700 }}>permission impact</span>
+                              </Show>
+                            </div>
                           </div>
                         </div>
 
@@ -748,6 +1066,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             placeholder="Required governance rationale..."
                             value={rationales()[key()] ?? ''}
                             onInput={(e) => setRationales((prev) => ({ ...prev, [key()]: e.currentTarget.value }))}
+                            disabled={isViewer()}
                             style={{
                               flex: '1',
                               'min-width': '220px',
@@ -762,16 +1081,16 @@ export default function PlaybooksPage(_props: { store?: any }) {
                           <button
                             type="button"
                             class="btn btn-primary"
-                            disabled={busyDecision() !== null}
+                            disabled={busyDecision() !== null || isViewer()}
                             onClick={() => void handleDecision(rev.playbookId, rev.version, 'approve')}
                             style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
                           >
-                            Approve
+                            Approve & Promote
                           </button>
                           <button
                             type="button"
                             class="btn btn-ghost"
-                            disabled={busyDecision() !== null}
+                            disabled={busyDecision() !== null || isViewer()}
                             onClick={() => void handleDecision(rev.playbookId, rev.version, 'request_changes')}
                             style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
                           >
@@ -780,8 +1099,15 @@ export default function PlaybooksPage(_props: { store?: any }) {
                           <button
                             type="button"
                             class="btn btn-danger-ghost"
-                            disabled={busyDecision() !== null}
-                            onClick={() => void handleDecision(rev.playbookId, rev.version, 'reject')}
+                            disabled={busyDecision() !== null || isViewer()}
+                            onClick={() =>
+                              openConfirmDecision(
+                                rev.playbookId,
+                                rev.version,
+                                'reject',
+                                `Reject ${rev.playbookId}@${rev.version}`,
+                              )
+                            }
                             style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--danger-border)' }}
                           >
                             Reject
@@ -797,7 +1123,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
 
           {/* Section 4: Execution History */}
           <Show when={subTab() === 'history'}>
-            <div class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+            <div id="pb-panel-history" role="tabpanel" aria-labelledby="pb-tab-history" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
               <div style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)' }}>Playbook Execution History</div>
               <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0 }}>
                 Mission sessions bound to versioned playbooks with preflight gate levels and independent proof verdicts.
@@ -816,7 +1142,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                       <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px', padding: '10px 12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-app)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
                         <div>
                           <span style={{ 'font-weight': 700, color: 'var(--fg)' }}>{row.playbookId}@{row.playbookVersion}</span>
-                          {' · '}session:{row.sessionID.slice(0, 12)}
+                          {' · '}sha:{row.playbookHash?.slice(0, 10) ?? '—'}
                           {' · '}gate:L{row.gateLevel ?? 0}
                           {' · '}mutations:{row.mutatingCount ?? 0}
                         </div>
@@ -824,6 +1150,20 @@ export default function PlaybooksPage(_props: { store?: any }) {
                           <span style={{ 'font-weight': 700, color: row.verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)' }}>
                             {row.verdict ?? 'UNVERIFIED'}
                           </span>
+                          <a
+                            href={`#/missions/${encodeURIComponent(row.sessionID)}`}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              window.dispatchEvent(
+                                new CustomEvent('mira:navigate-workspace', {
+                                  detail: { workspace: 'missions', path: row.sessionID },
+                                }),
+                              )
+                            }}
+                            style={{ color: 'var(--accent)', 'text-decoration': 'none' }}
+                          >
+                            Mission {row.sessionID.slice(0, 8)} →
+                          </a>
                           <span style={{ color: 'var(--fg-faint)' }}>
                             {new Date(row.createdAt).toLocaleString()}
                           </span>
@@ -838,7 +1178,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
 
           {/* Section 5: Evolution Proposals */}
           <Show when={subTab() === 'proposals'}>
-            <div class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+            <div id="pb-panel-proposals" role="tabpanel" aria-labelledby="pb-tab-proposals" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
               <div style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)' }}>Evolution Proposals</div>
               <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0 }}>
                 Proposed playbook revisions tracked independently from active approved procedures until human governance approves.
@@ -863,7 +1203,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             </Show>
                           </div>
                           <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
-                            state: <span style={{ color: stateColor(prop.state) }}>{prop.state}</span> · author: {prop.createdBy} · sha:{prop.artifactHash.slice(0, 10)}
+                            state: <span style={{ color: stateColor(prop.state) }}>{stateIcon(prop.state)} {prop.state}</span> · author: {prop.createdBy} · sha:{prop.artifactHash.slice(0, 10)}
                           </div>
                         </div>
                         <Show when={prop.state === 'draft' || prop.state === 'under_review'}>
@@ -873,7 +1213,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
                             onClick={() => setSubTab('approvals')}
                             style={{ padding: '5px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
                           >
-                            Inspect & Decide →
+                            Send to Approval Center →
                           </button>
                         </Show>
                       </div>
@@ -885,6 +1225,81 @@ export default function PlaybooksPage(_props: { store?: any }) {
           </Show>
         </div>
       </div>
+
+      {/* Confirmation dialog requiring rationale before Reject, Suspend, or Restore */}
+      <Show when={confirmDecision()}>
+        {(c) => (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pb-confirm-title"
+            style={{
+              position: 'fixed',
+              inset: '0',
+              background: 'rgba(0, 0, 0, 0.55)',
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'center',
+              padding: '16px',
+              'z-index': 1200,
+            }}
+          >
+            <div
+              class="card"
+              style={{
+                width: 'min(440px, 100%)',
+                padding: '16px',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-strong)',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '10px',
+              }}
+            >
+              <div id="pb-confirm-title" style={{ 'font-size': 'var(--fs-sm)', 'font-weight': 700 }}>
+                Confirm Governance Action: {c().label}
+              </div>
+              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+                Provide a non-empty audit rationale for {c().action} on {c().playbookId}@{c().version}.
+              </div>
+              <textarea
+                rows={3}
+                value={confirmRationale()}
+                onInput={(e) => setConfirmRationale(e.currentTarget.value)}
+                placeholder="Enter required audit rationale..."
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  'border-radius': 'var(--r-sm)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--fg)',
+                  'font-size': 'var(--fs-xs)',
+                }}
+              />
+              <div style={{ display: 'flex', 'justify-content': 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => setConfirmDecision(null)}
+                  style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class={c().action === 'restore' ? 'btn btn-primary' : 'btn btn-danger-ghost'}
+                  disabled={!confirmRationale().trim() || busyDecision() !== null}
+                  onClick={() => void submitConfirmedDecision()}
+                  style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--danger-border)' }}
+                >
+                  Confirm {c().action}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
     </div>
   )
 }

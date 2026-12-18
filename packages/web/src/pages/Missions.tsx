@@ -1457,6 +1457,9 @@ export default function MissionsPage(props: {
                             {meta()}
                             <Show when={missionProof() || missionPreflight()}>
                               {' · '}playbook:{(missionProof() ?? missionPreflight())?.playbookId}@{(missionProof() ?? missionPreflight())?.playbookVersion}
+                              <Show when={missionPreflight()}>
+                                {' · '}Preflight L{missionPreflight().gateLevel}
+                              </Show>
                               <Show when={missionProof()}>
                                 {' · '}
                                 <span style={{ color: missionProof().verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)', 'font-weight': 700 }}>
@@ -2336,6 +2339,31 @@ export default function MissionsPage(props: {
                               </Show>
                             }
                           >
+                            <Show when={(missionProof() ?? missionPreflight())?.playbookId}>
+                              {(pid) => (
+                                <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px', padding: '8px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-surface)' }}>
+                                  <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
+                                    Bound Playbook: <strong style={{ color: 'var(--fg)' }}>{pid()}</strong>@{(missionProof() ?? missionPreflight())?.playbookVersion}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="btn btn-ghost"
+                                    onClick={() => {
+                                      const hash = `/playbooks/${encodeURIComponent(pid())}`
+                                      window.location.hash = hash
+                                      window.dispatchEvent(
+                                        new CustomEvent('mira:navigate-workspace', {
+                                          detail: { workspace: 'playbooks', hash },
+                                        }),
+                                      )
+                                    }}
+                                    style={{ padding: '4px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
+                                  >
+                                    Inspect Playbook →
+                                  </button>
+                                </div>
+                              )}
+                            </Show>
                             <Show when={missionPreflight()}>
                               {(pf) => {
                                 const parsed = () => {

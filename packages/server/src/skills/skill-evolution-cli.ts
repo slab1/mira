@@ -76,9 +76,10 @@ export function runSkillEvolutionCli(
           artifactHash: reg.bindingFor(slug, h),
           decidedAt: Date.now(),
         }
-        reg.approve(slug, h, receipt, signReceipt(receipt) ?? undefined)
+        const sig = signReceipt(receipt) ?? undefined
+        reg.approve(slug, h, receipt, sig)
         io.out(
-          `approved ${slug}@${h.slice(0, 12)} by ${approver}${signReceipt(receipt) ? ' (signed)' : ' (UNSIGNED, --allow-unsigned)'}`,
+          `approved ${slug}@${h.slice(0, 12)} by ${approver}${sig ? ' (signed)' : ' (UNSIGNED, --allow-unsigned)'}`,
         )
         return 0
       }

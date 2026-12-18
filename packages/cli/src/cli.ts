@@ -263,8 +263,8 @@ Usage:
   mira agent list                                         List 15 agents (code/ask/plan + lane)
   mira agent preview <name>                               Preview allowlist for agent
   mira playbook list | inspect <id> | pending | history   Manage operational playbooks
-  mira playbook propose <id> --file <yaml> [--submit]     Propose a new playbook revision
-  mira playbook approve|reject|suspend|restore <id> <ver> --reason "..."  Govern playbook revision
+  mira playbook propose <id> --file <yaml> [--parent <ver>] [--draft]  Propose a playbook revision
+  mira playbook approve|request-changes|reject|suspend|restore <id> <ver> --reason "..."  Govern revision
   mira mission proof <sessionId>                          Inspect mission preflight & proof bundle
   mira skill list                                         List skills (SKILL.md packs)
   mira command list                                       List slash commands (/new, /compact, /models...)
@@ -661,6 +661,7 @@ async function cmdPlaybookHistory(): Promise<void> {
 async function cmdPlaybookPropose(opts: Record<string, string | boolean>): Promise<void> {
   const id = String(opts['1'] ?? opts['id'] ?? '').trim()
   const file = String(opts['file'] ?? opts['f'] ?? '').trim()
+  const parentVersionRaw = typeof opts['parent'] === 'string' ? opts['parent'].trim() : ''
   if (!id || !file) {
     console.error('playbook propose requires <id> --file <yaml-path>')
     process.exit(1)
@@ -669,7 +670,11 @@ async function cmdPlaybookPropose(opts: Record<string, string | boolean>): Promi
   const submitForReview = opts['draft'] ? false : true
   const res = await apiFetch(`/playbooks/${encodeURIComponent(id)}/proposals`, {
     method: 'POST',
-    body: JSON.stringify({ yamlContent, submitForReview }),
+    body: JSON.stringify({
+      yamlContent,
+      ...(parentVersionRaw ? { parentVersion: parentVersionRaw } : {}),
+      submitForReview,
+    }),
   })
   if (!res.ok) {
     console.error(`playbook propose failed: ${res.status} ${await res.text()}`)
@@ -1623,12 +1628,14 @@ async function main(): Promise<void> {
         sub === 'reject' ||
         sub === 'suspend' ||
         sub === 'restore' ||
-        sub === 'request_changes'
+        sub === 'request_changes' ||
+        sub === 'request-changes'
       ) {
-        await cmdPlaybookDecision(sub, opts)
+        const normalizedAction = sub === 'request-changes' ? 'request_changes' : sub
+        await cmdPlaybookDecision(normalizedAction, opts)
       } else {
         console.error(
-          `unknown playbook subcommand: ${sub ?? ''} — try: list, inspect, pending, history, propose, approve, reject, suspend, restore`,
+          `unknown playbook subcommand: ${sub ?? ''} — try: list, inspect, pending, history, propose, approve, request-changes, reject, suspend, restore`,
         )
         process.exit(1)
       }

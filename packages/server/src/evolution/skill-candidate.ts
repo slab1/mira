@@ -25,7 +25,7 @@ import {
   scanSkillContent,
   type SkillScanReport,
 } from '../skills/scanner.js'
-import { loadSigningKeys, SIGNING_KEY_ENV } from './approval-signing.js'
+import { loadSigningKeys } from './approval-signing.js'
 
 export type SkillCandidateState =
   | 'PROPOSED'
@@ -654,7 +654,14 @@ export class SkillCandidateRegistry {
 
   private ensureTables(): void {
     if (!this.db) return
-    const sqlite = (this.db as unknown as { sqlite: { exec: (sql: string) => void } }).sqlite
+    const sqlite = (
+      this.db as unknown as {
+        sqlite: {
+          exec: (sql: string) => void
+          prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] }
+        }
+      }
+    ).sqlite
     sqlite.exec(`
       CREATE TABLE IF NOT EXISTS skill_candidates (
         id TEXT PRIMARY KEY,
@@ -668,6 +675,8 @@ export class SkillCandidateRegistry {
         state TEXT NOT NULL,
         evidence_json TEXT,
         evidence_hash TEXT,
+        held_out_set_hash TEXT,
+        baseline_config_hash TEXT,
         approval_receipt_json TEXT,
         approval_signature TEXT,
         created_at INTEGER NOT NULL,
@@ -688,6 +697,15 @@ export class SkillCandidateRegistry {
       );
       CREATE INDEX IF NOT EXISTS idx_skill_versions_slug_active ON skill_versions(skill_slug, is_active);
     `)
+    const cols = (
+      sqlite.prepare('PRAGMA table_info(skill_candidates)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
+    if (!cols.includes('held_out_set_hash')) {
+      sqlite.exec('ALTER TABLE skill_candidates ADD COLUMN held_out_set_hash TEXT')
+    }
+    if (!cols.includes('baseline_config_hash')) {
+      sqlite.exec('ALTER TABLE skill_candidates ADD COLUMN baseline_config_hash TEXT')
+    }
   }
 
   public registerInitialVersion(opts: {
@@ -786,9 +804,17 @@ export class SkillCandidateRegistry {
       const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
       sqlite.prepare(`
         UPDATE skill_candidates
-        SET state = ?, evidence_json = ?, evidence_hash = ?, updated_at = ?
+        SET state = ?, evidence_json = ?, evidence_hash = ?, held_out_set_hash = ?, baseline_config_hash = ?, updated_at = ?
         WHERE id = ?
-      `).run(candidate.state, JSON.stringify(result), result.evidenceHash, candidate.updatedAt, candidate.id)
+      `).run(
+        candidate.state,
+        JSON.stringify(result),
+        result.evidenceHash,
+        candidate.heldOutSetHash ?? null,
+        candidate.baselineConfigHash ?? null,
+        candidate.updatedAt,
+        candidate.id,
+      )
     } else {
       this.inMemCandidates.set(candidate.id, candidate)
     }
@@ -847,20 +873,38 @@ export class SkillCandidateRegistry {
     }
 
     const receipt = JSON.parse(candidate.approvalReceiptJson) as EvidenceBoundApprovalReceipt
+    const recomputedCandidateHash = sha256(candidate.candidateContent)
+    if (
+      recomputedCandidateHash !== candidate.candidateHash ||
+      candidate.candidateHash !== receipt.artifactHash ||
+      candidate.evaluationEvidenceHash !== receipt.evaluationEvidenceHash ||
+      candidate.heldOutSetHash !== receipt.heldOutSetHash ||
+      candidate.baselineConfigHash !== receipt.baselineConfigHash
+    ) {
+      throw new Error(
+        'Approval receipt verification failed — candidate content or evidence has been tampered with',
+      )
+    }
+
     const valid = verifyEvidenceBoundApproval({
       receipt,
       signature: candidate.approvalSignature,
       candidate,
       evidence: {
-        evidenceHash: receipt.evaluationEvidenceHash,
-        heldOutSetHash: receipt.heldOutSetHash,
-        baselineConfigHash: receipt.baselineConfigHash,
+        evidenceHash: candidate.evaluationEvidenceHash ?? '',
+        heldOutSetHash: candidate.heldOutSetHash ?? '',
+        baselineConfigHash: candidate.baselineConfigHash ?? '',
       },
       signingKey: opts.signingKey,
     })
 
-    if (!valid && opts.signingKey) {
-      throw new Error('Approval receipt verification failed — candidate content or evidence has been tampered with')
+    const hasSigningKey = Boolean(
+      opts.signingKey || loadSigningKeys().length > 0 || process.env.MIRA_APPROVAL_SECRET,
+    )
+    if (!valid && (hasSigningKey || candidate.approvalSignature)) {
+      throw new Error(
+        'Approval receipt verification failed — candidate content or evidence has been tampered with',
+      )
     }
 
     const parsed = parseFrontmatter(candidate.candidateContent)
@@ -996,7 +1040,9 @@ export class SkillCandidateRegistry {
         proposedBy: r.proposed_by as string,
         rationale: r.rationale as string,
         state: r.state as SkillCandidateState,
-        evidenceHash: (r.evidence_hash as string) || undefined,
+        evaluationEvidenceHash: (r.evidence_hash as string) || undefined,
+        heldOutSetHash: (r.held_out_set_hash as string) || undefined,
+        baselineConfigHash: (r.baseline_config_hash as string) || undefined,
         approvalReceiptJson: (r.approval_receipt_json as string) || undefined,
         approvalSignature: (r.approval_signature as string) || undefined,
         createdAt: Number(r.created_at),
@@ -1022,7 +1068,9 @@ export class SkillCandidateRegistry {
         proposedBy: r.proposed_by as string,
         rationale: r.rationale as string,
         state: r.state as SkillCandidateState,
-        evidenceHash: (r.evidence_hash as string) || undefined,
+        evaluationEvidenceHash: (r.evidence_hash as string) || undefined,
+        heldOutSetHash: (r.held_out_set_hash as string) || undefined,
+        baselineConfigHash: (r.baseline_config_hash as string) || undefined,
         approvalReceiptJson: (r.approval_receipt_json as string) || undefined,
         approvalSignature: (r.approval_signature as string) || undefined,
         createdAt: Number(r.created_at),
@@ -1074,11 +1122,19 @@ export class SkillCandidateRegistry {
     if (this.db) {
       const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
       sqlite.prepare(`
-        INSERT OR REPLACE INTO skill_candidates (
+        INSERT INTO skill_candidates (
           id, skill_slug, base_version_hash, candidate_diff, candidate_content, candidate_hash,
-          proposed_by, rationale, state, evidence_hash, approval_receipt_json, approval_signature,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          proposed_by, rationale, state, evidence_hash, held_out_set_hash, baseline_config_hash,
+          approval_receipt_json, approval_signature, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          state = excluded.state,
+          evidence_hash = COALESCE(excluded.evidence_hash, skill_candidates.evidence_hash),
+          held_out_set_hash = COALESCE(excluded.held_out_set_hash, skill_candidates.held_out_set_hash),
+          baseline_config_hash = COALESCE(excluded.baseline_config_hash, skill_candidates.baseline_config_hash),
+          approval_receipt_json = excluded.approval_receipt_json,
+          approval_signature = excluded.approval_signature,
+          updated_at = excluded.updated_at
       `).run(
         c.id,
         c.skillSlug,
@@ -1089,7 +1145,9 @@ export class SkillCandidateRegistry {
         c.proposedBy,
         c.rationale,
         c.state,
-        c.evidenceHash ?? null,
+        c.evaluationEvidenceHash ?? null,
+        c.heldOutSetHash ?? null,
+        c.baselineConfigHash ?? null,
         c.approvalReceiptJson ?? null,
         c.approvalSignature ?? null,
         c.createdAt,

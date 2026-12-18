@@ -6,7 +6,14 @@ import {
   type MissionPreflightRecord,
   type MissionProofBundle,
 } from './types.js'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { isRole, roleAtLeast, type Role } from '../auth/roles.js'
+import {
+  signReceipt,
+  signingEnabled,
+  verifyReceipt,
+  type ApprovalReceipt,
+} from '../evolution/approval-signing.js'
 
 export type PlaybookApprovalAction =
   | 'approve'
@@ -50,6 +57,8 @@ export function ensurePlaybookTables(db: MiraDB): void {
           parent_version TEXT,
           created_by TEXT NOT NULL,
           evidence_json TEXT,
+          approvers_json TEXT,
+          required_approvals INTEGER NOT NULL DEFAULT 1,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL,
           UNIQUE(playbook_id, version)
@@ -105,13 +114,39 @@ export function ensurePlaybookTables(db: MiraDB): void {
         );
         CREATE INDEX IF NOT EXISTS mission_proof_session_idx ON mission_proof_bundles(session_id, created_at);
       `)
+      if (typeof sqlite?.prepare === 'function') {
+        const cols = (sqlite.prepare('PRAGMA table_info(playbook_revisions)').all() as Array<{ name: string }>).map(
+          (c) => c.name,
+        )
+        if (!cols.includes('approvers_json')) {
+          sqlite.exec('ALTER TABLE playbook_revisions ADD COLUMN approvers_json TEXT')
+        }
+        if (!cols.includes('required_approvals')) {
+          sqlite.exec('ALTER TABLE playbook_revisions ADD COLUMN required_approvals INTEGER NOT NULL DEFAULT 1')
+        }
+      }
     }
   } catch (err) {
     console.warn('[playbooks] Failed to initialize playbook tables:', err)
   }
 }
 
-function mapRevisionRow(row: any): PlaybookRevision {
+function parseApproversJson(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function mapRevisionRow(row: any): PlaybookRevision & { approvers?: string[]; requiredApprovals?: number } {
+  const approvers = parseApproversJson(row.approvers_json)
+  const requiredApprovals =
+    typeof row.required_approvals === 'number' && row.required_approvals >= 1
+      ? row.required_approvals
+      : 1
   return {
     id: row.id,
     playbookId: row.playbook_id,
@@ -122,8 +157,27 @@ function mapRevisionRow(row: any): PlaybookRevision {
     parentVersion: row.parent_version ?? undefined,
     createdBy: row.created_by,
     evidenceJson: row.evidence_json ?? undefined,
+    approvers,
+    requiredApprovals,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  }
+}
+
+function buildPlaybookReceipt(payload: {
+  playbookId: string
+  version: string
+  artifactHash: string
+  actorId: string
+  createdAt: number
+}): ApprovalReceipt {
+  return {
+    id: `playbook:${payload.playbookId}@${payload.version}`,
+    approved: true,
+    authoritative: true,
+    approver: payload.actorId,
+    artifactHash: payload.artifactHash,
+    decidedAt: payload.createdAt,
   }
 }
 
@@ -136,10 +190,46 @@ function signAuditReceipt(payload: {
   actorId: string
   createdAt: number
 }): string | undefined {
+  if (signingEnabled()) {
+    const sig = signReceipt(buildPlaybookReceipt(payload))
+    if (sig) return sig
+  }
   const secret = process.env.MIRA_APPROVAL_SECRET
   if (!secret) return undefined
   const canonical = `${payload.playbookId}:${payload.version}:${payload.artifactHash}:${payload.action}:${payload.toState}:${payload.actorId}:${payload.createdAt}`
   return createHmac('sha256', secret).update(canonical).digest('hex')
+}
+
+export function verifyPlaybookAuditSignature(entry: PlaybookAuditEntry): boolean {
+  if (!entry.signature) return false
+  if (signingEnabled()) {
+    const receipt = buildPlaybookReceipt({
+      playbookId: entry.playbookId,
+      version: entry.version,
+      artifactHash: entry.artifactHash,
+      actorId: entry.actorId,
+      createdAt: entry.createdAt,
+    })
+    if (verifyReceipt(receipt, entry.signature)) return true
+  }
+  const secret = process.env.MIRA_APPROVAL_SECRET
+  if (!secret) return false
+  const canonical = `${entry.playbookId}:${entry.version}:${entry.artifactHash}:${entry.action}:${entry.toState}:${entry.actorId}:${entry.createdAt}`
+  const expected = createHmac('sha256', secret).update(canonical).digest()
+  const provided = Buffer.from(entry.signature, 'hex')
+  if (provided.length !== expected.length) return false
+  return timingSafeEqual(expected, provided)
+}
+
+function loadConfiguredOperators(explicit?: string[] | null): string[] | null {
+  if (explicit !== undefined) return explicit
+  const raw = process.env.MIRA_OPERATORS
+  if (!raw?.trim()) return null
+  const list = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return list.length > 0 ? list : null
 }
 
 export function seedPlaybookRevisionIfMissing(
@@ -235,19 +325,25 @@ export function proposePlaybookRevision(
     yamlContent: string
     parentVersion?: string
     createdBy: string
+    actorRole?: string
     evidence?: Record<string, unknown>
     submitForReview?: boolean
+    twoPersonRule?: boolean
+    requiredApprovals?: number
   },
-): PlaybookRevision {
+): PlaybookRevision & { approvers?: string[]; requiredApprovals?: number } {
   ensurePlaybookTables(db)
+  if (opts.actorRole !== undefined && (!isRole(opts.actorRole) || !roleAtLeast(opts.actorRole, 'operator'))) {
+    throw new Error(`forbidden: role "${opts.actorRole}" cannot propose playbook revisions`)
+  }
   const sqlite = getSqlite(db)
   const existing = sqlite
-    .prepare('SELECT id, state FROM playbook_revisions WHERE playbook_id = ? AND version = ?')
-    .get(opts.playbookId, opts.version) as { id: string; state: string } | undefined
+    .prepare('SELECT id, state, created_at FROM playbook_revisions WHERE playbook_id = ? AND version = ?')
+    .get(opts.playbookId, opts.version) as { id: string; state: string; created_at: number } | undefined
 
-  if (existing && existing.state === 'approved') {
+  if (existing && existing.state !== 'draft') {
     throw new Error(
-      `Cannot overwrite immutable approved revision ${opts.playbookId}@${opts.version}; propose a new semantic version.`,
+      `Cannot overwrite immutable ${existing.state} revision ${opts.playbookId}@${opts.version}; propose a new semantic version.`,
     )
   }
 
@@ -255,26 +351,54 @@ export function proposePlaybookRevision(
   const hash = computePlaybookHash(opts.yamlContent)
   const state: PlaybookLifecycleState = opts.submitForReview ? 'under_review' : 'draft'
   const id = existing?.id ?? `prev-${randomUUID()}`
+  const createdAt = existing?.created_at ?? now
+  const ops = loadConfiguredOperators()
+  const twoPerson = opts.twoPersonRule ?? Boolean(ops && ops.length >= 2)
+  const requiredApprovals = Math.max(1, opts.requiredApprovals ?? (twoPerson ? 2 : 1))
+  const evidenceStr = opts.evidence ? JSON.stringify(opts.evidence) : null
 
-  sqlite
-    .prepare(
-      `INSERT OR REPLACE INTO playbook_revisions
-       (id, playbook_id, version, state, yaml_content, artifact_hash, parent_version, created_by, evidence_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id,
-      opts.playbookId,
-      opts.version,
-      state,
-      opts.yamlContent,
-      hash,
-      opts.parentVersion ?? null,
-      opts.createdBy,
-      opts.evidence ? JSON.stringify(opts.evidence) : null,
-      now,
-      now,
-    )
+  if (existing) {
+    sqlite
+      .prepare(
+        `UPDATE playbook_revisions
+         SET state = ?, yaml_content = ?, artifact_hash = ?, parent_version = ?, created_by = ?, evidence_json = ?, approvers_json = ?, required_approvals = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        state,
+        opts.yamlContent,
+        hash,
+        opts.parentVersion ?? null,
+        opts.createdBy,
+        evidenceStr,
+        JSON.stringify([]),
+        requiredApprovals,
+        now,
+        id,
+      )
+  } else {
+    sqlite
+      .prepare(
+        `INSERT INTO playbook_revisions
+         (id, playbook_id, version, state, yaml_content, artifact_hash, parent_version, created_by, evidence_json, approvers_json, required_approvals, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        opts.playbookId,
+        opts.version,
+        state,
+        opts.yamlContent,
+        hash,
+        opts.parentVersion ?? null,
+        opts.createdBy,
+        evidenceStr,
+        JSON.stringify([]),
+        requiredApprovals,
+        createdAt,
+        now,
+      )
+  }
 
   return {
     id,
@@ -285,8 +409,10 @@ export function proposePlaybookRevision(
     artifactHash: hash,
     parentVersion: opts.parentVersion,
     createdBy: opts.createdBy,
-    evidenceJson: opts.evidence ? JSON.stringify(opts.evidence) : undefined,
-    createdAt: now,
+    evidenceJson: evidenceStr ?? undefined,
+    approvers: [],
+    requiredApprovals,
+    createdAt,
     updatedAt: now,
   }
 }
@@ -301,8 +427,17 @@ export function transitionPlaybookRevision(
     actorRole: string
     rationale: string
     evidenceRefs?: string[]
+    minApproverRole?: Role
+    operators?: string[] | null
+    twoPersonRule?: boolean
   },
-): { revision: PlaybookRevision; audit: PlaybookAuditEntry } {
+): {
+  revision: PlaybookRevision & { approvers?: string[]; requiredApprovals?: number }
+  audit: PlaybookAuditEntry
+  pendingSecondApproval?: boolean
+  approvers?: string[]
+  requiredApprovals?: number
+} {
   ensurePlaybookTables(db)
   const sqlite = getSqlite(db)
   const row = sqlite
@@ -313,6 +448,22 @@ export function transitionPlaybookRevision(
   }
   const rev = mapRevisionRow(row)
 
+  const minRole = opts.minApproverRole ?? 'operator'
+  if (!opts.actorRole || !isRole(opts.actorRole) || !roleAtLeast(opts.actorRole, minRole)) {
+    throw new Error(
+      `forbidden: role "${opts.actorRole || 'unknown'}" lacks the "${minRole}" playbook governance capability`,
+    )
+  }
+
+  const configuredOps = loadConfiguredOperators(opts.operators)
+  if (
+    configuredOps &&
+    !opts.actorId.startsWith('system:') &&
+    !configuredOps.some((op) => op.trim().toLowerCase() === opts.actorId.trim().toLowerCase())
+  ) {
+    throw new Error(`forbidden: "${opts.actorId}" is not a designated operator (MIRA_OPERATORS)`)
+  }
+
   if (!opts.rationale || !opts.rationale.trim()) {
     throw new Error('Governance decision requires a non-empty rationale')
   }
@@ -321,7 +472,7 @@ export function transitionPlaybookRevision(
   if (
     (opts.action === 'approve' || opts.action === 'restore') &&
     rev.createdBy &&
-    rev.createdBy === opts.actorId &&
+    rev.createdBy.trim().toLowerCase() === opts.actorId.trim().toLowerCase() &&
     !rev.createdBy.startsWith('system:')
   ) {
     throw new Error(`Self-approval forbidden: author "${rev.createdBy}" cannot approve or restore their own revision`)
@@ -362,6 +513,82 @@ export function transitionPlaybookRevision(
   }
 
   const now = Date.now()
+  const twoPersonEnabled =
+    opts.twoPersonRule ??
+    ((rev.requiredApprovals ?? 1) > 1 || Boolean(configuredOps && configuredOps.length >= 2))
+  const requiredApprovals =
+    opts.action === 'approve' || opts.action === 'restore'
+      ? twoPersonEnabled
+        ? Math.max(2, rev.requiredApprovals ?? 2)
+        : Math.max(1, rev.requiredApprovals ?? 1)
+      : rev.requiredApprovals ?? 1
+
+  let collectedApprovers = [...(rev.approvers ?? [])]
+  if ((opts.action === 'approve' || opts.action === 'restore') && requiredApprovals > 1) {
+    const actorNorm = opts.actorId.trim().toLowerCase()
+    if (collectedApprovers.some((a) => a.trim().toLowerCase() === actorNorm)) {
+      throw new Error(
+        `two-person rule: "${opts.actorId}" already recorded an approval for ${opts.playbookId}@${opts.version}; awaiting second distinct operator`,
+      )
+    }
+    collectedApprovers.push(opts.actorId)
+    if (collectedApprovers.length < requiredApprovals) {
+      sqlite
+        .prepare('UPDATE playbook_revisions SET approvers_json = ?, required_approvals = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(collectedApprovers), requiredApprovals, now, rev.id)
+
+      const partialAudit: PlaybookAuditEntry = {
+        id: `paudit-${randomUUID()}`,
+        playbookId: opts.playbookId,
+        version: opts.version,
+        artifactHash: rev.artifactHash,
+        action: opts.action,
+        fromState: rev.state,
+        toState: rev.state,
+        actorId: opts.actorId,
+        actorRole: opts.actorRole,
+        rationale: `[two-person ${collectedApprovers.length}/${requiredApprovals}] ${opts.rationale}`,
+        evidenceRefsJson: opts.evidenceRefs ? JSON.stringify(opts.evidenceRefs) : undefined,
+        createdAt: now,
+      }
+      sqlite
+        .prepare(
+          `INSERT INTO playbook_approval_audit (id, playbook_id, version, artifact_hash, action, from_state, to_state, actor_id, actor_role, rationale, evidence_refs_json, signature, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          partialAudit.id,
+          partialAudit.playbookId,
+          partialAudit.version,
+          partialAudit.artifactHash,
+          partialAudit.action,
+          partialAudit.fromState,
+          partialAudit.toState,
+          partialAudit.actorId,
+          partialAudit.actorRole,
+          partialAudit.rationale,
+          partialAudit.evidenceRefsJson ?? null,
+          null,
+          partialAudit.createdAt,
+        )
+
+      return {
+        revision: {
+          ...rev,
+          approvers: collectedApprovers,
+          requiredApprovals,
+          updatedAt: now,
+        },
+        audit: partialAudit,
+        pendingSecondApproval: true,
+        approvers: collectedApprovers,
+        requiredApprovals,
+      }
+    }
+  } else if (opts.action === 'request_changes' || opts.action === 'reject' || opts.action === 'suspend') {
+    collectedApprovers = []
+  }
+
   if (nextState === 'approved') {
     // Deprecate any currently approved other version cleanly without silent overwrite
     const activeApproved = sqlite
@@ -369,7 +596,7 @@ export function transitionPlaybookRevision(
       .all(opts.playbookId, 'approved', opts.version) as any[]
     for (const prev of activeApproved) {
       sqlite
-        .prepare('UPDATE playbook_revisions SET state = ?, updated_at = ? WHERE id = ?')
+        .prepare("UPDATE playbook_revisions SET state = ?, approvers_json = '[]', updated_at = ? WHERE id = ?")
         .run('deprecated', now, prev.id)
       sqlite
         .prepare(
@@ -395,8 +622,8 @@ export function transitionPlaybookRevision(
   }
 
   sqlite
-    .prepare('UPDATE playbook_revisions SET state = ?, updated_at = ? WHERE id = ?')
-    .run(nextState, now, rev.id)
+    .prepare('UPDATE playbook_revisions SET state = ?, approvers_json = ?, required_approvals = ?, updated_at = ? WHERE id = ?')
+    .run(nextState, JSON.stringify(collectedApprovers), requiredApprovals, now, rev.id)
 
   const signature = signAuditReceipt({
     playbookId: opts.playbookId,
@@ -446,8 +673,17 @@ export function transitionPlaybookRevision(
     )
 
   return {
-    revision: { ...rev, state: nextState, updatedAt: now },
+    revision: {
+      ...rev,
+      state: nextState,
+      approvers: collectedApprovers,
+      requiredApprovals,
+      updatedAt: now,
+    },
     audit,
+    pendingSecondApproval: false,
+    approvers: collectedApprovers,
+    requiredApprovals,
   }
 }
 

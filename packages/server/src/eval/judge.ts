@@ -140,7 +140,7 @@ export async function judge(case_: JudgeCase, opts: JudgeOptions = {}): Promise<
 
   // Live LLM judge via OpenRouter (OpenAI-compatible)
   try {
-    return await llmJudge(case_, rubric, opts, Date.now() - t0)
+    return await llmJudge(case_, rubric, opts, t0)
   } catch (e) {
     console.warn(`[judge] llm judge failed, fallback heuristic: ${(e as Error).message}`)
     return heuristicJudge(case_, rubric, Date.now() - t0)
@@ -194,7 +194,7 @@ async function llmJudge(
   case_: JudgeCase,
   rubric: JudgeRubric,
   opts: JudgeOptions,
-  baseElapsed: number,
+  startedAt: number,
 ): Promise<JudgeVerdict> {
   const model = opts.model ?? process.env.MIRA_JUDGE_MODEL ?? 'openrouter/openai/gpt-4o-mini'
   const apiKey = process.env.OPENROUTER_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
@@ -268,7 +268,7 @@ Return JSON ONLY with shape:
     dimensionScores: dimScores,
     rationale: parsed.rationale ?? '',
     raw: parsed,
-    latencyMs: Date.now() - (Date.now() - baseElapsed),
+    latencyMs: Date.now() - startedAt,
     costUsd: cost,
   }
 }

@@ -51,6 +51,7 @@ const API_ROUTE_PREFIXES = [
   '/artifacts',
   '/changes',
   '/missions',
+  '/playbooks',
   '/cost',
   '/research',
   '/review',

@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { z } from 'zod'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
@@ -19,6 +19,7 @@ import {
   proposePlaybookRevision,
   seedPlaybookRevisionIfMissing,
   transitionPlaybookRevision,
+  verifyPlaybookAuditSignature,
 } from './store.js'
 import { assessPreflight, recordAndPersistPreflight } from './preflight.js'
 import { evaluateAndPersistProof, evaluatePlaybookProof } from './proof.js'
@@ -38,6 +39,9 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  delete process.env.MIRA_APPROVAL_SECRET
+  delete process.env.MIRA_APPROVAL_SIGNING_KEY
+  delete process.env.MIRA_OPERATORS
   try {
     rmSync(tempDir, { recursive: true, force: true })
   } catch {}
@@ -473,4 +477,196 @@ describe('Governance Lifecycle, RBAC & HTTP Routes', () => {
     expect(proofJson.preflight?.playbookId).toBe('repository-audit')
     expect(proofJson.proof?.playbookVersion).toBe('1.0.0')
   })
+
+  test('verifies MIRA_APPROVAL_SIGNING_KEY receipts, enforces viewer RBAC, and keeps non-draft revisions immutable', async () => {
+    process.env.MIRA_APPROVAL_SIGNING_KEY = 'shared-signing-key-2026'
+    const loadedAudit = (await loadPlaybooks(PLAYBOOKS_DIR, db)).get('repository-audit')!
+    const v120 = loadedAudit.content.replace('version: 1.0.0', 'version: 1.2.0')
+
+    // Draft revision can be updated in place and preserves createdAt
+    const draft1 = proposePlaybookRevision(db, {
+      playbookId: 'repository-audit',
+      version: '1.2.0',
+      yamlContent: v120,
+      parentVersion: '1.0.0',
+      createdBy: 'alice',
+      actorRole: 'operator',
+      submitForReview: false,
+    })
+    expect(draft1.state).toBe('draft')
+
+    const draft2 = proposePlaybookRevision(db, {
+      playbookId: 'repository-audit',
+      version: '1.2.0',
+      yamlContent: `${v120}\n# draft tweak`,
+      parentVersion: '1.0.0',
+      createdBy: 'alice',
+      actorRole: 'operator',
+      submitForReview: true,
+    })
+    expect(draft2.state).toBe('under_review')
+    expect(draft2.createdAt).toBe(draft1.createdAt)
+
+    // Non-draft under_review cannot be overwritten silently
+    expect(() =>
+      proposePlaybookRevision(db, {
+        playbookId: 'repository-audit',
+        version: '1.2.0',
+        yamlContent: v120,
+        createdBy: 'alice',
+        actorRole: 'operator',
+      }),
+    ).toThrow(/immutable/i)
+
+    // Direct store-level viewer transition is rejected
+    expect(() =>
+      transitionPlaybookRevision(db, {
+        playbookId: 'repository-audit',
+        version: '1.2.0',
+        action: 'approve',
+        actorId: 'viewer-user',
+        actorRole: 'viewer',
+        rationale: 'Should be blocked',
+      }),
+    ).toThrow(/forbidden/i)
+
+    // Operator rejects revision and verifies signed HMAC audit receipt
+    const rejected = transitionPlaybookRevision(db, {
+      playbookId: 'repository-audit',
+      version: '1.2.0',
+      action: 'reject',
+      actorId: 'bob',
+      actorRole: 'operator',
+      rationale: 'Incomplete coverage rules',
+    })
+    expect(rejected.revision.state).toBe('rejected')
+    expect(rejected.audit.signature).toBeTruthy()
+    expect(verifyPlaybookAuditSignature(rejected.audit)).toBe(true)
+    expect(
+      verifyPlaybookAuditSignature({
+        ...rejected.audit,
+        artifactHash: 'tampered-hash',
+      }),
+    ).toBe(false)
+
+    // Rejected revision is also immutable
+    expect(() =>
+      proposePlaybookRevision(db, {
+        playbookId: 'repository-audit',
+        version: '1.2.0',
+        yamlContent: v120,
+        createdBy: 'alice',
+        actorRole: 'operator',
+      }),
+    ).toThrow(/immutable/i)
+  })
+
+  test('enforces MIRA_OPERATORS and two-person quorum across HTTP approve and restore transitions', async () => {
+    process.env.MIRA_OPERATORS = 'alice,bob,carol'
+    process.env.MIRA_APPROVAL_SIGNING_KEY = 'quorum-signing-secret'
+
+    const canonicalAudit = readFileSync(join(PLAYBOOKS_DIR, 'repository-audit.yaml'), 'utf-8')
+    const isolatedYamlPath = join(tempDir, 'repository-audit.yaml')
+    writeFileSync(isolatedYamlPath, canonicalAudit, 'utf-8')
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountPlaybookRoutes(app, {
+      db,
+      bus,
+      requireAuth: true,
+      playbooksDir: tempDir,
+      resolveOwner: (tok) =>
+        tok === 'tok-alice'
+          ? 'alice'
+          : tok === 'tok-bob'
+            ? 'bob'
+            : tok === 'tok-carol'
+              ? 'carol'
+              : tok === 'tok-outsider'
+                ? 'outsider'
+                : undefined,
+      resolveRole: () => 'operator',
+    })
+
+    // Seed isolated directory and propose 1.1.0 as alice
+    const v110 = canonicalAudit.replace('version: 1.0.0', 'version: 1.1.0')
+    const propRes = await app.request('/playbooks/repository-audit/proposals', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yamlContent: v110, parentVersion: '1.0.0', submitForReview: true }),
+    })
+    expect(propRes.status).toBe(201)
+
+    // Non-designated operator blocked even with operator role (403)
+    const outsiderRes = await app.request('/playbooks/repository-audit/revisions/1.1.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-outsider', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve', rationale: 'Outsider approval attempt' }),
+    })
+    expect(outsiderRes.status).toBe(403)
+
+    // 1st designated operator (bob) leaves revision in under_review and does not write disk YAML
+    const approve1 = await app.request('/playbooks/repository-audit/revisions/1.1.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-bob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve', rationale: 'First sign-off' }),
+    })
+    expect(approve1.status).toBe(200)
+    const approve1Json = (await approve1.json()) as any
+    expect(approve1Json.pendingSecondApproval).toBe(true)
+    expect(approve1Json.revision.state).toBe('under_review')
+    expect(approve1Json.approvers).toEqual(['bob'])
+    expect(readFileSync(isolatedYamlPath, 'utf-8')).toContain('version: 1.0.0')
+
+    // Duplicate sign-off by bob returns 409 conflict
+    const dupRes = await app.request('/playbooks/repository-audit/revisions/1.1.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-bob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve', rationale: 'Duplicate sign-off' }),
+    })
+    expect(dupRes.status).toBe(409)
+
+    // 2nd distinct designated operator (carol) promotes to approved and syncs tempDir YAML
+    const approve2 = await app.request('/playbooks/repository-audit/revisions/1.1.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-carol', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve', rationale: 'Second sign-off' }),
+    })
+    expect(approve2.status).toBe(200)
+    const approve2Json = (await approve2.json()) as any
+    expect(approve2Json.pendingSecondApproval).toBe(false)
+    expect(approve2Json.revision.state).toBe('approved')
+    expect(approve2Json.approvers).toEqual(['bob', 'carol'])
+    expect(readFileSync(isolatedYamlPath, 'utf-8')).toContain('version: 1.1.0')
+
+    // Restore of deprecated 1.0.0 also enforces fresh two-person quorum
+    const restore1 = await app.request('/playbooks/repository-audit/revisions/1.0.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-bob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'restore', rationale: 'Rollback vote 1' }),
+    })
+    expect(restore1.status).toBe(200)
+    const restore1Json = (await restore1.json()) as any
+    expect(restore1Json.pendingSecondApproval).toBe(true)
+    expect(restore1Json.revision.state).toBe('deprecated')
+
+    const restore2 = await app.request('/playbooks/repository-audit/revisions/1.0.0/decision', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-carol', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'restore', rationale: 'Rollback vote 2' }),
+    })
+    expect(restore2.status).toBe(200)
+    const restore2Json = (await restore2.json()) as any
+    expect(restore2Json.pendingSecondApproval).toBe(false)
+    expect(restore2Json.revision.state).toBe('approved')
+    expect(readFileSync(isolatedYamlPath, 'utf-8')).toContain('version: 1.0.0')
+  })
+
+  test('registers /playbooks in Vite proxyConfig and static API_ROUTE_PREFIXES to prevent HTML fallback responses', () => {
+    const viteCfg = readFileSync(join(PLAYBOOKS_DIR, '../../../web/vite.config.ts'), 'utf-8')
+    expect(viteCfg).toContain("'/playbooks': { ...httpProxyOpts, bypass: bypassSpaNavigation }")
+    const staticRoutes = readFileSync(join(PLAYBOOKS_DIR, '../../src/routes/static.ts'), 'utf-8')
+    expect(staticRoutes).toContain("'/playbooks',")
+  })
 })
+
