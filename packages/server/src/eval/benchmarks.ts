@@ -589,7 +589,7 @@ export interface BenchmarkEvidence {
   model: string | null
   configHash: string
   /** which judge graded the runs; heuristic = word-overlap vs expected, NOT LLM-graded quality */
-  judge: 'llm' | 'heuristic'
+  judge: 'llm' | 'heuristic' | 'mixed'
   repetitions: number
   startedAt: string
   runs: RunRecord[]
@@ -662,6 +662,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       let passed: boolean | null = null
       let score: number | null = null
       let verdict: string | null = null
+      let judgedBy: 'llm' | 'heuristic' | null = null
       if (!failure) {
         try {
           const v = await judge(
@@ -677,6 +678,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
           passed = v.passed
           score = v.score
           verdict = v.rationale
+          judgedBy = v.judgedBy ?? judgeKind
         } catch (e) {
           failure = `judge failed: ${e instanceof Error ? e.message : String(e)}`
         }
@@ -700,6 +702,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         passed,
         score,
         verdict,
+        judgedBy,
         telemetry: telemetry ?? fixtureTelemetry(elapsed),
         failure,
       })
@@ -713,13 +716,18 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     if (r.passed === true) c.passes++
   }
   const ok = runs.filter((r) => r.passed === true).length
+  const judged = new Set(runs.map((r) => r.judgedBy).filter(Boolean))
+  const actualJudge: 'llm' | 'heuristic' | 'mixed' =
+    judged.size > 1 ? 'mixed' : judged.size === 1 ? [...judged][0]! : judgeKind
   const notes = [
     mode === 'fixture'
       ? "FIXTURE MODE: no model or tools ran. Scores validate harness plumbing only and say nothing about Mira's capability."
       : 'LIVE MODE: real model calls. Token counts come from provider usage on the stream; actual billed cost is not exposed, so only an estimate is reported.',
-    judgeKind === 'heuristic'
+    actualJudge === 'heuristic'
       ? 'JUDGE: heuristic (word-overlap against the expected answer). Pass rates are a coarse proxy, not LLM-graded quality; set an OpenRouter/OpenAI/Anthropic key for the LLM judge.'
-      : 'JUDGE: LLM judge.',
+      : actualJudge === 'mixed'
+        ? 'JUDGE: MIXED — some cases fell back from the LLM judge to the heuristic judge (see per-run judgedBy). Pass rates are not comparable across runs.'
+        : 'JUDGE: LLM judge.',
     'Metrics marked unavailable were not exposed and are excluded from sums/means (never counted as zero).',
   ]
   return {
@@ -735,7 +743,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     executionMode: mode,
     model,
     configHash,
-    judge: judgeKind,
+    judge: actualJudge,
     repetitions,
     startedAt,
     runs,

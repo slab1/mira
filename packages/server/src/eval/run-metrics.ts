@@ -164,6 +164,8 @@ export interface RunRecord {
   promptHash: string
   /** hash of the agent output text (the artifact judged) */
   outputHash: string
+  /** which judge actually graded this run (null when not judged) */
+  judgedBy?: 'llm' | 'heuristic' | null
   passed: boolean | null
   score: number | null
   verdict: string | null

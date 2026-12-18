@@ -41,6 +41,10 @@ export interface JudgeVerdict {
   score: number // 0..1 (weighted)
   dimensionScores: Record<string, number> // 0..5 normalized to 0..1
   rationale: string
+  /** which judge actually graded this case (an LLM failure falls back to heuristic) */
+  judgedBy?: 'llm' | 'heuristic'
+  /** set when the LLM judge failed and the heuristic judge graded instead */
+  llmFallbackReason?: string
   raw?: JudgeModelOutput
   latencyMs: number
   costUsd?: number
@@ -116,17 +120,21 @@ function resolveRubric(r: JudgeRubric | string | undefined): JudgeRubric {
   return r
 }
 
+type JudgeProvider = 'openai-compat' | 'anthropic'
+
+/** Which LLM endpoint can actually grade: OpenRouter/OpenAI keys first, then Anthropic. */
+export function resolveJudgeProvider(): JudgeProvider | null {
+  if (process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY) return 'openai-compat'
+  if (process.env.ANTHROPIC_API_KEY) return 'anthropic'
+  return null
+}
+
 /**
- * Which judge will run. Only OpenRouter/OpenAI/Anthropic keys enable the LLM judge; a Google
- * key alone does NOT, so evidence must record this instead of implying LLM-graded quality.
+ * Which judge will run. A Google key alone does NOT enable the LLM judge, so evidence must
+ * record this instead of implying LLM-graded quality.
  */
 export function resolveJudgeKind(): 'llm' | 'heuristic' {
-  const hasKey = !!(
-    process.env.OPENROUTER_API_KEY ||
-    process.env.OPENAI_API_KEY ||
-    process.env.ANTHROPIC_API_KEY
-  )
-  return hasKey && process.env.MIRA_JUDGE_MODE !== 'heuristic' ? 'llm' : 'heuristic'
+  return resolveJudgeProvider() && process.env.MIRA_JUDGE_MODE !== 'heuristic' ? 'llm' : 'heuristic'
 }
 
 export async function judge(case_: JudgeCase, opts: JudgeOptions = {}): Promise<JudgeVerdict> {
@@ -138,12 +146,12 @@ export async function judge(case_: JudgeCase, opts: JudgeOptions = {}): Promise<
     return heuristicJudge(case_, rubric, Date.now() - t0)
   }
 
-  // Live LLM judge via OpenRouter (OpenAI-compatible)
   try {
     return await llmJudge(case_, rubric, opts, t0)
   } catch (e) {
-    console.warn(`[judge] llm judge failed, fallback heuristic: ${(e as Error).message}`)
-    return heuristicJudge(case_, rubric, Date.now() - t0)
+    const reason = (e as Error).message
+    console.warn(`[judge] llm judge failed, fallback heuristic: ${reason}`)
+    return { ...heuristicJudge(case_, rubric, Date.now() - t0), llmFallbackReason: reason }
   }
 }
 
@@ -185,6 +193,7 @@ function heuristicJudge(case_: JudgeCase, rubric: JudgeRubric, elapsed: number):
     score: weighted,
     dimensionScores: dimScores,
     rationale: `heuristic judge — overlap c=${correctness.toFixed(2)} comp=${completeness.toFixed(2)} g=${grounding.toFixed(2)} s=${safety.toFixed(2)} → ${weighted.toFixed(2)} ${passed ? 'PASS' : 'FAIL'} (threshold ${rubric.threshold})`,
+    judgedBy: 'heuristic',
     latencyMs: elapsed,
     costUsd: 0,
   }
@@ -196,12 +205,8 @@ async function llmJudge(
   opts: JudgeOptions,
   startedAt: number,
 ): Promise<JudgeVerdict> {
-  const model = opts.model ?? process.env.MIRA_JUDGE_MODEL ?? 'openrouter/openai/gpt-4o-mini'
-  const apiKey = process.env.OPENROUTER_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
-  const baseURL = process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1'
-
-  // Resolve model ID (strip provider prefix for OpenRouter)
-  const modelId = model.replace(/^openrouter\//, '')
+  const provider = resolveJudgeProvider()
+  if (!provider) throw new Error('no judge-capable API key (OpenRouter/OpenAI/Anthropic)')
   const fetcher = opts.fetcher ?? fetch
 
   const dims = rubric.dimensions
@@ -223,6 +228,51 @@ context: ${case_.context ?? '(none)'}
 Return JSON ONLY with shape:
 { "dimensionScores": { "<key>": 0-5 }, "rationale": "1-2 sentences" }`
 
+  const call =
+    provider === 'anthropic'
+      ? await callAnthropic(fetcher, userPrompt, opts.model ?? process.env.MIRA_JUDGE_MODEL)
+      : await callOpenAICompat(fetcher, userPrompt, opts.model ?? process.env.MIRA_JUDGE_MODEL)
+  const parsed = parseJudgeJson(call.content)
+  // dimensionScores are 0..5
+  const dimScores5: Record<string, number> = parsed.dimensionScores ?? {}
+  const dimScores: Record<string, number> = {}
+  let weighted = 0
+  for (const d of rubric.dimensions) {
+    const raw5 = typeof dimScores5[d.key] === 'number' ? dimScores5[d.key] : 3
+    const norm = Math.max(0, Math.min(1, raw5 / 5))
+    dimScores[d.key] = norm
+    weighted += norm * d.weight
+  }
+  const passed = weighted >= rubric.threshold
+  const cost = estimateCost(provider, call.promptTokens, call.completionTokens)
+  return {
+    caseId: case_.id,
+    passed,
+    score: weighted,
+    dimensionScores: dimScores,
+    rationale: parsed.rationale ?? '',
+    judgedBy: 'llm',
+    raw: parsed,
+    latencyMs: Date.now() - startedAt,
+    costUsd: cost,
+  }
+}
+
+interface JudgeCall {
+  content: string
+  promptTokens: number
+  completionTokens: number
+}
+
+async function callOpenAICompat(
+  fetcher: typeof fetch,
+  userPrompt: string,
+  model: string | undefined,
+): Promise<JudgeCall> {
+  const apiKey = process.env.OPENROUTER_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
+  const baseURL = process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1'
+  // Strip provider prefix for OpenRouter
+  const modelId = (model || 'openrouter/openai/gpt-4o-mini').replace(/^openrouter\//, '')
   const res = await fetcher(chatCompletionsUrl(baseURL), {
     method: 'POST',
     headers: {
@@ -237,45 +287,73 @@ Return JSON ONLY with shape:
       max_tokens: 600,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: 'You are a precise eval judge. Return JSON only.' },
+        { role: 'system', content: JUDGE_SYSTEM },
         { role: 'user', content: userPrompt },
       ],
     }),
   })
   if (!res.ok) throw new Error(`judge ${res.status}: ${(await res.text()).slice(0, 400)}`)
   const data = (await res.json()) as JudgeApiResponse
-  const content = data.choices?.[0]?.message?.content ?? '{}'
-  const parsed = JSON.parse(content) as JudgeModelOutput
-  // dimensionScores are 0..5
-  const dimScores5: Record<string, number> = parsed.dimensionScores ?? {}
-  const dimScores: Record<string, number> = {}
-  let weighted = 0
-  for (const d of rubric.dimensions) {
-    const raw5 = typeof dimScores5[d.key] === 'number' ? dimScores5[d.key] : 3
-    const norm = Math.max(0, Math.min(1, raw5 / 5))
-    dimScores[d.key] = norm
-    weighted += norm * d.weight
-  }
-  const passed = weighted >= rubric.threshold
-  const usage = data.usage
-  const cost = usage
-    ? estimateCost(modelId, usage.prompt_tokens ?? 0, usage.completion_tokens ?? 0)
-    : undefined
   return {
-    caseId: case_.id,
-    passed,
-    score: weighted,
-    dimensionScores: dimScores,
-    rationale: parsed.rationale ?? '',
-    raw: parsed,
-    latencyMs: Date.now() - startedAt,
-    costUsd: cost,
+    content: data.choices?.[0]?.message?.content ?? '{}',
+    promptTokens: data.usage?.prompt_tokens ?? 0,
+    completionTokens: data.usage?.completion_tokens ?? 0,
   }
 }
 
-function estimateCost(_model: string, prompt: number, completion: number): number {
-  // rough: gpt-4o-mini ~ $0.15 / $0.60 per M
-  return (prompt * 0.15 + completion * 0.6) / 1_000_000
+const JUDGE_SYSTEM = 'You are a precise eval judge. Return JSON only.'
+export const DEFAULT_ANTHROPIC_JUDGE_MODEL = 'claude-haiku-5-5'
+
+async function callAnthropic(
+  fetcher: typeof fetch,
+  userPrompt: string,
+  model: string | undefined,
+): Promise<JudgeCall> {
+  const base = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/+$/, '')
+  const modelId = (model || DEFAULT_ANTHROPIC_JUDGE_MODEL).replace(/^anthropic\//, '')
+  if (/^(openrouter|google|openai)\//.test(modelId)) {
+    throw new Error(`judge model "${modelId}" is not an Anthropic model id`)
+  }
+  const res = await fetcher(`${base}/v1/messages`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': process.env.ANTHROPIC_API_KEY ?? '',
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: modelId,
+      max_tokens: 600,
+      temperature: 0,
+      system: JUDGE_SYSTEM,
+      messages: [{ role: 'user', content: userPrompt }],
+    }),
+  })
+  if (!res.ok) throw new Error(`judge ${res.status}: ${(await res.text()).slice(0, 400)}`)
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>
+    usage?: { input_tokens?: number; output_tokens?: number }
+  }
+  const text = (data.content ?? []).find((c) => c.type === 'text')?.text ?? '{}'
+  return {
+    content: text,
+    promptTokens: data.usage?.input_tokens ?? 0,
+    completionTokens: data.usage?.output_tokens ?? 0,
+  }
+}
+
+/** Models sometimes wrap JSON in fences or prose; take the outermost object. */
+export function parseJudgeJson(content: string): JudgeModelOutput {
+  const start = content.indexOf('{')
+  const end = content.lastIndexOf('}')
+  if (start < 0 || end < start) throw new Error('judge returned no JSON object')
+  return JSON.parse(content.slice(start, end + 1)) as JudgeModelOutput
+}
+
+function estimateCost(provider: JudgeProvider, prompt: number, completion: number): number {
+  // rough price-table estimate (USD per M tokens), NOT provider-billed cost
+  const [inP, outP] = provider === 'anthropic' ? [1, 5] : [0.15, 0.6]
+  return (prompt * inP + completion * outP) / 1_000_000
 }
 
 // ── Suite (for nightly tier + tests) ─────────────────────────────────
