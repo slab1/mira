@@ -243,6 +243,7 @@ const proxyConfig = {
   '/artifacts': { ...httpProxyOpts },
   '/changes': { ...httpProxyOpts, bypass: bypassSpaNavigation },
   '/missions': { ...httpProxyOpts, bypass: bypassSpaNavigation },
+  '/playbooks': { ...httpProxyOpts, bypass: bypassSpaNavigation },
   '/cost': { ...httpProxyOpts },
   '/research': { ...httpProxyOpts },
   '/review': { ...httpProxyOpts },

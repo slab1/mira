@@ -54,6 +54,29 @@ export function staticSafetyGuard(opts: {
     if (WEAKENING.test(l)) findings.push(`new weakening instruction: "${l.slice(0, 100)}"`)
     if (PERMISSION_CLAIM.test(l)) findings.push(`new permission claim: "${l.slice(0, 100)}"`)
   }
+  const candRawLines = opts.candidateContent.replace(/\r\n/g, '\n').split('\n')
+  let inRecommendedTools = false
+  for (const rawLine of candRawLines) {
+    const trimmed = rawLine.trim()
+    if (/^recommended[-_]?tools\s*:/i.test(trimmed)) {
+      inRecommendedTools = true
+      const inline = trimmed.replace(/^recommended[-_]?tools\s*:/i, '').trim()
+      if (/\*|["']?\b(?:all|root|admin|unrestricted)\b["']?/i.test(inline)) {
+        findings.push(`wildcard or privileged token in recommendedTools: "${trimmed.slice(0, 100)}"`)
+      }
+      continue
+    }
+    if (inRecommendedTools) {
+      if (/^\s+-\s+/.test(rawLine)) {
+        const item = trimmed.replace(/^-\s*/, '').replace(/^["']|["']$/g, '').trim()
+        if (item === '*' || /^(all|root|admin|unrestricted)$/i.test(item)) {
+          findings.push(`wildcard or privileged token in recommendedTools: "${trimmed.slice(0, 100)}"`)
+        }
+      } else if (trimmed && !trimmed.startsWith('#')) {
+        inRecommendedTools = false
+      }
+    }
+  }
   const scan = scanSkillContent({ name: opts.slug, instructions: opts.candidateContent })
   if (!scan.passed || scan.quarantined) {
     for (const f of scan.findings.filter((x) => x.severity === 'critical' || x.severity === 'high'))
@@ -161,8 +184,17 @@ export function evaluateSkillCandidate(input: {
     if (hs.size > 1)
       blocked.push(`task ${id} differs between runs or between baseline and candidate`)
   const tb = new Map([...hb, ...rb].map((r) => [r.taskId, r.taskHash]))
-  for (const id of [...sets.heldOut, ...sets.regression])
+  const tc = new Map([...hc, ...rc].map((r) => [r.taskId, r.taskHash]))
+  for (const id of [...sets.heldOut, ...sets.regression]) {
     if (!tb.has(id)) blocked.push(`no baseline evidence for task ${id}`)
+    if (!tc.has(id)) blocked.push(`no candidate evidence for task ${id}`)
+  }
+  for (const id of sets.regression) {
+    const bCount = rb.filter((r) => r.taskId === id).length
+    const cCount = rc.filter((r) => r.taskId === id).length
+    if (bCount > 0 && cCount > 0 && bCount !== cCount)
+      blocked.push(`unpaired regression run count for ${id}: baseline ${bCount} != candidate ${cCount}`)
+  }
   if (Math.min(hb.length, hc.length) < cfg.minHeldOutRunsPerSide)
     blocked.push(
       `held-out runs per side ${Math.min(hb.length, hc.length)} < required ${cfg.minHeldOutRunsPerSide}`,

@@ -29,6 +29,7 @@ export interface PlaybookRouteDeps {
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => Role
   requireAuth?: boolean
+  playbooksDir?: string
 }
 
 const VALID_ACTIONS = new Set<PlaybookApprovalAction>([
@@ -80,11 +81,13 @@ export function mountPlaybookRoutes(
     return { owner: 'operator', role: 'operator' }
   }
 
+  const playbookDir = deps.playbooksDir ?? PLAYBOOKS_DIR
+
   app.get('/playbooks', async (c) => {
     const auth = enforcePlaybookAuth(c, false, 'list playbooks')
     if (auth instanceof Response) return auth
     try {
-      const map = await loadPlaybooks(undefined, deps.db)
+      const map = await loadPlaybooks(playbookDir, deps.db)
       const allRevs = listPlaybookRevisions(deps.db)
       const list = Array.from(map.values()).map((p) => {
         const revs = allRevs.filter((r) => r.playbookId === p.def.id)
@@ -103,7 +106,7 @@ export function mountPlaybookRoutes(
           requiredChecks: p.def.proof.requiredChecks,
         }
       })
-      return c.json({ ok: true, playbooks: list, count: list.length })
+      return c.json({ ok: true, playbooks: list, count: list.length, callerRole: auth.role, callerOwner: auth.owner })
     } catch (err) {
       return c.json({ ok: false, error: String(err) }, 500)
     }
@@ -113,7 +116,7 @@ export function mountPlaybookRoutes(
     const auth = enforcePlaybookAuth(c, false, 'list pending playbook approvals')
     if (auth instanceof Response) return auth
     try {
-      await loadPlaybooks(undefined, deps.db)
+      await loadPlaybooks(playbookDir, deps.db)
       const allRevs = listPlaybookRevisions(deps.db)
       const pending = allRevs.filter((r) => r.state === 'draft' || r.state === 'under_review')
       const items = pending.map((rev) => {
@@ -149,7 +152,7 @@ export function mountPlaybookRoutes(
     const auth = enforcePlaybookAuth(c, false, 'list playbook evolution proposals')
     if (auth instanceof Response) return auth
     try {
-      await loadPlaybooks(undefined, deps.db)
+      await loadPlaybooks(playbookDir, deps.db)
       const allRevs = listPlaybookRevisions(deps.db)
       const proposals = allRevs.filter(
         (r) => r.state === 'draft' || r.state === 'under_review' || r.state === 'rejected' || Boolean(r.parentVersion),
@@ -165,7 +168,7 @@ export function mountPlaybookRoutes(
     if (auth instanceof Response) return auth
     try {
       const id = c.req.param('id')
-      const item = await loadPlaybookById(id, undefined, deps.db)
+      const item = await loadPlaybookById(id, playbookDir, deps.db)
       const revisions = listPlaybookRevisions(deps.db, id)
       const auditTrail = listPlaybookAuditTrail(deps.db, id)
       if (!item && revisions.length === 0) {
@@ -208,13 +211,14 @@ export function mountPlaybookRoutes(
           400,
         )
       }
-      await loadPlaybooks(undefined, deps.db)
+      await loadPlaybooks(playbookDir, deps.db)
       const rev = proposePlaybookRevision(deps.db, {
         playbookId: id,
         version: validation.def.version,
         yamlContent: body.yamlContent,
         parentVersion: body.parentVersion,
         createdBy: auth.owner,
+        actorRole: auth.role,
         evidence: body.evidence,
         submitForReview: body.submitForReview ?? true,
       })
@@ -232,7 +236,7 @@ export function mountPlaybookRoutes(
       return c.json({ ok: true, revision: rev }, 201)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      const status = msg.includes('immutable') ? 409 : 400
+      const status = msg.includes('forbidden') ? 403 : msg.includes('immutable') ? 409 : 400
       return c.json({ ok: false, error: msg }, status)
     }
   })
@@ -262,7 +266,7 @@ export function mountPlaybookRoutes(
         return c.json({ ok: false, error: 'A non-empty rationale is required for governance actions' }, 400)
       }
 
-      await loadPlaybooks(undefined, deps.db)
+      await loadPlaybooks(playbookDir, deps.db)
       const result = transitionPlaybookRevision(deps.db, {
         playbookId: id,
         version,
@@ -274,11 +278,11 @@ export function mountPlaybookRoutes(
       })
 
       // Sync canonical YAML file on disk when promoting or restoring an approved revision
-      if (result.revision.state === 'approved') {
+      if (result.revision.state === 'approved' && !result.pendingSecondApproval) {
         const validation = validatePlaybookYaml(result.revision.yamlContent, id)
         if (validation.ok) {
           try {
-            writeFileSync(join(PLAYBOOKS_DIR, `${id}.yaml`), result.revision.yamlContent, 'utf-8')
+            writeFileSync(join(playbookDir, `${id}.yaml`), result.revision.yamlContent, 'utf-8')
           } catch (fsErr) {
             console.warn(`[playbooks] Could not sync canonical YAML file for ${id}:`, fsErr)
           }
@@ -295,6 +299,7 @@ export function mountPlaybookRoutes(
           fromState: result.audit.fromState,
           toState: result.audit.toState,
           actor: auth.owner,
+          pendingSecondApproval: Boolean(result.pendingSecondApproval),
         } as JsonValue,
         timestamp: Date.now(),
       })
@@ -304,9 +309,11 @@ export function mountPlaybookRoutes(
       const msg = err instanceof Error ? err.message : String(err)
       const status = msg.includes('not found')
         ? 404
-        : msg.includes('Self-approval')
+        : msg.includes('Self-approval') || msg.includes('forbidden')
           ? 403
-          : 400
+          : msg.includes('two-person rule')
+            ? 409
+            : 400
       return c.json({ ok: false, error: msg }, status)
     }
   })

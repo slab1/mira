@@ -147,7 +147,7 @@ export async function judge(case_: JudgeCase, opts: JudgeOptions = {}): Promise<
   }
 
   try {
-    return await llmJudge(case_, rubric, opts, Date.now() - t0)
+    return await llmJudge(case_, rubric, opts, t0)
   } catch (e) {
     const reason = (e as Error).message
     console.warn(`[judge] llm judge failed, fallback heuristic: ${reason}`)
@@ -203,7 +203,7 @@ async function llmJudge(
   case_: JudgeCase,
   rubric: JudgeRubric,
   opts: JudgeOptions,
-  baseElapsed: number,
+  startedAt: number,
 ): Promise<JudgeVerdict> {
   const provider = resolveJudgeProvider()
   if (!provider) throw new Error('no judge-capable API key (OpenRouter/OpenAI/Anthropic)')
@@ -339,6 +339,14 @@ async function callAnthropic(
     content: text,
     promptTokens: data.usage?.input_tokens ?? 0,
     completionTokens: data.usage?.output_tokens ?? 0,
+    caseId: case_.id,
+    passed,
+    score: weighted,
+    dimensionScores: dimScores,
+    rationale: parsed.rationale ?? '',
+    raw: parsed,
+    latencyMs: Date.now() - startedAt,
+    costUsd: cost,
   }
 }
 
