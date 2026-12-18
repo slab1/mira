@@ -37,6 +37,15 @@ describe('telemetryFromSse', () => {
     expect(t.actualCostUSD.status).toBe('unavailable')
   })
 
+  test('$0 cost with token usage (unpriced model) is unavailable, not zero', () => {
+    const t = telemetryFromSse(
+      [ev('step_finish', { usage: { promptTokens: 100, completionTokens: 20 } })],
+      10,
+      { cost_usd: 0 },
+    )
+    expect(t.estimatedCostUSD.status).toBe('unavailable')
+  })
+
   test('missing provider usage is unavailable, never zero', () => {
     const t = telemetryFromSse([ev('step_finish', { reason: 'stop' })], 10)
     expect(t.tokensIn.status).toBe('unavailable')

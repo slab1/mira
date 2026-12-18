@@ -114,7 +114,10 @@ export function telemetryFromSse(
     actualCostUSD: unavailable('provider-billed cost is not exposed on the Mira stream'),
     estimatedCostUSD:
       typeof est === 'number' && Number.isFinite(est) && tokensOk
-        ? measured(est)
+        ? est > 0 || tin + tout === 0
+          ? measured(est)
+          : // Mira records $0 for models missing from its price table; that is not a real cost.
+            unavailable('model has no price-table entry (Mira recorded $0 despite token usage)')
         : unavailable('no usage-backed estimate available'),
   }
 }
