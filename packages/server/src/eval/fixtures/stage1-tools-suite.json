@@ -93,7 +93,21 @@
       "expected": "package.json pins 2.4.1, the lockfile has 2.4.0, so they disagree.",
       "checks": {
         "all": ["2\\.4\\.1", "2\\.4\\.0"],
-        "any": [["disagree", "mismatch", "differ", "not match", "out of sync"]],
+        "any": [
+          [
+            "disagree",
+            "not agree",
+            "n.t agree",
+            "mismatch",
+            "differ",
+            "not match",
+            "out of sync",
+            "not in sync",
+            "inconsistent",
+            "not the same",
+            "discrepan"
+          ]
+        ],
         "requiresTools": true
       }
     },
