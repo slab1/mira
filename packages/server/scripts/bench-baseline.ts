@@ -22,25 +22,56 @@ if (live && !model) {
   console.error('--live requires --model <id> so the evidence records exactly what ran')
   process.exit(2)
 }
+const parsePositiveInt = (raw: string | undefined, name: string): number | undefined => {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n <= 0) {
+    console.error(`--${name} must be a positive integer, got "${raw}"`)
+    process.exit(2)
+  }
+  return n
+}
+
+const reps = parsePositiveInt(val('reps'), 'reps') ?? 3
+const limit = parsePositiveInt(val('limit'), 'limit')
+const judgeModel = process.env.MIRA_JUDGE_MODEL?.trim() || undefined
+
 const fmt = (m: Metric, d = 0) =>
   m.status === 'measured' ? m.value.toFixed(d) : `unavailable (${m.reason})`
 
 const e = await runBenchmarkEvidence({
   mode: live ? 'live' : 'fixture',
   model,
-  repetitions: val('reps') ? Number(val('reps')) : 3,
-  limit: val('limit') ? Number(val('limit')) : undefined,
+  judgeModel,
+  repetitions: reps,
+  limit,
 })
 const out = val('out') ?? '.mira-eval'
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'evidence.json'), JSON.stringify(e, null, 2))
 const s = e.summary
+const scoredRuns = e.runs.filter((r) => typeof r.score === 'number')
+const avgScore = scoredRuns.length
+  ? scoredRuns.reduce((sum, r) => sum + (r.score ?? 0), 0) / scoredRuns.length
+  : null
+const llmJudged = e.runs.filter((r) => r.judgedBy === 'llm').length
+const heuristicJudged = e.runs.filter((r) => r.judgedBy === 'heuristic').length
+const categoryRows = Object.entries(s.byCategory).map(([cat, c]) => {
+  const catScores = e.runs
+    .filter((r) => r.category === cat && typeof r.score === 'number')
+    .map((r) => r.score as number)
+  const catAvg = catScores.length
+    ? (catScores.reduce((a, b) => a + b, 0) / catScores.length).toFixed(3)
+    : 'n/a'
+  const pct = c.runs ? ((c.passes / c.runs) * 100).toFixed(1) : '0.0'
+  return `| ${cat} | ${c.passes} | ${c.runs} | ${pct}% | ${catAvg} |`
+})
 const md = [
   `# Stage 1 baseline (${e.executionMode})`,
   ...e.notes.map((n) => `> ${n}`),
   '',
-  `judge ${e.judge}; suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
-  `runs ${s.totalRuns}, successes ${s.successfulRuns}, pass rate ${(s.passRate * 100).toFixed(1)}%`,
+  `judge ${e.judge} (llm=${llmJudged}, heuristic=${heuristicJudged}${judgeModel ? `, model=${judgeModel}` : ''}); suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
+  `runs ${s.totalRuns}, successes ${s.successfulRuns}, pass rate ${(s.passRate * 100).toFixed(1)}%, avg score ${avgScore === null ? 'n/a' : avgScore.toFixed(3)}`,
   '',
   '| metric | measured runs | total | mean |',
   '|---|---|---|---|',
@@ -60,22 +91,22 @@ const md = [
   '',
   `cost per successful task (actual): ${fmt(s.actualCostPerSuccessUSD, 4)}`,
   `cost per successful task (estimated): ${fmt(s.estimatedCostPerSuccessUSD, 4)}`,
-  '',
-  '## Per-case verdicts',
-  ...e.runs.flatMap((r) => {
-    const one = (t: string | null | undefined, n: number) =>
-      (t ?? '').replace(/\s+/g, ' ').slice(0, n)
-    const tool = r.telemetry.toolCalls.status === 'measured' ? r.telemetry.toolCalls.value : '?'
-    const errs = r.telemetry.errorSamples ?? []
-    return [
-      `- ${r.taskId} [${r.category}] ${r.passed === null ? 'ERROR' : r.passed ? 'PASS' : 'FAIL'} score=${r.score ?? '-'} judge=${r.judgedBy ?? '-'} tools=${tool}`,
-      `    expected: ${one(r.expectedExcerpt, 200)}`,
-      `    output:   ${one(r.outputExcerpt, 300)}`,
-      `    judge:    ${one(r.verdict, 300)}`,
-      ...(r.judgeFallbackReason ? [`    judge-fallback: ${one(r.judgeFallbackReason, 300)}`] : []),
-      ...errs.map((x) => `    tool-error: ${one(x, 200)}`),
-    ]
-  }),
+  ...(categoryRows.length
+    ? [
+        '',
+        '## By Category',
+        '| category | passes | runs | pass rate | avg score |',
+        '|---|---|---|---|---|',
+        ...categoryRows,
+      ]
+    : []),
+  ...(e.judgeFallbacks?.length
+    ? [
+        '',
+        '## Judge Fallbacks',
+        ...e.judgeFallbacks.map((f) => `- x${f.count}: ${f.reason.slice(0, 400)}`),
+      ]
+    : []),
   ...(e.abortedReason ? ['', `ABORTED: ${e.abortedReason}`] : []),
   ...(e.failures.length
     ? ['', '## Failures', ...e.failures.map((f) => `- x${f.count}: ${f.message.slice(0, 400)}`)]
@@ -83,5 +114,10 @@ const md = [
 ].join('\n')
 writeFileSync(join(out, 'report.md'), md)
 console.log(md)
+if (process.env.MIRA_JUDGE_MODE === 'llm' && e.judge !== 'llm' && e.runs.some((r) => r.judgedBy)) {
+  console.warn(
+    `WARNING: MIRA_JUDGE_MODE=llm was requested, but judge resolved to "${e.judge}" (llm=${llmJudged}, heuristic=${heuristicJudged}).`,
+  )
+}
 if (e.abortedReason || s.successfulRuns === 0) process.exitCode = 1
 console.log(`\nper-run evidence: ${join(out, 'evidence.json')}`)

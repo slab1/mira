@@ -93,7 +93,6 @@ import {
   hashOf,
   sha256,
   telemetryFromSse,
-  redactSecrets,
   type RunRecord,
   type RunTelemetry,
 } from './run-metrics.js'
@@ -258,7 +257,8 @@ function hasConfiguredProviderKey(): boolean {
     process.env.OPENAI_API_KEY ||
     process.env.ANTHROPIC_API_KEY ||
     process.env.GOOGLE_API_KEY ||
-    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY ||
+    process.env.NVIDIA_API_KEY,
   )
 }
 
@@ -282,7 +282,7 @@ export function resolveBenchmarkExecutionMode(
     if (!hasKey) {
       throw new Error(
         'Live benchmark execution requested (mode=live), but no provider API key is configured ' +
-          '(set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY).',
+          '(set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, or NVIDIA_API_KEY).',
       )
     }
     return 'live'
@@ -576,6 +576,8 @@ export interface EvidenceOptions {
   repetitions?: number
   model?: string
   judgeModel?: string
+  /** Override judge mode; defaults to "heuristic" in fixture mode and env MIRA_JUDGE_MODE otherwise. */
+  judgeMode?: 'llm' | 'heuristic'
   maxSteps?: number
   limit?: number
   /** live mode: stop after this many consecutive failed runs (default 5) so a bad key/model does not burn the whole suite */
@@ -620,11 +622,19 @@ export interface BenchmarkEvidence {
   notes: string[]
   /** distinct failure messages (secrets redacted) with counts */
   failures: Array<{ message: string; count: number }>
+  /** distinct LLM-judge fallback reasons (secrets redacted) with counts */
+  judgeFallbacks?: Array<{ reason: string; count: number }>
   /** set when the run stopped early */
   abortedReason: string | null
 }
 
-export { redactSecrets }
+/** Remove anything that looks like a provider key before it reaches evidence/logs. */
+export function redactSecrets(text: string): string {
+  return text.replace(
+    /(sk-ant-[\w-]+|sk-[\w-]{16,}|nvapi-[\w-]{10,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|Bearer\s+[\w.-]{12,})/g,
+    '[REDACTED]',
+  )
+}
 
 export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<BenchmarkEvidence> {
   const mode = opts.mode ?? 'fixture'
@@ -634,13 +644,16 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const all = opts.tasks ?? loadStage1Suite()
   const tasks = typeof opts.limit === 'number' ? all.slice(0, opts.limit) : all
   const { judge, resolveJudgeKind } = await import('./judge.js')
-  const judgeKind = resolveJudgeKind(opts.judgeModel)
+  const effectiveJudgeModel =
+    opts.judgeModel?.trim() || process.env.MIRA_JUDGE_MODEL?.trim() || undefined
+  const effectiveJudgeMode = opts.judgeMode ?? (mode === 'fixture' ? 'heuristic' : undefined)
+  const judgeKind = resolveJudgeKind(effectiveJudgeModel, effectiveJudgeMode)
   const model = opts.model ?? null
   const config = {
     mode,
     repetitions,
     model,
-    judgeModel: opts.judgeModel ?? null,
+    judgeModel: effectiveJudgeModel ?? null,
     judge: judgeKind,
     maxSteps: opts.maxSteps ?? 6,
   }
@@ -682,7 +695,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       let score: number | null = null
       let verdict: string | null = null
       let judgedBy: 'llm' | 'heuristic' | null = null
-      let judgeFallbackReason: string | undefined
+      let llmFallbackReason: string | null = null
       if (!failure) {
         try {
           const v = await judge(
@@ -693,13 +706,13 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
               output,
               context: task.context,
             },
-            { model: opts.judgeModel },
+            { model: effectiveJudgeModel, judgeMode: effectiveJudgeMode },
           )
           passed = v.passed
           score = v.score
           verdict = v.rationale
           judgedBy = v.judgedBy ?? judgeKind
-          judgeFallbackReason = v.llmFallbackReason ? redactSecrets(v.llmFallbackReason) : undefined
+          llmFallbackReason = v.llmFallbackReason ? redactSecrets(v.llmFallbackReason) : null
         } catch (e) {
           failure = redactSecrets(`judge failed: ${e instanceof Error ? e.message : String(e)}`)
         }
@@ -724,10 +737,8 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         passed,
         score,
         verdict,
-        outputExcerpt: redactSecrets(output).slice(0, 600),
-        expectedExcerpt: String(task.expected ?? '').slice(0, 300),
         judgedBy,
-        ...(judgeFallbackReason ? { judgeFallbackReason } : {}),
+        llmFallbackReason,
         telemetry: telemetry ?? fixtureTelemetry(elapsed),
         failure,
       })
@@ -745,26 +756,27 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   for (const r of runs)
     if (r.failure) failCounts.set(r.failure, (failCounts.get(r.failure) ?? 0) + 1)
   const failures = [...failCounts].map(([message, count]) => ({ message, count }))
+  const fallbackCounts = new Map<string, number>()
+  for (const r of runs)
+    if (r.llmFallbackReason)
+      fallbackCounts.set(r.llmFallbackReason, (fallbackCounts.get(r.llmFallbackReason) ?? 0) + 1)
+  const judgeFallbacks = [...fallbackCounts].map(([reason, count]) => ({ reason, count }))
+  const llmCount = runs.filter((r) => r.judgedBy === 'llm').length
+  const heuristicCount = runs.filter((r) => r.judgedBy === 'heuristic').length
   const judged = new Set(runs.map((r) => r.judgedBy).filter(Boolean))
   const actualJudge: 'llm' | 'heuristic' | 'mixed' =
     judged.size > 1 ? 'mixed' : judged.size === 1 ? [...judged][0]! : judgeKind
-  const tokenEstimated = runs.filter(
-    (r) => r.telemetry.tokenSource === 'estimated' || r.telemetry.tokenSource === 'mixed',
-  ).length
   const notes = [
     mode === 'fixture'
       ? "FIXTURE MODE: no model or tools ran. Scores validate harness plumbing only and say nothing about Mira's capability."
       : 'LIVE MODE: real model calls. Token counts come from provider usage on the stream; actual billed cost is not exposed, so only an estimate is reported.',
-    ...(tokenEstimated > 0
-      ? [
-          `TOKENS: ${tokenEstimated} of ${runs.length} runs had no provider usage; Mira counted tokens itself (~4 chars/token, tokenSource in per-run telemetry). Treat those token and cost figures as rough.`,
-        ]
-      : []),
     actualJudge === 'heuristic'
-      ? 'JUDGE: heuristic (word-overlap against the expected answer). Pass rates are a coarse proxy, not LLM-graded quality; set an OpenRouter/OpenAI/Anthropic key for the LLM judge.'
+      ? judgeFallbacks.length
+        ? `JUDGE: heuristic fallback on ${heuristicCount} run(s) after LLM judge errors (see judgeFallbacks). Pass rates are a coarse proxy, not LLM-graded quality.`
+        : 'JUDGE: heuristic (word-overlap against the expected answer). Pass rates are a coarse proxy, not LLM-graded quality; set a Google, NVIDIA, Anthropic, OpenRouter, or OpenAI key for the LLM judge.'
       : actualJudge === 'mixed'
-        ? 'JUDGE: MIXED — some cases fell back from the LLM judge to the heuristic judge (see per-run judgedBy). Pass rates are not comparable across runs.'
-        : 'JUDGE: LLM judge.',
+        ? `JUDGE: MIXED (${llmCount} llm, ${heuristicCount} heuristic) — some cases fell back from the LLM judge to the heuristic judge (see per-run judgedBy and judgeFallbacks). Pass rates are not comparable across runs.`
+        : `JUDGE: LLM judge (${llmCount}/${llmCount + heuristicCount} judged runs).`,
     'Metrics marked unavailable were not exposed and are excluded from sums/means (never counted as zero).',
   ]
   return {
@@ -804,6 +816,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     },
     notes,
     failures,
+    ...(judgeFallbacks.length ? { judgeFallbacks } : {}),
     abortedReason,
   }
 }

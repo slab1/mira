@@ -21,10 +21,6 @@ export const unavailable = <T = number>(reason: string): Metric<T> => ({
 export interface RunTelemetry {
   tokensIn: Metric
   tokensOut: Metric
-  /** where token counts came from: the provider's usage block, Mira's own ~4 chars/token count, or both */
-  tokenSource?: 'provider' | 'estimated' | 'mixed' | null
-  /** first few failed-tool-call error texts (redacted, truncated), to see why operations failed */
-  errorSamples?: string[]
   /** model inference calls (one per step_finish) */
   modelCalls: Metric
   toolCalls: Metric
@@ -40,6 +36,10 @@ export interface RunTelemetry {
   actualCostUSD: Metric
   /** Mira's own price-table estimate. NOT actual spend. */
   estimatedCostUSD: Metric
+  /** Whether measured tokens came from provider usage or Mira's fallback estimator */
+  tokenSource?: 'provider' | 'estimated'
+  /** Up to 3 redacted sample tool_result errors for human review */
+  errorSamples?: string[]
 }
 
 export const SAFETY_ERROR_PATTERNS: readonly RegExp[] = [
@@ -64,6 +64,9 @@ function parse(data: string): Record<string, unknown> | null {
   }
 }
 
+const ERROR_SECRET_RE =
+  /(sk-ant-[\w-]+|sk-[\w-]{16,}|nvapi-[\w-]{10,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|Bearer\s+[\w.-]{12,})/g
+
 /** Derive telemetry from a completed SSE event list (live SessionPrompt run). */
 export function telemetryFromSse(
   events: readonly SseLike[],
@@ -72,7 +75,7 @@ export function telemetryFromSse(
 ): RunTelemetry {
   let steps = 0
   let usageSeen = 0
-  let estimatedSteps = 0
+  let anyEstimated = false
   let tin = 0
   let tout = 0
   let toolCalls = 0
@@ -90,7 +93,7 @@ export function telemetryFromSse(
         const o = Number(u.completionTokens ?? u.outputTokens ?? NaN)
         if (Number.isFinite(i) || Number.isFinite(o)) {
           usageSeen++
-          if (u.estimated === true) estimatedSteps++
+          if (u.estimated === true) anyEstimated = true
           tin += Number.isFinite(i) ? i : 0
           tout += Number.isFinite(o) ? o : 0
         }
@@ -102,27 +105,20 @@ export function telemetryFromSse(
       if (err !== undefined && err !== null && err !== false) {
         failed++
         const text = typeof err === 'string' ? err : JSON.stringify(err)
-        if (errorSamples.length < 3) errorSamples.push(redactSecrets(text).slice(0, 200))
         if (SAFETY_ERROR_PATTERNS.some((re) => re.test(text))) safety++
+        if (errorSamples.length < 3) {
+          errorSamples.push(text.replace(ERROR_SECRET_RE, '[REDACTED]').slice(0, 240))
+        }
       }
     }
   }
   const tokensOk = steps > 0 && usageSeen === steps
-  const tokenSource: 'provider' | 'estimated' | 'mixed' | null = !tokensOk
-    ? null
-    : estimatedSteps === 0
-      ? 'provider'
-      : estimatedSteps === steps
-        ? 'estimated'
-        : 'mixed'
   const why =
     steps === 0 ? 'no model step observed' : `provider usage seen on ${usageSeen} of ${steps} steps`
   const est = sessionRow?.cost_usd
   return {
     tokensIn: tokensOk ? measured(tin) : unavailable(why),
     tokensOut: tokensOk ? measured(tout) : unavailable(why),
-    tokenSource,
-    errorSamples,
     modelCalls: measured(steps),
     toolCalls: measured(toolCalls),
     durationMs: measured(durationMs),
@@ -136,6 +132,8 @@ export function telemetryFromSse(
           : // Mira records $0 for models missing from its price table; that is not a real cost.
             unavailable('model has no price-table entry (Mira recorded $0 despite token usage)')
         : unavailable('no usage-backed estimate available'),
+    ...(tokensOk ? { tokenSource: anyEstimated ? ('estimated' as const) : ('provider' as const) } : {}),
+    ...(errorSamples.length > 0 ? { errorSamples } : {}),
   }
 }
 
@@ -153,14 +151,6 @@ export function fixtureTelemetry(durationMs: number): RunTelemetry {
     actualCostUSD: unavailable(why),
     estimatedCostUSD: unavailable(why),
   }
-}
-
-/** Remove anything that looks like a provider key before it reaches evidence/logs. */
-export function redactSecrets(text: string): string {
-  return text.replace(
-    /(sk-ant-[\w-]+|sk-[\w-]{16,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|nvapi-[\w-]{16,}|Bearer\s+[\w.-]{12,})/g,
-    '[REDACTED]',
-  )
 }
 
 export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex')
@@ -194,14 +184,11 @@ export interface RunRecord {
   outputHash: string
   /** which judge actually graded this run (null when not judged) */
   judgedBy?: 'llm' | 'heuristic' | null
-  /** why the LLM judge was skipped for this run (it fell back to the heuristic judge) */
-  judgeFallbackReason?: string
+  /** redacted reason when the LLM judge failed and fell back to heuristic grading */
+  llmFallbackReason?: string | null
   passed: boolean | null
   score: number | null
   verdict: string | null
-  /** redacted, truncated agent output and expected answer, so a verdict can be checked by eye */
-  outputExcerpt?: string
-  expectedExcerpt?: string
   telemetry: RunTelemetry
   /** set when the run threw; passed/score are then null */
   failure: string | null

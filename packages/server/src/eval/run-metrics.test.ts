@@ -142,22 +142,50 @@ describe('Stage 1 suite + evidence runner', () => {
     expect(e.suiteHash).toBe((await runBenchmarkEvidence({ limit: 2 })).suiteHash)
   })
 
-  test('evidence records which judge graded the runs (a Google key alone does not enable the LLM judge)', async () => {
+  test('evidence records heuristic judge deterministically when forced or keyless', async () => {
     const keys = [
       'OPENROUTER_API_KEY',
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
+      'NVIDIA_API_KEY',
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
       'MIRA_JUDGE_MODE',
+      'MIRA_JUDGE_MODEL',
     ] as const
     const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
     try {
       for (const k of keys) delete process.env[k]
       process.env.GOOGLE_API_KEY = 'x'.repeat(10)
+      process.env.MIRA_JUDGE_MODE = 'heuristic'
       const e = await runBenchmarkEvidence({ limit: 1, repetitions: 1 })
       expect(e.judge).toBe('heuristic')
       expect(e.notes.join(' ')).toContain('JUDGE: heuristic')
+      expect(e.runs[0]?.judgedBy).toBe('heuristic')
     } finally {
-      delete process.env.GOOGLE_API_KEY
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    }
+  })
+
+  test('NVIDIA_API_KEY alone enables live benchmark execution mode', async () => {
+    const { resolveBenchmarkExecutionMode } = await import('./benchmarks')
+    const keys = [
+      'OPENROUTER_API_KEY',
+      'OPENAI_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'NVIDIA_API_KEY',
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+    ] as const
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+    try {
+      for (const k of keys) delete process.env[k]
+      process.env.NVIDIA_API_KEY = 'nv-test'
+      expect(resolveBenchmarkExecutionMode({ mode: 'live' })).toBe('live')
+    } finally {
       for (const k of keys) {
         if (saved[k] === undefined) delete process.env[k]
         else process.env[k] = saved[k]

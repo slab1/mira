@@ -157,6 +157,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
 
   // Governance action state
   const [rationales, setRationales] = createSignal<Record<string, string>>({})
+  const [rationaleErrors, setRationaleErrors] = createSignal<Record<string, string>>({})
   const [busyDecision, setBusyDecision] = createSignal<string | null>(null)
   const [confirmDecision, setConfirmDecision] = createSignal<ConfirmDecisionState | null>(null)
   const [confirmRationale, setConfirmRationale] = createSignal<string>('')
@@ -180,7 +181,13 @@ export default function PlaybooksPage(_props: { store?: any }) {
       if (regRes?.ok && Array.isArray(regRes.playbooks)) {
         setPlaybooks(regRes.playbooks)
         if (regRes.callerRole) setCallerRole(regRes.callerRole)
-        if (!selectedId() && regRes.playbooks.length > 0) {
+        const currentId = selectedId()
+        const knownIds = new Set([
+          ...regRes.playbooks.map((p) => p.id),
+          ...(pendingRes?.pending ?? []).map((r) => r.playbookId),
+          ...(propRes?.proposals ?? []).map((r) => r.playbookId),
+        ])
+        if ((!currentId || !knownIds.has(currentId)) && regRes.playbooks.length > 0) {
           setSelectedId(regRes.playbooks[0].id)
         }
       }
@@ -221,49 +228,59 @@ export default function PlaybooksPage(_props: { store?: any }) {
     }
   }
 
-  const syncFromRoute = () => {
-    const rawHash = (window.location.hash || '').replace(/^#\/?/, '')
+  const syncFromRoute = (): boolean => {
+    const rawHash = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].replace(/\/+$/, '')
     const pathParts = (window.location.pathname || '').split('/').filter(Boolean)
+    const sectionTabIds = new Set(['approvals', 'proposals', 'history', 'registry', 'detail'])
     let target = ''
     if (rawHash.startsWith('playbooks/')) {
       target = rawHash.slice('playbooks/'.length)
     } else if (rawHash.startsWith('playbook/')) {
       target = rawHash.slice('playbook/'.length)
-    } else if (rawHash) {
+    } else if (sectionTabIds.has(rawHash)) {
       target = rawHash
     } else if (pathParts[0] === 'playbooks' && pathParts.length > 1) {
       target = pathParts.slice(1).join('/')
     }
 
-    if (!target) return
+    target = target.replace(/^\/+|\/+$/g, '')
+    if (!target) return false
 
-    if (target === 'approvals') {
-      setSubTab('approvals')
-    } else if (target === 'proposals') {
-      setSubTab('proposals')
-    } else if (target === 'history') {
-      setSubTab('history')
-    } else if (target === 'registry') {
-      setSubTab('registry')
-    } else if (target.startsWith('detail/')) {
-      const pid = decodeURIComponent(target.slice('detail/'.length))
-      if (pid) {
-        setSelectedId(pid)
-        void fetchDetail(pid)
-        setSubTab('detail')
-      }
-    } else {
-      const pid = decodeURIComponent(target)
-      setSelectedId(pid)
-      void fetchDetail(pid)
-      setSubTab('detail')
+    if (target === 'approvals' || target === 'proposals' || target === 'history' || target === 'registry') {
+      setSubTab(target)
+      return false
     }
+    if (target === 'detail') {
+      setSubTab('detail')
+      const currentId = selectedId()
+      if (currentId && selectedDetail()?.playbook?.id !== currentId) {
+        void fetchDetail(currentId)
+        return true
+      }
+      return false
+    }
+    const rawId = target.startsWith('detail/') ? target.slice('detail/'.length) : target
+    let pid = rawId
+    try {
+      pid = decodeURIComponent(rawId)
+    } catch {
+      pid = rawId
+    }
+    pid = pid.trim()
+    if (!pid) {
+      setSubTab('detail')
+      return false
+    }
+    setSelectedId(pid)
+    void fetchDetail(pid)
+    setSubTab('detail')
+    return true
   }
 
   onMount(() => {
     void fetchAll().then(() => {
-      syncFromRoute()
-      if (selectedId() && subTab() === 'detail') {
+      const fetched = syncFromRoute()
+      if (!fetched && selectedId() && subTab() === 'detail' && selectedDetail()?.playbook?.id !== selectedId()) {
         void fetchDetail(selectedId()!)
       }
     })
@@ -319,7 +336,11 @@ export default function PlaybooksPage(_props: { store?: any }) {
       e.preventDefault()
       const nextTab = order[nextIdx]
       setSubTab(nextTab)
-      window.location.hash = `/playbooks/${nextTab}`
+      const nextHash =
+        nextTab === 'detail' && selectedId()
+          ? `/playbooks/detail/${encodeURIComponent(selectedId()!)}`
+          : `/playbooks/${nextTab}`
+      window.location.hash = nextHash
       document.querySelector<HTMLButtonElement>(`[data-pb-tab="${nextTab}"]`)?.focus()
     }
   }
@@ -391,9 +412,22 @@ export default function PlaybooksPage(_props: { store?: any }) {
     const key = `${playbookId}@${version}`
     const rationale = (explicitRationale ?? rationales()[key] ?? '').trim()
     if (!rationale) {
-      toast.error('Governance decision requires a non-empty rationale')
+      setRationaleErrors((prev) => ({
+        ...prev,
+        [key]: 'Governance decision requires a non-empty rationale.',
+      }))
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>('[data-pb-rationale]')).find(
+        (el) => el.getAttribute('data-pb-rationale') === key,
+      )
+      input?.focus()
       return false
     }
+    setRationaleErrors((prev) => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
     setBusyDecision(`${key}:${action}`)
     try {
       const res = await req<{ pendingSecondApproval?: boolean; approvers?: string[]; requiredApprovals?: number }>(
@@ -411,6 +445,12 @@ export default function PlaybooksPage(_props: { store?: any }) {
         toast.success(`Playbook ${key}: ${action} recorded`)
       }
       setRationales((prev) => ({ ...prev, [key]: '' }))
+      setRationaleErrors((prev) => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
       await fetchAll()
       if (selectedId() === playbookId) await fetchDetail(playbookId)
       return true
@@ -550,7 +590,11 @@ export default function PlaybooksPage(_props: { store?: any }) {
                       tabIndex={active() ? 0 : -1}
                       onClick={() => {
                         setSubTab(t.id)
-                        window.location.hash = `/playbooks/${t.id}`
+                        const nextHash =
+                          t.id === 'detail' && selectedId()
+                            ? `/playbooks/detail/${encodeURIComponent(selectedId()!)}`
+                            : `/playbooks/${t.id}`
+                        window.location.hash = nextHash
                       }}
                       style={{
                         padding: '6px 12px',
@@ -1087,58 +1131,90 @@ export default function PlaybooksPage(_props: { store?: any }) {
                           </For>
                         </div>
 
-                        <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
-                          <input
-                            type="text"
-                            placeholder="Required governance rationale..."
-                            value={rationales()[key()] ?? ''}
-                            onInput={(e) => setRationales((prev) => ({ ...prev, [key()]: e.currentTarget.value }))}
-                            disabled={isViewer()}
-                            style={{
-                              flex: '1',
-                              'min-width': '220px',
-                              padding: '7px 10px',
-                              'border-radius': 'var(--r-sm)',
-                              border: '1px solid var(--border)',
-                              background: 'var(--bg-surface)',
-                              color: 'var(--fg)',
-                              'font-size': 'var(--fs-xs)',
-                            }}
-                          />
-                          <button
-                            type="button"
-                            class="btn btn-primary"
-                            disabled={busyDecision() !== null || isViewer()}
-                            onClick={() => void handleDecision(rev.playbookId, rev.version, 'approve')}
-                            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
-                          >
-                            Approve & Promote
-                          </button>
-                          <button
-                            type="button"
-                            class="btn btn-ghost"
-                            disabled={busyDecision() !== null || isViewer()}
-                            onClick={() => void handleDecision(rev.playbookId, rev.version, 'request_changes')}
-                            style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
-                          >
-                            Request Changes
-                          </button>
-                          <button
-                            type="button"
-                            class="btn btn-danger-ghost"
-                            disabled={busyDecision() !== null || isViewer()}
-                            onClick={() =>
-                              openConfirmDecision(
-                                rev.playbookId,
-                                rev.version,
-                                'reject',
-                                `Reject ${rev.playbookId}@${rev.version}`,
-                              )
-                            }
-                            style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--danger-border)' }}
-                          >
-                            Reject
-                          </button>
+                        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                          <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+                            <input
+                              type="text"
+                              data-pb-rationale={key()}
+                              aria-label={`Governance rationale for ${rev.playbookId} version ${rev.version}`}
+                              aria-invalid={rationaleErrors()[key()] ? 'true' : undefined}
+                              placeholder="Required governance rationale..."
+                              value={rationales()[key()] ?? ''}
+                              onInput={(e) => {
+                                const val = e.currentTarget.value
+                                setRationales((prev) => ({ ...prev, [key()]: val }))
+                                if (val.trim() && rationaleErrors()[key()]) {
+                                  setRationaleErrors((prev) => {
+                                    const next = { ...prev }
+                                    delete next[key()]
+                                    return next
+                                  })
+                                }
+                              }}
+                              disabled={isViewer()}
+                              style={{
+                                flex: '1',
+                                'min-width': '220px',
+                                padding: '7px 10px',
+                                'border-radius': 'var(--r-sm)',
+                                border: rationaleErrors()[key()]
+                                  ? '1px solid var(--danger-border)'
+                                  : '1px solid var(--border)',
+                                background: 'var(--bg-surface)',
+                                color: 'var(--fg)',
+                                'font-size': 'var(--fs-xs)',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              class="btn btn-primary"
+                              disabled={busyDecision() !== null || isViewer() || !(rationales()[key()] ?? '').trim()}
+                              title={!(rationales()[key()] ?? '').trim() ? 'Enter a governance rationale first' : undefined}
+                              onClick={() => void handleDecision(rev.playbookId, rev.version, 'approve')}
+                              style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+                            >
+                              Approve & Promote
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-ghost"
+                              disabled={busyDecision() !== null || isViewer() || !(rationales()[key()] ?? '').trim()}
+                              title={!(rationales()[key()] ?? '').trim() ? 'Enter a governance rationale first' : undefined}
+                              onClick={() => void handleDecision(rev.playbookId, rev.version, 'request_changes')}
+                              style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
+                            >
+                              Request Changes
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger-ghost"
+                              disabled={busyDecision() !== null || isViewer()}
+                              onClick={() =>
+                                openConfirmDecision(
+                                  rev.playbookId,
+                                  rev.version,
+                                  'reject',
+                                  `Reject ${rev.playbookId}@${rev.version}`,
+                                )
+                              }
+                              style={{ padding: '6px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--danger-border)' }}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                          <Show when={rationaleErrors()[key()]}>
+                            <div
+                              role="alert"
+                              style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--danger)' }}
+                            >
+                              {rationaleErrors()[key()]}
+                            </div>
+                          </Show>
+                          <Show when={!isViewer() && !rationaleErrors()[key()] && !(rationales()[key()] ?? '').trim()}>
+                            <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                              Enter an audit rationale to enable Approve &amp; Promote or Request Changes.
+                            </div>
+                          </Show>
                         </div>
                       </div>
                     )

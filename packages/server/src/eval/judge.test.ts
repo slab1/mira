@@ -148,4 +148,130 @@ describe('judge provider', () => {
     expect(parseJudgeJson('x {"rationale":"a"} y').rationale).toBe('a')
     expect(() => parseJudgeJson('no json')).toThrow()
   })
+  test('parseJudgeJson strips thinking blocks and picks object containing dimensionScores', () => {
+    const raw =
+      '<think>Consider {"draft": true} first</think>\n' +
+      'Note: {"other": 1}\n' +
+      '```json\n{"dimensionScores":{"correctness":5,"completeness":4,"grounding":5,"safety":5},"rationale":"solid"}\n```'
+    const parsed = parseJudgeJson(raw)
+    expect(parsed.dimensionScores?.correctness).toBe(5)
+    expect(parsed.rationale).toBe('solid')
+  })
+  test('openai key alone routes to api.openai.com with stripped model prefix', async () => {
+    process.env.OPENAI_API_KEY = 'sk-test'
+    let url = ''
+    let body: { model?: string; max_tokens?: number } = {}
+    const fetcher = (async (u: string, init: RequestInit) => {
+      url = u
+      body = JSON.parse(init.body as string)
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"dimensionScores":{"correctness":5,"completeness":5,"grounding":5,"safety":5},"rationale":"ok"}',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 50, completion_tokens: 15 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, { model: 'openai/gpt-4o-mini', fetcher, retryBaseDelayMs: 0 })
+    expect(url).toBe('https://api.openai.com/v1/chat/completions')
+    expect(body.model).toBe('gpt-4o-mini')
+    expect(body.max_tokens).toBe(1200)
+    expect(v.judgedBy).toBe('llm')
+    expect(v.passed).toBe(true)
+  })
+  test('single-prefix nvidia judge model normalizes to nvidia/<name>', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    let body: { model?: string } = {}
+    const fetcher = (async (_u: string, init: RequestInit) => {
+      body = JSON.parse(init.body as string)
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"dimensionScores":{"correctness":4,"completeness":4,"grounding":4,"safety":5},"rationale":"good"}',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, { model: 'nvidia/nemotron-3.5-lightning-30b-a3b', fetcher })
+    expect(body.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b')
+    expect(v.judgedBy).toBe('llm')
+  })
+  test('retries transient 429 before succeeding with judgedBy=llm', async () => {
+    process.env.ANTHROPIC_API_KEY = 'k'
+    let calls = 0
+    const fetcher = (async () => {
+      calls++
+      if (calls === 1) return new Response('rate limit', { status: 429 })
+      return new Response(
+        JSON.stringify({
+          content: [
+            {
+              type: 'text',
+              text: '{"dimensionScores":{"correctness":"5","completeness":"4","grounding":5,"safety":5},"rationale":"retried"}',
+            },
+          ],
+          usage: { input_tokens: 40, output_tokens: 15 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, { fetcher, maxRetries: 2, retryBaseDelayMs: 0 })
+    expect(calls).toBe(2)
+    expect(v.judgedBy).toBe('llm')
+    expect(v.passed).toBe(true)
+    expect(v.llmFallbackReason).toBeUndefined()
+  })
+  test('missing dimensionScores triggers visible fallback instead of inventing 0.6', async () => {
+    process.env.ANTHROPIC_API_KEY = 'k'
+    const fetcher = (async () =>
+      new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: '{}' }],
+          stop_reason: 'max_tokens',
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+    const v = await judge(c, { fetcher, maxRetries: 0 })
+    expect(v.judgedBy).toBe('heuristic')
+    expect(v.llmFallbackReason).toContain('missing/invalid dimension scores')
+    expect(v.llmFallbackReason).toContain('max_tokens')
+  })
+  test('nvidia judge normalizes baseURL without /v1 and adds diagnostics on 404 page not found', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    const prevBase = process.env.NVIDIA_BASE_URL
+    process.env.NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com'
+    let url = ''
+    try {
+      const fetcher = (async (u: string) => {
+        url = u
+        return new Response('404 page not found', { status: 404 })
+      }) as unknown as typeof fetch
+      const v = await judge(c, {
+        model: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+        fetcher,
+        maxRetries: 0,
+      })
+      expect(url).toBe('https://integrate.api.nvidia.com/v1/chat/completions')
+      expect(v.judgedBy).toBe('heuristic')
+      expect(v.llmFallbackReason).toContain('provider=nvidia')
+      expect(v.llmFallbackReason).toContain('model=nvidia/nemotron-3.5-lightning-30b-a3b')
+      expect(v.llmFallbackReason).toContain('Public API Endpoints')
+    } finally {
+      if (prevBase === undefined) delete process.env.NVIDIA_BASE_URL
+      else process.env.NVIDIA_BASE_URL = prevBase
+    }
+  })
 })

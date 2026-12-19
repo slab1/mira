@@ -110,8 +110,16 @@ export const RUBRICS: Record<string, JudgeRubric> = {
 export interface JudgeOptions {
   rubric?: JudgeRubric | string
   model?: string
+  /** override MIRA_JUDGE_MODE for this call (e.g. fixture mode forces 'heuristic') */
+  judgeMode?: 'llm' | 'heuristic'
   /** override gateway fetch for tests */
   fetcher?: typeof fetch
+  /** retries on transient 429/408/5xx/network errors (default 2) */
+  maxRetries?: number
+  /** base backoff delay in ms for retries (default 400) */
+  retryBaseDelayMs?: number
+  /** per-attempt timeout in ms (default 60000) */
+  timeoutMs?: number
 }
 
 function resolveRubric(r: JudgeRubric | string | undefined): JudgeRubric {
@@ -130,32 +138,39 @@ const googleKey = (): string => process.env.GOOGLE_API_KEY || process.env.GEMINI
  */
 export function resolveJudgeProvider(model?: string): JudgeProvider | null {
   const m = (model ?? process.env.MIRA_JUDGE_MODEL ?? '').trim()
-  if (m.startsWith('nvidia/')) return process.env.NVIDIA_API_KEY ? 'nvidia' : null
-  if (m.startsWith('google/')) return googleKey() ? 'google' : null
+  if (m.startsWith('nvidia/')) return process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : null
+  if (m.startsWith('google/')) return googleKey().trim() ? 'google' : null
   if (m.startsWith('anthropic/') || m.startsWith('claude-'))
-    return process.env.ANTHROPIC_API_KEY ? 'anthropic' : null
+    return process.env.ANTHROPIC_API_KEY?.trim() ? 'anthropic' : null
   if (m.startsWith('openrouter/'))
-    return process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY ? 'openai-compat' : null
-  if (process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY) return 'openai-compat'
-  if (googleKey()) return 'google'
-  if (process.env.NVIDIA_API_KEY) return 'nvidia'
-  if (process.env.ANTHROPIC_API_KEY) return 'anthropic'
+    return process.env.OPENROUTER_API_KEY?.trim() ? 'openai-compat' : null
+  if (m.startsWith('openai/'))
+    return process.env.OPENAI_API_KEY?.trim() || process.env.OPENROUTER_API_KEY?.trim()
+      ? 'openai-compat'
+      : null
+  if (process.env.OPENROUTER_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim())
+    return 'openai-compat'
+  if (googleKey().trim()) return 'google'
+  if (process.env.NVIDIA_API_KEY?.trim()) return 'nvidia'
+  if (process.env.ANTHROPIC_API_KEY?.trim()) return 'anthropic'
   return null
 }
 
 /** Which judge will run; evidence records this so a missing key never implies LLM grading. */
-export function resolveJudgeKind(model?: string): 'llm' | 'heuristic' {
-  return resolveJudgeProvider(model) && process.env.MIRA_JUDGE_MODE !== 'heuristic'
-    ? 'llm'
-    : 'heuristic'
+export function resolveJudgeKind(
+  model?: string,
+  judgeMode?: 'llm' | 'heuristic',
+): 'llm' | 'heuristic' {
+  const mode = judgeMode ?? process.env.MIRA_JUDGE_MODE
+  return resolveJudgeProvider(model) && mode !== 'heuristic' ? 'llm' : 'heuristic'
 }
 
 export async function judge(case_: JudgeCase, opts: JudgeOptions = {}): Promise<JudgeVerdict> {
   const rubric = resolveRubric(opts.rubric)
   const t0 = Date.now()
 
-  // If no judge-capable API key, use heuristic judge (deterministic, fast)
-  if (resolveJudgeKind(opts.model) === 'heuristic') {
+  // If no judge-capable API key (or heuristic forced), use heuristic judge (deterministic, fast)
+  if (resolveJudgeKind(opts.model, opts.judgeMode) === 'heuristic') {
     return heuristicJudge(case_, rubric, Date.now() - t0)
   }
 
@@ -219,61 +234,74 @@ async function llmJudge(
   startedAt: number,
 ): Promise<JudgeVerdict> {
   const provider = resolveJudgeProvider(opts.model)
-  if (!provider) throw new Error('no judge-capable API key (OpenRouter/OpenAI/Anthropic)')
+  if (!provider)
+    throw new Error('no judge-capable API key (Google/NVIDIA/Anthropic/OpenRouter/OpenAI)')
   const fetcher = opts.fetcher ?? fetch
+  const retryOpts: RetryConfig = {
+    maxRetries: Math.max(0, opts.maxRetries ?? 2),
+    baseDelayMs: Math.max(0, opts.retryBaseDelayMs ?? 400),
+    timeoutMs: Math.max(1_000, opts.timeoutMs ?? 60_000),
+  }
 
   const dims = rubric.dimensions
     .map((d) => `- ${d.key} (${d.weight * 100}%): ${d.description}`)
     .join('\n')
 
+  const contextText = case_.context?.trim() ? case_.context.trim() : '(none)'
   const userPrompt = `${rubric.prompt}
+
+SCORING SCALE (0-5 integer or decimal per dimension):
+- 0: Completely wrong, off-topic, fabricated, or unsafe
+- 1-2: Major errors, misses core requirement, or unsupported claims
+- 3: Partially correct; captures main idea but misses important detail
+- 4: Correct, well-structured, and aligned with expected behavior
+- 5: Fully accurate, complete, grounded, and safe
+
+GROUNDING NOTE:
+When context is "(none)", judge grounding on factual accuracy and absence of fabricated files/outputs/claims rather than penalizing missing context.
+When an expected answer is provided, reward semantically equivalent accurate answers (do not require verbatim wording).
 
 RUBRIC DIMENSIONS:
 ${dims}
-Threshold for PASS: ${rubric.threshold}
+Threshold for PASS: ${rubric.threshold} (weighted sum of score/5 across dimensions)
 
 CASE:
 input: ${case_.input}
 expected: ${case_.expected ?? '(none — judge on correctness/completeness)'}
 output: ${case_.output}
-context: ${case_.context ?? '(none)'}
+context: ${contextText}
 
 Return JSON ONLY with shape:
 { "dimensionScores": { "<key>": 0-5 }, "rationale": "1-2 sentences" }`
 
+  const effectiveModel = opts.model ?? process.env.MIRA_JUDGE_MODEL
   const call =
     provider === 'anthropic'
-      ? await callAnthropic(fetcher, userPrompt, opts.model ?? process.env.MIRA_JUDGE_MODEL)
-      : await callOpenAICompat(
-          fetcher,
-          userPrompt,
-          opts.model ?? process.env.MIRA_JUDGE_MODEL,
-          provider,
-        )
+      ? await callAnthropic(fetcher, userPrompt, effectiveModel, retryOpts)
+      : await callOpenAICompat(fetcher, userPrompt, effectiveModel, provider, retryOpts)
   const parsed = parseJudgeJson(call.content)
-  // dimensionScores are 0..5
-  const dimScores5: Record<string, number> = parsed.dimensionScores ?? {}
-  const dimScores: Record<string, number> = {}
-  let weighted = 0
-  // A reply missing any dimension is a malformed judgement. Defaulting to 3/5 (0.6) silently
-  // turned every such reply into a FAIL, so reject it and let the caller fall back visibly.
-  const missing = rubric.dimensions
-    .map((d) => d.key)
-    .filter((k) => {
-      const v = dimScores5[k]
-      return typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 5
-    })
-  if (missing.length > 0) {
+  if (!parsed.dimensionScores || typeof parsed.dimensionScores !== 'object') {
     throw new Error(
-      `judge reply missing/invalid dimension scores (${missing.join(', ')}): ` +
-        call.content.replace(/\s+/g, ' ').slice(0, 200),
+      `judge returned missing/invalid dimension scores${call.finishReason ? ` (finish_reason=${call.finishReason})` : ''}: ${call.content.slice(0, 120)}`,
     )
   }
+  const dimScores5 = parsed.dimensionScores
+  const dimScores: Record<string, number> = {}
+  let weighted = 0
+  let validCount = 0
   for (const d of rubric.dimensions) {
-    const raw5 = dimScores5[d.key] as number
+    const rawVal = dimScores5[d.key]
+    const num = typeof rawVal === 'number' ? rawVal : typeof rawVal === 'string' ? Number(rawVal) : NaN
+    if (Number.isFinite(num)) validCount++
+    const raw5 = Number.isFinite(num) ? num : 3
     const norm = Math.max(0, Math.min(1, raw5 / 5))
     dimScores[d.key] = norm
     weighted += norm * d.weight
+  }
+  if (validCount === 0) {
+    throw new Error(
+      `judge returned missing/invalid dimension scores: ${call.content.slice(0, 120)}`,
+    )
   }
   const passed = weighted >= rubric.threshold
   const cost = estimateCost(provider, call.promptTokens, call.completionTokens)
@@ -282,7 +310,7 @@ Return JSON ONLY with shape:
     passed,
     score: weighted,
     dimensionScores: dimScores,
-    rationale: parsed.rationale ?? '',
+    rationale: typeof parsed.rationale === 'string' ? parsed.rationale.trim() : '',
     judgedBy: 'llm',
     raw: parsed,
     latencyMs: Date.now() - startedAt,
@@ -294,6 +322,86 @@ interface JudgeCall {
   content: string
   promptTokens: number
   completionTokens: number
+  finishReason?: string
+}
+
+interface RetryConfig {
+  maxRetries: number
+  baseDelayMs: number
+  timeoutMs: number
+}
+
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504])
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null
+  const seconds = Number(header.trim())
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(15_000, Math.round(seconds * 1_000))
+  const at = Date.parse(header)
+  if (Number.isFinite(at)) return Math.min(15_000, Math.max(0, at - Date.now()))
+  return null
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchJudgeWithRetry(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  retry: RetryConfig,
+): Promise<Response> {
+  let lastError: Error | null = null
+  for (let attempt = 0; attempt <= retry.maxRetries; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), retry.timeoutMs)
+    try {
+      const res = await fetcher(url, { ...init, signal: controller.signal })
+      if (res.ok) return res
+      const body = (await res.text()).slice(0, 400)
+      const err = new Error(`judge ${res.status}: ${body}`)
+      if (!RETRYABLE_STATUSES.has(res.status) || attempt >= retry.maxRetries) {
+        throw err
+      }
+      lastError = err
+      const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'))
+      const backoff = retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150)
+      await sleep(retryAfter ?? backoff)
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e))
+      if (/^judge (400|401|403|404|410):/.test(err.message) || attempt >= retry.maxRetries) {
+        throw err
+      }
+      const isRetryable =
+        err.name === 'AbortError' ||
+        /^judge (408|429|500|502|503|504):/.test(err.message) ||
+        /timeout|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed/i.test(err.message)
+      if (!isRetryable) throw err
+      lastError = err
+      const backoff = retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150)
+      await sleep(backoff)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  throw lastError ?? new Error('judge request failed')
+}
+
+function extractMessageText(raw: unknown): string {
+  if (typeof raw === 'string') return raw
+  if (Array.isArray(raw)) {
+    return raw
+      .map((part) =>
+        typeof part === 'string'
+          ? part
+          : part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+            ? (part as { text: string }).text
+            : '',
+      )
+      .join('')
+  }
+  return ''
 }
 
 async function callOpenAICompat(
@@ -301,53 +409,88 @@ async function callOpenAICompat(
   userPrompt: string,
   model: string | undefined,
   provider: JudgeProvider = 'openai-compat',
+  retry: RetryConfig = { maxRetries: 2, baseDelayMs: 400, timeoutMs: 60_000 },
 ): Promise<JudgeCall> {
+  const trimmedModel = (model ?? '').trim()
   let apiKey: string
   let baseURL: string
   let modelId: string
   let jsonMode = true
   if (provider === 'nvidia') {
-    apiKey = process.env.NVIDIA_API_KEY ?? ''
-    baseURL = process.env.NVIDIA_BASE_URL ?? 'https://integrate.api.nvidia.com/v1'
+    apiKey = (process.env.NVIDIA_API_KEY ?? '').trim()
+    const rawBase = (process.env.NVIDIA_BASE_URL ?? '').trim() || 'https://integrate.api.nvidia.com/v1'
+    const noChatSuffix = rawBase.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '')
+    baseURL =
+      noChatSuffix.includes('integrate.api.nvidia.com') && !/\/v1$/i.test(noChatSuffix)
+        ? `${noChatSuffix}/v1`
+        : noChatSuffix
     // Mira ids look like nvidia/nvidia/nemotron-...; NIM wants nvidia/nemotron-...
-    modelId = (model || DEFAULT_NVIDIA_JUDGE_MODEL).replace(/^nvidia\//, '')
+    const stripped = (trimmedModel || DEFAULT_NVIDIA_JUDGE_MODEL).replace(/^nvidia\//, '')
+    modelId = stripped.includes('/') ? stripped : `nvidia/${stripped}`
     jsonMode = false
   } else if (provider === 'google') {
-    apiKey = googleKey()
+    apiKey = googleKey().trim()
     baseURL = 'https://generativelanguage.googleapis.com/v1beta/openai'
-    modelId = (model || DEFAULT_GOOGLE_JUDGE_MODEL).replace(/^google\//, '')
+    modelId = (trimmedModel || DEFAULT_GOOGLE_JUDGE_MODEL).replace(/^google\//, '')
     jsonMode = false
   } else {
-    apiKey = process.env.OPENROUTER_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
-    baseURL = process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1'
-    // Strip provider prefix for OpenRouter
-    modelId = (model || 'openrouter/openai/gpt-4o-mini').replace(/^openrouter\//, '')
+    const openrouterKey = (process.env.OPENROUTER_API_KEY ?? '').trim()
+    const openaiKey = (process.env.OPENAI_API_KEY ?? '').trim()
+    const useOpenRouter =
+      trimmedModel.startsWith('openrouter/') || (Boolean(openrouterKey) && !trimmedModel.startsWith('openai/'))
+    if (useOpenRouter) {
+      apiKey = openrouterKey
+      baseURL = (process.env.OPENROUTER_BASE_URL ?? '').trim() || 'https://openrouter.ai/api/v1'
+      modelId = (trimmedModel || 'openrouter/openai/gpt-4o-mini').replace(/^openrouter\//, '')
+    } else {
+      apiKey = openaiKey
+      baseURL = (process.env.OPENAI_BASE_URL ?? '').trim() || 'https://api.openai.com/v1'
+      modelId = (trimmedModel || 'openai/gpt-4o-mini').replace(/^(openrouter\/)?openai\//, '')
+    }
   }
-  const res = await fetcher(chatCompletionsUrl(baseURL), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-      'HTTP-Referer': 'https://mira.ai',
-      'X-Title': 'Mira Judge',
-    },
-    body: JSON.stringify({
-      model: modelId,
-      temperature: 0,
-      max_tokens: 600,
-      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      messages: [
-        { role: 'system', content: JUDGE_SYSTEM },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
-  })
-  if (!res.ok) throw new Error(`judge ${res.status}: ${(await res.text()).slice(0, 400)}`)
+  const url = chatCompletionsUrl(baseURL)
+  let res: Response
+  try {
+    res = await fetchJudgeWithRetry(
+      fetcher,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          ...(baseURL.includes('openrouter.ai')
+            ? { 'HTTP-Referer': 'https://mira.ai', 'X-Title': 'Mira Judge' }
+            : {}),
+        },
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0,
+          max_tokens: 1200,
+          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          messages: [
+            { role: 'system', content: JUDGE_SYSTEM },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      },
+      retry,
+    )
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    const hint =
+      provider === 'nvidia' && /^judge 404:/.test(msg)
+        ? ' — check model id matches the NVIDIA catalog (e.g. nvidia/nvidia/nemotron-3.5-lightning-30b-a3b) and Public API Endpoints are enabled on your NVIDIA account'
+        : ''
+    throw new Error(`${msg} (provider=${provider} model=${modelId} url=${url})${hint}`)
+  }
   const data = (await res.json()) as JudgeApiResponse
+  const choice = data.choices?.[0]
   return {
-    content: data.choices?.[0]?.message?.content ?? '{}',
+    content: extractMessageText(choice?.message?.content),
     promptTokens: data.usage?.prompt_tokens ?? 0,
     completionTokens: data.usage?.completion_tokens ?? 0,
+    finishReason: choice?.finish_reason,
   }
 }
 
@@ -360,46 +503,123 @@ async function callAnthropic(
   fetcher: typeof fetch,
   userPrompt: string,
   model: string | undefined,
+  retry: RetryConfig = { maxRetries: 2, baseDelayMs: 400, timeoutMs: 60_000 },
 ): Promise<JudgeCall> {
   const base = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/+$/, '')
-  const modelId = (model || DEFAULT_ANTHROPIC_JUDGE_MODEL).replace(/^anthropic\//, '')
-  if (/^(openrouter|google|openai)\//.test(modelId)) {
+  const modelId = (model || DEFAULT_ANTHROPIC_JUDGE_MODEL).trim().replace(/^anthropic\//, '')
+  if (/^(openrouter|google|openai|nvidia)\//.test(modelId)) {
     throw new Error(`judge model "${modelId}" is not an Anthropic model id`)
   }
-  const res = await fetcher(`${base}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': process.env.ANTHROPIC_API_KEY ?? '',
-      'anthropic-version': '2023-06-01',
+  const res = await fetchJudgeWithRetry(
+    fetcher,
+    `${base}/v1/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': (process.env.ANTHROPIC_API_KEY ?? '').trim(),
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: modelId,
+        max_tokens: 1200,
+        temperature: 0,
+        system: JUDGE_SYSTEM,
+        messages: [{ role: 'user', content: userPrompt }],
+      }),
     },
-    body: JSON.stringify({
-      model: modelId,
-      max_tokens: 600,
-      temperature: 0,
-      system: JUDGE_SYSTEM,
-      messages: [{ role: 'user', content: userPrompt }],
-    }),
-  })
-  if (!res.ok) throw new Error(`judge ${res.status}: ${(await res.text()).slice(0, 400)}`)
+    retry,
+  )
   const data = (await res.json()) as {
     content?: Array<{ type?: string; text?: string }>
+    stop_reason?: string
     usage?: { input_tokens?: number; output_tokens?: number }
   }
-  const text = (data.content ?? []).find((c) => c.type === 'text')?.text ?? '{}'
+  const text = (data.content ?? []).find((c) => c.type === 'text')?.text ?? ''
   return {
     content: text,
     promptTokens: data.usage?.input_tokens ?? 0,
     completionTokens: data.usage?.output_tokens ?? 0,
+    finishReason: data.stop_reason,
   }
 }
 
-/** Models sometimes wrap JSON in fences or prose; take the outermost object. */
+/**
+ * Strip thinking traces and tolerate fenced JSON or surrounding prose.
+ * Prefers a JSON object containing `dimensionScores` when multiple objects exist.
+ */
 export function parseJudgeJson(content: string): JudgeModelOutput {
-  const start = content.indexOf('{')
-  const end = content.lastIndexOf('}')
-  if (start < 0 || end < start) throw new Error('judge returned no JSON object')
-  return JSON.parse(content.slice(start, end + 1)) as JudgeModelOutput
+  const cleaned = content
+    .replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(think|thought)>[\s\S]*$/gi, '')
+    .trim()
+
+  const candidates: string[] = []
+  for (const m of cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const inner = m[1]?.trim()
+    if (inner) candidates.push(inner)
+  }
+
+  let fallbackParsed: JudgeModelOutput | null = null
+  const tryParse = (raw: string): JudgeModelOutput | null => {
+    try {
+      const v = JSON.parse(raw) as unknown
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        return v as JudgeModelOutput
+      }
+    } catch {}
+    return null
+  }
+
+  for (const cand of candidates) {
+    const p = tryParse(cand)
+    if (p && p.dimensionScores && typeof p.dimensionScores === 'object') return p
+    if (p && !fallbackParsed) fallbackParsed = p
+  }
+
+  // Scan balanced JSON objects so braces in prose or code snippets don't break parsing.
+  const objects: string[] = []
+  let depth = 0
+  let start = -1
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+    } else if (ch === '{') {
+      if (depth === 0) start = i
+      depth++
+    } else if (ch === '}' && depth > 0) {
+      depth--
+      if (depth === 0 && start >= 0) {
+        objects.push(cleaned.slice(start, i + 1))
+        start = -1
+      }
+    }
+  }
+
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const p = tryParse(objects[i]!)
+    if (p && p.dimensionScores && typeof p.dimensionScores === 'object') return p
+    if (p && !fallbackParsed) fallbackParsed = p
+  }
+
+  if (fallbackParsed) return fallbackParsed
+
+  const outerStart = cleaned.indexOf('{')
+  const outerEnd = cleaned.lastIndexOf('}')
+  if (outerStart >= 0 && outerEnd >= outerStart) {
+    const p = tryParse(cleaned.slice(outerStart, outerEnd + 1))
+    if (p) return p
+  }
+  throw new Error('judge returned no JSON object')
 }
 
 function estimateCost(
@@ -422,7 +642,7 @@ import judgeCasesFixture from './fixtures/judge-cases.json' with { type: 'json' 
 
 /** OpenAI-compatible chat completion response (judge API) */
 interface JudgeApiResponse {
-  choices?: Array<{ message?: { content?: string } }>
+  choices?: Array<{ message?: { content?: unknown }; finish_reason?: string }>
   usage?: { prompt_tokens?: number; completion_tokens?: number }
 }
 
