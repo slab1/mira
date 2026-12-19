@@ -49,6 +49,10 @@ import {
   gateByConfidence,
   DEFAULT_CONFIDENCE_THRESHOLD,
 } from './modification-gate.js'
+import {
+  synthesizePlaybookProposalFromProofFailures,
+  type SynthesizedPlaybookProposal,
+} from '../playbooks/evolution-adapter.js'
 
 export type EvolutionCycleState =
   | 'OBSERVED'
@@ -150,6 +154,16 @@ export interface CoordinatorRecoveryReport {
   reconciledCount: number
   recoveredIds: string[]
   timestamp: number
+}
+
+export interface PlaybookProposalInput {
+  playbookId: string
+  sessionID?: string
+  createdBy: string
+  actorRole?: string
+  playbooksDir?: string
+  submitForReview?: boolean
+  limit?: number
 }
 
 export interface EvolutionCoordinatorDeps {
@@ -779,6 +793,110 @@ export class EvolutionCoordinator {
       })
     }
     return govProp.id
+  }
+
+  /**
+   * Synthesize a narrow-only, schema-validated playbook revision proposal from
+   * persisted failed `mission_proof_bundles` and record it in evolution's
+   * durable cycle table, ledger, and event bus. Never modifies approved YAML
+   * on disk and never self-approves or promotes without human review.
+   */
+  async proposePlaybookFromFailedProofs(
+    input: PlaybookProposalInput,
+  ): Promise<SynthesizedPlaybookProposal> {
+    const result = await synthesizePlaybookProposalFromProofFailures(this.deps.db, {
+      playbookId: input.playbookId,
+      sessionID: input.sessionID,
+      createdBy: input.createdBy,
+      actorRole: input.actorRole,
+      playbooksDir: input.playbooksDir,
+      submitForReview: input.submitForReview ?? true,
+      limit: input.limit,
+    })
+
+    const now = Date.now()
+    const cycleId = `cyc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    const cycleState: EvolutionCycleState =
+      result.revision.state === 'under_review' ? 'APPROVAL_PENDING' : 'CANDIDATE_CREATED'
+    const summary = `playbook ${input.playbookId}@${result.parentVersion} -> ${result.revision.version}: ${result.evidence.failedChecks.join(', ') || 'proof failure'}`
+
+    this.saveCycle({
+      cycleId,
+      proposalId: result.revision.id,
+      governanceProposalId: null,
+      generationId: null,
+      shadowId: null,
+      canaryId: null,
+      rollbackPointId: result.parentVersion,
+      candidateId: 'playbook',
+      targetFile: `${input.playbookId}@${result.revision.version}`,
+      patch: result.revision.yamlContent,
+      artifactHash: result.revision.artifactHash,
+      state: cycleState,
+      verdict: 'pending_approval',
+      failure: summary.slice(0, 500),
+      approvedBy: null,
+      failureReason: 'awaiting human approval',
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    const ledgerProposal: ImprovementProposal = {
+      id: result.revision.id,
+      title: `Playbook hardening: ${input.playbookId}@${result.revision.version}`,
+      type: 'improve',
+      risk: 'medium',
+      priority: 'P1',
+      affectedEngine: 'playbook',
+      evidence: result.evidence as unknown as JsonValue,
+      expectedImpact: result.suggestedChanges.join('; '),
+      cause: `Failed proof checks: ${result.evidence.failedChecks.join(', ') || 'unspecified'}`,
+      confidence: 0.85,
+      createdBy: input.createdBy,
+      rollbackPlan: {
+        strategy: 'snapshot',
+        steps: [`Restore ${input.playbookId}@${result.parentVersion} via playbook revision restore`],
+        lossless: true,
+      },
+      ...(input.sessionID ? { sessionID: input.sessionID } : {}),
+      createdAt: now,
+    }
+
+    this.deps.ledger.remember({
+      id: result.revision.id,
+      proposal: ledgerProposal,
+      verdict: 'pending_approval' as LedgerVerdict,
+      actor: input.createdBy,
+      artifactHash: result.revision.artifactHash,
+      evidence: {
+        coordinatorCycleId: cycleId,
+        playbookId: input.playbookId,
+        parentVersion: result.parentVersion,
+        proposedVersion: result.revision.version,
+        revisionState: result.revision.state,
+        ...result.evidence,
+      } as unknown as JsonValue,
+    })
+
+    try {
+      this.deps.bus.publish({
+        type: 'evolution.playbook_proposal_created' as unknown as import('../types/index.js').BusEventType,
+        payload: {
+          cycleId,
+          proposalId: result.revision.id,
+          playbookId: input.playbookId,
+          parentVersion: result.parentVersion,
+          version: result.revision.version,
+          state: result.revision.state,
+          artifactHash: result.revision.artifactHash,
+          failedChecks: result.evidence.failedChecks,
+          proofBundleIds: result.evidence.proofBundleIds,
+        } as unknown as JsonValue,
+        timestamp: now,
+      } as unknown as import('../types/index.js').BusEvent)
+    } catch {}
+
+    return result
   }
 
   /** Execute one complete Observe → Research/Memory → Causal Diagnose → Synthesize → Verify → Evaluate → Governance → Ledger/Memory cycle. */

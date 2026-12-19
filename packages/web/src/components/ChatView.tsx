@@ -1271,7 +1271,17 @@ export function ChatView(props: {
     }
     const next = await api.listJobs(id).catch(() => [] as Job[])
     // Drop stale responses (session switched or a newer request started).
-    if (seq === jobsRequestSeq && s().currentId === id) setJobs(next)
+    if (seq === jobsRequestSeq && s().currentId === id) {
+      setJobs((prev) => {
+        if (prev.length === next.length && prev.every((p, i) => {
+          const n = next[i]
+          return n && p.id === n.id && p.status === n.status && p.agent === n.agent && p.prompt === n.prompt
+        })) {
+          return prev
+        }
+        return next
+      })
+    }
   }
   createEffect(() => {
     void s().currentId
@@ -2239,7 +2249,9 @@ export function ChatView(props: {
             <Show
               when={
                 s().currentId &&
-                (s().messages.length > 0 || (activeResearchRun() && !researchDismissed()))
+                (s().messages.length > 0 ||
+                  s().loadingMessages ||
+                  (activeResearchRun() && !researchDismissed()))
               }
               fallback={
                 <div
@@ -3063,7 +3075,7 @@ export function ChatView(props: {
             value={props.store.input()}
             onInput={(v) => {
               props.store.setInput(v)
-              if (v.startsWith('/')) void props.settings?.loadAll()
+              if (v === '/') void props.settings?.loadAll()
             }}
             onSubmit={() => {
               if (s().streaming) return
