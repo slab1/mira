@@ -598,3 +598,39 @@ describe('provider extra_content round-trip (Gemini 3 thought_signature)', () =>
     expect(msgs.find((m) => m.tool_calls)?.tool_calls?.[0]?.extra_content).toEqual(sig)
   })
 })
+
+describe('token estimate when the provider streams no usage', () => {
+  test('finish carries an estimated usage; a real usage block is not overridden', async () => {
+    const noUsage =
+      event({ choices: [{ delta: { content: 'hello world!' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] }) +
+      'data: [DONE]\n\n'
+    const a = stubFetch(noUsage)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    a.restore()
+    const fin = chunks.find((c) => c.type === 'finish') as unknown as {
+      usage: { inputTokens: number; outputTokens: number; estimated?: boolean }
+    }
+    expect(fin.usage.estimated).toBe(true)
+    expect(fin.usage.outputTokens).toBe(3) // 12 chars / 4
+    expect(fin.usage.inputTokens).toBeGreaterThan(0)
+
+    const withUsage =
+      event({ choices: [{ delta: { content: 'hi' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] }) +
+      event({ choices: [], usage: { prompt_tokens: 7, completion_tokens: 2 } }) +
+      'data: [DONE]\n\n'
+    const b = stubFetch(withUsage)
+    const chunks2 = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    b.restore()
+    const reported = chunks2.find((c) => c.type === 'usage-report') as unknown as {
+      usage: { inputTokens: number; estimated?: boolean }
+    }
+    expect(reported.usage.inputTokens).toBe(7)
+    expect(reported.usage.estimated).toBeUndefined()
+  })
+})

@@ -21,6 +21,8 @@ export const unavailable = <T = number>(reason: string): Metric<T> => ({
 export interface RunTelemetry {
   tokensIn: Metric
   tokensOut: Metric
+  /** where token counts came from: the provider's usage block, Mira's own ~4 chars/token count, or both */
+  tokenSource?: 'provider' | 'estimated' | 'mixed' | null
   /** model inference calls (one per step_finish) */
   modelCalls: Metric
   toolCalls: Metric
@@ -68,6 +70,7 @@ export function telemetryFromSse(
 ): RunTelemetry {
   let steps = 0
   let usageSeen = 0
+  let estimatedSteps = 0
   let tin = 0
   let tout = 0
   let toolCalls = 0
@@ -84,6 +87,7 @@ export function telemetryFromSse(
         const o = Number(u.completionTokens ?? u.outputTokens ?? NaN)
         if (Number.isFinite(i) || Number.isFinite(o)) {
           usageSeen++
+          if (u.estimated === true) estimatedSteps++
           tin += Number.isFinite(i) ? i : 0
           tout += Number.isFinite(o) ? o : 0
         }
@@ -100,12 +104,20 @@ export function telemetryFromSse(
     }
   }
   const tokensOk = steps > 0 && usageSeen === steps
+  const tokenSource: 'provider' | 'estimated' | 'mixed' | null = !tokensOk
+    ? null
+    : estimatedSteps === 0
+      ? 'provider'
+      : estimatedSteps === steps
+        ? 'estimated'
+        : 'mixed'
   const why =
     steps === 0 ? 'no model step observed' : `provider usage seen on ${usageSeen} of ${steps} steps`
   const est = sessionRow?.cost_usd
   return {
     tokensIn: tokensOk ? measured(tin) : unavailable(why),
     tokensOut: tokensOk ? measured(tout) : unavailable(why),
+    tokenSource,
     modelCalls: measured(steps),
     toolCalls: measured(toolCalls),
     durationMs: measured(durationMs),

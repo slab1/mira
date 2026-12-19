@@ -288,7 +288,17 @@ export async function liveOpenAIStream(ctx: {
   async function* gen(): AsyncGenerator<GatewayChunk> {
     const reader = res.body!.getReader()
     const decoder = new TextDecoder()
-    let lastUsage: { inputTokens: number; outputTokens: number } | null = null
+    let lastUsage: { inputTokens: number; outputTokens: number; estimated?: boolean } | null = null
+    // Some providers (e.g. NVIDIA NIM) stream no usage block. Count tokens ourselves (~4 chars
+    // per token) so budgets and cost stay meaningful; the result is flagged `estimated`.
+    let outChars = 0
+    const promptChars = JSON.stringify({ m: body.messages, t: body.tools ?? null }).length
+    const usageOrEstimate = () =>
+      lastUsage ?? {
+        inputTokens: Math.ceil(promptChars / 4),
+        outputTokens: Math.ceil(outChars / 4),
+        estimated: true,
+      }
 
     // Tool-call accumulation per index
     const toolCallAccum = new Map<
@@ -370,10 +380,12 @@ export async function liveOpenAIStream(ctx: {
             choice.delta?.reasoning_content ?? choice.delta?.reasoning ?? choice.delta?.thought
           if (reasoningDelta) {
             accumulatedReasoning += reasoningDelta
+            outChars += reasoningDelta.length
             pendingChunks.push({ type: 'reasoning-delta', text: reasoningDelta })
           }
           if (choice.delta?.content) {
             hasEmittedText = true
+            outChars += choice.delta.content.length
             pendingChunks.push({ type: 'text-delta', text: choice.delta.content })
           }
           if (choice.delta?.tool_calls) {
@@ -391,7 +403,10 @@ export async function liveOpenAIStream(ctx: {
                 argsFragments: [],
               }
               if (tc.function?.name) existing.name = tc.function.name
-              if (tc.function?.arguments) existing.argsFragments.push(tc.function.arguments)
+              if (tc.function?.arguments) {
+                existing.argsFragments.push(tc.function.arguments)
+                outChars += tc.function.arguments.length
+              }
               if (tc.extra_content !== undefined) existing.extraContent = tc.extra_content
               toolCallAccum.set(id, existing)
             }
@@ -433,7 +448,7 @@ export async function liveOpenAIStream(ctx: {
             pendingChunks.push({
               type: 'finish',
               finishReason: choice.finish_reason === 'tool_calls' ? 'tool-calls' : 'stop',
-              ...(lastUsage ? { usage: lastUsage } : {}),
+              usage: usageOrEstimate(),
             })
             finishEmitted = true
           }
@@ -562,7 +577,7 @@ export async function liveOpenAIStream(ctx: {
         yield {
           type: 'finish',
           finishReason: 'stop' as const,
-          ...(lastUsage ? { usage: lastUsage } : {}),
+          usage: usageOrEstimate(),
         }
       }
     } finally {

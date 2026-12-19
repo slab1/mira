@@ -748,10 +748,18 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const judged = new Set(runs.map((r) => r.judgedBy).filter(Boolean))
   const actualJudge: 'llm' | 'heuristic' | 'mixed' =
     judged.size > 1 ? 'mixed' : judged.size === 1 ? [...judged][0]! : judgeKind
+  const tokenEstimated = runs.filter(
+    (r) => r.telemetry.tokenSource === 'estimated' || r.telemetry.tokenSource === 'mixed',
+  ).length
   const notes = [
     mode === 'fixture'
       ? "FIXTURE MODE: no model or tools ran. Scores validate harness plumbing only and say nothing about Mira's capability."
       : 'LIVE MODE: real model calls. Token counts come from provider usage on the stream; actual billed cost is not exposed, so only an estimate is reported.',
+    ...(tokenEstimated > 0
+      ? [
+          `TOKENS: ${tokenEstimated} of ${runs.length} runs had no provider usage; Mira counted tokens itself (~4 chars/token, tokenSource in per-run telemetry). Treat those token and cost figures as rough.`,
+        ]
+      : []),
     actualJudge === 'heuristic'
       ? 'JUDGE: heuristic (word-overlap against the expected answer). Pass rates are a coarse proxy, not LLM-graded quality; set an OpenRouter/OpenAI/Anthropic key for the LLM judge.'
       : actualJudge === 'mixed'
