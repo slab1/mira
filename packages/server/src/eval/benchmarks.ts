@@ -682,6 +682,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       let score: number | null = null
       let verdict: string | null = null
       let judgedBy: 'llm' | 'heuristic' | null = null
+      let judgeFallbackReason: string | undefined
       if (!failure) {
         try {
           const v = await judge(
@@ -698,6 +699,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
           score = v.score
           verdict = v.rationale
           judgedBy = v.judgedBy ?? judgeKind
+          judgeFallbackReason = v.llmFallbackReason ? redactSecrets(v.llmFallbackReason) : undefined
         } catch (e) {
           failure = redactSecrets(`judge failed: ${e instanceof Error ? e.message : String(e)}`)
         }
@@ -725,6 +727,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         outputExcerpt: redactSecrets(output).slice(0, 600),
         expectedExcerpt: String(task.expected ?? '').slice(0, 300),
         judgedBy,
+        ...(judgeFallbackReason ? { judgeFallbackReason } : {}),
         telemetry: telemetry ?? fixtureTelemetry(elapsed),
         failure,
       })

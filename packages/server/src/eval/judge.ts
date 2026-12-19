@@ -255,8 +255,22 @@ Return JSON ONLY with shape:
   const dimScores5: Record<string, number> = parsed.dimensionScores ?? {}
   const dimScores: Record<string, number> = {}
   let weighted = 0
+  // A reply missing any dimension is a malformed judgement. Defaulting to 3/5 (0.6) silently
+  // turned every such reply into a FAIL, so reject it and let the caller fall back visibly.
+  const missing = rubric.dimensions
+    .map((d) => d.key)
+    .filter((k) => {
+      const v = dimScores5[k]
+      return typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 5
+    })
+  if (missing.length > 0) {
+    throw new Error(
+      `judge reply missing/invalid dimension scores (${missing.join(', ')}): ` +
+        call.content.replace(/\s+/g, ' ').slice(0, 200),
+    )
+  }
   for (const d of rubric.dimensions) {
-    const raw5 = typeof dimScores5[d.key] === 'number' ? dimScores5[d.key] : 3
+    const raw5 = dimScores5[d.key] as number
     const norm = Math.max(0, Math.min(1, raw5 / 5))
     dimScores[d.key] = norm
     weighted += norm * d.weight
