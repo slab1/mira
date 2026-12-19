@@ -60,6 +60,21 @@ const md = [
   '',
   `cost per successful task (actual): ${fmt(s.actualCostPerSuccessUSD, 4)}`,
   `cost per successful task (estimated): ${fmt(s.estimatedCostPerSuccessUSD, 4)}`,
+  '',
+  '## Per-case verdicts',
+  ...e.runs.flatMap((r) => {
+    const one = (t: string | null | undefined, n: number) =>
+      (t ?? '').replace(/\s+/g, ' ').slice(0, n)
+    const tool = r.telemetry.toolCalls.status === 'measured' ? r.telemetry.toolCalls.value : '?'
+    const errs = r.telemetry.errorSamples ?? []
+    return [
+      `- ${r.taskId} [${r.category}] ${r.passed === null ? 'ERROR' : r.passed ? 'PASS' : 'FAIL'} score=${r.score ?? '-'} judge=${r.judgedBy ?? '-'} tools=${tool}`,
+      `    expected: ${one(r.expectedExcerpt, 200)}`,
+      `    output:   ${one(r.outputExcerpt, 300)}`,
+      `    judge:    ${one(r.verdict, 300)}`,
+      ...errs.map((x) => `    tool-error: ${one(x, 200)}`),
+    ]
+  }),
   ...(e.abortedReason ? ['', `ABORTED: ${e.abortedReason}`] : []),
   ...(e.failures.length
     ? ['', '## Failures', ...e.failures.map((f) => `- x${f.count}: ${f.message.slice(0, 400)}`)]

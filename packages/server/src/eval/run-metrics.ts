@@ -23,6 +23,8 @@ export interface RunTelemetry {
   tokensOut: Metric
   /** where token counts came from: the provider's usage block, Mira's own ~4 chars/token count, or both */
   tokenSource?: 'provider' | 'estimated' | 'mixed' | null
+  /** first few failed-tool-call error texts (redacted, truncated), to see why operations failed */
+  errorSamples?: string[]
   /** model inference calls (one per step_finish) */
   modelCalls: Metric
   toolCalls: Metric
@@ -76,6 +78,7 @@ export function telemetryFromSse(
   let toolCalls = 0
   let failed = 0
   let safety = 0
+  const errorSamples: string[] = []
   for (const ev of events) {
     const p = parse(ev.data)
     if (!p) continue
@@ -99,6 +102,7 @@ export function telemetryFromSse(
       if (err !== undefined && err !== null && err !== false) {
         failed++
         const text = typeof err === 'string' ? err : JSON.stringify(err)
+        if (errorSamples.length < 3) errorSamples.push(redactSecrets(text).slice(0, 200))
         if (SAFETY_ERROR_PATTERNS.some((re) => re.test(text))) safety++
       }
     }
@@ -118,6 +122,7 @@ export function telemetryFromSse(
     tokensIn: tokensOk ? measured(tin) : unavailable(why),
     tokensOut: tokensOk ? measured(tout) : unavailable(why),
     tokenSource,
+    errorSamples,
     modelCalls: measured(steps),
     toolCalls: measured(toolCalls),
     durationMs: measured(durationMs),
@@ -148,6 +153,14 @@ export function fixtureTelemetry(durationMs: number): RunTelemetry {
     actualCostUSD: unavailable(why),
     estimatedCostUSD: unavailable(why),
   }
+}
+
+/** Remove anything that looks like a provider key before it reaches evidence/logs. */
+export function redactSecrets(text: string): string {
+  return text.replace(
+    /(sk-ant-[\w-]+|sk-[\w-]{16,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|nvapi-[\w-]{16,}|Bearer\s+[\w.-]{12,})/g,
+    '[REDACTED]',
+  )
 }
 
 export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex')
@@ -184,6 +197,9 @@ export interface RunRecord {
   passed: boolean | null
   score: number | null
   verdict: string | null
+  /** redacted, truncated agent output and expected answer, so a verdict can be checked by eye */
+  outputExcerpt?: string
+  expectedExcerpt?: string
   telemetry: RunTelemetry
   /** set when the run threw; passed/score are then null */
   failure: string | null
