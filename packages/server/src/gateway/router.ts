@@ -57,7 +57,10 @@ export function pickNvidiaAutoModel(
   // Vision lane never auto-picks nvidia
   if (lane === 'vision' || task === 'vision') return NVIDIA_AUTO_MODELS.vision
 
-  let provs: Record<string, { status: string; state: string; failureCount: number; latencyMs: number }> = {}
+  let provs: Record<
+    string,
+    { status: string; state: string; failureCount: number; latencyMs: number }
+  > = {}
   try {
     provs = registry.providersHealth?.() ?? {}
   } catch {}
@@ -67,7 +70,9 @@ export function pickNvidiaAutoModel(
 
   if (nvidiaConfigured) {
     const degraded =
-      nvidiaHealth.status === 'down' || nvidiaHealth.state === 'OPEN' || nvidiaHealth.failureCount >= 5
+      nvidiaHealth.status === 'down' ||
+      nvidiaHealth.state === 'OPEN' ||
+      nvidiaHealth.failureCount >= 5
 
     if (capability === 'reasoning' || lane.includes('reasoning')) {
       if (!degraded) return NVIDIA_AUTO_MODELS.pro
@@ -83,7 +88,7 @@ export function pickNvidiaAutoModel(
     if (h && h.status !== 'missing-key' && h.status !== 'down') {
       if (p === 'anthropic') return 'anthropic/claude-sonnet-4'
       if (p === 'openai') return 'openai/gpt-4o'
-      if (p === 'google') return 'google/gemini-2.5-flash'
+      if (p === 'google') return 'google/gemini-3.5-flash-lite'
       if (p === 'openrouter') return 'openrouter/anthropic/claude-sonnet-4'
       if (p === 'deepseek') return 'deepseek/deepseek-chat'
     }

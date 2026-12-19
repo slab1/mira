@@ -18,6 +18,8 @@ export type GatewayToolCall = {
   id: string
   name: string
   args: Record<string, JsonValue>
+  /** provider extras that must round-trip (Gemini 3 `extra_content.google.thought_signature`) */
+  extraContent?: JsonValue
 }
 
 export type GatewayChunk =
@@ -46,6 +48,7 @@ export interface GatewayMessage {
     name?: string
     args?: Record<string, JsonValue>
     arguments?: string
+    extraContent?: JsonValue
   }>
   toolResults?: Array<{
     toolCallID?: string

@@ -61,6 +61,7 @@ jobs:
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       # Google's newer API keys start with AQ.; Mira rejects that prefix unless opted in.
       MIRA_ALLOW_AQ_KEYS: '1'
       MIRA_JUDGE_MODE: ${{ inputs.judge }}
@@ -76,8 +77,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Check a provider key is present (value never printed)
         run: |
-          if [ -z "$GOOGLE_API_KEY" ] && [ -z "$GEMINI_API_KEY" ]; then
-            echo "::error::No GOOGLE_API_KEY or GEMINI_API_KEY secret in environment '${{ inputs.environment }}'"
+          if [ -z "$GOOGLE_API_KEY" ] && [ -z "$GEMINI_API_KEY" ] && [ -z "$NVIDIA_API_KEY" ]; then
+            echo "::error::No GOOGLE_API_KEY, GEMINI_API_KEY or NVIDIA_API_KEY secret in environment '${{ inputs.environment }}'"
             exit 1
           fi
           if [ "$MIRA_JUDGE_MODE" = "llm" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
