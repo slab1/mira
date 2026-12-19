@@ -194,6 +194,8 @@ export interface RunRecord {
   outputHash: string
   /** which judge actually graded this run (null when not judged) */
   judgedBy?: 'llm' | 'heuristic' | null
+  /** why the LLM judge was skipped for this run (it fell back to the heuristic judge) */
+  judgeFallbackReason?: string
   passed: boolean | null
   score: number | null
   verdict: string | null

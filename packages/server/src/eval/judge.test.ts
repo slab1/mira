@@ -129,6 +129,21 @@ describe('judge provider', () => {
     expect(resolveJudgeProvider()).toBe('google')
     expect(resolveJudgeKind('google/gemini-3.5-flash-lite')).toBe('llm')
   })
+  test('malformed judge reply is rejected (visible fallback), never a silent 0.6 fail', async () => {
+    process.env.ANTHROPIC_API_KEY = 'k'
+    const fetcher = (async () =>
+      new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: '{"verdict":"correct","score":5}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+    const v = await judge(c, { fetcher })
+    expect(v.judgedBy).toBe('heuristic')
+    expect(v.llmFallbackReason).toContain('missing/invalid dimension scores')
+    expect(v.llmFallbackReason).toContain('"verdict"')
+  })
   test('parseJudgeJson tolerates fences and rejects prose', () => {
     expect(parseJudgeJson('x {"rationale":"a"} y').rationale).toBe('a')
     expect(() => parseJudgeJson('no json')).toThrow()

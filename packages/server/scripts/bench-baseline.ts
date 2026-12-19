@@ -72,6 +72,7 @@ const md = [
       `    expected: ${one(r.expectedExcerpt, 200)}`,
       `    output:   ${one(r.outputExcerpt, 300)}`,
       `    judge:    ${one(r.verdict, 300)}`,
+      ...(r.judgeFallbackReason ? [`    judge-fallback: ${one(r.judgeFallbackReason, 300)}`] : []),
       ...errs.map((x) => `    tool-error: ${one(x, 200)}`),
     ]
   }),
