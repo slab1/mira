@@ -108,6 +108,22 @@ const md = [
         ...e.judgeFallbacks.map((f) => `- x${f.count}: ${f.reason.slice(0, 400)}`),
       ]
     : []),
+  ...(e.runs.some((r) => r.passed === false)
+    ? [
+        '',
+        '## Per-case verdicts (failed runs)',
+        ...e.runs
+          .filter((r) => r.passed === false)
+          .flatMap((r) => [
+            `- ${r.taskId} rep ${r.repetition} score=${r.score ?? 'n/a'} checks_failed=${(r.checks?.failed ?? []).join(',') || '-'} judge_passed=${r.judgePassed ?? 'n/a'}`,
+            `  answer: ${(r.outputExcerpt ?? '').replace(/\s+/g, ' ')}`,
+            `  judge: ${(r.verdict ?? '').replace(/\s+/g, ' ').slice(0, 300)}`,
+            ...(r.telemetry.errorSamples ?? []).map(
+              (m) => `  tool-error: ${m.replace(/\s+/g, ' ')}`,
+            ),
+          ]),
+      ]
+    : []),
   ...(e.abortedReason ? ['', `ABORTED: ${e.abortedReason}`] : []),
   ...(e.failures.length
     ? ['', '## Failures', ...e.failures.map((f) => `- x${f.count}: ${f.message.slice(0, 400)}`)]

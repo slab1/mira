@@ -194,6 +194,8 @@ export interface RunRecord {
   judgePassed?: boolean | null
   score: number | null
   verdict: string | null
+  /** first 400 chars of the (redacted) agent answer, for failure diagnosis */
+  outputExcerpt?: string
   telemetry: RunTelemetry
   /** set when the run threw; passed/score are then null */
   failure: string | null

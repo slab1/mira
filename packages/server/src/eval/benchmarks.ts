@@ -770,6 +770,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         }),
         promptHash: sha256(formatTaskPrompt(task)),
         outputHash: sha256(output),
+        outputExcerpt: redactSecrets(output).slice(0, 400),
         passed,
         score,
         ...(checksResult
