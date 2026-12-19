@@ -171,13 +171,63 @@ export function tierModel(tier: string | undefined, fallbackSmall?: string): str
 }
 
 /**
- * Get the price for a model.
+ * Built-in USD-per-million-token prices as [input, output]. Only prices that were verified
+ * against the provider's published list belong here; everything else must be supplied through
+ * MIRA_MODEL_PRICING or config `modelPricing`, otherwise cost is reported as unknown.
+ */
+const DEFAULT_MODEL_PRICING: Record<string, [number, number]> = {
+  'google/gemini-3.5-flash-lite': [0.3, 2.5], // ai.google.dev/pricing, 2026-12
+}
+
+function pricingTable(): Record<string, [number, number]> {
+  const cfg = getConfig()
+  const fromCfg = (cfg as unknown as Record<string, unknown>).modelPricing as
+    Record<string, [number, number]> | undefined
+  let fromEnv: Record<string, [number, number]> = {}
+  const raw = process.env.MIRA_MODEL_PRICING
+  if (raw) {
+    try {
+      fromEnv = JSON.parse(raw) as Record<string, [number, number]>
+    } catch {
+      console.warn('[cost] MIRA_MODEL_PRICING is not valid JSON; ignored')
+    }
+  }
+  return { ...DEFAULT_MODEL_PRICING, ...fromCfg, ...fromEnv }
+}
+
+function lookupPrice(modelID: string): [number, number] | undefined {
+  const t = pricingTable()
+  const lower = modelID.toLowerCase()
+  const hit = t[modelID] ?? t[lower]
+  if (hit) return hit
+  // tolerate a provider prefix mismatch, e.g. "gemini-3.5-flash-lite" vs "google/gemini-3.5-flash-lite"
+  const tail = lower.split('/').pop() ?? lower
+  for (const [k, v] of Object.entries(t))
+    if ((k.toLowerCase().split('/').pop() ?? k) === tail) return v
+  return undefined
+}
+
+/** True when Mira has a price for this model (cost figures are real, not a silent $0). */
+export function hasPriceForModel(modelID: string): boolean {
+  return lookupPrice(modelID) !== undefined
+}
+
+const warnedUnpriced = new Set<string>()
+
+/**
+ * Get the price for a model. Unpriced models return [0, 0] for backwards compatibility, but
+ * callers should check hasPriceForModel: lane cost caps and budgets cannot trigger on $0.
  */
 export function priceForModel(modelID: string): [number, number] {
-  const cfg = getConfig()
-  const pricing = (cfg as unknown as Record<string, unknown>).modelPricing as
-    Record<string, [number, number]> | undefined
-  return pricing?.[modelID] ?? [0, 0]
+  const hit = lookupPrice(modelID)
+  if (!hit && !warnedUnpriced.has(modelID)) {
+    warnedUnpriced.add(modelID)
+    console.warn(
+      `[cost] no price for model "${modelID}": cost recorded as $0 and cost caps will not apply. ` +
+        'Set MIRA_MODEL_PRICING=\'{"<model>":[inputPerM,outputPerM]}\'.',
+    )
+  }
+  return hit ?? [0, 0]
 }
 
 /**
