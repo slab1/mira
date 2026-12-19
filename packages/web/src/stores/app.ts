@@ -44,6 +44,7 @@ type AppState = {
   loading: boolean
   hasEarlierMessages: boolean
   loadingEarlierMessages: boolean
+  loadingMessages: boolean
   totalMessageCount: number
   pendingQuestion: {
     questionID: string
@@ -222,6 +223,7 @@ export function createAppStore(
     loading: false,
     hasEarlierMessages: false,
     loadingEarlierMessages: false,
+    loadingMessages: false,
     totalMessageCount: 0,
     pendingQuestion: null,
     pendingPermissions: [],
@@ -335,6 +337,7 @@ export function createAppStore(
       errorCode: null,
       hasEarlierMessages: false,
       loadingEarlierMessages: false,
+      loadingMessages: false,
       totalMessageCount: 0,
       doomLoop: null,
       budgetWarning: null,
@@ -759,6 +762,7 @@ export function createAppStore(
               errorCode: null,
               hasEarlierMessages: false,
               loadingEarlierMessages: false,
+              loadingMessages: false,
               totalMessageCount: 0,
               liveStreamEvents: [],
             })
@@ -1031,6 +1035,7 @@ export function createAppStore(
       errorCode: null,
       hasEarlierMessages: false,
       loadingEarlierMessages: false,
+      loadingMessages: true,
       totalMessageCount: 0,
       doomLoop: null,
       budgetWarning: null,
@@ -1099,6 +1104,7 @@ export function createAppStore(
           errorCode: null,
           hasEarlierMessages: false,
           loadingEarlierMessages: false,
+          loadingMessages: false,
           totalMessageCount: 0,
           liveStreamEvents: [],
         })
@@ -1168,7 +1174,7 @@ export function createAppStore(
               next = [
                 ...next,
                 {
-                  id: active.assistantId,
+                  ...keyed(active.assistantId),
                   sessionId: id,
                   role: 'assistant',
                   content: active.text,
@@ -1199,6 +1205,9 @@ export function createAppStore(
         }
       }
     })().finally(() => {
+      if (state.currentId === id && (expectedSeq === undefined || expectedSeq === selectSeq) && state.loadingMessages) {
+        setState('loadingMessages', false)
+      }
       if (inFlightLoadMessages.get(id) === run) {
         inFlightLoadMessages.delete(id)
       }
@@ -1221,7 +1230,7 @@ export function createAppStore(
     try {
       const page = await apiClient.getMessagesPage(sid, { limit: 100, before: oldest.id })
       if (state.currentId !== sid) return
-      const normalized = normalizeMessages(page.messages)
+      const normalized = assignClientKeys(state.messages, normalizeMessages(page.messages))
       const existingIds = new Set(state.messages.map((m) => m.id))
       const older = normalized.filter((m) => !existingIds.has(m.id))
       if (older.length > 0) {
@@ -1254,20 +1263,33 @@ export function createAppStore(
         try {
           const sess = await apiClient.getSession?.(state.currentId)
           if (sess) {
-            setState('sessions', (prev) =>
-              prev.map((s) =>
-                s.id === sess.id
-                  ? {
-                      ...s,
-                      ...(sess.title ? { title: sess.title } : {}),
-                      ...(sess.updatedAt !== undefined ? { updatedAt: sess.updatedAt } : {}),
-                      costUsd: sess.costUsd,
-                      tokensIn: sess.tokensIn,
-                      tokensOut: sess.tokensOut,
-                    }
-                  : s,
-              ),
-            )
+            setState('sessions', (prev) => {
+              let changed = false
+              const next = prev.map((s) => {
+                if (s.id !== sess.id) return s
+                const nextTitle = sess.title ? sess.title : s.title
+                const nextUpdatedAt = sess.updatedAt !== undefined ? sess.updatedAt : s.updatedAt
+                if (
+                  nextTitle === s.title &&
+                  nextUpdatedAt === s.updatedAt &&
+                  sess.costUsd === s.costUsd &&
+                  sess.tokensIn === s.tokensIn &&
+                  sess.tokensOut === s.tokensOut
+                ) {
+                  return s
+                }
+                changed = true
+                return {
+                  ...s,
+                  title: nextTitle,
+                  updatedAt: nextUpdatedAt,
+                  costUsd: sess.costUsd,
+                  tokensIn: sess.tokensIn,
+                  tokensOut: sess.tokensOut,
+                }
+              })
+              return changed ? next : prev
+            })
           }
         } catch {}
       }

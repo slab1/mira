@@ -28,7 +28,7 @@ export function groupIntoTurns(messages: Message[], streaming: boolean): Turn[] 
     if (m.role === 'user') {
       flush()
       current = {
-        id: `turn-${turnIdx++}-${m.clientKey ?? m.id}`,
+        id: `turn-${m.clientKey ?? m.id}`,
         userMessage: m,
         assistantMessages: [],
         toolMessages: [],
