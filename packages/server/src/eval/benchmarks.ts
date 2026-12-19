@@ -314,6 +314,12 @@ function formatTaskPrompt(task: BenchmarkTask): string {
   if (task.context?.trim()) {
     parts.push('', 'Context:', task.context.trim())
   }
+  if (task.workspace) {
+    parts.push(
+      '',
+      'Environment: your current working directory is the repository root. Use the read, glob and grep tools with relative paths. bash, web and edit tools are disabled, so do not try them. Reply with the final answer only.',
+    )
+  }
   parts.push(
     '',
     'Respond directly with the verified solution, commands/patch, and reasoning grounded only in observed context and tool outputs.',
@@ -381,7 +387,7 @@ async function executeSessionPromptTask(
 
     const startedAt = Date.now()
     const response = await prompt.streamResponse(session.id, formatTaskPrompt(task), opts.model, {
-      maxSteps: opts.maxSteps ?? 6,
+      maxSteps: opts.maxSteps ?? (task.workspace ? 10 : 6),
     })
 
     const rawBody = await response.text()
@@ -678,7 +684,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     model,
     judgeModel: effectiveJudgeModel ?? null,
     judge: judgeKind,
-    maxSteps: opts.maxSteps ?? 6,
+    maxSteps: opts.maxSteps ?? (opts.suite === 'tools' ? 10 : 6),
   }
   const configHash = hashOf(config)
   const startedAt = new Date().toISOString()

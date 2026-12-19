@@ -79,7 +79,7 @@
     {
       "id": "tl-debug-1",
       "category": "debugging",
-      "input": "src/billing/invoice.test.ts fails: it expects 10.07 but the code produces 10.06. Give the file and line number of the root cause and say what is wrong.",
+      "input": "When running src/billing/invoice.test.ts it fails with an error: it expects 10.07 but the code produces 10.06. Give the file and line number of the root cause and say what is wrong.",
       "expected": "The cause is src/util/money.ts line 4: roundCents uses Math.floor instead of Math.round, so it truncates.",
       "checks": {
         "all": ["money\\.ts", "\\b4\\b", "floor"],
