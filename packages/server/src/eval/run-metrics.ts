@@ -132,7 +132,9 @@ export function telemetryFromSse(
           : // Mira records $0 for models missing from its price table; that is not a real cost.
             unavailable('model has no price-table entry (Mira recorded $0 despite token usage)')
         : unavailable('no usage-backed estimate available'),
-    ...(tokensOk ? { tokenSource: anyEstimated ? ('estimated' as const) : ('provider' as const) } : {}),
+    ...(tokensOk
+      ? { tokenSource: anyEstimated ? ('estimated' as const) : ('provider' as const) }
+      : {}),
     ...(errorSamples.length > 0 ? { errorSamples } : {}),
   }
 }
@@ -187,6 +189,9 @@ export interface RunRecord {
   /** redacted reason when the LLM judge failed and fell back to heuristic grading */
   llmFallbackReason?: string | null
   passed: boolean | null
+  /** tool-suite only: programmatic answer checks and the judge's own verdict */
+  checks?: { ok: boolean; failed: string[] }
+  judgePassed?: boolean | null
   score: number | null
   verdict: string | null
   telemetry: RunTelemetry

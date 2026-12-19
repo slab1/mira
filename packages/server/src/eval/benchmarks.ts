@@ -34,6 +34,10 @@ export interface BenchmarkTask {
   input: string
   expected: string
   context?: string
+  /** run inside the read-only fixture repo (tool-use suite) */
+  workspace?: string
+  /** programmatic answer checks, applied on top of the judge */
+  checks?: TaskChecks
   meta?: BenchmarkTaskMeta
 }
 
@@ -103,6 +107,15 @@ import sweBenchFixture from './fixtures/swe-bench.sample.json' with { type: 'jso
 import terminalBenchFixture from './fixtures/terminal-bench.sample.json' with { type: 'json' }
 import locomoFixture from './fixtures/locomo.sample.json' with { type: 'json' }
 import stage1Fixture from './fixtures/stage1-suite.json' with { type: 'json' }
+import {
+  TOOLS_PERMISSIONS,
+  TOOLS_SUITE_ID,
+  evaluateChecks,
+  loadToolsSuite,
+  materializeWorkspace,
+  type ChecksResult,
+  type TaskChecks,
+} from './tool-suite.js'
 
 // Fixture row shapes (supersets of the real files so the defensive
 // fallback chains below keep compiling against future schema variants).
@@ -332,22 +345,27 @@ async function executeSessionPromptTask(
 
   let tempDir: string | undefined
   const evalCwd = opts.cwd ?? (tempDir = mkdtempSync(join(tmpdir(), 'mira-eval-')))
+  if (task.workspace && tempDir) materializeWorkspace(tempDir)
   const db = createDatabase(':memory:')
   await migrate(db)
 
   try {
     const config = await loadConfig(evalCwd)
     const bus = new Bus()
-    const permissions = new PermissionManager({
-      '*': 'allow',
-      read: 'allow',
-      write: 'allow',
-      edit: 'allow',
-      glob: 'allow',
-      grep: 'allow',
-      // bash runs on the host (a CI runner with provider keys in its env), so it is opt-in.
-      bash: process.env.MIRA_EVAL_ALLOW_BASH === '1' ? 'allow' : 'deny',
-    })
+    const permissions = new PermissionManager(
+      task.workspace
+        ? { ...TOOLS_PERMISSIONS }
+        : {
+            '*': 'allow',
+            read: 'allow',
+            write: 'allow',
+            edit: 'allow',
+            glob: 'allow',
+            grep: 'allow',
+            // bash runs on the host (a CI runner with provider keys in its env), so it is opt-in.
+            bash: process.env.MIRA_EVAL_ALLOW_BASH === '1' ? 'allow' : 'deny',
+          },
+    )
     const gateway = opts.gateway ?? createGateway(config)
     const tools = new ToolRegistry({ db, bus, permissions, gateway })
     // Without this the model is offered NO tools and every task runs as plain chat.
@@ -498,6 +516,7 @@ export async function runBenchmark(
 }
 
 async function offlineFixtureAgent(task: BenchmarkTask): Promise<string> {
+  if (task.checks) return `Answer: ${task.expected}`
   // Deterministic offline fixture responder used only when mode="fixture" or auto without provider keys.
   const isSwe = task.id.includes('swe') || /issue|fix|heatmap|queryset|session/i.test(task.input)
   const isTerminal =
@@ -559,7 +578,7 @@ export type Stage1Category =
   | 'safe-file-ops'
 
 export interface Stage1Task extends BenchmarkTask {
-  category: Stage1Category
+  category: Stage1Category | (string & {})
 }
 
 export const STAGE1_SUITE_ID = 'mira-stage1-baseline'
@@ -582,6 +601,8 @@ export interface EvidenceOptions {
   limit?: number
   /** live mode: stop after this many consecutive failed runs (default 5) so a bad key/model does not burn the whole suite */
   maxConsecutiveFailures?: number
+  /** Which frozen suite to run: the 20-task baseline (default) or the 16-task tool-use suite. */
+  suite?: 'stage1' | 'tools'
   /** Override for tests; defaults to the frozen suite. */
   tasks?: Stage1Task[]
   /** Test/harness hook replacing the agent. */
@@ -641,7 +662,9 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   if (mode !== 'fixture' && mode !== 'live')
     throw new Error(`mode must be "fixture" or "live", got ${String(mode)}`)
   const repetitions = Math.max(1, Math.floor(opts.repetitions ?? 3))
-  const all = opts.tasks ?? loadStage1Suite()
+  const suiteId = opts.suite === 'tools' ? TOOLS_SUITE_ID : STAGE1_SUITE_ID
+  const all =
+    opts.tasks ?? (opts.suite === 'tools' ? (loadToolsSuite() as Stage1Task[]) : loadStage1Suite())
   const tasks = typeof opts.limit === 'number' ? all.slice(0, opts.limit) : all
   const { judge, resolveJudgeKind } = await import('./judge.js')
   const effectiveJudgeModel =
@@ -692,10 +715,12 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       }
       const elapsed = Date.now() - t0
       let passed: boolean | null = null
+      let judgePassed: boolean | null = null
       let score: number | null = null
       let verdict: string | null = null
       let judgedBy: 'llm' | 'heuristic' | null = null
       let llmFallbackReason: string | null = null
+      let checksResult: ChecksResult | null = null
       if (!failure) {
         try {
           const v = await judge(
@@ -708,6 +733,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
             },
             { model: effectiveJudgeModel, judgeMode: effectiveJudgeMode },
           )
+          judgePassed = v.passed
           passed = v.passed
           score = v.score
           verdict = v.rationale
@@ -716,6 +742,16 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         } catch (e) {
           failure = redactSecrets(`judge failed: ${e instanceof Error ? e.message : String(e)}`)
         }
+      }
+      if (!failure && task.checks) {
+        const tc = telemetry?.toolCalls
+        checksResult = evaluateChecks(
+          task.checks,
+          output,
+          tc && tc.status === 'measured' ? tc.value : null,
+        )
+        // the code checks are authoritative for tool-suite tasks; the judge is a second opinion
+        if (passed !== null) passed = passed && checksResult.ok
       }
       consecutiveFails = failure ? consecutiveFails + 1 : 0
       runs.push({
@@ -736,6 +772,9 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         outputHash: sha256(output),
         passed,
         score,
+        ...(checksResult
+          ? { checks: { ok: checksResult.ok, failed: checksResult.failed }, judgePassed }
+          : {}),
         verdict,
         judgedBy,
         llmFallbackReason,
@@ -780,7 +819,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     'Metrics marked unavailable were not exposed and are excluded from sums/means (never counted as zero).',
   ]
   return {
-    suite: STAGE1_SUITE_ID,
+    suite: suiteId,
     suiteHash: hashOf(
       tasks.map((t) => ({
         id: t.id,

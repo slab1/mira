@@ -25,6 +25,12 @@ on:
         description: 'Judge model, prefix picks the provider: google/gemini-..., nvidia/nvidia/nemotron-..., anthropic/claude-..., openrouter/..., openai/.... Empty = first available key.'
         required: false
         type: string
+      suite:
+        description: 'stage1 = 20-task baseline (answers in the prompt); tools = 16 read-only tool-use tasks on a fixture repo'
+        required: true
+        type: choice
+        options: [stage1, tools]
+        default: stage1
       repetitions:
         description: 'Repetitions per task'
         required: true
@@ -141,8 +147,9 @@ jobs:
           MODEL: ${{ inputs.model }}
           REPS: ${{ inputs.repetitions }}
           LIMIT: ${{ inputs.limit }}
+          SUITE: ${{ inputs.suite }}
         run: |
-          args=(--live --model "$MODEL" --reps "$REPS" --out ../../eval-out)
+          args=(--live --model "$MODEL" --reps "$REPS" --suite "$SUITE" --out ../../eval-out)
           if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
           bun scripts/bench-baseline.ts "${args[@]}"
       - name: Publish summary
