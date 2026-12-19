@@ -45,6 +45,7 @@ const e = await runBenchmarkEvidence({
   judgeModel,
   repetitions: reps,
   limit,
+  suite: val('suite') === 'tools' ? 'tools' : 'stage1',
 })
 const out = val('out') ?? '.mira-eval'
 mkdirSync(out, { recursive: true })
