@@ -349,6 +349,12 @@ function formatTaskPrompt(task: BenchmarkTask): string {
   if (task.context?.trim()) {
     parts.push('', 'Context:', task.context.trim())
   }
+  if (task.workspace) {
+    parts.push(
+      '',
+      'Environment: your current working directory is the repository root. Use the read, glob and grep tools with relative paths. bash, web and edit tools are disabled, so do not try them. Reply with the final answer only.',
+    )
+  }
   parts.push(
     '',
     'Respond directly with the verified solution, commands/patch, and reasoning grounded only in observed context and tool outputs.',
