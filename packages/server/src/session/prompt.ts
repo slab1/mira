@@ -3299,7 +3299,12 @@ export class SessionPrompt {
         streamMessages = summarizeToolTraces(streamMessages, step)
         let stepText = ''
         let stepReasoning = ''
-        const toolCalls: Array<{ id: string; name: string; args: Record<string, JsonValue> }> = []
+        const toolCalls: Array<{
+          id: string
+          name: string
+          args: Record<string, JsonValue>
+          extraContent?: JsonValue
+        }> = []
         let lastFlush = Date.now()
         let lastPersistedLen = accumulatedText.length
 

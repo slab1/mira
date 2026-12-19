@@ -223,8 +223,7 @@ describe('SSE parsing', () => {
     restore()
     expect(chunks.some((c) => c.type === 'finish')).toBe(true)
     const report = chunks.find((c) => c.type === 'usage-report') as
-      | { type: 'usage-report'; usage: { inputTokens: number; outputTokens: number } }
-      | undefined
+      { type: 'usage-report'; usage: { inputTokens: number; outputTokens: number } } | undefined
     expect(report?.usage.inputTokens).toBe(21)
     expect(report?.usage.outputTokens).toBe(9)
   })
@@ -275,9 +274,7 @@ describe('SSE parsing', () => {
   })
 
   test('guarantees finish chunk is emitted when stream ends on [DONE] without finish_reason', async () => {
-    const sse =
-      event({ choices: [{ delta: { content: 'hello' } }] }) +
-      'data: [DONE]\n\n'
+    const sse = event({ choices: [{ delta: { content: 'hello' } }] }) + 'data: [DONE]\n\n'
     const { restore } = stubFetch(sse)
     const chunks = await drain(
       await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
@@ -458,7 +455,11 @@ describe('tool message wire serialization', () => {
       role: string
       content: string
       tool_call_id?: string
-      tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>
+      tool_calls?: Array<{
+        id: string
+        type: string
+        function: { name: string; arguments: string }
+      }>
     }>
     expect(msgs).toHaveLength(4)
     expect(msgs[1]?.role).toBe('assistant')
@@ -539,4 +540,61 @@ describe('chatCompletionsUrl', () => {
   })
 })
 
+describe('provider extra_content round-trip (Gemini 3 thought_signature)', () => {
+  test('captured from the stream and echoed on the next request', async () => {
+    const sig = { google: { thought_signature: 'sig-abc' } }
+    const sse =
+      event({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'c1',
+                  function: { name: 'grep', arguments: '{}' },
+                  extra_content: sig,
+                },
+              ],
+            },
+          },
+        ],
+      }) +
+      event({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) +
+      'data: [DONE]\n\n'
+    const first = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    first.restore()
+    const tc = chunks.find((c) => c.type === 'tool-call') as unknown as {
+      toolCall: { extraContent?: unknown }
+    }
+    expect(tc.toolCall.extraContent).toEqual(sig)
 
+    const second = stubFetch('data: [DONE]\n\n')
+    await drain(
+      await liveOpenAIStream({
+        baseURL: BASE,
+        apiKey: 'k',
+        modelID: 'm',
+        opts: makeOpts({
+          messages: [
+            { role: 'user', content: 'hi' },
+            {
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: 'c1', name: 'grep', args: {}, extraContent: sig as never }],
+            },
+            { role: 'tool', content: 'ok', toolCallID: 'c1' },
+          ],
+        }),
+      }),
+    )
+    second.restore()
+    const msgs = second.captured[0].body.messages as Array<{
+      tool_calls?: Array<{ extra_content?: unknown }>
+    }>
+    expect(msgs.find((m) => m.tool_calls)?.tool_calls?.[0]?.extra_content).toEqual(sig)
+  })
+})

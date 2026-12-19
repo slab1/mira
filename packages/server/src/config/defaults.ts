@@ -201,6 +201,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
       'openrouter/google/gemini-2.5-pro',
       'openrouter/openai/gpt-4o',
       'openrouter/anthropic/claude-sonnet-4',
+      'google/gemini-3.5-flash-lite', // 2.5-flash is 404 for newly created Google keys
       'google/gemini-2.5-flash',
       'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
     ],

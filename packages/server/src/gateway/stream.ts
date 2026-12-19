@@ -24,6 +24,7 @@ interface ChatRequestMessage {
     id: string
     type: 'function'
     function: { name: string; arguments: string }
+    extra_content?: JsonValue
   }>
 }
 
@@ -51,6 +52,7 @@ interface ChatCompletionResponse {
         index?: number
         id?: string
         function?: { name?: string; arguments?: string }
+        extra_content?: JsonValue
       }>
     }
   }>
@@ -108,6 +110,7 @@ export async function liveOpenAIStream(ctx: {
             arguments:
               typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.args ?? {}),
           },
+          ...(tc.extraContent !== undefined ? { extra_content: tc.extraContent } : {}),
         })),
       })
       continue
@@ -288,7 +291,10 @@ export async function liveOpenAIStream(ctx: {
     let lastUsage: { inputTokens: number; outputTokens: number } | null = null
 
     // Tool-call accumulation per index
-    const toolCallAccum = new Map<string, { name: string; argsFragments: string[] }>()
+    const toolCallAccum = new Map<
+      string,
+      { name: string; argsFragments: string[]; extraContent?: JsonValue }
+    >()
     let toolCallIndexCounter = 0
     const indexToId = new Map<number, string>()
 
@@ -353,6 +359,7 @@ export async function liveOpenAIStream(ctx: {
                     index?: number
                     id?: string
                     function?: { name?: string; arguments?: string }
+                    extra_content?: JsonValue
                   }>
                 }
                 finish_reason?: string
@@ -385,6 +392,7 @@ export async function liveOpenAIStream(ctx: {
               }
               if (tc.function?.name) existing.name = tc.function.name
               if (tc.function?.arguments) existing.argsFragments.push(tc.function.arguments)
+              if (tc.extra_content !== undefined) existing.extraContent = tc.extra_content
               toolCallAccum.set(id, existing)
             }
           }
@@ -401,7 +409,15 @@ export async function liveOpenAIStream(ctx: {
                   args = {}
                 }
               }
-              pendingChunks.push({ type: 'tool-call', toolCall: { id, name: acc.name, args } })
+              pendingChunks.push({
+                type: 'tool-call',
+                toolCall: {
+                  id,
+                  name: acc.name,
+                  args,
+                  ...(acc.extraContent !== undefined ? { extraContent: acc.extraContent } : {}),
+                },
+              })
             }
             toolCallAccum.clear()
             indexToId.clear()
@@ -521,7 +537,15 @@ export async function liveOpenAIStream(ctx: {
               args = {}
             }
           }
-          yield { type: 'tool-call', toolCall: { id, name: acc.name, args } }
+          yield {
+            type: 'tool-call',
+            toolCall: {
+              id,
+              name: acc.name,
+              args,
+              ...(acc.extraContent !== undefined ? { extraContent: acc.extraContent } : {}),
+            },
+          }
         }
         toolCallAccum.clear()
       }
