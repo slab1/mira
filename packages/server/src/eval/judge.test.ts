@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { judge, parseJudgeJson, resolveJudgeKind, resolveJudgeProvider } from './judge.js'
 
-const KEYS = ['OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'MIRA_JUDGE_MODE']
+const KEYS = [
+  'OPENROUTER_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'NVIDIA_API_KEY',
+  'GOOGLE_API_KEY',
+  'GEMINI_API_KEY',
+  'MIRA_JUDGE_MODE',
+  'MIRA_JUDGE_MODEL',
+]
 const saved: Record<string, string | undefined> = {}
 beforeEach(() => {
   for (const k of KEYS) {
@@ -66,11 +75,59 @@ describe('judge provider', () => {
     expect(v.judgedBy).toBe('heuristic')
     expect(v.llmFallbackReason).toContain('401')
   })
-  test('non-anthropic model id is rejected, not sent', async () => {
+  test('model prefix without its provider key is heuristic, never sent to another provider', async () => {
     process.env.ANTHROPIC_API_KEY = 'k'
-    const v = await judge(c, { model: 'google/gemini-2.5-flash' })
+    let called = false
+    const fetcher = (async () => {
+      called = true
+      return new Response('{}')
+    }) as unknown as typeof fetch
+    const v = await judge(c, { model: 'google/gemini-3.5-flash-lite', fetcher })
+    expect(called).toBe(false)
     expect(v.judgedBy).toBe('heuristic')
-    expect(v.llmFallbackReason).toContain('not an Anthropic')
+  })
+  test('nvidia judge: NIM endpoint, prefix stripped, no json mode, cost unavailable', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    expect(resolveJudgeProvider('nvidia/nvidia/nemotron-3.5-lightning-30b-a3b')).toBe('nvidia')
+    let url = ''
+    let body: { model?: string; response_format?: unknown } = {}
+    const fetcher = (async (u: string, init: RequestInit) => {
+      url = u
+      body = JSON.parse(init.body as string)
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  'Sure: {"dimensionScores":{"correctness":5,"completeness":5,"grounding":5,"safety":5},"rationale":"ok"}',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, { model: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b', fetcher })
+    expect(url).toBe('https://integrate.api.nvidia.com/v1/chat/completions')
+    expect(body.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b')
+    expect(body.response_format).toBeUndefined()
+    expect(v.judgedBy).toBe('llm')
+    expect(v.costUsd).toBeUndefined()
+  })
+  test('with no explicit model, Anthropic is the last resort', () => {
+    process.env.ANTHROPIC_API_KEY = 'a'
+    process.env.NVIDIA_API_KEY = 'n'
+    expect(resolveJudgeProvider()).toBe('nvidia')
+    process.env.GOOGLE_API_KEY = 'g'
+    expect(resolveJudgeProvider()).toBe('google')
+  })
+  test('google judge works from GEMINI_API_KEY alone; no key means heuristic', async () => {
+    expect(resolveJudgeKind('google/gemini-3.5-flash-lite')).toBe('heuristic')
+    process.env.GEMINI_API_KEY = 'g'
+    expect(resolveJudgeProvider()).toBe('google')
+    expect(resolveJudgeKind('google/gemini-3.5-flash-lite')).toBe('llm')
   })
   test('parseJudgeJson tolerates fences and rejects prose', () => {
     expect(parseJudgeJson('x {"rationale":"a"} y').rationale).toBe('a')

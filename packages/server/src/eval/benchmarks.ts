@@ -639,7 +639,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const all = opts.tasks ?? loadStage1Suite()
   const tasks = typeof opts.limit === 'number' ? all.slice(0, opts.limit) : all
   const { judge, resolveJudgeKind } = await import('./judge.js')
-  const judgeKind = resolveJudgeKind()
+  const judgeKind = resolveJudgeKind(opts.judgeModel)
   const model = opts.model ?? null
   const config = {
     mode,

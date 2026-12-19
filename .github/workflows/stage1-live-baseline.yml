@@ -16,13 +16,13 @@ on:
         required: true
         type: string
       judge:
-        description: 'llm = Anthropic LLM judge (extra paid calls); heuristic = free word-overlap proxy'
+        description: 'llm = LLM judge (extra model calls); heuristic = free word-overlap proxy'
         required: true
         type: choice
         options: [llm, heuristic]
         default: llm
       judge_model:
-        description: 'Anthropic judge model id (empty = claude-haiku-5-5)'
+        description: 'Judge model, prefix picks the provider: nvidia/nvidia/nemotron-..., google/gemini-..., anthropic/claude-.... Empty = first available key (Google, NVIDIA, then Anthropic).'
         required: false
         type: string
       repetitions:
@@ -81,9 +81,17 @@ jobs:
             echo "::error::No GOOGLE_API_KEY, GEMINI_API_KEY or NVIDIA_API_KEY secret in environment '${{ inputs.environment }}'"
             exit 1
           fi
-          if [ "$MIRA_JUDGE_MODE" = "llm" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::judge=llm needs ANTHROPIC_API_KEY (must be an environment Secret, not a Variable) in environment '${{ inputs.environment }}'"
-            exit 1
+          if [ "$MIRA_JUDGE_MODE" = "llm" ]; then
+            case "$MIRA_JUDGE_MODEL" in
+              nvidia/*) need="$NVIDIA_API_KEY"; name=NVIDIA_API_KEY ;;
+              google/*) need="${GOOGLE_API_KEY:-$GEMINI_API_KEY}"; name=GOOGLE_API_KEY ;;
+              anthropic/*|claude-*) need="$ANTHROPIC_API_KEY"; name=ANTHROPIC_API_KEY ;;
+              *) need="${ANTHROPIC_API_KEY}${GOOGLE_API_KEY}${GEMINI_API_KEY}${NVIDIA_API_KEY}"; name="a provider key" ;;
+            esac
+            if [ -z "$need" ]; then
+              echo "::error::judge=llm needs $name as an environment Secret (not a Variable) in environment '${{ inputs.environment }}'"
+              exit 1
+            fi
           fi
       - name: Run baseline (live)
         working-directory: packages/server
