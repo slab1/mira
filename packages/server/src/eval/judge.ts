@@ -279,7 +279,20 @@ Return JSON ONLY with shape:
     provider === 'anthropic'
       ? await callAnthropic(fetcher, userPrompt, effectiveModel, retryOpts)
       : await callOpenAICompat(fetcher, userPrompt, effectiveModel, provider, retryOpts)
-  const parsed = parseJudgeJson(call.content)
+  let parsed: JudgeModelOutput
+  try {
+    parsed = parseJudgeJson(call.content)
+  } catch (e) {
+    const base = e instanceof Error ? e.message : String(e)
+    const preview = call.content.trim().slice(0, 120)
+    const details = [
+      call.finishReason ? `finish_reason=${call.finishReason}` : '',
+      preview ? `preview=${JSON.stringify(preview)}` : 'empty content',
+    ]
+      .filter(Boolean)
+      .join(', ')
+    throw new Error(`${base} (${details})`)
+  }
   if (!parsed.dimensionScores || typeof parsed.dimensionScores !== 'object') {
     throw new Error(
       `judge returned missing/invalid dimension scores${call.finishReason ? ` (finish_reason=${call.finishReason})` : ''}: ${call.content.slice(0, 120)}`,
@@ -449,33 +462,47 @@ async function callOpenAICompat(
     }
   }
   const url = chatCompletionsUrl(baseURL)
+  const buildBody = (disableThinking: boolean) =>
+    JSON.stringify({
+      model: modelId,
+      temperature: 0,
+      max_tokens: provider === 'nvidia' ? 2048 : 1200,
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      ...(disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      messages: [
+        { role: 'system', content: JUDGE_SYSTEM },
+        { role: 'user', content: userPrompt },
+      ],
+    })
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+    ...(baseURL.includes('openrouter.ai')
+      ? { 'HTTP-Referer': 'https://mira.ai', 'X-Title': 'Mira Judge' }
+      : {}),
+  }
   let res: Response
   try {
-    res = await fetchJudgeWithRetry(
-      fetcher,
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          ...(baseURL.includes('openrouter.ai')
-            ? { 'HTTP-Referer': 'https://mira.ai', 'X-Title': 'Mira Judge' }
-            : {}),
-        },
-        body: JSON.stringify({
-          model: modelId,
-          temperature: 0,
-          max_tokens: 1200,
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          messages: [
-            { role: 'system', content: JUDGE_SYSTEM },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
-      },
-      retry,
-    )
+    try {
+      res = await fetchJudgeWithRetry(
+        fetcher,
+        url,
+        { method: 'POST', headers, body: buildBody(provider === 'nvidia') },
+        retry,
+      )
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      if (provider === 'nvidia' && /^judge 400:/.test(msg)) {
+        res = await fetchJudgeWithRetry(
+          fetcher,
+          url,
+          { method: 'POST', headers, body: buildBody(false) },
+          retry,
+        )
+      } else {
+        throw e
+      }
+    }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     const hint =
@@ -486,8 +513,12 @@ async function callOpenAICompat(
   }
   const data = (await res.json()) as JudgeApiResponse
   const choice = data.choices?.[0]
+  const messageContent = extractMessageText(choice?.message?.content).trim()
+  const reasoningContent = extractMessageText(
+    choice?.message?.reasoning_content ?? choice?.message?.reasoning,
+  ).trim()
   return {
-    content: extractMessageText(choice?.message?.content),
+    content: messageContent || reasoningContent,
     promptTokens: data.usage?.prompt_tokens ?? 0,
     completionTokens: data.usage?.completion_tokens ?? 0,
     finishReason: choice?.finish_reason,
@@ -642,7 +673,10 @@ import judgeCasesFixture from './fixtures/judge-cases.json' with { type: 'json' 
 
 /** OpenAI-compatible chat completion response (judge API) */
 interface JudgeApiResponse {
-  choices?: Array<{ message?: { content?: unknown }; finish_reason?: string }>
+  choices?: Array<{
+    message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }
+    finish_reason?: string
+  }>
   usage?: { prompt_tokens?: number; completion_tokens?: number }
 }
 

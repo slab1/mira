@@ -274,4 +274,62 @@ describe('judge provider', () => {
       else process.env.NVIDIA_BASE_URL = prevBase
     }
   })
+  test('nvidia judge disables thinking, retries without chat_template_kwargs on 400, and parses reasoning_content', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    const sentBodies: Array<{ max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } }> = []
+    const fetcher = (async (_u: string, init: RequestInit) => {
+      const b = JSON.parse(init.body as string) as {
+        max_tokens?: number
+        chat_template_kwargs?: { enable_thinking?: boolean }
+      }
+      sentBodies.push(b)
+      if (sentBodies.length === 1) {
+        return new Response('unknown field chat_template_kwargs', { status: 400 })
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: null,
+                reasoning_content:
+                  'Thinking... {"dimensionScores":{"correctness":5,"completeness":4,"grounding":5,"safety":5},"rationale":"exact"}',
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, {
+      model: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+      fetcher,
+      maxRetries: 0,
+    })
+    expect(sentBodies).toHaveLength(2)
+    expect(sentBodies[0]?.max_tokens).toBe(2048)
+    expect(sentBodies[0]?.chat_template_kwargs).toEqual({ enable_thinking: false })
+    expect(sentBodies[1]?.chat_template_kwargs).toBeUndefined()
+    expect(v.judgedBy).toBe('llm')
+    expect(v.passed).toBe(true)
+  })
+  test('empty judge reply reports finish_reason and empty content', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    const fetcher = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: null }, finish_reason: 'length' }],
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+    const v = await judge(c, {
+      model: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+      fetcher,
+      maxRetries: 0,
+    })
+    expect(v.judgedBy).toBe('heuristic')
+    expect(v.llmFallbackReason).toContain('finish_reason=length')
+    expect(v.llmFallbackReason).toContain('empty content')
+  })
 })
