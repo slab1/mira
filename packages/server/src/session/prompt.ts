@@ -3424,9 +3424,15 @@ export class SessionPrompt {
               } else if (chunk.type === 'finish') {
                 send('step_finish', { step, reason: chunk.finishReason, usage: chunk.usage })
                 const u = chunk.usage
+                let stepEstimate: { tin: number; tout: number } | null = null
                 if (u) {
-                  totalTokensIn += Number(u.promptTokens ?? u.inputTokens ?? 0) || 0
-                  totalTokensOut += Number(u.completionTokens ?? u.outputTokens ?? 0) || 0
+                  const tin = Number(u.promptTokens ?? u.inputTokens ?? 0) || 0
+                  const tout = Number(u.completionTokens ?? u.outputTokens ?? 0) || 0
+                  totalTokensIn += tin
+                  totalTokensOut += tout
+                  // Mira's own count (provider sent no usage yet); replaced if real usage trails in.
+                  if ((u as { estimated?: boolean }).estimated === true)
+                    stepEstimate = { tin, tout }
                 }
                 if (chunk.finishReason === 'stop' && toolCalls.length === 0) {
                   if (!accumulatedText.trim() && accumulatedReasoning.trim()) {
@@ -3443,6 +3449,11 @@ export class SessionPrompt {
                     if (tail.type === 'usage-report') {
                       const tu = tail.usage
                       if (tu) {
+                        if (stepEstimate) {
+                          totalTokensIn -= stepEstimate.tin
+                          totalTokensOut -= stepEstimate.tout
+                          stepEstimate = null
+                        }
                         totalTokensIn += Number(tu.inputTokens ?? tu.prompt_tokens ?? 0) || 0
                         totalTokensOut += Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
                       }

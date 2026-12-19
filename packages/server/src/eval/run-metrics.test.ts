@@ -37,6 +37,21 @@ describe('telemetryFromSse', () => {
     expect(t.actualCostUSD.status).toBe('unavailable')
   })
 
+  test('Mira-estimated usage is measured but labelled', () => {
+    const t = telemetryFromSse(
+      [ev('step_finish', { usage: { inputTokens: 400, outputTokens: 50, estimated: true } })],
+      10,
+      { cost_usd: 0.001 },
+    )
+    expect(t.tokensIn.status).toBe('measured')
+    expect(t.tokenSource).toBe('estimated')
+    const p = telemetryFromSse(
+      [ev('step_finish', { usage: { inputTokens: 1, outputTokens: 1 } })],
+      10,
+    )
+    expect(p.tokenSource).toBe('provider')
+  })
+
   test('$0 cost with token usage (unpriced model) is unavailable, not zero', () => {
     const t = telemetryFromSse(
       [ev('step_finish', { usage: { promptTokens: 100, completionTokens: 20 } })],
