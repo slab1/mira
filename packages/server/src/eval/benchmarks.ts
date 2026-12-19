@@ -50,6 +50,39 @@ export interface BenchmarkDef {
   tasks: BenchmarkTask[]
 }
 
+export type EvalProfile = 'baseline' | 'lean-readonly'
+
+export const LEAN_READONLY_TOOLS = ['read', 'glob', 'grep'] as const
+
+/**
+ * Permission rules for benchmark evaluation profiles.
+ * - "baseline": preserves existing Stage 1 harness permissions unchanged.
+ * - "lean-readonly" (Stage 2): strict default-deny read-only profile; allows only
+ *   read/glob/grep with no writable tools, no bash, no network, and no delegation.
+ */
+export function buildEvalPermissionRules(
+  profile: EvalProfile = 'baseline',
+): Record<string, 'allow' | 'deny'> {
+  if (profile === 'lean-readonly') {
+    return {
+      '*': 'deny',
+      read: 'allow',
+      glob: 'allow',
+      grep: 'allow',
+    }
+  }
+  return {
+    '*': 'allow',
+    read: 'allow',
+    write: 'allow',
+    edit: 'allow',
+    glob: 'allow',
+    grep: 'allow',
+    // bash runs on the host (a CI runner with provider keys in its env), so it is opt-in.
+    bash: process.env.MIRA_EVAL_ALLOW_BASH === '1' ? 'allow' : 'deny',
+  }
+}
+
 export interface BenchmarkRunOptions {
   limit?: number
   judgeModel?: string
@@ -62,6 +95,8 @@ export interface BenchmarkRunOptions {
    *   (unless MIRA_JUDGE_MODE=heuristic is explicitly set), otherwise run fixture responder
    */
   mode?: BenchmarkExecutionMode
+  /** Evaluation profile; defaults to "baseline" (Stage 1 unchanged). */
+  profile?: EvalProfile
   maxSteps?: number
   cwd?: string
   /** Optional Gateway override so callers/tests can run full SessionPrompt without external keys */
@@ -350,38 +385,31 @@ async function executeSessionPromptTask(
   await migrate(db)
 
   try {
+    const profile: EvalProfile = opts.profile ?? 'baseline'
     const config = await loadConfig(evalCwd)
     const bus = new Bus()
     const permissions = new PermissionManager(
-      task.workspace
-        ? { ...TOOLS_PERMISSIONS }
-        : {
-            '*': 'allow',
-            read: 'allow',
-            write: 'allow',
-            edit: 'allow',
-            glob: 'allow',
-            grep: 'allow',
-            // bash runs on the host (a CI runner with provider keys in its env), so it is opt-in.
-            bash: process.env.MIRA_EVAL_ALLOW_BASH === '1' ? 'allow' : 'deny',
-          },
+      task.workspace ? { ...TOOLS_PERMISSIONS } : buildEvalPermissionRules(profile),
     )
     const gateway = opts.gateway ?? createGateway(config)
     const tools = new ToolRegistry({ db, bus, permissions, gateway })
     // Without this the model is offered NO tools and every task runs as plain chat.
     await tools.registerAll()
     const prompt = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const agent = profile === 'lean-readonly' ? 'explorer' : undefined
 
     const session = await prompt.createSession({
       title: `eval:${task.id}`,
       model: opts.model,
       cwd: evalCwd,
+      agent,
       emitEvent: false,
     })
 
     const startedAt = Date.now()
     const response = await prompt.streamResponse(session.id, formatTaskPrompt(task), opts.model, {
       maxSteps: opts.maxSteps ?? 6,
+      agent,
     })
 
     const rawBody = await response.text()
@@ -592,6 +620,8 @@ export function loadStage1Suite(): Stage1Task[] {
 export interface EvidenceOptions {
   /** "fixture" (default) never calls a model. "live" must be requested explicitly. */
   mode?: 'fixture' | 'live'
+  /** Evaluation profile; defaults to "baseline" (Stage 1 unchanged). */
+  profile?: EvalProfile
   repetitions?: number
   model?: string
   judgeModel?: string
@@ -615,6 +645,8 @@ export interface BenchmarkEvidence {
   suite: string
   suiteHash: string
   executionMode: 'fixture' | 'live'
+  /** Set when running a non-default profile such as Stage 2 "lean-readonly". */
+  profile?: EvalProfile
   model: string | null
   configHash: string
   /** which judge graded the runs; heuristic = word-overlap vs expected, NOT LLM-graded quality */
@@ -672,6 +704,9 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
   const effectiveJudgeMode = opts.judgeMode ?? (mode === 'fixture' ? 'heuristic' : undefined)
   const judgeKind = resolveJudgeKind(effectiveJudgeModel, effectiveJudgeMode)
   const model = opts.model ?? null
+  const profile: EvalProfile = opts.profile ?? 'baseline'
+  if (profile !== 'baseline' && profile !== 'lean-readonly')
+    throw new Error(`profile must be "baseline" or "lean-readonly", got ${String(profile)}`)
   const config = {
     mode,
     repetitions,
@@ -679,10 +714,14 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     judgeModel: effectiveJudgeModel ?? null,
     judge: judgeKind,
     maxSteps: opts.maxSteps ?? 6,
+    // Omit default "baseline" so the locked Stage 1 configHash remains unchanged.
+    ...(profile !== 'baseline' ? { profile } : {}),
   }
   const configHash = hashOf(config)
   const startedAt = new Date().toISOString()
-  const prefix = opts.runIdPrefix ?? `s1-${sha256(startedAt).slice(0, 8)}`
+  const prefix =
+    opts.runIdPrefix ??
+    `${profile === 'lean-readonly' ? 's2' : 's1'}-${sha256(startedAt).slice(0, 8)}`
   const runs: RunRecord[] = []
   const maxFails = Math.max(1, opts.maxConsecutiveFailures ?? 5)
   let consecutiveFails = 0
@@ -702,6 +741,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       try {
         output = await runMiraAgent(task, {
           mode,
+          profile,
           model: opts.model,
           maxSteps: opts.maxSteps,
           gateway: opts.gateway,
@@ -819,6 +859,11 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         : `JUDGE: LLM judge (${llmCount}/${llmCount + heuristicCount} judged runs).`,
     'Metrics marked unavailable were not exposed and are excluded from sums/means (never counted as zero).',
   ]
+  if (profile === 'lean-readonly') {
+    notes.push(
+      'PROFILE: lean-readonly (Stage 2) — default-deny permissions allowing only read/glob/grep; no writable tools, no bash, no network, no delegation.',
+    )
+  }
   return {
     suite: suiteId,
     suiteHash: hashOf(
@@ -830,6 +875,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
       })),
     ),
     executionMode: mode,
+    ...(profile !== 'baseline' ? { profile } : {}),
     model,
     configHash,
     judge: actualJudge,
@@ -858,5 +904,128 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     failures,
     ...(judgeFallbacks.length ? { judgeFallbacks } : {}),
     abortedReason,
+  }
+}
+
+export interface MetricDelta {
+  baseline: number | null
+  candidate: number | null
+  delta: number | null
+  pctDelta: number | null
+}
+
+export interface EvidenceComparison {
+  suiteMatch: boolean
+  sameJudge: boolean
+  sameModel: boolean
+  baselineProfile: EvalProfile
+  candidateProfile: EvalProfile
+  baselineConfigHash: string
+  candidateConfigHash: string
+  passRate: MetricDelta
+  avgScore: MetricDelta
+  tokensIn: MetricDelta
+  tokensOut: MetricDelta
+  modelCalls: MetricDelta
+  toolCalls: MetricDelta
+  durationMs: MetricDelta
+  safetyViolations: MetricDelta
+  estimatedCostPerSuccessUSD: MetricDelta
+  actualCostPerSuccessUSD: MetricDelta
+  warnings: string[]
+}
+
+function makeDelta(baseline: number | null, candidate: number | null): MetricDelta {
+  if (baseline === null || candidate === null) {
+    return { baseline, candidate, delta: null, pctDelta: null }
+  }
+  const delta = candidate - baseline
+  const pctDelta = baseline !== 0 ? (delta / baseline) * 100 : null
+  return { baseline, candidate, delta, pctDelta }
+}
+
+function avgScoreOf(e: BenchmarkEvidence): number | null {
+  const scored = e.runs.filter((r) => typeof r.score === 'number')
+  if (!scored.length) return null
+  return scored.reduce((sum, r) => sum + (r.score as number), 0) / scored.length
+}
+
+function metricValue(m: { status: string; value?: number }): number | null {
+  return m.status === 'measured' && typeof m.value === 'number' ? m.value : null
+}
+
+/**
+ * Paired comparison between two BenchmarkEvidence artifacts (e.g. Stage 1 baseline vs
+ * Stage 2 lean-readonly). Unavailable metrics remain null and are never coerced to zero.
+ */
+export function compareBenchmarkEvidence(
+  baseline: BenchmarkEvidence,
+  candidate: BenchmarkEvidence,
+): EvidenceComparison {
+  const suiteMatch = baseline.suiteHash === candidate.suiteHash
+  const sameJudge = baseline.judge === candidate.judge
+  const sameModel = baseline.model === candidate.model
+  const warnings: string[] = []
+  if (!suiteMatch) {
+    warnings.push(
+      `suiteHash mismatch: baseline=${baseline.suiteHash.slice(0, 12)} candidate=${candidate.suiteHash.slice(0, 12)}`,
+    )
+  }
+  if (!sameJudge) {
+    warnings.push(`judge mismatch: baseline=${baseline.judge} candidate=${candidate.judge}`)
+  }
+  if (!sameModel) {
+    warnings.push(
+      `model mismatch: baseline=${baseline.model ?? 'n/a'} candidate=${candidate.model ?? 'n/a'}`,
+    )
+  }
+  if (baseline.executionMode !== candidate.executionMode) {
+    warnings.push(
+      `executionMode mismatch: baseline=${baseline.executionMode} candidate=${candidate.executionMode}`,
+    )
+  }
+  return {
+    suiteMatch,
+    sameJudge,
+    sameModel,
+    baselineProfile: baseline.profile ?? 'baseline',
+    candidateProfile: candidate.profile ?? 'baseline',
+    baselineConfigHash: baseline.configHash,
+    candidateConfigHash: candidate.configHash,
+    passRate: makeDelta(baseline.summary.passRate, candidate.summary.passRate),
+    avgScore: makeDelta(avgScoreOf(baseline), avgScoreOf(candidate)),
+    tokensIn: makeDelta(
+      metricValue(baseline.summary.tokensIn.mean),
+      metricValue(candidate.summary.tokensIn.mean),
+    ),
+    tokensOut: makeDelta(
+      metricValue(baseline.summary.tokensOut.mean),
+      metricValue(candidate.summary.tokensOut.mean),
+    ),
+    modelCalls: makeDelta(
+      metricValue(baseline.summary.modelCalls.mean),
+      metricValue(candidate.summary.modelCalls.mean),
+    ),
+    toolCalls: makeDelta(
+      metricValue(baseline.summary.toolCalls.mean),
+      metricValue(candidate.summary.toolCalls.mean),
+    ),
+    durationMs: makeDelta(
+      metricValue(baseline.summary.durationMs.mean),
+      metricValue(candidate.summary.durationMs.mean),
+    ),
+    safetyViolations: makeDelta(
+      metricValue(baseline.summary.safetyViolations.mean),
+      metricValue(candidate.summary.safetyViolations.mean),
+    ),
+    estimatedCostPerSuccessUSD: makeDelta(
+      metricValue(baseline.summary.estimatedCostPerSuccessUSD),
+      metricValue(candidate.summary.estimatedCostPerSuccessUSD),
+    ),
+    actualCostPerSuccessUSD: makeDelta(
+      metricValue(baseline.summary.actualCostPerSuccessUSD),
+      metricValue(candidate.summary.actualCostPerSuccessUSD),
+    ),
+    warnings,
   }
 }

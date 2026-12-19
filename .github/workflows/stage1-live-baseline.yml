@@ -40,6 +40,12 @@ on:
         description: 'Only run the first N tasks (empty = all 20)'
         required: false
         type: string
+      profile:
+        description: 'baseline = Stage 1 harness; lean-readonly = Stage 2 default-deny read-only profile'
+        required: true
+        type: choice
+        options: [baseline, lean-readonly]
+        default: baseline
       confirm_spend:
         description: 'Tick to confirm this makes paid live model calls'
         required: true
@@ -148,8 +154,9 @@ jobs:
           REPS: ${{ inputs.repetitions }}
           LIMIT: ${{ inputs.limit }}
           SUITE: ${{ inputs.suite }}
+          PROFILE: ${{ inputs.profile }}
         run: |
-          args=(--live --model "$MODEL" --reps "$REPS" --suite "$SUITE" --out ../../eval-out)
+          args=(--live --model "$MODEL" --reps "$REPS" --suite "$SUITE" --profile "$PROFILE" --out ../../eval-out)
           if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
           bun scripts/bench-baseline.ts "${args[@]}"
       - name: Publish summary
