@@ -2,12 +2,30 @@
   "name": "vscode-mira",
   "displayName": "Mira",
   "description": "VS Code extension for Mira agent workspace",
-  "version": "0.0.1",
+  "version": "0.1.0",
+  "publisher": "slab1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/slab1/mira.git"
+  },
+  "homepage": "https://github.com/slab1/mira#readme",
+  "bugs": {
+    "url": "https://github.com/slab1/mira/issues"
+  },
+  "keywords": [
+    "mira",
+    "ai",
+    "agent",
+    "chat",
+    "autocomplete"
+  ],
   "engines": {
     "vscode": "^1.99.0"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Programming Languages"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -75,7 +93,10 @@
     }
   },
   "scripts": {
+    "build": "tsc -p ./",
     "compile": "tsc -p ./",
+    "typecheck": "tsc --noEmit -p ./",
+    "package": "npx --yes @vscode/vsce package --no-dependencies",
     "test": "bun test",
     "watch": "tsc -watch -p ./"
   },

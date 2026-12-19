@@ -1,7 +1,8 @@
 {
   "name": "mira-cli-ts",
   "version": "0.1.0",
-  "description": "Mira CLI — thin wrapper around @mira/server (serve + session/agent/complete)",
+  "description": "Mira CLI — standalone client and local launcher for Mira agent server (serve + session/agent/playbook/complete)",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "mira": "./dist/cli.js"
@@ -39,11 +40,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "dev": "tsc --watch --noEmit",
-    "prepublishOnly": "npm run build && npm run typecheck"
-  },
-  "dependencies": {
-    "@mira/server": "0.1.0",
-    "@mira/shared": "workspace:*"
+    "prepublishOnly": "bun run build && bun run typecheck"
   },
   "devDependencies": {
     "@semantic-release/commit-analyzer": "^13.0.1",

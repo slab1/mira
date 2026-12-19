@@ -23,6 +23,7 @@ declare const process: {
   cwd(): string
 }
 declare const require: (m: string) => unknown
+import { resolveBunBinary } from '../../shared/src/utils/paths.js'
 
 /**
  * Mira CLI — thin wrapper around @mira/server
@@ -264,6 +265,7 @@ Usage:
   mira agent preview <name>                               Preview allowlist for agent
   mira playbook list | inspect <id> | pending | history   Manage operational playbooks
   mira playbook propose <id> --file <yaml> [--parent <ver>] [--draft]  Propose a playbook revision
+  mira playbook synthesize <id> [--session <id>] [--draft]  Draft proposal from failed proof bundles
   mira playbook approve|request-changes|reject|suspend|restore <id> <ver> --reason "..."  Govern revision
   mira mission proof <sessionId>                          Inspect mission preflight & proof bundle
   mira skill list                                         List skills (SKILL.md packs)
@@ -358,10 +360,22 @@ async function cmdServe(opts: Record<string, string | boolean>): Promise<void> {
   // NOTE: URL.pathname keeps a leading slash on Windows (/C:/…), which is not a
   // valid cwd — fileURLToPath is required here (fixes ENOENT uv_spawn on win32).
   const { fileURLToPath } = require('node:url') as typeof import('node:url')
-  const { dirname: _dirname } = require('node:path') as typeof import('node:path')
-  const serverEntry = fileURLToPath(import.meta.resolve('@mira/server'))
+  const { dirname: _dirname, join: _join } = require('node:path') as typeof import('node:path')
+  const { existsSync } = require('node:fs') as typeof import('node:fs')
+  let serverEntry: string | null = null
+  try {
+    serverEntry = fileURLToPath(import.meta.resolve('@mira/server'))
+  } catch {
+    const localCandidate = _join(_dirname(fileURLToPath(import.meta.url)), '../../server/src/index.ts')
+    if (existsSync(localCandidate)) serverEntry = localCandidate
+  }
+  if (!serverEntry) {
+    console.error(
+      '[mira] Local @mira/server package is not installed. Run "mira serve" from a Mira workspace checkout or connect to a running server via --api-url / MIRA_API_URL.',
+    )
+    process.exit(1)
+  }
   const serverDir = _dirname(_dirname(serverEntry))
-  const { resolveBunBinary } = await import('@mira/shared')
   if (daemon) {
     const { join } = (await import('node:path')) as typeof import('node:path')
     const { mkdirSync } = (await import('node:fs')) as typeof import('node:fs')
@@ -678,6 +692,28 @@ async function cmdPlaybookPropose(opts: Record<string, string | boolean>): Promi
   })
   if (!res.ok) {
     console.error(`playbook propose failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdPlaybookSynthesize(opts: Record<string, string | boolean>): Promise<void> {
+  const id = String(opts['1'] ?? opts['id'] ?? '').trim()
+  const sessionID = typeof opts['session'] === 'string' ? opts['session'].trim() : ''
+  if (!id) {
+    console.error('playbook synthesize requires <id> [--session <id>] [--draft]')
+    process.exit(1)
+  }
+  const submitForReview = opts['draft'] ? false : true
+  const res = await apiFetch(`/playbooks/${encodeURIComponent(id)}/proposals/synthesize`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(sessionID ? { sessionID } : {}),
+      submitForReview,
+    }),
+  })
+  if (!res.ok) {
+    console.error(`playbook synthesize failed: ${res.status} ${await res.text()}`)
     process.exit(1)
   }
   console.log(JSON.stringify(await res.json(), null, 2))
@@ -1623,6 +1659,7 @@ async function main(): Promise<void> {
       else if (sub === 'pending') await cmdPlaybookPending()
       else if (sub === 'history') await cmdPlaybookHistory()
       else if (sub === 'propose') await cmdPlaybookPropose(opts)
+      else if (sub === 'synthesize') await cmdPlaybookSynthesize(opts)
       else if (
         sub === 'approve' ||
         sub === 'reject' ||
@@ -1635,7 +1672,7 @@ async function main(): Promise<void> {
         await cmdPlaybookDecision(normalizedAction, opts)
       } else {
         console.error(
-          `unknown playbook subcommand: ${sub ?? ''} — try: list, inspect, pending, history, propose, approve, request-changes, reject, suspend, restore`,
+          `unknown playbook subcommand: ${sub ?? ''} — try: list, inspect, pending, history, propose, synthesize, approve, request-changes, reject, suspend, restore`,
         )
         process.exit(1)
       }

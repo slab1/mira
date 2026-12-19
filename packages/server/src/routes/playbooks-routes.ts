@@ -22,6 +22,7 @@ import {
   transitionPlaybookRevision,
   type PlaybookApprovalAction,
 } from '../playbooks/store.js'
+import { synthesizePlaybookProposalFromProofFailures } from '../playbooks/evolution-adapter.js'
 
 export interface PlaybookRouteDeps {
   db: MiraDB
@@ -237,6 +238,52 @@ export function mountPlaybookRoutes(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const status = msg.includes('forbidden') ? 403 : msg.includes('immutable') ? 409 : 400
+      return c.json({ ok: false, error: msg }, status)
+    }
+  })
+
+  app.post('/playbooks/:id/proposals/synthesize', async (c) => {
+    const auth = enforcePlaybookAuth(c, true, 'synthesize playbook proposal')
+    if (auth instanceof Response) return auth
+    try {
+      const id = c.req.param('id')
+      const body = (await c.req.json().catch(() => ({}))) as {
+        sessionID?: string
+        submitForReview?: boolean
+        limit?: number
+      }
+      const synthesized = await synthesizePlaybookProposalFromProofFailures(deps.db, {
+        playbookId: id,
+        sessionID: typeof body.sessionID === 'string' && body.sessionID.trim() ? body.sessionID.trim() : undefined,
+        createdBy: auth.owner,
+        actorRole: auth.role,
+        playbooksDir: playbookDir,
+        submitForReview: body.submitForReview ?? true,
+        limit: typeof body.limit === 'number' ? body.limit : undefined,
+      })
+      deps.bus?.publish({
+        type: 'playbook.governance',
+        payload: {
+          event: 'proposal_synthesized',
+          playbookId: id,
+          version: synthesized.revision.version,
+          parentVersion: synthesized.parentVersion,
+          state: synthesized.revision.state,
+          actor: auth.owner,
+          proofBundleCount: synthesized.evidence.proofBundleIds.length,
+        } as JsonValue,
+        timestamp: Date.now(),
+      })
+      return c.json({ ok: true, ...synthesized }, 201)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const status = msg.includes('forbidden')
+        ? 403
+        : msg.includes('not found') || msg.includes('No failed proof bundles')
+          ? 404
+          : msg.includes('immutable')
+            ? 409
+            : 400
       return c.json({ ok: false, error: msg }, status)
     }
   })

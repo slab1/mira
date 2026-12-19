@@ -163,6 +163,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
   const [showProposeForm, setShowProposeForm] = createSignal(false)
   const [proposeYaml, setProposeYaml] = createSignal('')
   const [proposeSubmitting, setProposeSubmitting] = createSignal(false)
+  const [synthBusy, setSynthBusy] = createSignal(false)
 
   const isViewer = () => callerRole() === 'viewer' || Boolean(viewerNotice())
 
@@ -352,6 +353,32 @@ export default function PlaybooksPage(_props: { store?: any }) {
       toast.error(`Proposal rejected: ${msg}`)
     } finally {
       setProposeSubmitting(false)
+    }
+  }
+
+  const handleSynthesizeFromProofs = async (id: string) => {
+    setSynthBusy(true)
+    try {
+      const res = await req<{ ok: boolean; revision?: { version: string }; parentVersion?: string }>(
+        `/playbooks/${encodeURIComponent(id)}/proposals/synthesize`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ submitForReview: true }),
+        },
+      )
+      toast.success(
+        `Drafted ${id}@${res?.revision?.version ?? 'next'} from failed proof bundles (from v${res?.parentVersion ?? '?'})`,
+      )
+      await Promise.all([fetchAll(), fetchDetail(id)])
+      setSubTab('approvals')
+    } catch (e) {
+      const msg = (e as Error).message
+      if (msg.includes('403') || msg.toLowerCase().includes('forbidden') || msg.toLowerCase().includes('viewer')) {
+        setViewerNotice('Read-only role: server-side governance forbids synthesizing playbook proposals (403).')
+      }
+      toast.error(`Synthesis failed: ${msg}`)
+    } finally {
+      setSynthBusy(false)
     }
   }
 
@@ -1179,15 +1206,32 @@ export default function PlaybooksPage(_props: { store?: any }) {
           {/* Section 5: Evolution Proposals */}
           <Show when={subTab() === 'proposals'}>
             <div id="pb-panel-proposals" role="tabpanel" aria-labelledby="pb-tab-proposals" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-              <div style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)' }}>Evolution Proposals</div>
-              <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: 0 }}>
-                Proposed playbook revisions tracked independently from active approved procedures until human governance approves.
-              </p>
+              <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px' }}>
+                <div>
+                  <div style={{ 'font-weight': 700, 'font-size': 'var(--fs-sm)' }}>Evolution Proposals</div>
+                  <p style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', margin: '2px 0 0 0' }}>
+                    Proposed playbook revisions tracked independently from active approved procedures until human governance approves.
+                  </p>
+                </div>
+                <Show when={selectedId()}>
+                  {(pid) => (
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      disabled={isViewer() || synthBusy()}
+                      onClick={() => void handleSynthesizeFromProofs(pid())}
+                      style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
+                    >
+                      {synthBusy() ? 'Synthesizing…' : `Draft from Failed Proofs (${pid()})`}
+                    </button>
+                  )}
+                </Show>
+              </div>
               <Show
                 when={proposals().length > 0}
                 fallback={
                   <div style={{ padding: '16px', background: 'var(--bg-app)', border: '1px dashed var(--border)', 'border-radius': 'var(--r-md)', 'text-align': 'center', color: 'var(--fg-faint)', 'font-size': 'var(--fs-xs)' }}>
-                    No playbook proposals recorded yet. Use "Propose Revision" inside Playbook Detail to draft a new version.
+                    No playbook proposals recorded yet. Use "Draft from Failed Proofs" or "Propose Revision" inside Playbook Detail to draft a new version.
                   </div>
                 }
               >

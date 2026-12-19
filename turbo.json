@@ -32,7 +32,8 @@
         "^build"
       ],
       "outputs": [
-        "dist/**"
+        "dist/**",
+        "out/**"
       ]
     },
     "dev": {

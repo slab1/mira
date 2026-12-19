@@ -26,6 +26,7 @@ import { evaluateAndPersistProof, evaluatePlaybookProof } from './proof.js'
 import { computePlaybookHash, isPathInAllowlist, isPlaybookBashAllowed } from './types.js'
 import { DEFAULT_MISSION_CAPS, clampMissionCaps } from '../orchestration/mission-budget.js'
 import { mountPlaybookRoutes } from '../routes/playbooks-routes.js'
+import { synthesizePlaybookProposalFromProofFailures } from './evolution-adapter.js'
 
 let db: MiraDB
 let bus: Bus
@@ -665,8 +666,96 @@ describe('Governance Lifecycle, RBAC & HTTP Routes', () => {
   test('registers /playbooks in Vite proxyConfig and static API_ROUTE_PREFIXES to prevent HTML fallback responses', () => {
     const viteCfg = readFileSync(join(PLAYBOOKS_DIR, '../../../web/vite.config.ts'), 'utf-8')
     expect(viteCfg).toContain("'/playbooks': { ...httpProxyOpts, bypass: bypassSpaNavigation }")
+    const tuiViteCfg = readFileSync(join(PLAYBOOKS_DIR, '../../../tui/vite.config.ts'), 'utf-8')
+    expect(tuiViteCfg).toContain("'/playbooks': { target: API_TARGET, changeOrigin: true }")
     const staticRoutes = readFileSync(join(PLAYBOOKS_DIR, '../../src/routes/static.ts'), 'utf-8')
     expect(staticRoutes).toContain("'/playbooks',")
+    const envExample = readFileSync(join(PLAYBOOKS_DIR, '../../../../.env.example'), 'utf-8')
+    expect(envExample).toContain('MIRA_OPERATORS=')
+    expect(envExample).toContain('MIRA_APPROVAL_SIGNING_KEY=')
+    expect(envExample).toContain('MIRA_GUARDRAILS_ENFORCE=')
+  })
+
+  test('synthesizes narrow-only schema-validated proposals from failed proof bundles without touching approved YAML', async () => {
+    const canonicalDebug = readFileSync(join(PLAYBOOKS_DIR, 'debugging.yaml'), 'utf-8')
+    const isolatedYamlPath = join(tempDir, 'debugging.yaml')
+    writeFileSync(isolatedYamlPath, canonicalDebug, 'utf-8')
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountPlaybookRoutes(app, {
+      db,
+      bus,
+      requireAuth: true,
+      playbooksDir: tempDir,
+      resolveOwner: (tok) => (tok === 'tok-alice' ? 'alice' : tok === 'tok-viewer' ? 'viewer-1' : undefined),
+      resolveRole: (tok) => (tok === 'tok-viewer' ? 'viewer' : 'operator'),
+    })
+
+    // Fail closed with 404 when no failed proof bundles exist yet
+    const emptyRes = await app.request('/playbooks/debugging/proposals/synthesize', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(emptyRes.status).toBe(404)
+
+    // Persist a real failed proof bundle (fabricated citation + missing hypothesis separation)
+    const loadedDebug = (await loadPlaybooks(tempDir, db)).get('debugging')!
+    await evaluateAndPersistProof(db, {
+      sessionID: 'sess-fail-debug-1',
+      playbook: loadedDebug.def,
+      playbookHash: loadedDebug.hash,
+      mutatingToolCallCount: 0,
+      gitDiffEmpty: true,
+      toolCalls: [{ tool: 'read', args: { filePath: 'packages/server/src/index.ts' }, result: 'ok', status: 'ok' }],
+      assistantOutput: 'Root cause in `packages/server/src/ghost/missing.ts:99`.',
+    })
+
+    // Viewer blocked with 403
+    const viewerRes = await app.request('/playbooks/debugging/proposals/synthesize', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-viewer', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(viewerRes.status).toBe(403)
+
+    // Operator synthesis creates under_review v1.2.1 with hardening steps & preserves readonly envelope
+    const synthRes = await app.request('/playbooks/debugging/proposals/synthesize', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionID: 'sess-fail-debug-1', submitForReview: true }),
+    })
+    expect(synthRes.status).toBe(201)
+    const json = (await synthRes.json()) as any
+    expect(json.ok).toBe(true)
+    expect(json.parentVersion).toBe('1.2.0')
+    expect(json.revision.version).toBe('1.2.1')
+    expect(json.revision.state).toBe('under_review')
+    expect(json.evidence.source).toBe('evolution-adapter')
+    expect(json.evidence.sessionIDs).toEqual(['sess-fail-debug-1'])
+    expect(json.evidence.failedChecks).toContain('citations_verified')
+    expect(json.evidence.failedChecks).toContain('confirmed_vs_hypothesis')
+
+    // Validated YAML never widens permissionsCap and never modifies approved YAML on disk
+    const revalidated = validatePlaybookYaml(json.revision.yamlContent, 'debugging')
+    expect(revalidated.ok).toBe(true)
+    if (revalidated.ok) {
+      expect(revalidated.def.toolbox.permissionsCap).toBe('readonly')
+      expect(revalidated.def.proof.failMissionOnUnverified).toBe(true)
+      expect(revalidated.def.metadata.supersedesVersion).toBe('1.2.0')
+    }
+    expect(readFileSync(isolatedYamlPath, 'utf-8')).toContain('version: 1.2.0')
+
+    // Subsequent synthesis increments semver cleanly to 1.2.2 in draft mode
+    const second = await synthesizePlaybookProposalFromProofFailures(db, {
+      playbookId: 'debugging',
+      createdBy: 'alice',
+      actorRole: 'operator',
+      playbooksDir: tempDir,
+      submitForReview: false,
+    })
+    expect(second.revision.version).toBe('1.2.2')
+    expect(second.revision.state).toBe('draft')
   })
 })
 

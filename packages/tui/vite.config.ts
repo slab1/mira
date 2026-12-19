@@ -138,6 +138,7 @@ export default defineConfig({
       '/autocomplete': { target: API_TARGET, changeOrigin: true },
       '/terminal': { target: API_TARGET, changeOrigin: true, ws: true, rewriteWsOrigin: true },
       '/metrics': { target: API_TARGET, changeOrigin: true },
+      '/playbooks': { target: API_TARGET, changeOrigin: true },
       // WebSocket (GlobalBus + terminal) — catch-all must be last; HMR WS isolated on 24679 so it never hits this proxy
       '/': {
         target: API_TARGET,

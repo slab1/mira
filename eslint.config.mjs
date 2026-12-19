@@ -4,6 +4,7 @@ export default tseslint.config(
     ignores: [
       'dist/**',
       '**/dist/**',
+      'packages/vscode-mira/out/**',
       'node_modules/**',
       '**/node_modules/**',
       '.turbo/**',
