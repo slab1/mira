@@ -4427,6 +4427,36 @@ export class SessionPrompt {
           }
         } catch {}
       }
+      // ── Prepare queued messages or auto-dispatch FollowUpQueue items before closing stream ──
+      // Callers awaiting response.text() (e.g. eval runs, tests) may close SQLite immediately
+      // once onStreamClosed closes the SSE stream, so read/claim queue state before closing.
+      let pendingQueuedTurn: {
+        text: string
+        attachments?: AttachmentInput[]
+        displayText: string
+      } | null = null
+      let pendingQueuedRemaining = 0
+      let claimedFollowUp: FollowUpItem | null = null
+      const followUpOwnerId = `session:${assistantMessageID}`
+      if (!turnHadError && !loopSignal.aborted) {
+        pendingQueuedTurn = this.dequeueFirstEntry(sessionID)
+        if (pendingQueuedTurn) {
+          pendingQueuedRemaining = this.getQueue(sessionID).length
+        } else {
+          const nextReady = this.followUpQueue.list({ sessionID, status: 'pending', limit: 1 })[0]
+          if (
+            nextReady &&
+            nextReady.metadata.autoDispatch === true &&
+            nextReady.runAfter <= Date.now()
+          ) {
+            claimedFollowUp = this.followUpQueue.claimNext({
+              owner: followUpOwnerId,
+              sessionID,
+            })
+          }
+        }
+      }
+
       const termStatus: StreamTerminalStatus = turnHadError
         ? 'failed'
         : loopSignal.aborted
@@ -4440,65 +4470,49 @@ export class SessionPrompt {
         } catch {}
       }
 
-      // ── Drain queued messages or auto-dispatch FollowUpQueue items ──
-      if (!turnHadError && !loopSignal.aborted) {
-        const next = this.dequeueFirstEntry(sessionID)
-        if (next) {
+      // ── Dispatch queued messages or claimed FollowUpQueue items ──
+      if (pendingQueuedTurn) {
+        this.deps.bus.publish({
+          type: 'session.updated',
+          sessionID,
+          payload: { dequeued: true, remaining: pendingQueuedRemaining },
+          timestamp: Date.now(),
+        })
+        // Detached chained turn — surface errors via bus so clients see hung turn
+        void this.streamResponse(sessionID, pendingQueuedTurn.text, undefined, {
+          attachments: pendingQueuedTurn.attachments,
+        }).catch((err) => {
+          console.error(`[mira] queued turn failed (session ${sessionID}):`, err?.stack ?? err)
           this.deps.bus.publish({
-            type: 'session.updated',
+            type: 'server.error',
             sessionID,
-            payload: { dequeued: true, remaining: this.getQueue(sessionID).length },
+            payload: { error: String(err), source: 'queue_drain' } as JsonValue,
             timestamp: Date.now(),
           })
-          // Detached chained turn — surface errors via bus so clients see hung turn
-          void this.streamResponse(sessionID, next.text, undefined, {
-            attachments: next.attachments,
-          }).catch((err) => {
-            console.error(`[mira] queued turn failed (session ${sessionID}):`, err?.stack ?? err)
-            this.deps.bus.publish({
-              type: 'server.error',
-              sessionID,
-              payload: { error: String(err), source: 'queue_drain' } as JsonValue,
-              timestamp: Date.now(),
-            })
-          })
-        } else {
-          const nextReady = this.followUpQueue.list({ sessionID, status: 'pending', limit: 1 })[0]
-          if (
-            nextReady &&
-            nextReady.metadata.autoDispatch === true &&
-            nextReady.runAfter <= Date.now()
-          ) {
-            const ownerId = `session:${assistantMessageID}`
-            const claimed = this.followUpQueue.claimNext({
-              owner: ownerId,
-              sessionID,
-            })
-            if (claimed) {
-              void (async () => {
-                try {
-                  const resp = await this.streamResponse(sessionID, claimed.prompt)
-                  const bodyText = await resp.text()
-                  if (
-                    bodyText.includes('event: error\n') ||
-                    bodyText.includes('event: aborted\n')
-                  ) {
-                    this.followUpQueue.fail(claimed.id, 'follow-up turn did not finish cleanly', {
-                      owner: ownerId,
-                    })
-                  } else {
-                    this.followUpQueue.complete(claimed.id, 'completed', ownerId)
-                  }
-                } catch (err) {
-                  this.followUpQueue.fail(claimed.id, String(err), {
-                    owner: ownerId,
-                  })
-                  console.error(`[mira] follow-up dispatch failed (session ${sessionID}):`, err)
-                }
-              })()
+        })
+      } else if (claimedFollowUp) {
+        const claimed = claimedFollowUp
+        void (async () => {
+          try {
+            const resp = await this.streamResponse(sessionID, claimed.prompt)
+            const bodyText = await resp.text()
+            if (
+              bodyText.includes('event: error\n') ||
+              bodyText.includes('event: aborted\n')
+            ) {
+              this.followUpQueue.fail(claimed.id, 'follow-up turn did not finish cleanly', {
+                owner: followUpOwnerId,
+              })
+            } else {
+              this.followUpQueue.complete(claimed.id, 'completed', followUpOwnerId)
             }
+          } catch (err) {
+            this.followUpQueue.fail(claimed.id, String(err), {
+              owner: followUpOwnerId,
+            })
+            console.error(`[mira] follow-up dispatch failed (session ${sessionID}):`, err)
           }
-        }
+        })()
       }
     } finally {
       unregisterInbox()

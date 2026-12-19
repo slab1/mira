@@ -293,4 +293,44 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
     expect(seenTexts).toContain('Implement feature X')
     expect(seenTexts).toContain('Run post-edit regression suite')
   })
+
+  test('closing SQLite immediately after response.text() logs no closed-database loop error', async () => {
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({})
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+    const gateway: Gateway = {
+      ...stubGateway,
+      stream: () =>
+        Promise.resolve(
+          (async function* () {
+            yield { type: 'text-delta', text: 'Done.' } as GatewayChunk
+            yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+          })(),
+        ),
+    }
+
+    const errors: string[] = []
+    const origError = console.error
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(' '))
+    }
+
+    try {
+      const sp = new SessionPrompt({ db, bus, gateway, tools, permissions })
+      const sess = await sp.createSession({ title: 'Immediate Close Test' })
+      const resp = await sp.streamResponse(sess.id, 'Quick check')
+      await resp.text()
+      db.sqlite.close()
+
+      // Allow any remaining microtasks in runLoop to settle
+      await new Promise((r) => setTimeout(r, 25))
+    } finally {
+      console.error = origError
+    }
+
+    expect(errors.filter((e) => e.includes('Cannot use a closed database'))).toEqual([])
+    expect(errors.filter((e) => e.includes('[mira] loop error'))).toEqual([])
+  })
 })
