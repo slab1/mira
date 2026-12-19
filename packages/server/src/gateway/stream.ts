@@ -86,6 +86,11 @@ export async function liveOpenAIStream(ctx: {
 
   const wireMessages: ChatRequestMessage[] = []
   if (systemMsg) wireMessages.push(systemMsg)
+  // Gemini 3 400s when the first functionCall of a step has no thought_signature. We echo the real
+  // one when we captured it; when it is missing (thinking disabled, history reloaded from the DB),
+  // send Google's documented bypass value rather than failing the whole run.
+  const needsSigFallback =
+    /generativelanguage\.googleapis\.com/.test(baseURL) && /gemini-3/i.test(modelID)
 
   for (const m of opts.messages) {
     const isContentArray = Array.isArray(m.content)
@@ -98,11 +103,12 @@ export async function liveOpenAIStream(ctx: {
               .filter(Boolean)
               .join('\n')
           : JSON.stringify(m.content ?? '')
+    const calls = m.toolCalls ?? []
     if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
       wireMessages.push({
         role: 'assistant',
         content: contentStr,
-        tool_calls: m.toolCalls.map((tc, idx) => ({
+        tool_calls: calls.map((tc, idx) => ({
           id: typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : `call_${idx}`,
           type: 'function' as const,
           function: {
@@ -110,7 +116,15 @@ export async function liveOpenAIStream(ctx: {
             arguments:
               typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.args ?? {}),
           },
-          ...(tc.extraContent !== undefined ? { extra_content: tc.extraContent } : {}),
+          ...(tc.extraContent !== undefined
+            ? { extra_content: tc.extraContent }
+            : needsSigFallback && idx === 0 && !calls.some((x) => x.extraContent !== undefined)
+              ? {
+                  extra_content: {
+                    google: { thought_signature: 'skip_thought_signature_validator' },
+                  },
+                }
+              : {}),
         })),
       })
       continue

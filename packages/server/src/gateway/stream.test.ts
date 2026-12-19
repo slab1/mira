@@ -44,7 +44,11 @@ function stubFetch(sse: string, init: { status?: number; errorText?: string } = 
   const orig = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, reqInit?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
-    if (!url.startsWith('https://api.test')) return orig(input as RequestInfo, reqInit)
+    const stubbed =
+      url.startsWith('https://api.test') ||
+      url.includes('generativelanguage.googleapis.com') ||
+      url.includes('integrate.api.nvidia.com')
+    if (!stubbed) return orig(input as RequestInfo, reqInit)
     const body = JSON.parse(String(reqInit?.body ?? '{}')) as Record<string, unknown>
     captured.push({ url, headers: headersOf(reqInit?.headers), body })
     const status = init.status ?? 200
@@ -632,5 +636,58 @@ describe('token estimate when the provider streams no usage', () => {
     }
     expect(reported.usage.inputTokens).toBe(7)
     expect(reported.usage.estimated).toBeUndefined()
+  })
+})
+
+describe('Gemini 3 missing thought_signature bypass', () => {
+  const msgs = [
+    { role: 'user', content: 'go' },
+    {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'a', name: 'read', args: {} },
+        { id: 'b', name: 'grep', args: {} },
+      ],
+    },
+    { role: 'tool', content: 'ok', toolCallID: 'a' },
+    { role: 'tool', content: 'ok', toolCallID: 'b' },
+  ]
+  const sent = async (baseURL: string, modelID: string, messages: unknown[] = msgs) => {
+    const f = stubFetch('data: [DONE]\n\n')
+    await drain(
+      await liveOpenAIStream({
+        baseURL,
+        apiKey: 'k',
+        modelID,
+        opts: makeOpts({ messages: messages as never }),
+      }),
+    )
+    f.restore()
+    return (
+      f.captured[0].body.messages as Array<{ tool_calls?: Array<{ extra_content?: unknown }> }>
+    ).find((m) => m.tool_calls)!.tool_calls!
+  }
+  const G = 'https://generativelanguage.googleapis.com/v1beta/openai'
+
+  test('first tool call gets the documented bypass when no signature was captured', async () => {
+    const tcs = await sent(G, 'gemini-3.5-flash-lite')
+    expect(tcs[0].extra_content).toEqual({
+      google: { thought_signature: 'skip_thought_signature_validator' },
+    })
+    expect(tcs[1].extra_content).toBeUndefined()
+  })
+  test('a captured real signature is never replaced', async () => {
+    const real = { google: { thought_signature: 'real' } }
+    const m = JSON.parse(JSON.stringify(msgs))
+    m[1].toolCalls[0].extraContent = real
+    const tcs = await sent(G, 'gemini-3.5-flash-lite', m)
+    expect(tcs[0].extra_content).toEqual(real)
+  })
+  test('other providers and Gemini 2.x are untouched', async () => {
+    expect(
+      (await sent('https://integrate.api.nvidia.com/v1', 'gemini-3-x'))[0].extra_content,
+    ).toBeUndefined()
+    expect((await sent(G, 'gemini-2.5-flash'))[0].extra_content).toBeUndefined()
   })
 })
