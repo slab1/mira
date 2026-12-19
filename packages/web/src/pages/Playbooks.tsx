@@ -818,7 +818,7 @@ export default function PlaybooksPage(_props: { store?: any }) {
           <Show when={subTab() === 'detail'}>
             <div id="pb-panel-detail" role="tabpanel" aria-labelledby="pb-tab-detail" class="card" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
               <Show
-                when={selectedDetail()?.playbook}
+                when={selectedDetail()?.playbook ? selectedDetail() : null}
                 fallback={
                   <div style={{ color: 'var(--fg-faint)', padding: '24px', 'text-align': 'center', 'font-size': 'var(--fs-xs)' }}>
                     Select a playbook from the Registry.

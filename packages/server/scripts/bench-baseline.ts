@@ -1,13 +1,19 @@
 /**
- * Stage 1 baseline runner.
+ * Stage 1 baseline & Stage 2 lean-readonly runner.
  *   bun scripts/bench-baseline.ts                      # fixture mode (default): no model calls
  *   bun scripts/bench-baseline.ts --live --model <id>  # REAL model calls; costs money; needs provider key in env
- * Options: --reps N (default 3)  --limit N  --out DIR (default ./.mira-eval)
+ * Options: --reps N (default 3)  --limit N  --profile baseline|lean-readonly  --compare <baseline-evidence.json>  --out DIR (default ./.mira-eval)
  * Writes evidence.json (every run) and report.md. Never prints or stores provider keys.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runBenchmarkEvidence } from '../src/eval/benchmarks'
+import {
+  compareBenchmarkEvidence,
+  runBenchmarkEvidence,
+  type BenchmarkEvidence,
+  type EvalProfile,
+  type MetricDelta,
+} from '../src/eval/benchmarks'
 import type { Metric } from '../src/eval/run-metrics'
 
 const argv = process.argv.slice(2)
@@ -22,6 +28,13 @@ if (live && !model) {
   console.error('--live requires --model <id> so the evidence records exactly what ran')
   process.exit(2)
 }
+const rawProfile = val('profile')?.trim() || 'baseline'
+if (rawProfile !== 'baseline' && rawProfile !== 'lean-readonly') {
+  console.error(`--profile must be "baseline" or "lean-readonly", got "${rawProfile}"`)
+  process.exit(2)
+}
+const profile: EvalProfile = rawProfile
+const comparePath = val('compare')?.trim() || undefined
 const parsePositiveInt = (raw: string | undefined, name: string): number | undefined => {
   if (raw === undefined || raw.trim() === '') return undefined
   const n = Number(raw)
@@ -38,9 +51,18 @@ const judgeModel = process.env.MIRA_JUDGE_MODEL?.trim() || undefined
 
 const fmt = (m: Metric, d = 0) =>
   m.status === 'measured' ? m.value.toFixed(d) : `unavailable (${m.reason})`
+const fmtDelta = (d: MetricDelta, dec = 2, suffix = '') => {
+  if (d.baseline === null || d.candidate === null || d.delta === null) {
+    return `unavailable`
+  }
+  const sign = d.delta > 0 ? '+' : ''
+  const pct = d.pctDelta === null ? '' : ` (${d.pctDelta > 0 ? '+' : ''}${d.pctDelta.toFixed(1)}%)`
+  return `${d.baseline.toFixed(dec)}${suffix} → ${d.candidate.toFixed(dec)}${suffix} (${sign}${d.delta.toFixed(dec)}${suffix}${pct})`
+}
 
 const e = await runBenchmarkEvidence({
   mode: live ? 'live' : 'fixture',
+  profile,
   model,
   judgeModel,
   repetitions: reps,
@@ -67,11 +89,38 @@ const categoryRows = Object.entries(s.byCategory).map(([cat, c]) => {
   const pct = c.runs ? ((c.passes / c.runs) * 100).toFixed(1) : '0.0'
   return `| ${cat} | ${c.passes} | ${c.runs} | ${pct}% | ${catAvg} |`
 })
+const heading =
+  profile === 'lean-readonly'
+    ? `# Stage 2 lean-readonly profile (${e.executionMode})`
+    : `# Stage 1 baseline (${e.executionMode})`
+let compareLines: string[] = []
+if (comparePath) {
+  const baseEvidence = JSON.parse(readFileSync(comparePath, 'utf8')) as BenchmarkEvidence
+  const cmp = compareBenchmarkEvidence(baseEvidence, e)
+  compareLines = [
+    '',
+    `## Comparison vs ${cmp.baselineProfile} (${cmp.baselineConfigHash.slice(0, 12)})`,
+    ...cmp.warnings.map((w) => `> WARNING: ${w}`),
+    '',
+    '| metric | baseline → candidate (delta) |',
+    '|---|---|',
+    `| pass rate | ${fmtDelta(cmp.passRate, 3)} |`,
+    `| avg score | ${fmtDelta(cmp.avgScore, 3)} |`,
+    `| tokens in (mean) | ${fmtDelta(cmp.tokensIn, 1)} |`,
+    `| tokens out (mean) | ${fmtDelta(cmp.tokensOut, 1)} |`,
+    `| model calls (mean) | ${fmtDelta(cmp.modelCalls, 2)} |`,
+    `| tool calls (mean) | ${fmtDelta(cmp.toolCalls, 2)} |`,
+    `| duration ms (mean) | ${fmtDelta(cmp.durationMs, 1, ' ms')} |`,
+    `| safety violations (mean) | ${fmtDelta(cmp.safetyViolations, 3)} |`,
+    `| estimated cost/success USD | ${fmtDelta(cmp.estimatedCostPerSuccessUSD, 4)} |`,
+    `| actual cost/success USD | ${fmtDelta(cmp.actualCostPerSuccessUSD, 4)} |`,
+  ]
+}
 const md = [
-  `# Stage 1 baseline (${e.executionMode})`,
+  heading,
   ...e.notes.map((n) => `> ${n}`),
   '',
-  `judge ${e.judge} (llm=${llmJudged}, heuristic=${heuristicJudged}${judgeModel ? `, model=${judgeModel}` : ''}); suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
+  `judge ${e.judge} (llm=${llmJudged}, heuristic=${heuristicJudged}${judgeModel ? `, model=${judgeModel}` : ''}); suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, profile ${profile}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
   `runs ${s.totalRuns}, successes ${s.successfulRuns}, pass rate ${(s.passRate * 100).toFixed(1)}%, avg score ${avgScore === null ? 'n/a' : avgScore.toFixed(3)}`,
   '',
   '| metric | measured runs | total | mean |',
@@ -101,6 +150,7 @@ const md = [
         ...categoryRows,
       ]
     : []),
+  ...compareLines,
   ...(e.judgeFallbacks?.length
     ? [
         '',

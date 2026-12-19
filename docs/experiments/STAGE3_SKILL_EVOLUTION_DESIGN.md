@@ -1,6 +1,6 @@
 # Stage 3 design: skill-document candidate lifecycle
 
-**Status:** design only. No implementation, no live runs. Needs approval before any code. Depends on the Stage 1 harness (`eval/benchmarks.ts` evidence runner, merged in #119).
+**Status:** implemented & unit-tested (`packages/server/src/skills/skill-evolution.ts`, `packages/server/src/evolution/skill-candidate.ts`, CLI `scripts/skill-evolve.ts`; 42/42 tests passing). Loader override is opt-in and off by default. No live skill-evolution run performed yet. Depends on the Stage 1 harness (`eval/benchmarks.ts` evidence runner, locked in `STAGE1_BASELINE_DECISION_RECORD.md`).
 
 ## Goal
 
@@ -42,7 +42,7 @@ Candidate state machine, `artifactHash`, `ApprovalGate` + signed receipts, `Roll
 
 ## Open questions for review
 
-- Margin and minimum sample size: set after the first live baseline shows real run-to-run spread.
+- **Margin and minimum sample size (calibrated 2026-12-19 from Stage 1):** two identical-config 3-rep live runs showed **3.4 pp** run-to-run spread (93.3%–96.7%). `DEFAULT_SKILL_EVAL_CONFIG` (`minHeldOutDelta: 0.05`, `minHeldOutRunsPerSide: 30`, `maxCostRatio: 1.2`, `requireCost: true`) sits comfortably above the observed noise floor and remains enforced fail-closed.
 - Which skills are first candidates (suggest a read-only, low-risk skill).
 - Whether the optimizer is an LLM call behind the existing budget ledger, and with which model.
 - Whether `evaluate()`'s fixed baseline should be replaced for code patches too (separate decision).
