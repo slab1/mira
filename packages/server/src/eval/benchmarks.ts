@@ -93,6 +93,7 @@ import {
   hashOf,
   sha256,
   telemetryFromSse,
+  redactSecrets,
   type RunRecord,
   type RunTelemetry,
 } from './run-metrics.js'
@@ -623,13 +624,7 @@ export interface BenchmarkEvidence {
   abortedReason: string | null
 }
 
-/** Remove anything that looks like a provider key before it reaches evidence/logs. */
-export function redactSecrets(text: string): string {
-  return text.replace(
-    /(sk-ant-[\w-]+|sk-[\w-]{16,}|AIza[\w-]{20,}|AQ\.[\w.-]{20,}|Bearer\s+[\w.-]{12,})/g,
-    '[REDACTED]',
-  )
-}
+export { redactSecrets }
 
 export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<BenchmarkEvidence> {
   const mode = opts.mode ?? 'fixture'
@@ -727,6 +722,8 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         passed,
         score,
         verdict,
+        outputExcerpt: redactSecrets(output).slice(0, 600),
+        expectedExcerpt: String(task.expected ?? '').slice(0, 300),
         judgedBy,
         telemetry: telemetry ?? fixtureTelemetry(elapsed),
         failure,

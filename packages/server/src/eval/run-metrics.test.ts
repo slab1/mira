@@ -203,3 +203,20 @@ describe('live evidence failure handling', () => {
     expect(e.failures[0]!.count).toBe(2)
   })
 })
+
+describe('evidence for human review', () => {
+  test('tool error samples are captured, redacted and capped', () => {
+    const t = telemetryFromSse(
+      [
+        ev('tool_result', { error: 'denied: bash is not permitted nvapi-abcdefghijklmnopqrstuv' }),
+        ev('tool_result', { error: 'e2' }),
+        ev('tool_result', { error: 'e3' }),
+        ev('tool_result', { error: 'e4' }),
+      ],
+      5,
+    )
+    expect(t.errorSamples?.length).toBe(3)
+    expect(t.errorSamples?.[0]).toContain('[REDACTED]')
+    expect(t.errorSamples?.[0]).not.toContain('nvapi-')
+  })
+})
