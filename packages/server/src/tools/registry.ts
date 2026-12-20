@@ -20,7 +20,8 @@
 import { z } from 'zod'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { playbookPatchTargets } from '../playbooks/patch-targets.js'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { CoordinationHub } from '../agents/coordination.js'
@@ -740,6 +741,27 @@ export class ToolRegistry {
           return {
             code: 'PLAYBOOK_PATH_NOT_ALLOWED',
             message: `Playbook "${pBox.playbookId}" pathAllowlist forbids access to "${candidatePath}"`,
+          }
+        }
+      }
+    }
+    // `patch` carries its targets inside the diff text; a path allowlist must cover every one.
+    if (toolName === 'patch' && pBox.pathAllowlist.length > 0) {
+      const diff = typeof argsObj.patch === 'string' ? argsObj.patch : ''
+      const base = typeof argsObj.cwd === 'string' && argsObj.cwd ? argsObj.cwd : '.'
+      const targets = playbookPatchTargets(diff)
+      if (targets.length === 0) {
+        return {
+          code: 'PLAYBOOK_PATCH_TARGETS_UNVERIFIABLE',
+          message: `Playbook "${pBox.playbookId}" restricts paths to [${pBox.pathAllowlist.join(', ')}]; the patch names no file the policy can check, so it is refused`,
+        }
+      }
+      for (const t of targets) {
+        const candidate = isAbsolute(t) ? t : join(base, t)
+        if (!isPathInAllowlist(candidate, pBox.pathAllowlist, cwd)) {
+          return {
+            code: 'PLAYBOOK_PATH_NOT_ALLOWED',
+            message: `Playbook "${pBox.playbookId}" pathAllowlist forbids patching "${t}"`,
           }
         }
       }
