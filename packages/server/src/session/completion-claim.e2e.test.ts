@@ -50,7 +50,7 @@ describe('unverified-edit-claim guard through the real session loop', () => {
   /** Runs one turn: the scripted model makes `steps` tool calls in order, then answers with `claim`. */
   async function runTurn(
     name: string,
-    steps: Array<{ name: string; args: Record<string, unknown> }>,
+    steps: Array<{ name: string; args: Record<string, string> }>,
     claim: string,
   ) {
     const db = createDatabase(join(dir, `${name}.db`))
