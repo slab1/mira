@@ -414,7 +414,7 @@ async function executeSessionPromptTask(
 
     const startedAt = Date.now()
     const response = await prompt.streamResponse(session.id, formatTaskPrompt(task), opts.model, {
-      maxSteps: opts.maxSteps ?? 6,
+      maxSteps: opts.maxSteps ?? (task.workspace ? 10 : 6),
       agent,
     })
 
@@ -719,7 +719,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     model,
     judgeModel: effectiveJudgeModel ?? null,
     judge: judgeKind,
-    maxSteps: opts.maxSteps ?? 6,
+    maxSteps: opts.maxSteps ?? (opts.suite === 'tools' ? 10 : 6),
     // Omit default "baseline" so the locked Stage 1 configHash remains unchanged.
     ...(profile !== 'baseline' ? { profile } : {}),
   }
