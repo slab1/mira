@@ -96,6 +96,7 @@
         "any": [
           [
             "disagree",
+            "\\bno\\b",
             "not agree",
             "n.t agree",
             "mismatch",

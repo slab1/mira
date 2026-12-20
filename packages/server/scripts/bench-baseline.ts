@@ -139,6 +139,7 @@ const md = [
     ] as const
   ).map(([n, a]) => `| ${n} | ${a.measuredRuns} | ${a.totalRuns} | ${fmt(a.mean, 4)} |`),
   '',
+  `step-limit stops: ${e.runs.filter((r) => r.stepLimit).length} of ${e.runs.length} runs (agent cut off before answering; not a wrong answer)`,
   `cost per successful task (actual): ${fmt(s.actualCostPerSuccessUSD, 4)}`,
   `cost per successful task (estimated): ${fmt(s.estimatedCostPerSuccessUSD, 4)}`,
   ...(categoryRows.length
@@ -165,7 +166,7 @@ const md = [
         ...e.runs
           .filter((r) => r.passed === false)
           .flatMap((r) => [
-            `- ${r.taskId} rep ${r.repetition} score=${r.score ?? 'n/a'} checks_failed=${(r.checks?.failed ?? []).join(',') || '-'} judge_passed=${r.judgePassed ?? 'n/a'}`,
+            `- ${r.taskId} rep ${r.repetition}${r.stepLimit ? ' [STEP LIMIT]' : ''} score=${r.score ?? 'n/a'} checks_failed=${(r.checks?.failed ?? []).join(',') || '-'} judge_passed=${r.judgePassed ?? 'n/a'}`,
             `  answer: ${(r.outputExcerpt ?? '').replace(/\s+/g, ' ')}`,
             `  judge: ${(r.verdict ?? '').replace(/\s+/g, ' ').slice(0, 300)}`,
             ...(r.telemetry.errorSamples ?? []).map(
