@@ -14,7 +14,9 @@
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
-import { listRecentSnapshots, revertSnapshot } from '../storage/snapshots.js'
+import { listRecentSnapshots, revertSnapshot, getSnapshotContent } from '../storage/snapshots.js'
+import { confineToolPath } from '../workspace/permissions.js'
+import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 
 const revertSchema = z.object({
   path: z
@@ -37,6 +39,13 @@ export const revertTool = {
     'Use this when you edited the wrong file or changed the wrong part of the right file. ' +
     'Call revert_list first to see what is undoable. Conversation history is NOT affected.',
   category: 'other',
+  needsPermission: true,
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+  },
   schema: revertSchema,
   async execute({ path, snapshotID }, ctx) {
     const db = ctx.db
@@ -47,7 +56,26 @@ export const revertTool = {
       return { ok: false, error: 'provide path (undo that file) or snapshotID (undo exact change)' }
 
     // Normalize to an absolute path the same way the snapshotter recorded it.
-    const abs = path ? resolve(ctx.cwd ?? process.cwd(), path) : undefined
+    let abs = path ? resolve(ctx.cwd ?? process.cwd(), path) : undefined
+    if (ctx.workspaceContext && path) {
+      abs = confineToolPath(ctx.workspaceContext, path, 'write', ctx.cwd).resolvedPath
+      assertCoreProtectedForWorkspace(ctx.workspaceContext, abs, 'write', ctx.cwd)
+    } else if (abs) {
+      assertCoreProtectedForWorkspace(undefined, abs, 'write', ctx.cwd)
+    }
+
+    if (snapshotID) {
+      const snap = getSnapshotContent(db, snapshotID, sessionID)
+      if (snap?.path) {
+        if (ctx.workspaceContext) {
+          confineToolPath(ctx.workspaceContext, snap.path, 'write', ctx.cwd)
+          assertCoreProtectedForWorkspace(ctx.workspaceContext, snap.path, 'write', ctx.cwd)
+        } else {
+          assertCoreProtectedForWorkspace(undefined, snap.path, 'write', ctx.cwd)
+        }
+      }
+    }
+
     const { reverted, reason } = revertSnapshot(db, sessionID, { snapshotID, path: abs })
     if (!reverted) return { ok: false, error: reason ?? 'nothing to revert' }
 

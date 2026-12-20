@@ -21,6 +21,7 @@ import type { ToolDef } from './registry.js'
 import type { JsonValue } from '../types/index.js'
 import { getConfig } from '../config/index.js'
 import { expandEnv, expandApiKey, chatCompletionsUrl } from '../providers/auth.js'
+import { isBlockedFetchUrl } from '../guardrails/index.js'
 
 // ── Zod schema: one of options / questions / schema must be present ──
 const questionItem = z.object({
@@ -59,19 +60,19 @@ const brioSchema = z
     const hasSchema = !!v.schema && Object.keys(v.schema).length > 0
     const modeCount = [hasOpts, hasQs, hasSchema].filter(Boolean).length
     if (modeCount === 0) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide one of: options (with question), questions[], or schema {}', path: ['options'] })
+      ctx.addIssue({ code: 'custom', message: 'Provide one of: options (with question), questions[], or schema {}', path: ['options'] })
     }
     if (modeCount > 1) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Use only one of options / questions / schema per call', path: ['options'] })
+      ctx.addIssue({ code: 'custom', message: 'Use only one of options / questions / schema per call', path: ['options'] })
     }
     if (hasOpts && !v.state && !v.messages?.length) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'state or messages required with options', path: ['state'] })
+      ctx.addIssue({ code: 'custom', message: 'state or messages required with options', path: ['state'] })
     }
     if (hasQs && !v.state && !v.messages?.length) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'state or messages required with questions', path: ['state'] })
+      ctx.addIssue({ code: 'custom', message: 'state or messages required with questions', path: ['state'] })
     }
     if (hasSchema && !v.state && !v.messages?.length) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'state or messages required with schema', path: ['state'] })
+      ctx.addIssue({ code: 'custom', message: 'state or messages required with schema', path: ['state'] })
     }
   })
 
@@ -92,6 +93,12 @@ function colibriBaseURL(): { base: string; apiKey: string } {
   // normalize: strip trailing /v1 if user added, then ensure /v1
   base = base.replace(/\/$/, '')
   if (!base.endsWith('/v1')) base = `${base}/v1`
+  if (!base.startsWith('http://127.0.0.1') && !base.startsWith('http://localhost')) {
+    const blocked = isBlockedFetchUrl(base)
+    if (blocked) {
+      throw new Error(`Blocked Colibri base URL: ${blocked}`)
+    }
+  }
   // COLI_API_KEY env wins if set and apiKey is dummy
   if ((!apiKey || apiKey === 'local') && process.env.COLI_API_KEY) apiKey = process.env.COLI_API_KEY
   return { base, apiKey }

@@ -23,6 +23,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
+import type { CoordinationHub } from '../agents/coordination.js'
 import { applyAutonomyPolicy, type SessionAutonomyMode } from '../session/autonomy.js'
 import type { MiraDB } from '../storage/db.js'
 import {
@@ -67,6 +68,10 @@ const PROJECT_ISOLATED_TOOLS = new Set([
   'plan',
   'analyze_image',
   'parse_document',
+  'lsp',
+  'revert',
+  'revert_list',
+  'config',
 ])
 
 // Single source of truth for JSON values lives in types/index.ts
@@ -222,6 +227,7 @@ export interface ToolContext {
   projectContext?: AgentProjectContext
   workspaceManager?: WorkspaceManager
   playbookBox?: PlaybookToolboxEnvelope
+  coordination?: CoordinationHub
   /** injected by ToolRegistry — spawns an isolated subagent session */
   /** injected by ToolRegistry — backs the tool_search tool */
   toolSearch?: (args: { query: string; limit: number }) => JsonValue
@@ -257,6 +263,7 @@ export interface RegistryDeps {
   guardrails?: GuardrailsManager
   /** Optional container sandbox — when provided, bash can execute inside a container */
   sandbox?: ContainerSandbox
+  coordination?: CoordinationHub
 }
 
 // ── Registry ───────────────────────────────────────────────────────
@@ -735,13 +742,46 @@ export class ToolRegistry {
     const enforceProfiles =
       opts.enforcePerAgentProfiles ?? getConfig().features?.perAgentPermissionProfiles !== false
 
+    let rawArgs = opts.args
+    if (typeof rawArgs === 'string') {
+      const relaxed = tryParseJsonRelaxed(rawArgs)
+      if (relaxed.ok) rawArgs = relaxed.value
+    }
     const argsObj =
-      opts.args && typeof opts.args === 'object' && !Array.isArray(opts.args)
-        ? (opts.args as Record<string, JsonValue>)
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, JsonValue>)
         : {}
 
     if (opts.agent && enforceProfiles) {
       const tpl = getAgentTemplates()[opts.agent]
+      if (!perm && tpl?.permissions === 'readonly') {
+        const mutating = new Set(['write', 'edit', 'patch', 'todowrite', 'revert'])
+        const isLspRename = opts.tool === 'lsp' && (argsObj.operation === 'rename' || argsObj.action === 'rename')
+        const isConfigSet = opts.tool === 'config' && argsObj.action === 'set'
+        if (mutating.has(opts.tool) || isLspRename || isConfigSet) {
+          perm = {
+            action: 'deny',
+            reason: `lane contract: agent "${opts.agent}" is readonly — ${opts.tool} blocked`,
+          }
+        } else if (opts.tool === 'bash') {
+          const cmd = argsObj.command as string | undefined
+          if (cmd) {
+            const allowed = tpl.bashAllowlist?.length ? isBashCommandAllowed(cmd, tpl.bashAllowlist) : false
+            const { level } = classifyBashArity(cmd)
+            if (!allowed && level > 0) {
+              perm = {
+                action: 'deny',
+                reason: `lane contract: readonly agent "${opts.agent}" — bash level ${level} blocked (${cmd.slice(0, 60)})`,
+              }
+            }
+          } else if (!tpl.bashAllowlist?.length) {
+            perm = {
+              action: 'deny',
+              reason: `lane contract: readonly agent "${opts.agent}" — bash blocked`,
+            }
+          }
+        }
+      }
       if (!perm && tpl?.bashAllowlist?.length && opts.tool === 'bash') {
         const cmd = argsObj.command as string | undefined
         if (!cmd || !isBashCommandAllowed(cmd, tpl.bashAllowlist)) {
@@ -751,24 +791,10 @@ export class ToolRegistry {
           }
         }
       }
-      if (!perm && tpl?.permissions === 'readonly') {
-        const mutating = new Set(['write', 'edit', 'patch', 'todowrite'])
-        if (mutating.has(opts.tool)) {
-          perm = {
-            action: 'deny',
-            reason: `lane contract: agent "${opts.agent}" is readonly — ${opts.tool} blocked`,
-          }
-        } else if (opts.tool === 'bash') {
-          const cmd = argsObj.command as string | undefined
-          if (cmd) {
-            const { level } = classifyBashArity(cmd)
-            if (level > 0) {
-              perm = {
-                action: 'deny',
-                reason: `lane contract: readonly agent "${opts.agent}" — bash level ${level} blocked (${cmd.slice(0, 60)})`,
-              }
-            }
-          }
+      if (!perm && tpl?.tools && !tpl.tools.includes(opts.tool)) {
+        perm = {
+          action: 'deny',
+          reason: `lane contract: agent "${opts.agent}" cannot use tool "${opts.tool}"`,
         }
       }
     }
@@ -815,6 +841,9 @@ export class ToolRegistry {
       opts.tool === 'write' ||
       opts.tool === 'edit' ||
       opts.tool === 'patch' ||
+      opts.tool === 'revert' ||
+      (opts.tool === 'lsp' && (argsObj.operation === 'rename' || argsObj.action === 'rename')) ||
+      (opts.tool === 'config' && argsObj.action === 'set') ||
       (opts.tool === 'bash' && Boolean(mutatingCmd) && classifyBashArity(mutatingCmd!).level > 0)
 
     let pendingWriteEscalation = false
@@ -911,6 +940,7 @@ export class ToolRegistry {
     const fullCtx: ToolContext = {
       ...this.defaultCtx,
       ...ctx,
+      coordination: ctx.coordination ?? this.defaultCtx.coordination ?? this.deps.coordination,
       cwd: ctx.cwd ?? this.defaultCtx.cwd ?? process.cwd(),
       subagentRunner: ctx.subagentRunner ?? this.subagentRunner,
       toolSearch: (a) => this.searchDeferred(a.query, a.limit, ctx.sessionID, ctx.agent ?? null),
@@ -966,8 +996,11 @@ export class ToolRegistry {
         }
         // Permission posture enforcement
         if (tpl.permissions === 'readonly') {
-          const MUTATING_TOOLS = new Set(['write', 'edit', 'patch', 'bash'])
-          if (MUTATING_TOOLS.has(name)) {
+          const MUTATING_TOOLS = new Set(['write', 'edit', 'patch', 'revert'])
+          const isLspRename = name === 'lsp' && (((args as Record<string, JsonValue>)?.operation === 'rename') || ((args as Record<string, JsonValue>)?.action === 'rename'))
+          const isConfigSet = name === 'config' && (args as Record<string, JsonValue>)?.action === 'set'
+          const isBlockedBash = name === 'bash' && (!tpl.bashAllowlist || tpl.bashAllowlist.length === 0)
+          if (MUTATING_TOOLS.has(name) || isLspRename || isConfigSet || isBlockedBash) {
             const err = toolError(
               'AGENT_PERMISSION_DENIED',
               `Agent "${fullCtx.agent}" is readonly and cannot use "${name}"`,
@@ -1197,14 +1230,17 @@ export class ToolRegistry {
     const targetWarnings: string[] = []
     /** Absolute paths this call mutates — in scope for the post-execution critic. */
     const targets: string[] = []
-    if (MUTATING.has(name)) {
+    const isLspRename = name === 'lsp' && ((parsed.data as Record<string, JsonValue>)?.operation === 'rename' || (parsed.data as Record<string, JsonValue>)?.action === 'rename')
+    if (MUTATING.has(name) || name === 'revert' || isLspRename) {
       const rec = parsed.data as Record<string, string>
       const base = fullCtx.cwd ?? process.cwd()
       const p = rec?.path ?? rec?.file
       if (typeof p === 'string' && p) {
         const abs = resolve(base, p)
         // Read-before-edit guard — throws OUTSIDE the snapshot try so it propagates
-        this.assertReadBeforeMutation(ctx.sessionID, abs)
+        if (MUTATING.has(name)) {
+          this.assertReadBeforeMutation(ctx.sessionID, abs)
+        }
         targets.push(abs)
       } else if (name === 'patch' && typeof rec?.patch === 'string' && rec.patch) {
         // patch has no path/file arg — derive target(s) from unified diff headers

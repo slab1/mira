@@ -12,8 +12,9 @@ import { getConfig, saveConfig } from '../config/index.js'
 import { loadSkills } from '../skills/loader.js'
 import { fingerprintWorkspace } from '../workspace-fingerprint.js'
 import { buildAgentExecutionEnv } from '../workspace/credential-broker.js'
-import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
+import { assertCoreProtectedForWorkspace, assertShellCommandSafeForCore } from '../workspace/integrity-monitor.js'
 import { confineToolPath } from '../workspace/permissions.js'
+import { redactValue } from '../compliance/redact.js'
 
 const planSchema = z.object({
   topic: z.string().describe('Planning topic'),
@@ -153,11 +154,18 @@ export const configTool = {
   description:
     "Get or set Mira config (model, permissions, provider keys). Read-only unless action is 'set'.",
   category: 'other',
+  needsPermission: true,
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+  },
   schema: configSchema,
   async execute({ action, key, value }, ctx) {
     const cwd = ctx.cwd ?? process.cwd()
     if (action === 'get') {
-      const cfg = toJsonValue(getConfig())
+      const cfg = redactValue(toJsonValue(getConfig()))
       if (!key) return { action, ok: true, config: cfg }
       const resolved = getByPath(cfg, key)
       return { action, ok: true, key, value: resolved === undefined ? null : resolved }
@@ -177,6 +185,14 @@ export const configTool = {
       }
     }
     const parts = key.trim().split('.')
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+    if (parts.some((p) => FORBIDDEN_KEYS.has(p))) {
+      return {
+        action,
+        ok: false,
+        error: 'Invalid config key: prototype manipulation is forbidden',
+      }
+    }
     const root: Record<string, JsonValue | undefined> = {}
     let slot: Record<string, JsonValue | undefined> = root
     for (let i = 0; i < parts.length; i++) {
@@ -214,6 +230,14 @@ export const diagnoseTool = {
   name: 'diagnose',
   description: 'Run diagnostics: typecheck, test, build. Aggregates real errors for fix loops.',
   category: 'other',
+  needsPermission: true,
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'read',
+    isReadOnly: false,
+    isIdempotent: false,
+    timeoutMs: 120_000,
+  },
   schema: diagnoseSchema,
   async execute({ checks = ['typecheck'], cwd }, ctx) {
     const baseCwd = ctx.cwd ?? process.cwd()
@@ -238,8 +262,11 @@ export const diagnoseTool = {
         results.push({ check, status: 'BLOCKED', ok: false, error: 'unknown check' })
         continue
       }
-      const fingerprint = await fingerprintWorkspace(workdir)
       const command = cmd.join(' ')
+      if (ctx.workspaceContext) {
+        assertShellCommandSafeForCore(command, ctx.workspaceContext)
+      }
+      const fingerprint = await fingerprintWorkspace(workdir)
       const startedAt = Date.now()
       try {
         const proc = Bun.spawn(cmd, { cwd: workdir, env, stdout: 'pipe', stderr: 'pipe' })

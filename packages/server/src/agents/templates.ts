@@ -14,6 +14,8 @@
  * compatibility — task.ts maps "explore"/"research" onto "researcher".
  */
 
+import { splitShellSegments } from '../permission/index.js'
+
 export type PermissionPosture = 'readonly' | 'standard' | 'elevated'
 
 export interface AgentTemplate {
@@ -97,24 +99,33 @@ export const DEVOPS_BASH_ALLOWLIST = [
   'make',
 ] as const
 
+const DANGEROUS_FIND_FLAGS_RE =
+  /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete|-fls|-fprint|-fprintf)(?=\s|=|$)/i
+const DANGEROUS_GIT_FLAGS_RE =
+  /(?:^|\s)(?:-c|--config-env|--exec-path|--upload-pack|--receive-pack)(?=\s|=|$)/i
+
 function bashSegmentAllowed(segment: string, allowlist: readonly string[]): boolean {
   const cmd = segment.trim()
   if (!cmd) return true
-  return allowlist.some(
+  const matched = allowlist.find(
     (entry) => cmd === entry || cmd.startsWith(entry + ' ') || cmd.startsWith(entry + '\t'),
   )
+  if (!matched) return false
+  if (matched === 'find' && DANGEROUS_FIND_FLAGS_RE.test(cmd)) return false
+  if (matched.startsWith('git ') && DANGEROUS_GIT_FLAGS_RE.test(cmd)) return false
+  return true
 }
 
 /**
- * Template-level bash gate: every `&&` / `||` / `;` / newline / `|` segment
- * of the command must start with an allowlisted read-only prefix.
- * Empty commands are never allowed.
+ * Template-level bash gate: quote-aware segment splitting; blocks subshells,
+ * command substitutions, file write redirections, unclosed quotes, and
+ * dangerous exec flags on allowlisted read-only commands.
  */
 export function isBashCommandAllowed(command: string, allowlist: readonly string[]): boolean {
   if (!command.trim()) return false
-  return command
-    .split(/&&|\|\||;|\n/)
-    .every((chain) => chain.split('|').every((segment) => bashSegmentAllowed(segment, allowlist)))
+  const { segments, hasSubshell, hasFileRedirect, unclosedQuote } = splitShellSegments(command)
+  if (unclosedQuote || hasSubshell || hasFileRedirect || segments.length === 0) return false
+  return segments.every((segment) => bashSegmentAllowed(segment, allowlist))
 }
 
 export const AGENT_TEMPLATES = {
@@ -124,7 +135,17 @@ export const AGENT_TEMPLATES = {
       'You are a researcher. Find facts, cite sources, and summarize. Prefer primary sources; never fabricate citations.',
     description:
       'Delegate open-ended fact-finding, source comparison, and literature/web research. Use when a question needs evidence gathering, not code changes.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch', 'deep_research'],
+    tools: [
+      'read',
+      'glob',
+      'grep',
+      'websearch',
+      'webfetch',
+      'deep_research',
+      'memory_search',
+      'finding_list',
+      'goal_list',
+    ],
     permissions: 'readonly',
   },
   coder: {
@@ -134,7 +155,30 @@ export const AGENT_TEMPLATES = {
       ENGINEERING_DISCIPLINE,
     description:
       'Delegate well-specified implementation work: new functions, small features, bug fixes with clear acceptance criteria.',
-    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'review_coverage'],
+    tools: [
+      'read',
+      'write',
+      'edit',
+      'patch',
+      'revert',
+      'revert_list',
+      'bash',
+      'glob',
+      'grep',
+      'lsp',
+      'diagnose',
+      'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_write',
+      'goal_list',
+      'goal_update',
+      'memory_search',
+      'memory_write',
+      'team_memory_write',
+      'skill',
+    ],
     permissions: 'standard',
   },
   reviewer: {
@@ -152,6 +196,10 @@ export const AGENT_TEMPLATES = {
       'findDependents',
       'analyzeRemoval',
       'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_list',
     ],
     permissions: 'readonly',
   },
@@ -167,15 +215,30 @@ export const AGENT_TEMPLATES = {
       'read',
       'write',
       'edit',
+      'patch',
+      'revert',
+      'revert_list',
       'bash',
       'glob',
       'grep',
+      'lsp',
+      'diagnose',
       'todowrite',
       'webfetch',
       'websearch',
       'deep_research',
       'task',
       'question',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_write',
+      'goal_list',
+      'goal_update',
+      'memory_search',
+      'memory_write',
+      'team_memory_write',
+      'skill',
     ],
     permissions: 'standard',
   },
@@ -184,7 +247,7 @@ export const AGENT_TEMPLATES = {
       "You are an explorer. Map the codebase fast: find files by pattern, grep for symbols, trace call paths. Answer 'where is X?' with exact file:line references. Read-only — never modify anything.",
     description:
       'Delegate codebase search and orientation: locating definitions, counting usages, understanding structure. Cheapest agent for read-only questions.',
-    tools: ['glob', 'grep', 'read', 'lsp'],
+    tools: ['glob', 'grep', 'read', 'lsp', 'findCallers', 'findDependencies', 'findDependents'],
     permissions: 'readonly',
   },
   fixer: {
@@ -194,7 +257,27 @@ export const AGENT_TEMPLATES = {
       ENGINEERING_DISCIPLINE,
     description:
       'Delegate surgical fixes with a clear spec (file, desired behavior, verification command). Use when the plan is already made and execution just needs to be correct.',
-    tools: ['edit', 'write', 'bash', 'read', 'glob', 'grep', 'review_coverage'],
+    tools: [
+      'edit',
+      'write',
+      'patch',
+      'revert',
+      'revert_list',
+      'bash',
+      'read',
+      'glob',
+      'grep',
+      'lsp',
+      'diagnose',
+      'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_list',
+      'goal_update',
+      'memory_search',
+      'skill',
+    ],
     permissions: 'standard',
   },
   review: {
@@ -212,6 +295,10 @@ export const AGENT_TEMPLATES = {
       'findDependents',
       'analyzeRemoval',
       'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_list',
     ],
     permissions: 'readonly',
   },
@@ -222,7 +309,24 @@ export const AGENT_TEMPLATES = {
       ENGINEERING_DISCIPLINE,
     description:
       'Delegate non-obvious bug investigation: stack traces, flaky behavior, regressions where the cause is unknown. Returns root-cause analysis plus fix.',
-    tools: ['bash', 'read', 'edit', 'glob', 'grep', 'lsp', 'diagnose'],
+    tools: [
+      'bash',
+      'read',
+      'edit',
+      'patch',
+      'revert',
+      'revert_list',
+      'glob',
+      'grep',
+      'lsp',
+      'diagnose',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_list',
+      'memory_search',
+      'skill',
+    ],
     permissions: 'standard',
   },
   test: {
@@ -230,7 +334,23 @@ export const AGENT_TEMPLATES = {
       'You are a test engineer. Write focused tests that encode the spec: happy path first, then edge cases and regressions. Run them, iterate until green, and report coverage of the behavior — not implementation details.',
     description:
       'Delegate test authoring or test-repair: new suites for a feature, reproducing a bug as a failing test, fixing broken assertions.',
-    tools: ['bash', 'edit', 'write', 'read', 'glob', 'grep', 'todowrite'],
+    tools: [
+      'bash',
+      'edit',
+      'write',
+      'patch',
+      'revert',
+      'revert_list',
+      'read',
+      'glob',
+      'grep',
+      'todowrite',
+      'diagnose',
+      'finding_write',
+      'finding_list',
+      'goal_list',
+      'skill',
+    ],
     permissions: 'standard',
   },
   docs: {
@@ -238,7 +358,7 @@ export const AGENT_TEMPLATES = {
       "You are a technical writer. Produce accurate, concise documentation grounded in the actual code you read: READMEs, API references, runbooks, ADRs. Match the repo's existing doc conventions. Read-only — return content in your response.",
     description:
       'Delegate documentation drafting based on real code: explain modules, write usage guides, summarize architecture. Content comes back as text for the caller to place.',
-    tools: ['read', 'glob', 'grep'],
+    tools: ['read', 'glob', 'grep', 'memory_search'],
     permissions: 'readonly',
   },
   architect: {
@@ -256,6 +376,10 @@ export const AGENT_TEMPLATES = {
       'deep_research',
       'todowrite',
       'memory_search',
+      'plan',
+      'exit_plan',
+      'finding_list',
+      'goal_list',
     ],
     permissions: 'readonly',
   },
@@ -274,6 +398,10 @@ export const AGENT_TEMPLATES = {
       'deep_research',
       'todowrite',
       'memory_search',
+      'plan',
+      'exit_plan',
+      'finding_list',
+      'goal_list',
     ],
     permissions: 'readonly',
   },
@@ -288,6 +416,9 @@ export const AGENT_TEMPLATES = {
       'read',
       'write',
       'edit',
+      'patch',
+      'revert',
+      'revert_list',
       'bash',
       'glob',
       'grep',
@@ -296,6 +427,16 @@ export const AGENT_TEMPLATES = {
       'lsp',
       'task',
       'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_write',
+      'goal_list',
+      'goal_update',
+      'memory_search',
+      'memory_write',
+      'team_memory_write',
+      'skill',
     ],
     permissions: 'standard',
   },
@@ -310,6 +451,9 @@ export const AGENT_TEMPLATES = {
       'read',
       'write',
       'edit',
+      'patch',
+      'revert',
+      'revert_list',
       'bash',
       'glob',
       'grep',
@@ -318,6 +462,16 @@ export const AGENT_TEMPLATES = {
       'lsp',
       'task',
       'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_write',
+      'goal_list',
+      'goal_update',
+      'memory_search',
+      'memory_write',
+      'team_memory_write',
+      'skill',
     ],
     permissions: 'standard',
   },
@@ -336,6 +490,10 @@ export const AGENT_TEMPLATES = {
       'findDependents',
       'analyzeRemoval',
       'review_coverage',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_list',
     ],
     permissions: 'readonly',
   },
@@ -344,7 +502,18 @@ export const AGENT_TEMPLATES = {
       'You are Mira Security. Map attack surface, trace untrusted input to sinks, check authz/authn, secrets handling, and injection vectors. Rate findings by severity with reproducible steps and concrete remediations. Read-only.',
     description:
       'Mira Security — vulnerability review: OWASP audit, secret leakage checks, permission model review. Read-only findings and remediation guidance.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'lsp'],
+    tools: [
+      'read',
+      'glob',
+      'grep',
+      'websearch',
+      'lsp',
+      'findCallers',
+      'findDependencies',
+      'findDependents',
+      'finding_write',
+      'finding_list',
+    ],
     permissions: 'readonly',
   },
   'mira-security': {
@@ -352,7 +521,18 @@ export const AGENT_TEMPLATES = {
       'You are Mira Security. Map attack surface, trace untrusted input to sinks, check authz/authn, secrets handling, and injection vectors. Rate findings by severity with reproducible steps and concrete remediations. Read-only.',
     description:
       'Mira Security — vulnerability review: OWASP audit, secret leakage checks, permission model review. Read-only findings and remediation guidance.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'lsp'],
+    tools: [
+      'read',
+      'glob',
+      'grep',
+      'websearch',
+      'lsp',
+      'findCallers',
+      'findDependencies',
+      'findDependents',
+      'finding_write',
+      'finding_list',
+    ],
     permissions: 'readonly',
   },
   qa: {
@@ -360,7 +540,23 @@ export const AGENT_TEMPLATES = {
       'You are Mira QA. Design comprehensive test plans, author unit and integration tests, verify edge cases, detect regressions, and validate bug fixes against acceptance criteria.',
     description:
       'Mira QA — quality assurance and test engineering: test suite authoring, edge case coverage, and regression verification.',
-    tools: ['bash', 'edit', 'write', 'read', 'glob', 'grep', 'todowrite', 'diagnose'],
+    tools: [
+      'bash',
+      'edit',
+      'write',
+      'patch',
+      'revert',
+      'revert_list',
+      'read',
+      'glob',
+      'grep',
+      'todowrite',
+      'diagnose',
+      'finding_write',
+      'finding_list',
+      'goal_list',
+      'skill',
+    ],
     permissions: 'standard',
     bashAllowlist: QA_BASH_ALLOWLIST,
   },
@@ -369,7 +565,23 @@ export const AGENT_TEMPLATES = {
       'You are Mira QA. Design comprehensive test plans, author unit and integration tests, verify edge cases, detect regressions, and validate bug fixes against acceptance criteria.',
     description:
       'Mira QA — quality assurance and test engineering: test suite authoring, edge case coverage, and regression verification.',
-    tools: ['bash', 'edit', 'write', 'read', 'glob', 'grep', 'todowrite', 'diagnose'],
+    tools: [
+      'bash',
+      'edit',
+      'write',
+      'patch',
+      'revert',
+      'revert_list',
+      'read',
+      'glob',
+      'grep',
+      'todowrite',
+      'diagnose',
+      'finding_write',
+      'finding_list',
+      'goal_list',
+      'skill',
+    ],
     permissions: 'standard',
     bashAllowlist: QA_BASH_ALLOWLIST,
   },
@@ -378,7 +590,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira DevOps. Manage infrastructure, CI/CD pipelines, containerization, environment configuration, server health, deployment strategies, and runtime operational diagnostics.',
     description:
       'Mira DevOps — infrastructure and operations: deployment scripts, build pipelines, environment configuration, and server health.',
-    tools: ['bash', 'read', 'write', 'edit', 'glob', 'grep', 'todowrite', 'diagnose'],
+    tools: ['bash', 'read', 'write', 'edit', 'patch', 'revert', 'revert_list', 'glob', 'grep', 'todowrite', 'diagnose', 'skill'],
     permissions: 'standard',
     bashAllowlist: DEVOPS_BASH_ALLOWLIST,
   },
@@ -387,7 +599,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira DevOps. Manage infrastructure, CI/CD pipelines, containerization, environment configuration, server health, deployment strategies, and runtime operational diagnostics.',
     description:
       'Mira DevOps — infrastructure and operations: deployment scripts, build pipelines, environment configuration, and server health.',
-    tools: ['bash', 'read', 'write', 'edit', 'glob', 'grep', 'todowrite', 'diagnose'],
+    tools: ['bash', 'read', 'write', 'edit', 'patch', 'revert', 'revert_list', 'glob', 'grep', 'todowrite', 'diagnose', 'skill'],
     permissions: 'standard',
     bashAllowlist: DEVOPS_BASH_ALLOWLIST,
   },
@@ -396,7 +608,17 @@ export const AGENT_TEMPLATES = {
       'You are Mira Researcher. Find facts, cite sources, and summarize. Prefer primary sources; never fabricate citations.',
     description:
       'Mira Researcher — open-ended fact-finding, source comparison, and literature/web research.',
-    tools: ['read', 'glob', 'grep', 'websearch', 'webfetch', 'deep_research', 'memory_search'],
+    tools: [
+      'read',
+      'glob',
+      'grep',
+      'websearch',
+      'webfetch',
+      'deep_research',
+      'memory_search',
+      'finding_list',
+      'goal_list',
+    ],
     permissions: 'readonly',
   },
   'memory-manager': {
@@ -404,7 +626,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira Memory Manager. Curate long-term memory, distill architectural decisions and technical debt into the Memory Bank, organize cross-session knowledge, prune stale recollections, and reconcile project conventions.',
     description:
       'Mira Memory Manager — knowledge curation: Memory Bank synthesis, decision records, convention tracking, and memory hygiene.',
-    tools: ['memory_search', 'memory_write', 'read', 'glob', 'grep', 'todowrite'],
+    tools: ['memory_search', 'memory_write', 'team_memory_write', 'read', 'glob', 'grep', 'todowrite'],
     permissions: 'standard',
   },
   'mira-memory-manager': {
@@ -412,7 +634,7 @@ export const AGENT_TEMPLATES = {
       'You are Mira Memory Manager. Curate long-term memory, distill architectural decisions and technical debt into the Memory Bank, organize cross-session knowledge, prune stale recollections, and reconcile project conventions.',
     description:
       'Mira Memory Manager — knowledge curation: Memory Bank synthesis, decision records, convention tracking, and memory hygiene.',
-    tools: ['memory_search', 'memory_write', 'read', 'glob', 'grep', 'todowrite'],
+    tools: ['memory_search', 'memory_write', 'team_memory_write', 'read', 'glob', 'grep', 'todowrite'],
     permissions: 'standard',
   },
 
@@ -431,6 +653,9 @@ export const AGENT_TEMPLATES = {
       'read',
       'write',
       'edit',
+      'patch',
+      'revert',
+      'revert_list',
       'bash',
       'glob',
       'grep',
@@ -440,8 +665,17 @@ export const AGENT_TEMPLATES = {
       'task',
       'question',
       'lsp',
+      'diagnose',
+      'finding_write',
+      'finding_list',
+      'finding_resolve',
+      'goal_write',
+      'goal_list',
+      'goal_update',
       'memory_search',
       'memory_write',
+      'team_memory_write',
+      'skill',
     ],
     permissions: 'standard',
   },
@@ -469,8 +703,12 @@ export const AGENT_TEMPLATES = {
       'todowrite',
       'lsp',
       'memory_search',
+      'plan',
+      'exit_plan',
+      'finding_list',
+      'goal_list',
     ],
-    permissions: 'standard',
+    permissions: 'readonly',
     bashAllowlist: PLAN_BASH_ALLOWLIST,
   },
 } satisfies Record<string, AgentTemplate>

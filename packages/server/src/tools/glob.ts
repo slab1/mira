@@ -51,17 +51,25 @@ export const grepTool = {
     const cwd = ctx.workspaceContext
       ? confineToolPath(ctx.workspaceContext, path ?? ".", "read", ctx.cwd).resolvedPath
       : resolve(ctx.cwd ?? process.cwd(), path ?? ".")
-    const args = ["-rn", "--color=never", pattern, cwd]
-    if (include) args.splice(1, 0, `--include=${include}`)
-    args.push("--max-count", String(limit))
+    const grepArgs = [
+      "-rn",
+      "--color=never",
+      "--max-count",
+      String(limit),
+      ...(include ? [`--include=${include}`] : []),
+      "--",
+      pattern,
+      cwd,
+    ]
 
     // Use ripgrep if available, fallback to grep
     let out = ""
     let code = 1
     try {
-      const proc = Bun.spawn(["rg", "-n", pattern, cwd, "--max-count", String(limit), ...(include ? ["-g", include] : [])], {
-        stdout: "pipe", stderr: "pipe",
-      })
+      const proc = Bun.spawn(
+        ["rg", "-n", "--max-count", String(limit), ...(include ? ["-g", include] : []), "--", pattern, cwd],
+        { stdout: "pipe", stderr: "pipe" },
+      )
       out = await new Response(proc.stdout).text()
       code = await proc.exited
     } catch {
@@ -69,7 +77,7 @@ export const grepTool = {
     }
     if (code !== 0 && !out) {
       // fallback to grep
-      const proc = Bun.spawn(["grep", ...args], { stdout: "pipe", stderr: "pipe" })
+      const proc = Bun.spawn(["grep", ...grepArgs], { stdout: "pipe", stderr: "pipe" })
       out = await new Response(proc.stdout).text()
       await proc.exited
     }

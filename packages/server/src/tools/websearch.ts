@@ -170,7 +170,20 @@ export const websearchTool = {
     timeoutMs: 60_000,
   },
   schema: websearchSchema,
-  async execute({ query, count = 5 }, _ctx) {
+  async execute({ query, count = 5 }, ctx) {
+    if (ctx?.workspaceContext) {
+      const ws = ctx.workspaceContext
+      const isoPolicy = evaluateIsolationPolicy({
+        executionProfile: ws.executionProfile,
+        repositoryPath: ws.repositoryPath,
+        trustClass: ws.trustClass,
+        isMiraCoreDev: ws.isMiraCoreDev,
+      })
+      const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+      if (netSpec.mode === 'none') {
+        throw new Error('Outbound network access blocked by workspace network policy')
+      }
+    }
     const count_ = Math.max(1, Math.min(Number.isFinite(count) ? Math.floor(count) : 5, 10))
     // 1. Firecrawl
     const firecrawlKey = process.env.FIRECRAWL_API_KEY

@@ -3,6 +3,7 @@
  */
 import { z } from "zod"
 import type { ToolDef } from "./registry.js"
+import type { SQL } from "drizzle-orm"
 
 const sessionListSchema = z.object({
   limit: z.number().optional().describe("Max sessions (default 10)"),
@@ -26,15 +27,21 @@ export const sessionListTool = {
   async execute({ limit = 10, parentID, childrenOfCurrent, rootsOnly }, ctx) {
     const db = ctx.db
     if (!db) return { sessions: [], note: "No DB in tool context" }
+    const safeLimit = Math.min(Math.max(1, limit ?? 10), 100)
     const targetParent = childrenOfCurrent ? ctx.sessionID : parentID
+    const wsId = ctx.workspaceContext?.workspaceId ?? ctx.workspaceId
+    const projId = ctx.workspaceContext?.projectId ?? ctx.projectId
     const sessions = await db.query.sessions.findMany({
-      where: targetParent
-        ? (s, { eq }) => eq(s.parentID, targetParent)
-        : rootsOnly
-          ? (s, { isNull }) => isNull(s.parentID)
-          : undefined,
+      where: (s, { eq, and, isNull }) => {
+        const conditions: SQL[] = []
+        if (targetParent) conditions.push(eq(s.parentID, targetParent))
+        else if (rootsOnly) conditions.push(isNull(s.parentID))
+        if (wsId) conditions.push(eq(s.workspaceId, wsId))
+        else if (projId) conditions.push(eq(s.projectId, projId))
+        return conditions.length > 0 ? and(...conditions) : undefined
+      },
       orderBy: (s, { desc }) => [desc(s.updatedAt)],
-      limit,
+      limit: safeLimit,
     })
     return { count: sessions.length, sessions }
   },

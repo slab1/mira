@@ -75,10 +75,11 @@ const GIT_OP_RE =
 const DEPLOY_RE =
   /^\s*(kubectl\s+(apply|create|replace|delete)|helm\s+(install|upgrade|rollback)|docker\s+(push|logout)|terraform\s+(apply|destroy)|vercel\s+(--prod|deploy)|netlify\s+deploy|aws\s+deploy|flyctl\s+deploy|gcloud\s+app\s+deploy|serverless\s+deploy|sls\s+deploy|npm\s+publish|bun\s+publish|pnpm\s+publish|yarn\s+publish)\b/i
 
-function splitShellSegments(command: string): {
+export function splitShellSegments(command: string): {
   segments: string[]
   hasSubshell: boolean
   hasFileRedirect: boolean
+  unclosedQuote: boolean
 } {
   const segments: string[] = []
   let cur = ''
@@ -151,6 +152,7 @@ function splitShellSegments(command: string): {
     segments: segments.map((s) => s.trim()).filter(Boolean),
     hasSubshell,
     hasFileRedirect,
+    unclosedQuote: inSingle || inDouble || escaped,
   }
 }
 
@@ -176,6 +178,21 @@ export function classifyActionClass(
     if (arity.level === 0) return { level: 0, label: ACTION_CLASSES[0] }
     return { level: 1, label: ACTION_CLASSES[1] }
   }
+  if (lower === 'lsp') {
+    const op = argStr(args, 'operation')?.toLowerCase()
+    if (op === 'rename') return { level: 1, label: ACTION_CLASSES[1] }
+    return { level: 0, label: ACTION_CLASSES[0] }
+  }
+  if (lower === 'config') {
+    const action = argStr(args, 'action')?.toLowerCase()
+    if (action === 'set') return { level: 1, label: ACTION_CLASSES[1] }
+    return { level: 0, label: ACTION_CLASSES[0] }
+  }
+  if (lower === 'browser') {
+    const action = argStr(args, 'action')?.toLowerCase() ?? ''
+    if (action === 'click' || action === 'type') return { level: 1, label: ACTION_CLASSES[1] }
+    return { level: 0, label: ACTION_CLASSES[0] }
+  }
   if (
     [
       'read',
@@ -184,13 +201,15 @@ export function classifyActionClass(
       'findcallers',
       'finddependencies',
       'finddependents',
+      'analyzeremoval',
       'memory_search',
       'finding_list',
+      'goal_list',
+      'revert_list',
       'question',
       'webfetch',
       'websearch',
       'deep_research',
-      'lsp',
     ].includes(lower)
   ) {
     return { level: 0, label: ACTION_CLASSES[0] }
@@ -204,9 +223,13 @@ export function classifyActionClass(
       'write',
       'edit',
       'patch',
+      'revert',
       'memory_write',
+      'team_memory_write',
       'finding_write',
       'finding_resolve',
+      'goal_write',
+      'goal_update',
       'todowrite',
     ].includes(lower)
   ) {
@@ -260,8 +283,8 @@ export function classifyBashArity(command: string): { level: number; label: stri
     return { level: fullDestructive.level, label: fullDestructive.label }
   }
 
-  const { segments, hasSubshell, hasFileRedirect } = splitShellSegments(trimmed)
-  if (segments.length === 0) return { level: 1, label: 'unknown → ask' }
+  const { segments, hasSubshell, hasFileRedirect, unclosedQuote } = splitShellSegments(trimmed)
+  if (unclosedQuote || segments.length === 0) return { level: 1, label: 'unknown → ask' }
 
   let highest = { level: 0, label: 'read-only' }
   for (const seg of segments) {
@@ -304,7 +327,11 @@ export function classifyToolRisk(toolName: string, args: JsonValue): ToolRisk {
     }
     return { riskLevel: 'medium', sideEffect: 'none', isReversible: true, actionClass }
   }
-  if (['write', 'edit', 'patch'].includes(lower)) {
+  if (
+    ['write', 'edit', 'patch', 'revert'].includes(lower) ||
+    (lower === 'lsp' && argStr(args, 'operation')?.toLowerCase() === 'rename') ||
+    (lower === 'config' && argStr(args, 'action')?.toLowerCase() === 'set')
+  ) {
     return { riskLevel: 'medium', sideEffect: 'write', isReversible: true, actionClass }
   }
   if (['read', 'glob', 'grep'].includes(lower)) {

@@ -11,6 +11,7 @@ import { resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import { clientForFile, type LSPClient } from "../lsp/client.js"
 import { confineToolPath } from "../workspace/permissions.js"
+import { assertCoreProtectedForWorkspace } from "../workspace/integrity-monitor.js"
 
 const LANG_BY_EXT: Record<string, string> = {
   go: "go", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
@@ -59,6 +60,13 @@ export const lspTool = {
   name: "lsp",
   description: "LSP operations: hover, definition, references, diagnostics, rename. Use for symbol-aware code intelligence before edits.",
   category: "file",
+  needsPermission: true,
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'read',
+    isReadOnly: false,
+    isIdempotent: false,
+  },
   schema: lspSchema,
   async execute({ operation, file, line, character, symbol, newName }, ctx) {
     const mode = operation === "rename" ? "write" : "read";
@@ -68,6 +76,10 @@ export const lspTool = {
     const root = ctx.workspaceContext
       ? ctx.workspaceContext.workingDirectory
       : (ctx.cwd ?? process.cwd());
+
+    if (operation === "rename" && ctx.workspaceContext) {
+      assertCoreProtectedForWorkspace(ctx.workspaceContext, resolvedFile, "write", root);
+    }
 
     // ── Real LSP first (gopls etc.); heuristic fallback when unavailable ──
     const real = await withRealLSP(resolvedFile, root, async (client, uri) => {
@@ -98,27 +110,27 @@ export const lspTool = {
       switch (operation) {
         case "hover": {
           if (line == null || character == null) throw new Error("line and character required for hover");
-          const contents = await idx.hover(file, line, character, root);
+          const contents = await idx.hover(resolvedFile, line, character, root);
           return { operation, file, line, character, hover: contents };
         }
         case "definition": {
           if (line == null || character == null) throw new Error("line and character required for definition");
-          const def = await idx.findDefinition(file, line, character, root);
+          const def = await idx.findDefinition(resolvedFile, line, character, root);
           return { operation, file, line, character, definition: asJson(def) };
         }
         case "references": {
-          const name = symbol ?? (line != null && character != null ? (await idx.findSymbolAt(file, line, character, root))?.name : undefined);
+          const name = symbol ?? (line != null && character != null ? (await idx.findSymbolAt(resolvedFile, line, character, root))?.name : undefined);
           if (!name) throw new Error("symbol name required for references");
           const occurrences = await idx.findReferences(name, root);
           return { operation, symbol: name, references: occurrences };
         }
         case "diagnostics": {
-          const issues = await idx.diagnostics(file, root);
+          const issues = await idx.diagnostics(resolvedFile, root);
           return { operation, file, diagnostics: issues };
         }
         case "rename": {
           if (!symbol && (!line || !character)) throw new Error("symbol name or location required for rename");
-          const targetName = symbol ?? (await idx.findSymbolAt(file, line!, character!, root))?.name;
+          const targetName = symbol ?? (await idx.findSymbolAt(resolvedFile, line!, character!, root))?.name;
           if (!targetName) throw new Error("symbol not found");
           if (!newName) throw new Error("newName required for rename");
           const result = await idx.renameSymbol(targetName, newName, root);

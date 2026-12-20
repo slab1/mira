@@ -949,32 +949,32 @@ export class GuardrailsManager {
         }
       }
 
-      // Web tools: SSRF validation + isolated workspace egress policy for webfetch
-      if (tool === 'webfetch') {
+      // Web tools: SSRF validation + isolated workspace egress policy
+      if (tool === 'webfetch' || tool === 'websearch' || tool === 'deep_research' || tool === 'browser') {
         const url = argStr(args, 'url')
         if (typeof url === 'string') {
           const blocked = isBlockedFetchUrl(url)
           if (blocked) {
             decision.decision = enforce ? 'deny' : 'warn'
-            decision.reason = `webfetch SSRF: ${blocked}`
+            decision.reason = `${tool} SSRF: ${blocked}`
             await this.logger.log(decision)
-            console.warn(`[guardrails] webfetch blocked: ${decision.reason}`)
-            if (enforce) throw new Error(`Guardrail blocked webfetch: ${blocked}`)
+            console.warn(`[guardrails] ${tool} blocked: ${decision.reason}`)
+            if (enforce) throw new Error(`Guardrail blocked ${tool}: ${blocked}`)
             return decision
           }
-          if (
-            ctx.workspaceContext &&
-            ((ctx.workspaceContext.executionProfile &&
-              ctx.workspaceContext.executionProfile !== 'trusted-local') ||
-              ['production', 'external', 'untrusted', 'restricted', 'self-improvement'].includes(
-                ctx.workspaceContext.trustClass ?? '',
-              ))
-          ) {
-            decision.decision = 'deny'
-            decision.reason = 'Outbound network access is disabled by workspace network policy'
-            await this.logger.log(decision)
-            throw new Error(`Guardrail blocked webfetch: ${decision.reason}`)
-          }
+        }
+        if (
+          ctx.workspaceContext &&
+          ((ctx.workspaceContext.executionProfile &&
+            ctx.workspaceContext.executionProfile !== 'trusted-local') ||
+            ['production', 'external', 'untrusted', 'restricted', 'self-improvement'].includes(
+              ctx.workspaceContext.trustClass ?? '',
+            ))
+        ) {
+          decision.decision = 'deny'
+          decision.reason = `Outbound network access for ${tool} is disabled by workspace network policy`
+          await this.logger.log(decision)
+          throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
         }
       }
     } catch (e) {

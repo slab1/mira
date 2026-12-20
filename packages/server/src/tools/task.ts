@@ -9,7 +9,7 @@
  */
 import { z } from 'zod'
 import { and, desc, eq } from 'drizzle-orm'
-import type { ToolDef } from './registry.js'
+import { toolError, type ToolDef } from './registry.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import { isKnownAgent } from '../agents/templates.js'
@@ -285,6 +285,13 @@ export const taskTool = {
   description:
     'Delegate a task to a subagent (explore, plan, general, etc.). Subagent has isolated context and returns a summary. Use for parallel independent work. Background spawns are persisted and pollable via the returned jobID.',
   category: 'execution',
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+    timeoutMs: 600_000,
+  },
   schema: taskSchema,
   async execute(
     {
@@ -321,19 +328,26 @@ export const taskTool = {
     }
 
     // Map requested subagent types onto Mira agent templates where they align;
-    // unrecognized types run with the default persona instead of resolving to undefined.
+    // fail closed on unrecognized subagent_type values (never fall through to unrestricted tools).
+    const normalizedSubagent = subagent_type.trim()
     const agent =
-      subagent_type === 'explore' || subagent_type === 'research'
+      normalizedSubagent === 'explore' || normalizedSubagent === 'research'
         ? ('researcher' as const)
-        : isKnownAgent(subagent_type)
-          ? subagent_type
+        : isKnownAgent(normalizedSubagent)
+          ? normalizedSubagent
           : undefined
+    if (!agent) {
+      throw toolError(
+        'UNKNOWN_AGENT',
+        `Unknown subagent_type "${subagent_type}". Must match a registered agent template.`,
+      )
+    }
 
     // Allocate/resolve isolated workspace for subagent (fail-closed when workspaceManager is wired)
     let childWorkspace: WorkspaceContext | undefined
     let resolvedSubpath: string | undefined
     const parentWs = ctx.workspaceContext
-    const targetAgent = agent ?? subagent_type
+    const targetAgent = agent
 
     assertDelegationIsolation({
       hasWorkspaceManager: Boolean(ctx.workspaceManager),
@@ -592,6 +606,25 @@ export const taskTool = {
       } catch {}
     }
 
+    const coordOwner = `${ctx.sessionID}:${taskID}`
+    let coordClaimToken: number | undefined
+    if (ctx.coordination) {
+      try {
+        const claim = ctx.coordination.claimTask({ taskId: jobID, owner: coordOwner })
+        if (claim.ok) coordClaimToken = claim.claim?.fencingToken
+      } catch {}
+    }
+    const releaseCoordClaim = () => {
+      if (!ctx.coordination) return
+      try {
+        ctx.coordination.releaseTask(
+          jobID,
+          coordOwner,
+          coordClaimToken !== undefined ? { fencingToken: coordClaimToken } : undefined,
+        )
+      } catch {}
+    }
+
     if (background) {
       // Fire-and-forget: run real subagent, persist + publish completion with full result.
       // A per-job AbortController lets cancelJob(jobID) terminate the in-flight run.
@@ -713,6 +746,9 @@ export const taskTool = {
               })
             })
           })
+          .finally(() => {
+            releaseCoordClaim()
+          })
       })
       const resolvedProject = childWorkspace?.projectId ?? projectId ?? ctx.projectId
       const resolvedFolder = resolvedSubpath ?? targetFolder
@@ -787,7 +823,7 @@ export const taskTool = {
       }
     } catch (err) {
       settleChildWorkspace(false, String(err))
-      await finishJob(
+      const row = await finishJob(
         db,
         jobID,
         {
@@ -814,8 +850,11 @@ export const taskTool = {
         agent,
         goalId,
         status: ctx.signal?.aborted ? 'cancelled' : 'failed',
+        verificationState: row?.verificationState,
       })
       throw err
+    } finally {
+      releaseCoordClaim()
     }
   },
 } satisfies ToolDef<typeof taskSchema>

@@ -62,6 +62,13 @@ export const bashTool = {
     'Execute a bash command. Use for building, testing, git, file ops, installing packages (bun add, npm i), running tools/scripts. Prefer read/grep/glob for file inspection. Timeout 30s default.',
   category: 'execution',
   needsPermission: true,
+  metadata: {
+    riskLevel: 'high',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+    timeoutMs: 120_000,
+  },
   schema: bashSchema,
   async execute({ command, timeout = 30_000, workdir }, ctx) {
     // Sanitize command at the tool layer — defense in depth beyond guardrails

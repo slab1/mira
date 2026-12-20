@@ -175,10 +175,10 @@ export async function cancelOrchestrateJobsForParent(
     if (orchestrateJobAborts.has(row.id)) {
       orchestrateJobAborts.get(row.id)?.abort()
       orchestrateJobAborts.delete(row.id)
-      count++
     }
+    count++
   }
-  if (count > 0) {
+  if (rows.length > 0) {
     await db
       .update(jobs)
       .set({ status: 'cancelled', updatedAt: Date.now() })
@@ -470,6 +470,13 @@ export const orchestrateTool = {
   description:
     'Orchestrator Mode (Kilo K2) v2: run multiple subagents as a DAG in parallel waves. Provide goal + tasks [{id, prompt, agent?, dependsOn?, contextFrom?, budgetSteps?, title?}] or {inferDAG: true, context?} to plan the DAG with the cheap model. Each wave runs in parallel (cap 8), forwarding upstream summaries along contextFrom edges. Falls back to sequential for dense/cyclic graphs.',
   category: 'execution',
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+    timeoutMs: 1_800_000,
+  },
   schema: orchestrateSchema,
   async execute(
     {
@@ -958,6 +965,22 @@ export const orchestrateTool = {
               }
               let res: NodeResult
               let workspaceSettlementSource: NodeResult | undefined
+              const coordTaskId = jobID ?? `${mission.missionID}:${t.id}`
+              const coordOwner = `${sessionID}:${t.id}`
+              let coordClaimToken: number | undefined
+              if (ctx.coordination) {
+                try {
+                  const depIds = (t.dependsOn ?? [])
+                    .map((d) => jobIDs.get(d))
+                    .filter((v): v is string => Boolean(v))
+                  const claim = ctx.coordination.claimTask({
+                    taskId: coordTaskId,
+                    owner: coordOwner,
+                    deps: depIds,
+                  })
+                  if (claim.ok) coordClaimToken = claim.claim?.fencingToken
+                } catch {}
+              }
               try {
                 res = await attempt()
                 workspaceSettlementSource = res
@@ -978,6 +1001,15 @@ export const orchestrateTool = {
                   workspaceSettlementSource = res
                 }
               } finally {
+                if (ctx.coordination) {
+                  try {
+                    ctx.coordination.releaseTask(
+                      coordTaskId,
+                      coordOwner,
+                      coordClaimToken !== undefined ? { fencingToken: coordClaimToken } : undefined,
+                    )
+                  } catch {}
+                }
                 if (!background && ctx.signal) {
                   ctx.signal.removeEventListener('abort', onParentAbort)
                 }

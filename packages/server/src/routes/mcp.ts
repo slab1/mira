@@ -20,13 +20,13 @@ const mcpCreateSchema = z
   .superRefine((v, ctx) => {
     if (v.type === 'local' && !v.command?.length)
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['command'],
         message: 'local type requires command[]',
       })
     if (v.type === 'remote' && !v.url)
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['url'],
         message: 'remote type requires url',
       })

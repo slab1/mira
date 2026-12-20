@@ -12,6 +12,8 @@ import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import type { JsonValue } from '../types/index.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
+import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
+import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
 
 // ── Playwright lazy singleton ──────────────────────────────────────
 
@@ -114,21 +116,21 @@ const browserSchema = z
   .superRefine((v, ctx) => {
     if ((v.action === 'navigate' || v.action === 'fetch') && !v.url) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['url'],
         message: `${v.action} requires url`,
       })
     }
     if (v.action === 'click' && !v.selector) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['selector'],
         message: 'click requires selector',
       })
     }
     if (v.action === 'type' && (!v.selector || v.text === undefined)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['selector'],
         message: 'type requires selector and text',
       })
@@ -502,6 +504,14 @@ export const browserTool = {
   description:
     'Browser automation: navigate/fetch a URL, click/type selectors, screenshot, or scroll. Requires Playwright chromium for interactive actions (click/type/screenshot/scroll). Navigate/fetch fall back to native fetch if Playwright unavailable. URL validation via guardrails (SSRF protection) and optional allowlist/blocklist via MIRA_BROWSER_URL_ALLOWLIST/BLOCKLIST env vars. Use for end-to-end testing, form filling, or dashboard automation.',
   category: 'web',
+  needsPermission: true,
+  metadata: {
+    riskLevel: 'medium',
+    sideEffect: 'write',
+    isReadOnly: false,
+    isIdempotent: false,
+    timeoutMs: 60_000,
+  },
   schema: browserSchema,
   async execute(args, _ctx) {
     const {
@@ -530,6 +540,25 @@ export const browserTool = {
 
     // Guardrails URL validation (SSRF + allowlist/blocklist)
     if (url) {
+      if (_ctx?.workspaceContext) {
+        const ws = _ctx.workspaceContext
+        const isoPolicy = evaluateIsolationPolicy({
+          executionProfile: ws.executionProfile,
+          repositoryPath: ws.repositoryPath,
+          trustClass: ws.trustClass,
+          isMiraCoreDev: ws.isMiraCoreDev,
+        })
+        const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+        const netCheck = validateOutboundAccess(url, netSpec)
+        if (!netCheck.allowed) {
+          return {
+            error: netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
+            action,
+            url,
+            via: 'network-policy',
+          } as JsonValue
+        }
+      }
       const v = validateBrowserUrl(url)
       if (!v.ok) {
         return { error: v.error, action, url, via: 'guardrails' } as JsonValue

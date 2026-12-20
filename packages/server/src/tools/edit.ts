@@ -197,12 +197,16 @@ export async function applyUnifiedPatchJs(
     return { ok: false, stdout: '', stderr: 'No file patches found in diff', exitCode: 1 }
   }
 
-  const { join, dirname } = await import('node:path')
+  const { resolve, sep, dirname } = await import('node:path')
   const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
 
+  const normTarget = resolve(targetDir)
   for (const fp of filePatches) {
     const relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
-    const filePath = join(targetDir, relPath)
+    const filePath = resolve(targetDir, relPath)
+    if (!filePath.startsWith(normTarget + sep) && filePath !== normTarget) {
+      throw new Error(`Patch path "${relPath}" escapes target directory`)
+    }
 
     if (fp.fileB === '/dev/null') {
       const { rmSync } = await import('node:fs')
@@ -290,24 +294,31 @@ export const patchTool = {
     const tmp = safeTempFile(`mira-patch-${Date.now()}.diff`)
     await Bun.write(tmp, patch)
     try {
-      const proc = Bun.spawn(['patch', '-p1', '--forward'], {
-        cwd: targetDir,
-        stdin: Bun.file(tmp),
-        stdout: 'pipe',
-        stderr: 'pipe',
-      })
-      const [out, err, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ])
-      if (code === 0) {
-        return { ok: true, stdout: out, stderr: err, exitCode: code }
+      try {
+        const proc = Bun.spawn(['patch', '-p1', '--forward'], {
+          cwd: targetDir,
+          stdin: Bun.file(tmp),
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
+        const [out, err, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        if (code === 0) {
+          return { ok: true, stdout: out, stderr: err, exitCode: code }
+        }
+      } catch {
+        // patch binary not found or execution failed; proceed to pure JS fallback
       }
-    } catch {
-      // patch binary not found or execution failed; proceed to pure JS fallback
+      return await applyUnifiedPatchJs(patch, targetDir)
+    } finally {
+      try {
+        const { existsSync, unlinkSync } = await import('node:fs')
+        if (existsSync(tmp)) unlinkSync(tmp)
+      } catch {}
     }
-    return applyUnifiedPatchJs(patch, targetDir)
   },
 } satisfies ToolDef<typeof patchSchema>
 
