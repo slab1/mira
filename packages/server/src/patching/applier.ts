@@ -157,7 +157,16 @@ export class Applier {
           path: abs,
         })
       } catch (e) {
-        console.warn(`[patching:applier] pre-apply snapshot failed: ${String(e)}`)
+        // Fail closed: without a pre-image the change could not be rolled back.
+        console.warn(
+          `[patching:applier] pre-apply snapshot failed, refusing to write: ${String(e)}`,
+        )
+        return {
+          applied: false,
+          patchId: patch.id,
+          targetFile: patch.targetFile,
+          reason: `pre-apply snapshot failed, refusing to write without a rollback pre-image: ${String(e).slice(0, 160)}`,
+        }
       }
     }
 
@@ -190,9 +199,12 @@ export class Applier {
           reason: patch.reason,
           change: patch.change,
           patchId: patch.id,
+          provenance: 'direct-apply',
         })
         console.log(`[patching:applier] autopilot PR: ${pr.created ? pr.prUrl : pr.reason}`)
-      } catch {}
+      } catch (e) {
+        console.warn(`[patching:applier] autopilot PR failed: ${String(e).slice(0, 200)}`)
+      }
     }
 
     // Persist to knowledge base as procedural memory

@@ -16,6 +16,7 @@ export class Promoter {
       reason: proposal.reason,
       change: proposal.change,
       patchId: proposal.patchId,
+      provenance: 'governance',
     })
     return {
       applied: result.created,
