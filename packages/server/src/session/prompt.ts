@@ -52,6 +52,7 @@ import {
 } from '../playbooks/loader.js'
 import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
 import { MUTATING_TOOLS, toolResultSucceeded, unverifiedEditNote } from './completion-claim.js'
+import { isProvablyReadOnlyBash } from '../playbooks/readonly-bash.js'
 import {
   AGENT_SPAWNING_TOOLS,
   admitPlaybookRetry,
@@ -3700,7 +3701,13 @@ export class SessionPrompt {
             playbookMutatingCallCount++
           } else if (tc.name === 'bash') {
             mutatingToolCallCount++
-            if (activePlaybookBox?.permissionsCap !== 'restricted') {
+            // Restricted playbooks may run bash, but only a PROVABLY read-only command is exempt from
+            // mutation accounting; anything unrecognised counts as mutating (fail closed).
+            const bashArgs = tc.args as { command?: unknown } | null
+            const exempt =
+              activePlaybookBox?.permissionsCap === 'restricted' &&
+              isProvablyReadOnlyBash(bashArgs?.command)
+            if (!exempt) {
               playbookMutatingCallCount++
             }
           }
