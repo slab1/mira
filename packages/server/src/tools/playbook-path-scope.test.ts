@@ -116,3 +116,51 @@ describe('playbook path scope covers every path-like tool argument', () => {
     expect(d.reason ?? '').not.toContain('explicit path')
   })
 })
+
+describe('playbook path scope covers patch targets inside the diff', () => {
+  const diff = (file: string) =>
+    `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const a = 1\n+export const a = 2\n`
+
+  test('target outside the allowlist is denied', async () => {
+    const d = await decide('patch', { patch: diff('config/secrets.ts') })
+    expect(d.action).toBe('deny')
+    expect(d.reason).toContain('forbids patching "config/secrets.ts"')
+  })
+
+  test('traversal and absolute targets are denied', async () => {
+    expect((await decide('patch', { patch: diff('../etc/passwd') })).action).toBe('deny')
+    expect((await decide('patch', { patch: diff('src/../config/x.ts') })).action).toBe('deny')
+    expect(
+      (await decide('patch', { patch: '--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n' }))
+        .action,
+    ).toBe('deny')
+  })
+
+  test('cwd shifts where relative targets land', async () => {
+    const d = await decide('patch', { patch: diff('a.ts'), cwd: 'config' })
+    expect(d.action).toBe('deny')
+  })
+
+  test('every file in a multi-file diff must be allowed', async () => {
+    const d = await decide('patch', { patch: diff('src/ok.ts') + diff('config/bad.ts') })
+    expect(d.action).toBe('deny')
+    expect(d.reason).toContain('config/bad.ts')
+  })
+
+  test('rename and copy headers are checked too', async () => {
+    const p = `diff --git a/src/a.ts b/src/a.ts\nrename from src/a.ts\nrename to config/a.ts\n`
+    expect((await decide('patch', { patch: p })).action).toBe('deny')
+  })
+
+  test('a patch naming no checkable file is refused under a path scope', async () => {
+    const d = await decide('patch', { patch: 'not a diff at all' })
+    expect(d.action).toBe('deny')
+    expect(d.reason).toContain('names no file')
+  })
+
+  test('targets inside the allowlist are not blocked by the path scope', async () => {
+    const d = await decide('patch', { patch: diff('src/ok.ts') })
+    expect(d.reason ?? '').not.toContain('pathAllowlist')
+    expect(d.reason ?? '').not.toContain('names no file')
+  })
+})
