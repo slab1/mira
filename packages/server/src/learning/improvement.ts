@@ -56,6 +56,9 @@ export interface CycleResult {
   status: 'stable' | 'cycle_complete'
   analyzed: { insights: number; failures: number }
   synthesized: number
+  /** verified improvements recorded as PROPOSALS (nothing is written to the repo) */
+  proposed: number
+  /** improvements actually written to the repo by this engine. Always 0: the engine is proposal-only. */
   promoted: number
   rejected: number
   improvements: Array<{ id: string; targetFile: string | null; verified: boolean }>
@@ -68,7 +71,10 @@ export interface ImprovementEngineConfig {
   minInsightRelevance?: number
   /** failure rate threshold (mirrors UsageLearner, default 0.3) */
   failureRateThreshold?: number
-  /** dryRun: verify but never write to real files (default false) */
+  /**
+   * @deprecated Ignored. The engine is proposal-only: it NEVER writes to real files, whatever this
+   * says. Source changes must go through the Evolution approval and promotion boundary.
+   */
   dryRun?: boolean
 }
 
@@ -92,7 +98,7 @@ export class ImprovementEngine {
       rootDir: resolveMiraRepoRoot(config.rootDir),
       minInsightRelevance: config.minInsightRelevance ?? 0.5,
       failureRateThreshold: config.failureRateThreshold ?? 0.3,
-      dryRun: config.dryRun ?? true,
+      dryRun: true,
     }
   }
 
@@ -369,10 +375,14 @@ export class ImprovementEngine {
 
   // ── Apply ──────────────────────────────────────────────────────────
 
-  /** Apply a verified improvement to the real file */
-  async apply(imp: Improvement, verifyResult?: VerifyResult): Promise<boolean> {
+  /**
+   * Record a verified improvement as a PROPOSAL. This never modifies a repo file: applying a source
+   * change is the job of the Evolution approval and promotion boundary, not this engine.
+   * Returns true when a proposal was recorded (the same safety checks as before still apply).
+   */
+  async propose(imp: Improvement, verifyResult?: VerifyResult): Promise<boolean> {
     if (verifyResult && !verifyResult.verified) {
-      console.log(`[learning:improvement] skip apply — not verified: ${imp.id}`)
+      console.log(`[learning:improvement] skip proposal — not verified: ${imp.id}`)
       return false
     }
     if (!imp.targetFile) return false
@@ -386,40 +396,39 @@ export class ImprovementEngine {
       console.log(`[learning:improvement] ${protectedReason} — skip ${imp.id}`)
       return false
     }
-    if (this.config.dryRun) {
-      console.log(`[learning:improvement] dryRun — would apply ${imp.id} → ${imp.targetFile}`)
-      return true
-    }
-    const file = Bun.file(abs)
-    if (!(await file.exists())) {
-      console.log(`[learning:improvement] target missing, skip: ${abs}`)
-      return false
-    }
-    const original = await file.text()
-    const patched = applyChange(original, imp.proposedChange, imp.targetFile)
-    await Bun.write(abs, patched)
-    console.log(`[learning:improvement] ✓ applied ${imp.id} → ${imp.targetFile}`)
+    console.log(
+      `[learning:improvement] proposal only — ${imp.id} → ${imp.targetFile} (not written; needs Evolution approval)`,
+    )
 
-    // Record in knowledge base as procedural memory
     if (this.deps.knowledge) {
       await this.deps.knowledge
         .store({
           tier: 'procedural',
           source: 'improvement',
-          title: `Applied: ${imp.proposedChange.slice(0, 120)} → ${imp.targetFile}`,
-          content: `Reason: ${imp.reason}\nChange: ${imp.proposedChange}\nVerified: ${verifyResult?.reason ?? 'pre-verified'}`,
-          tags: ['improvement', imp.kind, imp.source],
-          metadata: { improvementId: imp.id, targetFile: imp.targetFile },
+          title: `Proposed (NOT applied): ${imp.proposedChange.slice(0, 110)} → ${imp.targetFile}`,
+          content: `Reason: ${imp.reason}\nChange: ${imp.proposedChange}\nVerified: ${verifyResult?.reason ?? 'pre-verified'}\nStatus: proposal only, not applied to any file`,
+          tags: ['improvement', 'proposal', imp.kind, imp.source],
+          metadata: { improvementId: imp.id, targetFile: imp.targetFile, applied: false },
         })
         .catch(() => {})
     }
 
     this.deps.bus?.publish({
       type: 'learning.updated',
-      payload: { kind: 'learning.improvement.applied', id: imp.id, file: imp.targetFile },
+      payload: {
+        kind: 'learning.improvement.proposed',
+        id: imp.id,
+        file: imp.targetFile,
+        applied: false,
+      },
       timestamp: Date.now(),
     })
     return true
+  }
+
+  /** @deprecated Never writes. Kept so existing callers keep working; identical to propose(). */
+  async apply(imp: Improvement, verifyResult?: VerifyResult): Promise<boolean> {
+    return this.propose(imp, verifyResult)
   }
 
   // ── Full cycle (RCSI loop) ─────────────────────────────────────────
@@ -439,13 +448,14 @@ export class ImprovementEngine {
         status: 'stable',
         analyzed: { insights: insights.length, failures: analysis?.failurePatterns.length ?? 0 },
         synthesized: 0,
+        proposed: 0,
         promoted: 0,
         rejected: 0,
         improvements: [],
       }
     }
     console.log(`[learning:improvement] synthesized ${improvements.length} improvements`)
-    let promoted = 0,
+    let proposed = 0,
       rejected = 0
     const results: CycleResult['improvements'] = []
     for (const imp of improvements) {
@@ -453,8 +463,8 @@ export class ImprovementEngine {
       const vr = await this.verify(imp)
       console.log(`    ${vr.verified ? 'VERIFIED' : 'REJECTED'}: ${vr.reason}`)
       if (vr.verified) {
-        const ok = await this.apply(imp, vr)
-        if (ok) promoted++
+        const ok = await this.propose(imp, vr)
+        if (ok) proposed++
         results.push({ id: imp.id, targetFile: imp.targetFile, verified: true })
       } else {
         rejected++
@@ -462,13 +472,14 @@ export class ImprovementEngine {
       }
     }
     console.log(
-      `[learning:improvement] cycle complete — ${promoted} promoted, ${rejected} rejected`,
+      `[learning:improvement] cycle complete — ${proposed} proposed (none applied), ${rejected} rejected`,
     )
     return {
       status: 'cycle_complete',
       analyzed: { insights: insights.length, failures: analysis?.failurePatterns.length ?? 0 },
       synthesized: improvements.length,
-      promoted,
+      proposed,
+      promoted: 0,
       rejected,
       improvements: results,
     }
