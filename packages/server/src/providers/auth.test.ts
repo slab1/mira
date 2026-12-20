@@ -171,4 +171,82 @@ describe('AQ. Google keys', () => {
       else process.env.MIRA_ALLOW_AQ_KEYS = prev
     }
   })
+
+  test('POST /providers/test-credentials handles masked keys, {env:VAR}, and explicit Google AQ. keys', async () => {
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountConfigRoutes(app)
+    const server = Bun.serve({ port: 0, fetch: app.fetch })
+    const base = `http://127.0.0.1:${server.port}`
+    const prevVar = process.env.MIRA_CRED_TEST_KEY
+    const prevAq = process.env.MIRA_ALLOW_AQ_KEYS
+    const originalFetch = globalThis.fetch
+    try {
+      delete process.env.MIRA_CRED_TEST_KEY
+      delete process.env.MIRA_ALLOW_AQ_KEYS
+
+      const maskedRes = await fetch(`${base}/providers/test-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'openai', apiKey: 'sk-***1234' }),
+      })
+      const maskedBody = (await maskedRes.json()) as { ok: boolean; error?: string }
+      expect(maskedBody.ok).toBe(false)
+      expect(maskedBody.error).toContain('Masked')
+
+      const unsetEnvRes = await fetch(`${base}/providers/test-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'openai', apiKey: '{env:MIRA_CRED_TEST_KEY}' }),
+      })
+      const unsetEnvBody = (await unsetEnvRes.json()) as { ok: boolean; error?: string }
+      expect(unsetEnvBody.ok).toBe(false)
+      expect(unsetEnvBody.error).toContain('MIRA_CRED_TEST_KEY')
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('generativelanguage.googleapis.com')) {
+          if (url.includes('BadGoogleKey')) {
+            return new Response(JSON.stringify({ error: { message: 'API key not valid' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          return new Response(
+            JSON.stringify({
+              models: [{ name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return originalFetch(input, init)
+      }) as typeof fetch
+
+      const aqRes = await fetch(`${base}/providers/test-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'google', apiKey: 'AQ.Ab8RN6LiveGoogleKey123' }),
+      })
+      const aqBody = (await aqRes.json()) as { ok: boolean; modelCount?: number }
+      expect(aqBody.ok).toBe(true)
+      expect(aqBody.modelCount).toBeGreaterThan(0)
+
+      const badAqRes = await fetch(`${base}/providers/test-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'google', apiKey: 'AQ.BadGoogleKey' }),
+      })
+      const badAqBody = (await badAqRes.json()) as { ok: boolean; error?: string }
+      expect(badAqBody.ok).toBe(false)
+      expect(badAqBody.error).toContain('Invalid API key for Google Gemini')
+    } finally {
+      globalThis.fetch = originalFetch
+      if (prevVar === undefined) delete process.env.MIRA_CRED_TEST_KEY
+      else process.env.MIRA_CRED_TEST_KEY = prevVar
+      if (prevAq === undefined) delete process.env.MIRA_ALLOW_AQ_KEYS
+      else process.env.MIRA_ALLOW_AQ_KEYS = prevAq
+      try {
+        server.stop(true)
+      } catch {}
+    }
+  })
 })

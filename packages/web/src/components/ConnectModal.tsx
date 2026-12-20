@@ -83,6 +83,7 @@ export function ConnectModal(props: {
     }
     setApiKey('')
     setShowKey(false)
+    setTestResult(null)
   })
 
   // Focus trap
@@ -112,6 +113,7 @@ export function ConnectModal(props: {
       setBaseURL(preset.baseURL)
     }
     setApiKey('')
+    setTestResult(null)
     setStep('key')
   }
 
@@ -206,12 +208,10 @@ export function ConnectModal(props: {
           ok: false,
           message: res.error ?? 'Authentication failed',
         })
-        toast.error(`Test failed: ${res.error ?? 'Authentication failed'}`)
       }
     } catch (e) {
       const err = (e as Error).message ?? 'Connection error'
       setTestResult({ ok: false, message: err })
-      toast.error(`Test error: ${err}`)
     } finally {
       setTesting(false)
     }
@@ -351,13 +351,14 @@ export function ConnectModal(props: {
                   <Show when={testResult()}>
                     {(res) => (
                       <div
+                        role={res().ok ? 'status' : 'alert'}
                         style={{
                           padding: '8px 12px',
                           'border-radius': 'var(--r-md)',
                           'font-size': 'var(--fs-xs)',
-                          background: res().ok ? 'var(--ok-soft)' : 'var(--err-soft)',
-                          border: `1px solid ${res().ok ? 'var(--ok-border)' : 'var(--err-border)'}`,
-                          color: res().ok ? 'var(--ok)' : 'var(--err)',
+                          background: res().ok ? 'var(--ok-soft)' : 'var(--danger-soft)',
+                          border: `1px solid ${res().ok ? 'var(--ok-border)' : 'var(--danger-border)'}`,
+                          color: res().ok ? 'var(--ok)' : 'var(--danger)',
                           display: 'flex',
                           'align-items': 'center',
                           gap: '6px',

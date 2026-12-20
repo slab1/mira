@@ -26,15 +26,30 @@ import { toast } from './Toast'
 import { UXModeSwitcher } from './UXModeSwitcher'
 import { WorkspaceExplorer } from './WorkspaceExplorer'
 import {
+  WORKSPACE_VIEW_SHORTCUTS,
+  buildGlobalSearchResults,
+  dispatchSlashCommand,
+  type GlobalSearchResultItem,
+} from './commandHelpers'
+import {
   uxMode,
   visibleWorkspaces,
   visibleWorkSubTabs,
   telemetryDrawerEnabled,
 } from '../stores/uxMode'
 import { LazyBoundary, lazyWithRetry } from './LazyBoundary'
+import { CodingWorkbenchPane } from './CodingWorkbenchPane'
+import {
+  WORKSPACE_ITEMS,
+  WORK_SUBTAB_ITEMS,
+  loadWorkbenchState,
+  saveWorkbenchState,
+  resolveRightInspectorState,
+  type WorkSubTabId,
+  type WorkbenchState,
+  type WorkbenchTab,
+} from './workspaceHelpers'
 const BrioPage = lazyWithRetry(() => import('../pages/Brio'))
-
-type WorkSubTabId = 'chat' | 'brio' | 'terminal' | 'agents' | 'tools' | 'files'
 
 function NavIcon(props: { name: string; size?: number }) {
   const s = () => props.size ?? 16
@@ -293,8 +308,16 @@ export function MiraGoldLayout(props: {
   const [currentWorkspace, setCurrentWorkspace] = createSignal<WorkspaceId>(initialWorkspace)
   const [activeSubTab, setActiveSubTab] = createSignal<WorkSubTabId>('chat')
   const [searchQuery, setSearchQuery] = createSignal<string>('')
+  const [searchOpen, setSearchOpen] = createSignal<boolean>(false)
+  const [searchActiveIdx, setSearchActiveIdx] = createSignal<number>(0)
+  const [searchFiles, setSearchFiles] = createSignal<string[]>([])
+  const [searchFilesCwd, setSearchFilesCwd] = createSignal<string | null>(null)
+  const [searchFilesLoading, setSearchFilesLoading] = createSignal<boolean>(false)
+  const [requestedExplorerPath, setRequestedExplorerPath] = createSignal<string | null>(null)
   const [loadingState, setLoadingState] = createSignal<boolean>(false)
   const [initialLoaded, setInitialLoaded] = createSignal<boolean>(false)
+  let searchInputRef: HTMLInputElement | undefined
+  let searchListRef: HTMLDivElement | undefined
 
   // Layout & Drawer Controls
   const [isMobileScreen, setIsMobileScreen] = createSignal<boolean>(window.innerWidth < 1024)
@@ -321,6 +344,33 @@ export function MiraGoldLayout(props: {
     })
   }
   const [showActivity, setShowActivity] = createSignal<boolean>(false)
+  const [workbench, setWorkbench] = createSignal<WorkbenchState>(loadWorkbenchState())
+  const applyInspectorState = (next: { workbench: WorkbenchState; activityOpen: boolean }) => {
+    setWorkbench(next.workbench)
+    saveWorkbenchState(next.workbench)
+    setShowActivity(next.activityOpen)
+  }
+  const toggleWorkbench = (tab?: WorkbenchTab, forceOpen?: boolean) => {
+    applyInspectorState(
+      resolveRightInspectorState({
+        target: 'workbench',
+        workbench: workbench(),
+        activityOpen: showActivity(),
+        workbenchTab: tab,
+        forceOpen,
+      }),
+    )
+  }
+  const toggleActivity = (forceOpen?: boolean) => {
+    applyInspectorState(
+      resolveRightInspectorState({
+        target: 'activity',
+        workbench: workbench(),
+        activityOpen: showActivity(),
+        forceOpen,
+      }),
+    )
+  }
   const [showProfileMenu, setShowProfileMenu] = createSignal<boolean>(false)
   const [meProfile, setMeProfile] = createSignal<MeProfile | null>(null)
   const meDisplayName = () => displayNameForMe(meProfile())
@@ -436,11 +486,29 @@ export function MiraGoldLayout(props: {
           !target?.isContentEditable
         ) {
           e.preventDefault()
-          const el = document.getElementById('mira-global-search') as HTMLInputElement | null
+          const el =
+            searchInputRef ??
+            (document.getElementById('mira-global-search') as HTMLInputElement | null)
           el?.focus()
+          el?.select?.()
+          if (searchQuery().trim()) setSearchOpen(true)
+          void ensureSearchFiles()
         }
       }
+      if ((e.metaKey || e.ctrlKey) && (e.key ?? '').toLowerCase() === 'j') {
+        e.preventDefault()
+        if (currentWorkspace() !== 'work' || activeSubTab() !== 'chat') {
+          setCurrentWorkspace('work')
+          setActiveSubTab('chat')
+          updateUrl('work')
+          toggleWorkbench(undefined, true)
+        } else {
+          toggleWorkbench()
+        }
+        return
+      }
       if (e.key === 'Escape') {
+        setSearchOpen(false)
         setIsMobileMenuOpen(false)
         setIsRightSidebarOpen(false)
         setShowCheckGuardrailModal(false)
@@ -448,6 +516,9 @@ export function MiraGoldLayout(props: {
         if (isMobileScreen()) {
           setShowSessions(false)
           setShowActivity(false)
+          if (workbench().open) {
+            toggleWorkbench(undefined, false)
+          }
         }
       }
     }
@@ -472,11 +543,22 @@ export function MiraGoldLayout(props: {
     handleHash()
 
     const onNavigateWorkspace = (e: Event) => {
-      const detail = (e as CustomEvent<{ workspace: WorkspaceId; subTab?: WorkSubTabId; hash?: string; path?: string }>).detail
+      const detail = (
+        e as CustomEvent<{
+          workspace: WorkspaceId
+          subTab?: WorkSubTabId
+          hash?: string
+          path?: string
+          filePath?: string
+        }>
+      ).detail
       if (detail?.workspace && isValidWorkspace(detail.workspace)) {
         setCurrentWorkspace(detail.workspace)
         if (detail.subTab && detail.workspace === 'work') {
           setActiveSubTab(detail.subTab)
+        }
+        if (detail.filePath) {
+          setRequestedExplorerPath(detail.filePath)
         }
         if (detail.hash) {
           window.location.hash = detail.hash
@@ -489,10 +571,25 @@ export function MiraGoldLayout(props: {
     }
     window.addEventListener('mira:navigate-workspace', onNavigateWorkspace)
 
+    const onOpenSessions = () => {
+      setCurrentWorkspace('work')
+      setActiveSubTab('chat')
+      setShowSessions(true)
+    }
+    window.addEventListener('mira:open-sessions', onOpenSessions)
+
+    const onTreeChanged = () => {
+      setSearchFilesCwd(null)
+    }
+    window.addEventListener('mira:workspace-tree-changed', onTreeChanged)
+
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
       if (showProfileMenu() && !target?.closest('[data-slot="profile-menu-root"]')) {
         setShowProfileMenu(false)
+      }
+      if (searchOpen() && !target?.closest('[data-slot="global-search-root"]')) {
+        setSearchOpen(false)
       }
     }
     document.addEventListener('mousedown', handleOutsideClick)
@@ -531,29 +628,15 @@ export function MiraGoldLayout(props: {
       window.removeEventListener('popstate', handlePopState)
       window.removeEventListener('hashchange', handleHash)
       window.removeEventListener('mira:navigate-workspace', onNavigateWorkspace)
+      window.removeEventListener('mira:open-sessions', onOpenSessions)
+      window.removeEventListener('mira:workspace-tree-changed', onTreeChanged)
       document.removeEventListener('mousedown', handleOutsideClick)
     })
   })
 
-  const navItems: Array<{ id: WorkspaceId; label: string; desc: string }> = [
-    { id: 'work', label: 'Work', desc: 'Chat, workspace files, and tools' },
-    { id: 'missions', label: 'Missions', desc: 'Autonomous execution cockpit' },
-    { id: 'playbooks', label: 'Playbooks', desc: 'Operational procedures & proof' },
-    { id: 'intelligence', label: 'Intelligence', desc: 'Memory & knowledge graph' },
-    { id: 'changes', label: 'Changes', desc: 'File diffs & snapshots' },
-    { id: 'evolution', label: 'Evolution', desc: 'Proposals & canary gates' },
-    { id: 'system', label: 'System', desc: 'Health, security & config' },
-    { id: 'dashboard', label: 'Analytics', desc: 'Reliability & token spend' },
-  ]
+  const navItems = WORKSPACE_ITEMS
 
-  const workSubTabs: Array<{ id: WorkSubTabId; label: string }> = [
-    { id: 'chat', label: 'Chat' },
-    { id: 'brio', label: 'Brio' },
-    { id: 'terminal', label: 'Terminal' },
-    { id: 'agents', label: 'Agents' },
-    { id: 'tools', label: 'Tools' },
-    { id: 'files', label: 'Files' },
-  ]
+  const workSubTabs = WORK_SUBTAB_ITEMS
 
   const filteredNavItems = createMemo(() => {
     const allowed = visibleWorkspaces(uxMode())
@@ -645,6 +728,150 @@ export function MiraGoldLayout(props: {
         (t.name || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q),
     )
   })
+
+  const ensureSearchFiles = async () => {
+    const cwdKey = activeWorkspaceCwd() ?? '__default__'
+    if (searchFilesLoading() || searchFilesCwd() === cwdKey) return
+    setSearchFilesLoading(true)
+    try {
+      const res = await api.getWorkspaceTreePage({
+        cwd: activeWorkspaceCwd(),
+        limit: 500,
+        includeDirs: false,
+      })
+      const files = Array.isArray(res.files)
+        ? res.files.filter((f) => !f.isDir).map((f) => f.path)
+        : []
+      setSearchFiles(files)
+      setSearchFilesCwd(cwdKey)
+    } catch {
+      // Keep prior files if workspace tree fails
+    } finally {
+      setSearchFilesLoading(false)
+    }
+  }
+
+  const allowedSearchViews = createMemo(() => {
+    const allowedWs = new Set(visibleWorkspaces(uxMode()))
+    const allowedTabs = new Set(visibleWorkSubTabs(uxMode()))
+    return WORKSPACE_VIEW_SHORTCUTS.filter((v) => {
+      if (!allowedWs.has(v.workspace as WorkspaceId)) return false
+      if (v.workspace === 'work' && v.subTab && !allowedTabs.has(v.subTab as WorkSubTabId)) {
+        return false
+      }
+      return true
+    })
+  })
+
+  const globalSearchResults = createMemo(() =>
+    buildGlobalSearchResults({
+      query: searchQuery(),
+      sessions: props.store.state.sessions,
+      files: searchFiles(),
+      agents: realAgents(),
+      tools: realTools(),
+      commands: props.settings.allCommands(),
+      views: allowedSearchViews(),
+    }),
+  )
+
+  createEffect(() => {
+    const len = globalSearchResults().length
+    if (len === 0 || searchActiveIdx() >= len || searchActiveIdx() < 0) {
+      setSearchActiveIdx(0)
+    }
+  })
+
+  createEffect(() => {
+    if (!searchOpen()) return
+    const idx = searchActiveIdx()
+    const el = searchListRef?.querySelector(`[data-search-idx="${idx}"]`) as HTMLElement | null
+    el?.scrollIntoView?.({ block: 'nearest' })
+  })
+
+  const activateSearchResult = (item: GlobalSearchResultItem) => {
+    setSearchOpen(false)
+    if (item.kind === 'view') {
+      selectWorkspace(item.view.workspace as WorkspaceId, item.view.subTab as WorkSubTabId | undefined)
+      return
+    }
+    if (item.kind === 'session') {
+      void props.store.selectSession(item.session.id)
+      selectWorkspace('work', 'chat')
+      return
+    }
+    if (item.kind === 'file') {
+      setRequestedExplorerPath(item.path)
+      if (currentWorkspace() === 'work' && activeSubTab() === 'chat' && !isMobileScreen()) {
+        toggleWorkbench('files', true)
+      } else {
+        selectWorkspace('work', 'files')
+      }
+      return
+    }
+    if (item.kind === 'agent') {
+      setSearchQuery(item.agent.name)
+      selectWorkspace('work', 'agents')
+      return
+    }
+    if (item.kind === 'tool') {
+      setSearchQuery(item.tool.name)
+      selectWorkspace('work', 'tools')
+      return
+    }
+    if (item.kind === 'command') {
+      setSearchQuery('')
+      const handled = dispatchSlashCommand(item.command.name + ' ', {
+        store: props.store,
+        settings: props.settings,
+        navigateToChat: () => selectWorkspace('work', 'chat'),
+        openSessionsDrawer: () => {
+          selectWorkspace('work', 'chat')
+          setShowSessions(true)
+        },
+      })
+      if (!handled) {
+        props.store.setInput(item.command.name + ' ')
+        selectWorkspace('work', 'chat')
+      }
+    }
+  }
+
+  const handleGlobalSearchKeyDown = (e: KeyboardEvent) => {
+    const list = globalSearchResults()
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (!searchOpen() && searchQuery().trim()) setSearchOpen(true)
+      if (list.length === 0) return
+      setSearchActiveIdx((i) => (i + 1 >= list.length ? 0 : i + 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (list.length === 0) return
+      setSearchActiveIdx((i) => (i - 1 < 0 ? list.length - 1 : i - 1))
+    } else if (e.key === 'Home' && list.length > 0) {
+      e.preventDefault()
+      setSearchActiveIdx(0)
+    } else if (e.key === 'End' && list.length > 0) {
+      e.preventDefault()
+      setSearchActiveIdx(list.length - 1)
+    } else if (e.key === 'Enter') {
+      const pick = list[searchActiveIdx()] ?? list[0]
+      if (pick) {
+        e.preventDefault()
+        activateSearchResult(pick)
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (searchQuery()) {
+        setSearchQuery('')
+        setSearchActiveIdx(0)
+      } else {
+        setSearchOpen(false)
+        searchInputRef?.blur()
+      }
+    }
+  }
 
   const themeOptions: Array<{ id: ThemeChoice; label: string }> = [
     { id: 'light', label: 'Light' },
@@ -920,9 +1147,36 @@ export function MiraGoldLayout(props: {
               onPaletteOpen={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
               sessionsOpen={showSessions()}
               onToggleSessions={() => setShowSessions((v) => !v)}
+              workbenchOpen={workbench().open}
+              workbenchTab={workbench().tab}
+              onToggleWorkbench={(tab) => toggleWorkbench(tab)}
               activityOpen={showActivity()}
-              onToggleActivity={() => setShowActivity((v) => !v)}
+              onToggleActivity={() => toggleActivity()}
             />
+            {/* Integrated Coding Workbench (Files / Changes / Terminal) */}
+            <Show when={workbench().open}>
+              <CodingWorkbenchPane
+                store={props.store}
+                tab={workbench().tab}
+                onSelectTab={(tab) => toggleWorkbench(tab, true)}
+                onClose={() => toggleWorkbench(undefined, false)}
+                onOpenFullChanges={() => selectWorkspace('changes')}
+                cwd={activeWorkspaceCwd()}
+                projectId={activeSession()?.projectId || props.store.selectedProjectId() || undefined}
+                sessionId={props.store.state.currentId ?? undefined}
+                globalSearch={searchQuery()}
+                requestedPath={requestedExplorerPath()}
+                onRequestedPathHandled={() => setRequestedExplorerPath(null)}
+                isMobile={isMobileScreen()}
+                onAttachToChat={(path) => {
+                  const cur = props.store.input()
+                  const prefix = cur && !/\s$/.test(cur) ? ' ' : ''
+                  props.store.setInput(`${cur}${prefix}@${path} `)
+                  queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
+                  toast.info(`Attached @${path} to Chat`)
+                }}
+              />
+            </Show>
             {/* Activity & Governance Panel */}
             <Show when={showActivity()}>
               <Show
@@ -930,7 +1184,7 @@ export function MiraGoldLayout(props: {
                 fallback={
                   <div
                     role="presentation"
-                    onClick={() => setShowActivity(false)}
+                    onClick={() => toggleActivity(false)}
                     style={{
                       position: 'fixed',
                       inset: '0',
@@ -948,7 +1202,7 @@ export function MiraGoldLayout(props: {
                       <ActivityPanel
                         store={props.store}
                         collapsed={false}
-                        onToggle={() => setShowActivity(false)}
+                        onToggle={() => toggleActivity(false)}
                         width={300}
                       />
                     </div>
@@ -958,7 +1212,7 @@ export function MiraGoldLayout(props: {
                 <ActivityPanel
                   store={props.store}
                   collapsed={false}
-                  onToggle={() => setShowActivity(false)}
+                  onToggle={() => toggleActivity(false)}
                   width={320}
                 />
               </Show>
@@ -1292,12 +1546,15 @@ export function MiraGoldLayout(props: {
               cwd={activeWorkspaceCwd()}
               sessionId={props.store.state.currentId ?? undefined}
               globalSearch={searchQuery()}
+              requestedPath={requestedExplorerPath()}
+              onRequestedPathHandled={() => setRequestedExplorerPath(null)}
               isMobile={isMobileScreen()}
               onAttachToChat={(path) => {
                 const cur = props.store.input()
                 const prefix = cur && !/\s$/.test(cur) ? ' ' : ''
                 props.store.setInput(`${cur}${prefix}@${path} `)
                 selectWorkspace('work', 'chat')
+                queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
                 toast.info(`Attached @${path} to Chat`)
               }}
               onOpenChanges={() => selectWorkspace('changes')}
@@ -1751,7 +2008,6 @@ export function MiraGoldLayout(props: {
                       'font-weight': active() ? '700' : '500',
                       cursor: 'pointer',
                       transition: 'background 0.14s ease, color 0.14s ease, border-color 0.14s ease',
-                      'box-shadow': active() && !navCollapsed() ? 'inset 3px 0 0 var(--accent)' : 'none',
                       'text-align': 'left',
                       'min-height': '38px',
                       position: 'relative',
@@ -1796,136 +2052,47 @@ export function MiraGoldLayout(props: {
             </For>
           </nav>
 
-          {/* Bottom Quick Utilities */}
-          <Show
-            when={!navCollapsed()}
-            fallback={
-              <div
-                style={{
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  'align-items': 'center',
-                  gap: '8px',
-                  'padding-top': '8px',
-                  'border-top': '1px solid var(--border)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
-                  aria-label="Open command palette"
-                  title="Command Palette (⌘K)"
-                  style={{
-                    width: '38px',
-                    height: '34px',
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--fg-muted)',
-                    'border-radius': '8px',
-                    'font-size': '11px',
-                    'font-weight': '600',
-                    cursor: 'pointer',
-                  }}
-                >
-                  ⌘K
-                </button>
-                <span
-                  title={props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
-                  style={{
-                    width: '8px',
-                    height: '8px',
-                    'border-radius': '50%',
-                    background: props.store.state.connected ? 'var(--ok)' : 'var(--danger)',
-                  }}
-                />
-              </div>
-            }
+          {/* Compact Bottom Rail Utility */}
+          <div
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': navCollapsed() ? 'center' : 'space-between',
+              gap: '6px',
+              'padding-top': '10px',
+              'border-top': '1px solid var(--border)',
+            }}
           >
-            <div
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+              aria-label="Open command palette"
+              title="Command Palette (⌘K)"
               style={{
+                flex: navCollapsed() ? undefined : '1',
+                width: navCollapsed() ? '38px' : undefined,
+                height: '34px',
+                padding: navCollapsed() ? '0' : '0 10px',
                 background: 'var(--bg-surface)',
                 border: '1px solid var(--border)',
-                'border-radius': '12px',
-                padding: '10px',
-                display: 'flex',
-                'flex-direction': 'column',
-                gap: '8px',
+                color: 'var(--fg-muted)',
+                'border-radius': '8px',
+                'font-size': '12px',
+                'font-weight': '600',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                'align-items': 'center',
+                'justify-content': navCollapsed() ? 'center' : 'space-between',
               }}
             >
-              <UXModeSwitcher compact />
-              <div
-                role="radiogroup"
-                aria-label="Color theme"
-                style={{
-                  display: 'grid',
-                  'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
-                  gap: '3px',
-                  padding: '3px',
-                  background: 'var(--bg-app)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                }}
-              >
-                <For each={themeOptions}>
-                  {(opt) => {
-                    const active = () => props.settings.state.theme === opt.id
-                    return (
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={active() ? 'true' : 'false'}
-                        onClick={() => props.settings.setTheme(opt.id)}
-                        style={{
-                          padding: '4px 6px',
-                          'border-radius': 'calc(var(--r-md) - 3px)',
-                          border: active()
-                            ? '1px solid var(--accent-border)'
-                            : '1px solid transparent',
-                          background: active() ? 'var(--bg-surface)' : 'transparent',
-                          color: active() ? 'var(--accent)' : 'var(--fg-muted)',
-                          'font-size': 'var(--fs-2xs)',
-                          'font-weight': active() ? '700' : '500',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    )
-                  }}
-                </For>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  'justify-content': 'space-between',
-                  padding: '2px 4px',
-                  'font-size': '11px',
-                  color: 'var(--fg-subtle)',
-                }}
-              >
-                <span style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
-                  <span
-                    style={{
-                      width: '7px',
-                      height: '7px',
-                      'border-radius': '50%',
-                      background: props.store.state.connected ? 'var(--ok)' : 'var(--danger)',
-                    }}
-                  />
-                  {props.store.state.connected ? 'Gateway online' : 'Reconnecting'}
-                </span>
-                <Show when={uxMode() !== 'beginner'}>
-                  <span
-                    class="tabular-nums"
-                    style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px' }}
-                  >
-                    {activeAgentsCount() !== null ? `${activeAgentsCount()} agents` : '—'}
-                  </span>
-                </Show>
-              </div>
-            </div>
-          </Show>
+              <Show when={!navCollapsed()}>
+                <span>Commands</span>
+              </Show>
+              <span class="kbd" style={{ 'font-size': '10.5px' }}>
+                ⌘K
+              </span>
+            </button>
+          </div>
         </aside>
       </Show>
 
@@ -1979,15 +2146,17 @@ export function MiraGoldLayout(props: {
             </button>
           </Show>
 
-          {/* Search Input + Command Palette Trigger */}
+          {/* Unified Search + Command Palette Bar */}
           <div
+            data-slot="global-search-root"
             style={{
               display: 'flex',
               'align-items': 'center',
               gap: '8px',
               flex: '1',
               'min-width': '0',
-              'max-width': isMobileScreen() ? '100%' : '460px',
+              'max-width': isMobileScreen() ? '100%' : '440px',
+              position: 'relative',
             }}
           >
             <div
@@ -1996,9 +2165,11 @@ export function MiraGoldLayout(props: {
                 'align-items': 'center',
                 gap: '8px',
                 background: 'var(--bg-surface)',
-                border: '1px solid var(--border-strong)',
+                border: searchOpen() && searchQuery().trim()
+                  ? '1px solid var(--accent-border)'
+                  : '1px solid var(--border-strong)',
                 'border-radius': '9px',
-                padding: '4px 10px',
+                padding: '4px 6px 4px 10px',
                 flex: '1',
                 'min-width': '0',
                 color: 'var(--fg-muted)',
@@ -2021,14 +2192,36 @@ export function MiraGoldLayout(props: {
                 <path d="m21 21-4.3-4.3" />
               </svg>
               <input
+                ref={searchInputRef}
                 id="mira-global-search"
                 type="search"
-                aria-label="Filter agents, tools, and workspace files"
+                role="combobox"
+                aria-label="Search sessions, files, agents, tools, and commands"
+                aria-expanded={searchOpen() && Boolean(searchQuery().trim()) ? 'true' : 'false'}
+                aria-controls="mira-global-search-results"
+                aria-activedescendant={
+                  searchOpen() && globalSearchResults()[searchActiveIdx()]
+                    ? `global-search-opt-${searchActiveIdx()}`
+                    : undefined
+                }
                 placeholder={
-                  isMobileScreen() ? 'Filter files…' : 'Filter agents, tools, files… ( / )'
+                  isMobileScreen()
+                    ? 'Search Mira…'
+                    : 'Search sessions, files, /commands… (/)'
                 }
                 value={searchQuery()}
-                onInput={(e) => setSearchQuery(e.currentTarget.value)}
+                onFocus={() => {
+                  void ensureSearchFiles()
+                  if (searchQuery().trim()) setSearchOpen(true)
+                }}
+                onInput={(e) => {
+                  const val = e.currentTarget.value
+                  setSearchQuery(val)
+                  setSearchActiveIdx(0)
+                  setSearchOpen(Boolean(val.trim()))
+                  if (val.trim()) void ensureSearchFiles()
+                }}
+                onKeyDown={handleGlobalSearchKeyDown}
                 style={{
                   background: 'transparent',
                   border: 'none',
@@ -2038,32 +2231,217 @@ export function MiraGoldLayout(props: {
                   'font-size': '12.5px',
                 }}
               />
+              <Show when={searchQuery()}>
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setSearchActiveIdx(0)
+                    setSearchOpen(false)
+                    searchInputRef?.focus()
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--fg-muted)',
+                    cursor: 'pointer',
+                    padding: '2px 4px',
+                    'border-radius': '4px',
+                    'font-size': '12px',
+                    'line-height': '1',
+                    'flex-shrink': '0',
+                  }}
+                >
+                  ✕
+                </button>
+              </Show>
+              <Show when={!isMobileScreen() && !searchQuery()}>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+                  aria-label="Open command palette"
+                  title="Command Palette (⌘K)"
+                  style={{
+                    display: 'inline-flex',
+                    'align-items': 'center',
+                    background: 'var(--bg-app)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--fg-subtle)',
+                    padding: '2px 6px',
+                    'border-radius': '5px',
+                    'font-size': '10.5px',
+                    'font-weight': '600',
+                    'font-family': 'var(--font-mono)',
+                    cursor: 'pointer',
+                    'flex-shrink': '0',
+                  }}
+                >
+                  ⌘K
+                </button>
+              </Show>
             </div>
-            <Show when={!isMobileScreen()}>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
-                aria-label="Open command palette"
-                title="Command Palette (⌘K)"
+
+            <Show when={searchOpen() && searchQuery().trim()}>
+              <div
+                ref={searchListRef}
+                id="mira-global-search-results"
+                role="listbox"
+                aria-label="Global search results"
                 style={{
-                  display: 'inline-flex',
-                  'align-items': 'center',
-                  gap: '6px',
-                  background: 'var(--bg-surface)',
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  left: '0',
+                  right: '0',
+                  background: 'var(--bg-canvas)',
                   border: '1px solid var(--border-strong)',
-                  color: 'var(--fg-muted)',
-                  padding: '5px 10px',
-                  height: '34px',
-                  'border-radius': '9px',
-                  'font-size': '12px',
-                  'font-weight': '600',
-                  cursor: 'pointer',
-                  'flex-shrink': '0',
+                  'border-radius': 'var(--r-lg)',
+                  'box-shadow': 'var(--shadow-pop)',
+                  'z-index': '400',
+                  'max-height': 'min(400px, 65vh)',
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  overflow: 'hidden',
                 }}
               >
-                <span>Commands</span>
-                <span class="kbd">⌘K</span>
-              </button>
+                <Show
+                  when={globalSearchResults().length > 0}
+                  fallback={
+                    <div
+                      style={{
+                        padding: '16px 14px',
+                        'text-align': 'center',
+                        'font-size': '12.5px',
+                        color: 'var(--fg-muted)',
+                      }}
+                    >
+                      {searchFilesLoading()
+                        ? 'Indexing workspace files…'
+                        : `No matches for "${searchQuery().trim()}". Try ⌘K for full palette.`}
+                    </div>
+                  }
+                >
+                  <div
+                    style={{
+                      overflow: 'auto',
+                      padding: '6px',
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '2px',
+                    }}
+                  >
+                    <For each={globalSearchResults()}>
+                      {(item, i) => {
+                        const active = () => searchActiveIdx() === i()
+                        return (
+                          <button
+                            id={`global-search-opt-${i()}`}
+                            type="button"
+                            role="option"
+                            data-search-idx={i()}
+                            aria-selected={active() ? 'true' : 'false'}
+                            onMouseEnter={() => setSearchActiveIdx(i())}
+                            onClick={() => activateSearchResult(item)}
+                            style={{
+                              display: 'flex',
+                              'align-items': 'center',
+                              'justify-content': 'space-between',
+                              gap: '10px',
+                              padding: '7px 10px',
+                              'border-radius': 'var(--r-md)',
+                              border: active()
+                                ? '1px solid var(--accent-border)'
+                                : '1px solid transparent',
+                              background: active() ? 'var(--accent-soft)' : 'transparent',
+                              color: 'var(--fg)',
+                              cursor: 'pointer',
+                              'text-align': 'left',
+                              width: '100%',
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'flex',
+                                'flex-direction': 'column',
+                                gap: '1px',
+                                'min-width': '0',
+                                flex: '1',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  'font-size': '12.5px',
+                                  'font-weight': '600',
+                                  'font-family':
+                                    item.kind === 'file' ||
+                                    item.kind === 'command' ||
+                                    item.kind === 'tool'
+                                      ? 'var(--font-mono)'
+                                      : 'var(--font-sans)',
+                                  overflow: 'hidden',
+                                  'text-overflow': 'ellipsis',
+                                  'white-space': 'nowrap',
+                                }}
+                              >
+                                {item.title}
+                              </span>
+                              <Show when={item.subtitle}>
+                                <span
+                                  style={{
+                                    'font-size': '11px',
+                                    color: 'var(--fg-subtle)',
+                                    overflow: 'hidden',
+                                    'text-overflow': 'ellipsis',
+                                    'white-space': 'nowrap',
+                                  }}
+                                >
+                                  {item.subtitle}
+                                </span>
+                              </Show>
+                            </span>
+                            <span
+                              style={{
+                                'font-size': '10.5px',
+                                'font-family': 'var(--font-mono)',
+                                color: 'var(--fg-faint)',
+                                'flex-shrink': '0',
+                              }}
+                            >
+                              {item.category}
+                            </span>
+                          </button>
+                        )
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <div
+                  style={{
+                    padding: '6px 10px',
+                    'border-top': '1px solid var(--border)',
+                    'font-size': '10.5px',
+                    color: 'var(--fg-faint)',
+                    display: 'flex',
+                    'align-items': 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span>
+                    <span class="kbd">↑↓</span> navigate
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <span class="kbd">↵</span> open
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <span class="kbd">Esc</span> clear
+                  </span>
+                  <span style={{ 'margin-left': 'auto', 'font-family': 'var(--font-mono)' }}>
+                    {globalSearchResults().length} matches
+                  </span>
+                </div>
+              </div>
             </Show>
           </div>
 
@@ -2085,68 +2463,24 @@ export function MiraGoldLayout(props: {
               'flex-shrink': '0',
             }}
           >
-            <Show when={!isMobileScreen()}>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('mira:open-connect'))}
-                title="Provider connections & API keys"
-                style={{
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-strong)',
-                  color: 'var(--accent)',
-                  padding: '6px 10px',
-                  'border-radius': '8px',
-                  'font-size': '12px',
-                  'font-weight': '600',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  'align-items': 'center',
-                  gap: '6px',
-                  'min-height': '34px',
-                }}
-              >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 22v-5" />
-                  <path d="M9 8V2" />
-                  <path d="M15 8V2" />
-                  <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
-                </svg>
-                <span>Connect</span>
-              </button>
-            </Show>
-
-            {/* Sync Real Data (Desktop) */}
+            {/* Refresh Telemetry & Settings (Desktop) */}
             <Show when={!isMobileScreen()}>
               <button
                 type="button"
                 onClick={loadAllRealData}
                 disabled={loadingState()}
                 aria-label="Sync system telemetry"
-                title="Sync live backend data"
+                title="Refresh workspace & gateway data"
                 style={{
                   background: 'var(--bg-surface)',
                   border: '1px solid var(--border-strong)',
                   color: loadingState() ? 'var(--accent)' : 'var(--fg-muted)',
-                  padding: '6px 10px',
+                  width: '34px',
                   height: '34px',
                   'border-radius': '8px',
-                  'font-size': '12px',
-                  'font-weight': '600',
                   cursor: 'pointer',
-                  display: 'inline-flex',
-                  'align-items': 'center',
-                  'justify-content': 'center',
-                  gap: '5px',
+                  display: 'grid',
+                  'place-items': 'center',
                 }}
               >
                 <svg
@@ -2166,7 +2500,6 @@ export function MiraGoldLayout(props: {
                   <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                   <path d="M16 16h5v5" />
                 </svg>
-                <span>{loadingState() ? 'Syncing…' : 'Sync'}</span>
               </button>
 
               {/* Settings Trigger */}
@@ -2448,6 +2781,81 @@ export function MiraGoldLayout(props: {
                   >
                     Trace Viewer
                   </button>
+                  <div style={{ height: '1px', background: 'var(--border)', margin: '4px 0' }} />
+                  <div
+                    style={{
+                      padding: '4px 6px',
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        'font-size': '10.5px',
+                        'font-weight': '600',
+                        color: 'var(--fg-subtle)',
+                        'text-transform': 'uppercase',
+                        'letter-spacing': '0.04em',
+                      }}
+                    >
+                      Interface Mode
+                    </div>
+                    <UXModeSwitcher compact />
+                    <div
+                      style={{
+                        'font-size': '10.5px',
+                        'font-weight': '600',
+                        color: 'var(--fg-subtle)',
+                        'text-transform': 'uppercase',
+                        'letter-spacing': '0.04em',
+                        'margin-top': '2px',
+                      }}
+                    >
+                      Appearance
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Color theme"
+                      style={{
+                        display: 'grid',
+                        'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
+                        gap: '3px',
+                        padding: '3px',
+                        background: 'var(--bg-app)',
+                        border: '1px solid var(--border)',
+                        'border-radius': 'var(--r-md)',
+                      }}
+                    >
+                      <For each={themeOptions}>
+                        {(opt) => {
+                          const active = () => props.settings.state.theme === opt.id
+                          return (
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={active() ? 'true' : 'false'}
+                              onClick={() => props.settings.setTheme(opt.id)}
+                              style={{
+                                padding: '4px 6px',
+                                'border-radius': 'calc(var(--r-md) - 3px)',
+                                border: active()
+                                  ? '1px solid var(--accent-border)'
+                                  : '1px solid transparent',
+                                background: active() ? 'var(--bg-surface)' : 'transparent',
+                                color: active() ? 'var(--accent)' : 'var(--fg-muted)',
+                                'font-size': 'var(--fs-2xs)',
+                                'font-weight': active() ? '700' : '500',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </div>
                   <div style={{ height: '1px', background: 'var(--border)', margin: '4px 0' }} />
                   <button
                     type="button"

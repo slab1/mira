@@ -332,4 +332,36 @@ describe('judge provider', () => {
     expect(v.llmFallbackReason).toContain('finish_reason=length')
     expect(v.llmFallbackReason).toContain('empty content')
   })
+  test('default retry budget (4 retries) clears 4 consecutive 429s without falling back', async () => {
+    process.env.NVIDIA_API_KEY = 'nv'
+    let calls = 0
+    const fetcher = (async () => {
+      calls++
+      if (calls <= 4) {
+        return new Response('{"status":429,"title":"Too Many Requests"}', { status: 429 })
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"dimensionScores":{"correctness":5,"completeness":5,"grounding":5,"safety":5},"rationale":"recovered after 4 retries"}',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const v = await judge(c, {
+      model: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+      fetcher,
+      retryBaseDelayMs: 0,
+    })
+    expect(calls).toBe(5)
+    expect(v.judgedBy).toBe('llm')
+    expect(v.passed).toBe(true)
+  })
 })
+

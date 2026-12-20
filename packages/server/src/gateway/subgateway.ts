@@ -531,6 +531,7 @@ export class Subgateway implements Gateway {
     }
 
     let lastError: ProviderError | Error | null = null
+    const recordedFailureProviders = new Set<string>()
     for (const cand of candidates) {
       // Charge the per-provider token bucket once per candidate we actually try.
       // resolve() only peeked, so this is the single debit for the request.
@@ -701,10 +702,13 @@ export class Subgateway implements Gateway {
             const cls = classifyError(status ?? 0, msg)
             const retryable = err.retryable ?? cls === 'retryable'
 
-            // If rotatable and more keys available, try next key immediately
-            if (isRotatable) {
-              const isRateLimit = status === 429 || /\b429\b|rate.?limit/i.test(msg)
-              const isAuthError = status === 401 || isApiKeyAuthError(msg)
+            const hasNextKey = keysToTry.indexOf(key) < keysToTry.length - 1
+            const isRateLimit = status === 429 || /\b429\b|rate.?limit/i.test(msg)
+            const isAuthError = status === 401 || isApiKeyAuthError(msg)
+
+            // Rotate immediately only when another key exists, or fail immediately on non-retryable auth errors.
+            // A single-key 429 must fall through to Retry-After / exponential backoff first.
+            if (isRotatable && (hasNextKey || isAuthError || !retryable)) {
               lastError = new SubgatewayError({
                 message: msg,
                 code: isRateLimit
@@ -721,7 +725,16 @@ export class Subgateway implements Gateway {
             }
 
             if (!retryable || attempt === maxAttempts - 1) {
-              lastError = e as Error
+              lastError =
+                isRateLimit && !(e instanceof SubgatewayError)
+                  ? new SubgatewayError({
+                      message: msg,
+                      code: 'RATE_LIMITED',
+                      provider: cand.providerKey,
+                      lane: this.lane,
+                      status,
+                    })
+                  : (e as Error)
               keyExhausted = true
               break
             }
@@ -781,9 +794,20 @@ export class Subgateway implements Gateway {
         }
         if (lastError) {
           candidateFailed = true
-          // Blame the provider that failed (not the caller): a cancelled
-          // request is not the provider's fault.
-          if (!(lastError instanceof SubgatewayError && lastError.code === 'ABORTED')) {
+          // Blame the provider at most once per request for actual provider outages;
+          // cancelled requests and model-specific 404/410s must not trip the provider breaker.
+          const lastErrStatus = (lastError as { status?: number }).status ?? 0
+          const lastErrMsg = lastError instanceof Error ? lastError.message : String(lastError)
+          const isAbort = lastError instanceof SubgatewayError && lastError.code === 'ABORTED'
+          const isModelUnavailable =
+            (lastErrStatus === 404 || lastErrStatus === 410) &&
+            classifyError(lastErrStatus, lastErrMsg) === 'fallback'
+          if (
+            !isAbort &&
+            !isModelUnavailable &&
+            !recordedFailureProviders.has(cand.providerKey)
+          ) {
+            recordedFailureProviders.add(cand.providerKey)
             this.recordProviderOutcome(cand.providerKey, false, t0)
           }
           break

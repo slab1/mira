@@ -32,7 +32,7 @@ export type {
 export { ProviderError } from './errors.js'
 export { createSSEParser, parseSSEText } from './sse.js'
 export { backoffWithJitter, parseRetryAfter } from './retry.js'
-export { priceFor, PRICING_TABLE } from './pricing.js'
+export { priceFor, describeModelPricing, PRICING_TABLE, type ModelPricingInfo } from './pricing.js'
 export {
   expandEnv,
   expandEnvArray,

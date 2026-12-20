@@ -7,6 +7,7 @@ import { getApiUrl, getToken, ensureToken, providerModelId } from '../api/client
 import { ConfirmDialog } from './ConfirmDialog'
 import { McpMarketplace } from './McpMarketplace'
 import { CommunityPanel } from './CommunityPanel'
+import { ModelBenchmarkView } from './ModelBenchmarkView'
 import { toast } from './Toast'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 
@@ -690,9 +691,10 @@ function ModelSelector(props: {
   )
 }
 
-type TabId =
+export type SettingsTabId =
   | 'general'
   | 'providers'
+  | 'benchmark'
   | 'permissions'
   | 'connectors'
   | 'agents'
@@ -700,9 +702,12 @@ type TabId =
   | 'community'
   | 'terminal'
 
+type TabId = SettingsTabId
+
 const TABS: Array<{ id: TabId; label: string; icon: string; desc: string }> = [
   { id: 'general', label: 'General', icon: '⚙', desc: 'Model & appearance' },
   { id: 'providers', label: 'Providers', icon: '🔑', desc: 'API keys' },
+  { id: 'benchmark', label: 'Benchmarks', icon: '⇄', desc: 'Speed & cost' },
   { id: 'permissions', label: 'Permissions', icon: '🛡', desc: 'Tool access' },
   { id: 'connectors', label: 'Connectors', icon: '🔌', desc: 'MCP servers' },
   { id: 'agents', label: 'Agents', icon: '🤖', desc: 'Lane personas' },
@@ -711,8 +716,13 @@ const TABS: Array<{ id: TabId; label: string; icon: string; desc: string }> = [
   { id: 'terminal', label: 'Terminal', icon: '▣', desc: 'PTY & sandbox' },
 ]
 
-export function SettingsPanel(props: { store: SettingsStore; open: boolean; onClose: () => void }) {
-  const [tab, setTab] = createSignal<TabId>('general')
+export function SettingsPanel(props: {
+  store: SettingsStore
+  open: boolean
+  onClose: () => void
+  initialTab?: TabId
+}) {
+  const [tab, setTab] = createSignal<TabId>(props.initialTab ?? 'general')
   const s = () => props.store.state
 
   // Form state for General
@@ -840,7 +850,10 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
       setFeatLane(feats.enforceLaneContracts ?? true)
       setFeatPerAgent(feats.perAgentPermissionProfiles ?? true)
     }
-    if (open && !wasOpen) setThemeLocal(s().theme)
+    if (open && !wasOpen) {
+      setThemeLocal(s().theme)
+      if (props.initialTab) setTab(props.initialTab)
+    }
     wasOpen = open
   })
 
@@ -1499,7 +1512,7 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
       >
         <div
           ref={(el) => (dialogRef = el)}
-          class="modal"
+          class={tab() === 'benchmark' ? 'modal modal-wide' : 'modal'}
           role="dialog"
           aria-modal="true"
           aria-labelledby="settings-title"
@@ -2234,10 +2247,37 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                   role="tabpanel"
                   aria-labelledby="settings-tab-providers"
                 >
-                  <div class="settings-section-title">Providers</div>
-                  <div class="settings-hint" style={{ 'margin-bottom': '12px' }}>
-                    API keys are masked. Add a provider to PATCH /config — keys never leave your
-                    server.
+                  <div
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      gap: '10px',
+                      'margin-bottom': '12px',
+                    }}
+                  >
+                    <div>
+                      <div class="settings-section-title" style={{ 'margin-bottom': '4px' }}>
+                        Providers
+                      </div>
+                      <div class="settings-hint">
+                        API keys are masked. Add a provider to PATCH /config — keys never leave your
+                        server.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-outline"
+                      onClick={() => setTab('benchmark')}
+                      style={{
+                        padding: '5px 10px',
+                        'font-size': 'var(--fs-xs)',
+                        'min-height': '30px',
+                        'flex-shrink': '0',
+                      }}
+                    >
+                      Compare Speed &amp; Cost →
+                    </button>
                   </div>
 
                   <Show when={s().providers.length === 0 && !s().loading}>
@@ -2448,6 +2488,36 @@ export function SettingsPanel(props: { store: SettingsStore; open: boolean; onCl
                     </div>
                   </form>
                 </div>
+              </Show>
+
+              {/* ── Benchmarks ──────────────────────────────────────── */}
+              <Show when={tab() === 'benchmark'}>
+                <ModelBenchmarkView
+                  open={props.open}
+                  active={tab() === 'benchmark'}
+                  providers={s().providers}
+                  defaultModel={s().config?.model ?? ''}
+                  smallModel={s().config?.smallModel ?? ''}
+                  saving={props.store.saving()}
+                  onSetDefaultModel={async (modelId) => {
+                    const ok = await props.store.saveConfig({ model: modelId })
+                    if (ok) {
+                      setModel(modelId)
+                      toast.success(`Default model set to ${modelId}`)
+                    } else {
+                      toast.error(s().error ?? 'Failed to update default model')
+                    }
+                  }}
+                  onSetSmallModel={async (modelId) => {
+                    const ok = await props.store.saveConfig({ smallModel: modelId })
+                    if (ok) {
+                      setSmallModel(modelId)
+                      toast.success(`Small model set to ${modelId}`)
+                    } else {
+                      toast.error(s().error ?? 'Failed to update small model')
+                    }
+                  }}
+                />
               </Show>
 
               {/* ── Permissions ─────────────────────────────────────── */}

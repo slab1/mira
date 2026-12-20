@@ -23,10 +23,15 @@ import {
   type PlaybookApprovalAction,
 } from '../playbooks/store.js'
 import { synthesizePlaybookProposalFromProofFailures } from '../playbooks/evolution-adapter.js'
+import type { EvolutionCoordinator } from '../evolution/coordinator.js'
 
 export interface PlaybookRouteDeps {
   db: MiraDB
   bus?: Bus
+  coordinator?: Pick<
+    EvolutionCoordinator,
+    'proposePlaybookFromFailedProofs' | 'getCycle' | 'recordApproval' | 'markPromoted' | 'markRolledBack'
+  >
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => Role
   requireAuth?: boolean
@@ -252,7 +257,7 @@ export function mountPlaybookRoutes(
         submitForReview?: boolean
         limit?: number
       }
-      const synthesized = await synthesizePlaybookProposalFromProofFailures(deps.db, {
+      const synthesizeInput = {
         playbookId: id,
         sessionID: typeof body.sessionID === 'string' && body.sessionID.trim() ? body.sessionID.trim() : undefined,
         createdBy: auth.owner,
@@ -260,7 +265,10 @@ export function mountPlaybookRoutes(
         playbooksDir: playbookDir,
         submitForReview: body.submitForReview ?? true,
         limit: typeof body.limit === 'number' ? body.limit : undefined,
-      })
+      }
+      const synthesized = deps.coordinator
+        ? await deps.coordinator.proposePlaybookFromFailedProofs(synthesizeInput)
+        : await synthesizePlaybookProposalFromProofFailures(deps.db, synthesizeInput)
       deps.bus?.publish({
         type: 'playbook.governance',
         payload: {
@@ -314,6 +322,10 @@ export function mountPlaybookRoutes(
       }
 
       await loadPlaybooks(playbookDir, deps.db)
+      const previouslyApproved =
+        body.action === 'restore' && deps.coordinator
+          ? listPlaybookRevisions(deps.db, id).find((r) => r.state === 'approved')
+          : undefined
       const result = transitionPlaybookRevision(deps.db, {
         playbookId: id,
         version,
@@ -323,6 +335,41 @@ export function mountPlaybookRoutes(
         rationale,
         evidenceRefs: body.evidenceRefs,
       })
+
+      // Keep EvolutionCoordinator cycle state synchronized with human governance decisions
+      if (deps.coordinator) {
+        if (result.pendingSecondApproval) {
+          if (deps.coordinator.getCycle(result.revision.id)) {
+            deps.coordinator.recordApproval(result.revision.id, {
+              approved: false,
+              pending: true,
+              approver: auth.owner,
+            })
+          }
+        } else if (body.action === 'approve') {
+          if (deps.coordinator.getCycle(result.revision.id)) {
+            deps.coordinator.markPromoted(result.revision.id, { approver: auth.owner })
+          }
+        } else if (body.action === 'reject') {
+          if (deps.coordinator.getCycle(result.revision.id)) {
+            deps.coordinator.recordApproval(result.revision.id, {
+              approved: false,
+              approver: auth.owner,
+            })
+          }
+        } else if (body.action === 'suspend') {
+          if (deps.coordinator.getCycle(result.revision.id)?.state === 'PROMOTED') {
+            deps.coordinator.markRolledBack(result.revision.id, rationale)
+          }
+        } else if (
+          body.action === 'restore' &&
+          previouslyApproved &&
+          previouslyApproved.id !== result.revision.id &&
+          deps.coordinator.getCycle(previouslyApproved.id)?.state === 'PROMOTED'
+        ) {
+          deps.coordinator.markRolledBack(previouslyApproved.id, rationale)
+        }
+      }
 
       // Sync canonical YAML file on disk when promoting or restoring an approved revision
       if (result.revision.state === 'approved' && !result.pendingSecondApproval) {

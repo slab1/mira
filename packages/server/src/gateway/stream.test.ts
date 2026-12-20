@@ -274,6 +274,10 @@ describe('SSE parsing', () => {
     expect((reasoningChunk as { text?: string }).text).toBe('Thought process here')
     const text = textOf(chunks)
     expect(text).toBe('Thought process here')
+    const promoted = chunks.find((c) => c.type === 'text-delta') as
+      | { promotedFromReasoning?: boolean }
+      | undefined
+    expect(promoted?.promotedFromReasoning).toBe(true)
     expect(chunks.some((c) => c.type === 'finish')).toBe(true)
   })
 
@@ -683,6 +687,12 @@ describe('Gemini 3 missing thought_signature bypass', () => {
     m[1].toolCalls[0].extraContent = real
     const tcs = await sent(G, 'gemini-3.5-flash-lite', m)
     expect(tcs[0].extra_content).toEqual(real)
+  })
+  test('Gemini 4 also gets the documented bypass when no signature was captured', async () => {
+    const tcs = await sent(G, 'gemini-4-hydrogen')
+    expect(tcs[0].extra_content).toEqual({
+      google: { thought_signature: 'skip_thought_signature_validator' },
+    })
   })
   test('other providers and Gemini 2.x are untouched', async () => {
     expect(

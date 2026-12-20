@@ -36,6 +36,23 @@ export function priceFor(modelID: string): [number, number] {
   return [1, 2]
 }
 
+export interface ModelPricingInfo {
+  inputPer1M: number
+  outputPer1M: number
+  /** True when matched against a known entry in PRICING_TABLE; false when using the default [1, 2] fallback. */
+  priced: boolean
+}
+
+export function describeModelPricing(modelID: string): ModelPricingInfo {
+  const m = modelID.toLowerCase()
+  for (const entry of PRICING_TABLE) {
+    if (entry.match(m)) {
+      return { inputPer1M: entry.input, outputPer1M: entry.output, priced: true }
+    }
+  }
+  return { inputPer1M: 1, outputPer1M: 2, priced: false }
+}
+
 // The UsageStats / createUsageStats / record / statsSnapshot / GatewayStatsStore
 // half of this file was removed 2026-10-12: all had zero production callers and
 // duplicated the live collector in gateway/stats.ts (SubgatewayStatsCollector),

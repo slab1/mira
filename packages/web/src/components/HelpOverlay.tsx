@@ -49,16 +49,16 @@ export function HelpOverlay(props: {
               </h3>
               <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px', 'font-size': 'var(--fs-xs)' }}>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
-                  <span style={{ color: 'var(--fg-muted)' }}>New Session</span>
-                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>n</kbd>
-                </div>
-                <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
-                  <span style={{ color: 'var(--fg-muted)' }}>Commands</span>
-                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>:</kbd>
+                  <span style={{ color: 'var(--fg-muted)' }}>Global Search</span>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>/</kbd>
                 </div>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
                   <span style={{ color: 'var(--fg-muted)' }}>Command Palette</span>
-                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>⌘K / ⌃K</kbd>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>⌘K / :</kbd>
+                </div>
+                <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
+                  <span style={{ color: 'var(--fg-muted)' }}>New Session</span>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>n</kbd>
                 </div>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
                   <span style={{ color: 'var(--fg-muted)' }}>Settings</span>
@@ -67,6 +67,14 @@ export function HelpOverlay(props: {
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
                   <span style={{ color: 'var(--fg-muted)' }}>Help / Shortcuts</span>
                   <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>?</kbd>
+                </div>
+                <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
+                  <span style={{ color: 'var(--fg-muted)' }}>Attach File in Chat</span>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>@</kbd>
+                </div>
+                <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
+                  <span style={{ color: 'var(--fg-muted)' }}>Coding Workbench</span>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>⌘J</kbd>
                 </div>
               </div>
             </div>

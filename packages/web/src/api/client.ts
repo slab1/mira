@@ -2148,6 +2148,60 @@ export const api = {
       warning?: string
       error?: string
     }>(`/providers/${encodeURIComponent(id)}/models${refresh ? '?refresh=1' : ''}`),
+  getBenchmarkCatalog: (cwd?: string) =>
+    req<{
+      ok: boolean
+      defaultModel: string
+      smallModel: string
+      gatewayAvgLatencyMs: number | null
+      models: Array<{
+        id: string
+        name: string
+        providerId: string
+        providerName: string
+        hasKey: boolean
+        context: number | null
+        outputLimit: number | null
+        inputPer1M: number
+        outputPer1M: number
+        priced: boolean
+        providerHealth: { status?: string; state?: string; latencyMs?: number } | null
+        telemetry: {
+          requests: number
+          inputTokens: number
+          outputTokens: number
+          costUSD: number
+        } | null
+      }>
+    }>(cwd ? `/providers/benchmark/catalog?cwd=${encodeURIComponent(cwd)}` : '/providers/benchmark/catalog'),
+  runModelBenchmark: (body: {
+    models: string[]
+    prompt?: string
+    system?: string
+    maxTokens?: number
+  }) =>
+    req<{
+      ok: boolean
+      prompt: string
+      maxTokens: number
+      timestamp: number
+      results: Array<{
+        modelId: string
+        providerId: string
+        ok: boolean
+        latencyMs: number
+        inputTokens: number | null
+        outputTokens: number | null
+        tokensPerSec: number | null
+        costUsd: number | null
+        costPer1kMeasured: number | null
+        inputPer1M: number
+        outputPer1M: number
+        priced: boolean
+        outputPreview: string
+        error?: string
+      }>
+    }>('/providers/benchmark', { method: 'POST', body: JSON.stringify(body) }),
   removeProvider: (id: string) =>
     req<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 

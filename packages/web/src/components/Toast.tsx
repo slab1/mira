@@ -14,8 +14,7 @@ const [toasts, setToasts] = createSignal<Toast[]>([])
 
 function logToast(kind: ToastKind, message: string): void {
   const entry = `[mira:toast] ${kind.toUpperCase()} ${message}`
-  if (kind === 'error') console.error(entry)
-  else if (kind === 'warn') console.warn(entry)
+  if (kind === 'error' || kind === 'warn') console.warn(entry)
   else console.log(entry)
 }
 

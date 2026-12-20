@@ -2,38 +2,12 @@
 import { For } from 'solid-js'
 import type { JSX } from 'solid-js'
 
-export type WorkspaceId =
-  | 'work'
-  | 'missions'
-  | 'intelligence'
-  | 'changes'
-  | 'system'
-  | 'evolution'
-  | 'dashboard'
-  | 'playbooks'
+import { WORKSPACE_ITEMS, type WorkspaceId } from './workspaceHelpers'
+
+export type { WorkspaceId }
 export type WorkSubTab = 'chat' | 'brio'
 
-export const WORKSPACES: Array<{
-  id: WorkspaceId
-  label: string
-  shortLabel?: string
-  icon: string
-  desc: string
-}> = [
-  { id: 'work', label: 'Work', icon: '◈', desc: 'Chat, files & Brio scoring' },
-  { id: 'missions', label: 'Missions', icon: '⬢', desc: 'Autonomous execution' },
-  { id: 'playbooks', label: 'Playbooks', icon: '📖', desc: 'Operational procedures & proof' },
-  { id: 'intelligence', label: 'Intelligence', icon: '◎', desc: 'Memory & research' },
-  { id: 'changes', label: 'Changes', icon: '⟡', desc: 'Diffs & snapshots' },
-  { id: 'system', label: 'System', icon: '⬣', desc: 'Health & config' },
-  { id: 'evolution', label: 'Evolution', icon: '✦', desc: 'Shadow → Canary → Promote' },
-  {
-    id: 'dashboard',
-    label: 'Dashboard',
-    icon: '📊',
-    desc: 'Agents · Governance · Learning · Cost',
-  },
-]
+export const WORKSPACES = WORKSPACE_ITEMS
 
 export function TopNav(props: {
   workspace: WorkspaceId

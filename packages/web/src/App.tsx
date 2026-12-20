@@ -8,9 +8,10 @@ import './index.css'
 import './m3-expressive.css'
 import { createAppStore } from './stores/app'
 import { createSettingsStore } from './stores/settings'
-import { ToastViewport, toast } from './components/Toast'
-import { SettingsPanel } from './components/SettingsPanel'
+import { ToastViewport } from './components/Toast'
+import { SettingsPanel, type SettingsTabId } from './components/SettingsPanel'
 import { CommandPalette } from './components/CommandPalette'
+import { dispatchSlashCommand } from './components/commandHelpers'
 import { TraceViewer } from './components/TraceViewer'
 import { ConnectModal } from './components/ConnectModal'
 import { MeModal } from './components/Me'
@@ -314,12 +315,34 @@ export default function App() {
   const settings = createSettingsStore()
   const [authState, setAuthState] = createSignal<'checking' | 'authorized' | 'unauthenticated'>('checking')
   const [settingsOpen, setSettingsOpen] = createSignal(false)
+  const [settingsTab, setSettingsTab] = createSignal<SettingsTabId | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = createSignal(false)
+  const [paletteFiles, setPaletteFiles] = createSignal<string[]>([])
   const [traceOpen, setTraceOpen] = createSignal(false)
   const [connectOpen, setConnectOpen] = createSignal(false)
   const [connectProvider, setConnectProvider] = createSignal<string | undefined>(undefined)
   const [meOpen, setMeOpen] = createSignal(false)
   const [helpOpen, setHelpOpen] = createSignal(false)
+
+  const loadPaletteFiles = async (force = false) => {
+    const activeSess = store.state.sessions.find((s) => s.id === store.state.currentId)
+    const cwd = activeSess?.cwd?.trim() || store.selectedWorkspacePath().trim() || undefined
+    if (!force && paletteFiles().length > 0) return
+    try {
+      const res = await api.getWorkspaceTreePage({ cwd, limit: 400, includeDirs: false })
+      const files = Array.isArray(res.files)
+        ? res.files.filter((f) => !f.isDir).map((f) => f.path)
+        : []
+      setPaletteFiles(files)
+    } catch {
+      // ignore if workspace tree unavailable
+    }
+  }
+
+  const openPalette = () => {
+    setPaletteOpen(true)
+    void loadPaletteFiles()
+  }
 
   const openConnect = (provider?: string) => {
     setConnectProvider(provider?.trim() || undefined)
@@ -402,10 +425,19 @@ export default function App() {
     }
     void probe()
 
-    const onPaletteEvent = () => setPaletteOpen(true)
+    const onPaletteEvent = () => openPalette()
     window.addEventListener('mira:open-palette', onPaletteEvent)
 
-    const onSettingsEvent = () => setSettingsOpen(true)
+    const onTreeChanged = () => {
+      setPaletteFiles([])
+    }
+    window.addEventListener('mira:workspace-tree-changed', onTreeChanged)
+
+    const onSettingsEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: 'general' | 'providers' }>).detail
+      setSettingsTab(detail?.tab)
+      setSettingsOpen(true)
+    }
     window.addEventListener('mira:open-settings', onSettingsEvent)
 
     const onHelpEvent = () => setHelpOpen(true)
@@ -444,23 +476,46 @@ export default function App() {
     })
 
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase()
+      const el = e.target as HTMLElement | null
+      const tag = el?.tagName?.toLowerCase()
       const isInput =
-        tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable
+        tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable
       const k = (e.key ?? '').toLowerCase()
       if ((e.ctrlKey || e.metaKey) && (k === 'k' || k === 'p')) {
         e.preventDefault()
-        setPaletteOpen((v) => !v)
+        if (paletteOpen()) setPaletteOpen(false)
+        else openPalette()
+        return
       }
       if (e.key === ',' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault()
+        setSettingsTab('general')
         setSettingsOpen(true)
+        return
       }
-      if ((e.key === '?' || e.key === '/') && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (e.key === '?') {
-          e.preventDefault()
-          setHelpOpen(true)
-        }
+      if (isInput || e.ctrlKey || e.metaKey || e.altKey) return
+      const anyModalOpen =
+        paletteOpen() || settingsOpen() || helpOpen() || connectOpen() || meOpen() || traceOpen()
+      if (anyModalOpen) return
+      if (e.key === '?') {
+        e.preventDefault()
+        setHelpOpen(true)
+        return
+      }
+      if (e.key === ':') {
+        e.preventDefault()
+        openPalette()
+        return
+      }
+      if (k === 'n' && !el?.closest?.('[data-slot="workspace-explorer"]')) {
+        e.preventDefault()
+        store.startDraft()
+        window.dispatchEvent(
+          new CustomEvent('mira:navigate-workspace', {
+            detail: { workspace: 'work', subTab: 'chat' },
+          }),
+        )
+        queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
       }
     }
     window.addEventListener('keydown', onKey)
@@ -468,6 +523,7 @@ export default function App() {
       unsubConfigBus()
       window.removeEventListener('mira:auth-invalid', onAuthInvalid)
       window.removeEventListener('mira:open-palette', onPaletteEvent)
+      window.removeEventListener('mira:workspace-tree-changed', onTreeChanged)
       window.removeEventListener('mira:open-settings', onSettingsEvent)
       window.removeEventListener('mira:open-help', onHelpEvent)
       window.removeEventListener('mira:open-connect', onConnectEvent)
@@ -479,44 +535,21 @@ export default function App() {
   })
 
   const handlePaletteInsert = (text: string) => {
-    const trimmed = text.trim()
-    const low = trimmed.toLowerCase()
-    if (low === '/new') {
-      store.startDraft()
-      return
+    const handled = dispatchSlashCommand(text, {
+      store,
+      settings,
+      openSettings: (tab) => {
+        setSettingsTab((tab as SettingsTabId) ?? 'general')
+        setSettingsOpen(true)
+      },
+      openConnect,
+      openMe: () => setMeOpen(true),
+      openHelp: () => setHelpOpen(true),
+      openTrace: () => setTraceOpen(true),
+    })
+    if (!handled) {
+      store.setInput(text)
     }
-    if (low === '/clear') {
-      store.setInput('')
-      return
-    }
-    if (low === '/settings' || low === '/models') {
-      setSettingsOpen(true)
-      return
-    }
-    if (low === '/me' || low.startsWith('/me ')) {
-      const nextName = trimmed.slice('/me'.length).trim()
-      if (!nextName) {
-        setMeOpen(true)
-      } else {
-        void api
-          .updateMe({ name: nextName })
-          .then((updated) => {
-            window.dispatchEvent(new CustomEvent('mira:me-updated', { detail: updated }))
-            toast.success(`Mira will remember you as ${updated.name}`)
-          })
-          .catch((err) => {
-            toast.error(`Failed to update name: ${err instanceof Error ? err.message : String(err)}`)
-          })
-      }
-      return
-    }
-    if (low === '/connect' || low.startsWith('/connect ')) {
-      const arg =
-        trimmed === '/connect' ? undefined : trimmed.slice('/connect'.length).trim().split(/\s+/)[0]
-      openConnect(arg)
-      return
-    }
-    store.setInput(text)
   }
 
   const loadingSplash = (
@@ -560,13 +593,21 @@ export default function App() {
       <SettingsPanel
         store={settings}
         open={settingsOpen()}
-        onClose={() => setSettingsOpen(false)}
+        initialTab={settingsTab()}
+        onClose={() => {
+          setSettingsOpen(false)
+          setSettingsTab(undefined)
+        }}
       />
       <CommandPalette
         settings={settings}
+        store={store}
+        files={paletteFiles()}
         open={paletteOpen()}
         onClose={() => setPaletteOpen(false)}
         onInsert={handlePaletteInsert}
+        onOpenTrace={() => setTraceOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
       <HelpOverlay
         open={helpOpen()}

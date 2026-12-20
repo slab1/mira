@@ -8,7 +8,9 @@ import { Bus } from '../bus/index.js'
 import { EvolutionObserver } from './observer.js'
 import { ImprovementLedger } from './ledger.js'
 import { SystemRollbackManager } from './system-rollback.js'
+import { Hono } from 'hono'
 import { EvolutionCoordinator } from './coordinator.js'
+import { mountPlaybookRoutes } from '../routes/playbooks-routes.js'
 import { PLAYBOOKS_DIR, loadPlaybookById } from '../playbooks/loader.js'
 import {
   listPlaybookAuditTrail,
@@ -255,5 +257,146 @@ describe('EvolutionCoordinator playbook proposal end-to-end lifecycle', () => {
     ).rejects.toThrow(/No failed proof bundles/i)
 
     expect(coordinator.listCycles(10)).toEqual([])
+  })
+
+  test('HTTP routes sync synthesize, approve, restore, and reject with EvolutionCoordinator', async () => {
+    const baseline = (await loadPlaybookById('repository-audit', playbooksDir, db))!
+    const baseVersion = baseline.def.version
+
+    saveMissionProofBundle(db, {
+      id: 'proof-fail-http-1',
+      sessionID: 'sess-evo-http-1',
+      playbookId: 'repository-audit',
+      playbookVersion: baseVersion,
+      playbookHash: baseline.hash,
+      toolComplianceJson: JSON.stringify({ attemptedMutations: 0, violations: [] }),
+      checksJson: JSON.stringify({
+        zero_mutations: true,
+        citations_verified: false,
+      }),
+      verdict: 'FAILED_VERIFICATION',
+      unresolvedRisksJson: JSON.stringify(['Missing citation evidence']),
+      telemetryJson: JSON.stringify({ toolCalls: 2 }),
+      createdAt: Date.now(),
+    })
+
+    const publishedEvents: Array<{ type: string; payload: Record<string, unknown> }> = []
+    bus.subscribeAll((ev) => {
+      publishedEvents.push({
+        type: String(ev.type),
+        payload: (ev.payload ?? {}) as Record<string, unknown>,
+      })
+    })
+
+    const owners: Record<string, string> = {
+      'tok-author': 'operator-author',
+      'tok-reviewer': 'operator-reviewer',
+      'tok-admin': 'admin-rollback',
+    }
+    const roles: Record<string, 'operator' | 'admin'> = {
+      'tok-author': 'operator',
+      'tok-reviewer': 'operator',
+      'tok-admin': 'admin',
+    }
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountPlaybookRoutes(app, {
+      db,
+      bus,
+      coordinator,
+      playbooksDir,
+      requireAuth: true,
+      resolveOwner: (tok) => owners[tok],
+      resolveRole: (tok) => roles[tok] ?? 'operator',
+    })
+
+    // 1. Synthesize via HTTP route creates revision + coordinator cycle + ledger + bus event
+    const synthRes = await app.request('/playbooks/repository-audit/proposals/synthesize', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-author', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionID: 'sess-evo-http-1', submitForReview: true }),
+    })
+    expect(synthRes.status).toBe(201)
+    const synthJson = (await synthRes.json()) as {
+      ok: boolean
+      revision: { id: string; version: string; state: string; artifactHash: string }
+    }
+    expect(synthJson.ok).toBe(true)
+    expect(synthJson.revision.state).toBe('under_review')
+    expect(readFileSync(baselinePath, 'utf8')).toBe(baselineDiskContent)
+
+    const synthCycle = coordinator.getCycle(synthJson.revision.id)
+    expect(synthCycle).not.toBeNull()
+    expect(synthCycle!.state).toBe('APPROVAL_PENDING')
+    expect(synthCycle!.artifactHash).toBe(synthJson.revision.artifactHash)
+    expect(ledger.history(synthJson.revision.id).length).toBeGreaterThanOrEqual(1)
+    expect(
+      publishedEvents.some((e) => e.type === 'evolution.playbook_proposal_created'),
+    ).toBe(true)
+
+    // 2. Self-approval rejected and cycle stays APPROVAL_PENDING
+    const selfRes = await app.request(
+      `/playbooks/repository-audit/revisions/${synthJson.revision.version}/decision`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-author', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'approve', rationale: 'Self-approval attempt' }),
+      },
+    )
+    expect(selfRes.status).toBe(403)
+    expect(coordinator.getCycle(synthJson.revision.id)?.state).toBe('APPROVAL_PENDING')
+
+    // 3. Distinct operator approval promotes revision and coordinator cycle
+    const approveRes = await app.request(
+      `/playbooks/repository-audit/revisions/${synthJson.revision.version}/decision`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-reviewer', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'approve',
+          rationale: 'Verified hardened checks against proof-fail-http-1',
+          evidenceRefs: ['proof-fail-http-1'],
+        }),
+      },
+    )
+    expect(approveRes.status).toBe(200)
+    expect(coordinator.getCycle(synthJson.revision.id)?.state).toBe('PROMOTED')
+    expect(coordinator.getCycle(synthJson.revision.id)?.approvedBy).toBe('operator-reviewer')
+
+    // 4. Restoring baseline marks superseded promoted cycle as ROLLED_BACK
+    const restoreRes = await app.request(
+      `/playbooks/repository-audit/revisions/${baseVersion}/decision`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'restore', rationale: 'Rollback via HTTP governance route' }),
+      },
+    )
+    expect(restoreRes.status).toBe(200)
+    expect(coordinator.getCycle(synthJson.revision.id)?.state).toBe('ROLLED_BACK')
+    expect(readFileSync(baselinePath, 'utf8')).toContain(`version: ${baseVersion}`)
+
+    // 5. Rejecting a synthesized proposal transitions coordinator cycle to REJECTED
+    const synth2Res = await app.request('/playbooks/repository-audit/proposals/synthesize', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-author', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionID: 'sess-evo-http-1', submitForReview: true }),
+    })
+    expect(synth2Res.status).toBe(201)
+    const synth2Json = (await synth2Res.json()) as {
+      revision: { id: string; version: string }
+    }
+    expect(coordinator.getCycle(synth2Json.revision.id)?.state).toBe('APPROVAL_PENDING')
+
+    const rejectRes = await app.request(
+      `/playbooks/repository-audit/revisions/${synth2Json.revision.version}/decision`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-reviewer', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reject', rationale: 'Superseded by rollback review' }),
+      },
+    )
+    expect(rejectRes.status).toBe(200)
+    expect(coordinator.getCycle(synth2Json.revision.id)?.state).toBe('REJECTED')
   })
 })

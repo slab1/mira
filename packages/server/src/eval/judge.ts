@@ -238,8 +238,8 @@ async function llmJudge(
     throw new Error('no judge-capable API key (Google/NVIDIA/Anthropic/OpenRouter/OpenAI)')
   const fetcher = opts.fetcher ?? fetch
   const retryOpts: RetryConfig = {
-    maxRetries: Math.max(0, opts.maxRetries ?? 2),
-    baseDelayMs: Math.max(0, opts.retryBaseDelayMs ?? 400),
+    maxRetries: Math.max(0, opts.maxRetries ?? 4),
+    baseDelayMs: Math.max(0, opts.retryBaseDelayMs ?? 1500),
     timeoutMs: Math.max(1_000, opts.timeoutMs ?? 60_000),
   }
 
@@ -379,7 +379,10 @@ async function fetchJudgeWithRetry(
       }
       lastError = err
       const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'))
-      const backoff = retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150)
+      const backoff = Math.min(
+        15_000,
+        retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150),
+      )
       await sleep(retryAfter ?? backoff)
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e))
@@ -392,7 +395,10 @@ async function fetchJudgeWithRetry(
         /timeout|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed/i.test(err.message)
       if (!isRetryable) throw err
       lastError = err
-      const backoff = retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150)
+      const backoff = Math.min(
+        15_000,
+        retry.baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150),
+      )
       await sleep(backoff)
     } finally {
       clearTimeout(timer)
@@ -422,7 +428,7 @@ async function callOpenAICompat(
   userPrompt: string,
   model: string | undefined,
   provider: JudgeProvider = 'openai-compat',
-  retry: RetryConfig = { maxRetries: 2, baseDelayMs: 400, timeoutMs: 60_000 },
+  retry: RetryConfig = { maxRetries: 4, baseDelayMs: 1500, timeoutMs: 60_000 },
 ): Promise<JudgeCall> {
   const trimmedModel = (model ?? '').trim()
   let apiKey: string
@@ -534,7 +540,7 @@ async function callAnthropic(
   fetcher: typeof fetch,
   userPrompt: string,
   model: string | undefined,
-  retry: RetryConfig = { maxRetries: 2, baseDelayMs: 400, timeoutMs: 60_000 },
+  retry: RetryConfig = { maxRetries: 4, baseDelayMs: 1500, timeoutMs: 60_000 },
 ): Promise<JudgeCall> {
   const base = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/+$/, '')
   const modelId = (model || DEFAULT_ANTHROPIC_JUDGE_MODEL).trim().replace(/^anthropic\//, '')

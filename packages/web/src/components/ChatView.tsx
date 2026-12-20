@@ -4,6 +4,7 @@ import type { SettingsStore } from '../stores/settings'
 import type { Message, Job, ResearchMode, ResearchRunDTO, AttachmentPayload } from '../api/client'
 import { api, createIdempotencyKey, sessionParentId, addPermissionRule } from '../api/client'
 import { SlashAutocomplete, filterCommands } from './CommandPalette'
+import { CHAT_WORKFLOW_COMMANDS, dispatchSlashCommand } from './commandHelpers'
 import { toast } from './Toast'
 import { TurnList } from './SessionTurn'
 import { resolveScrollPinState } from './scrollHelpers'
@@ -20,6 +21,7 @@ import {
 import { BranchExplorerDrawer } from './BranchExplorerDrawer'
 import { CheckpointDrawer } from './CheckpointDrawer'
 import { ResearchTimeline } from './ResearchTimeline'
+import type { WorkbenchTab } from './workspaceHelpers'
 
 const WORKSPACE_STARTER_PROMPTS = [
   "Explain this project's architecture",
@@ -873,6 +875,9 @@ export function ChatView(props: {
   onPaletteOpen?: () => void
   sessionsOpen?: boolean
   onToggleSessions?: () => void
+  workbenchOpen?: boolean
+  workbenchTab?: WorkbenchTab
+  onToggleWorkbench?: (tab?: WorkbenchTab) => void
   activityOpen?: boolean
   onToggleActivity?: () => void
 }) {
@@ -1203,30 +1208,8 @@ export function ChatView(props: {
   const slashQuery = () => extractSlashTokenQuery(props.store.input())
   const slashCommands = () => {
     const base = props.settings?.allCommands() ?? []
-    const extras = [
-      {
-        name: '/research',
-        description: 'Run live online deep research with citations & editable plan',
-        source: 'built-in' as const,
-      },
-      {
-        name: '/fanout',
-        description: 'Fan out competing hypotheses: /fanout Option A | Option B',
-        source: 'built-in' as const,
-      },
-      {
-        name: '/checkpoint',
-        description: 'Save a named session checkpoint (files, chat & todos): /checkpoint [label]',
-        source: 'built-in' as const,
-      },
-      {
-        name: '/playbook',
-        description: 'Bind an approved operational playbook: /playbook <id> <prompt>',
-        source: 'built-in' as const,
-      },
-    ]
     const seen = new Set(base.map((c) => c.name))
-    return [...base, ...extras.filter((e) => !seen.has(e.name))]
+    return [...base, ...CHAT_WORKFLOW_COMMANDS.filter((e) => !seen.has(e.name))]
   }
   const slashFiltered = () => filterCommands(slashQuery(), slashCommands())
   const [slashIndex, setSlashIndex] = createSignal(0)
@@ -1519,10 +1502,18 @@ export function ChatView(props: {
     }
   }
   onMount(() => {
+    const onFocusComposer = () => {
+      queueMicrotask(() => {
+        inputRef?.focus()
+        autoGrow()
+      })
+    }
     window.addEventListener('keydown', onGlobalKey)
+    window.addEventListener('mira:focus-composer', onFocusComposer)
     composerFormRef?.addEventListener('keydown', handleComposerKeyDownCapture, true)
     onCleanup(() => {
       window.removeEventListener('keydown', onGlobalKey)
+      window.removeEventListener('mira:focus-composer', onFocusComposer)
       composerFormRef?.removeEventListener('keydown', handleComposerKeyDownCapture, true)
     })
   })
@@ -1530,26 +1521,6 @@ export function ChatView(props: {
   const submitComposerPrompt = () => {
     const raw = props.store.input().trim()
     const low = raw.toLowerCase()
-    if (low === '/me' || low.startsWith('/me ')) {
-      const nextName = raw.slice('/me'.length).trim()
-      props.store.setInput('')
-      if (!nextName) {
-        window.dispatchEvent(new CustomEvent('mira:open-me'))
-      } else {
-        void api
-          .updateMe({ name: nextName })
-          .then((updated) => {
-            window.dispatchEvent(new CustomEvent('mira:me-updated', { detail: updated }))
-            toast.success(`Mira will remember you as ${updated.name}`)
-          })
-          .catch((err) => {
-            toast.error(
-              `Failed to update name: ${err instanceof Error ? err.message : String(err)}`,
-            )
-          })
-      }
-      return
-    }
     if (low === '/research' || low.startsWith('/research ')) {
       const q = raw.slice('/research'.length).trim()
       props.store.setInput('')
@@ -1616,6 +1587,20 @@ export function ChatView(props: {
           setCheckpointsOpen(true)
         })
         .catch((err) => toast.error(`Checkpoint failed: ${(err as Error).message}`))
+      return
+    }
+    if (
+      props.settings &&
+      dispatchSlashCommand(
+        raw,
+        {
+          store: props.store,
+          settings: props.settings,
+          focusComposer: () => inputRef?.focus(),
+        },
+        { fromComposerSubmit: true },
+      )
+    ) {
       return
     }
     if (researchMode() !== 'off' && raw) {
@@ -1954,6 +1939,43 @@ export function ChatView(props: {
           >
             + New
           </button>
+          <Show when={props.onToggleWorkbench}>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() => props.onToggleWorkbench?.()}
+              aria-expanded={props.workbenchOpen ? 'true' : 'false'}
+              title="Toggle coding workbench — Files, Changes & Terminal (⌘J)"
+              aria-label="Toggle coding workbench"
+              style={{
+                padding: '4px 9px',
+                'min-height': '28px',
+                'font-size': 'var(--fs-xs)',
+                border: props.workbenchOpen
+                  ? '1px solid var(--accent-border)'
+                  : '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: props.workbenchOpen ? 'var(--accent-soft)' : 'transparent',
+                color: props.workbenchOpen ? 'var(--accent)' : 'var(--fg-muted)',
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect width="18" height="18" x="3" y="3" rx="2" />
+                <path d="M15 3v18" />
+              </svg>
+              <span>Workbench</span>
+            </button>
+          </Show>
           <Show when={props.onToggleActivity}>
             <button
               type="button"
@@ -3067,6 +3089,7 @@ export function ChatView(props: {
               query={slashQuery()}
               commands={slashCommands()}
               selected={slashIndex()}
+              loading={!!props.settings?.state.loading}
               onSelect={handleSlashSelect}
               onClose={() => setSlashDismissed(true)}
             />

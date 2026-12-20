@@ -1,6 +1,7 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test'
 import { Subgateway, SubgatewayError, getSessionCost, getAllSessionCosts } from './subgateway.js'
-import { clearBreakerRegistry } from '../providers/circuit-breaker.js'
+import { clearBreakerRegistry, createCircuitBreaker } from '../providers/circuit-breaker.js'
+import { DEFAULT_CONFIG } from '../config/defaults.js'
 import type { MiraConfig } from '../types/index.js'
 import { GlobalBus } from '../bus/index.js'
 
@@ -415,4 +416,107 @@ describe('Per-session cost tracking', () => {
     expect(h.costCap?.perTask).toBe(1)
     expect(h.costCap?.perSession).toBe(10)
   })
+
+  test('DEFAULT_CONFIG.routing.fallbacks omits unavailable google/gemini-2.5-flash', () => {
+    expect(DEFAULT_CONFIG.routing?.fallbacks).not.toContain('google/gemini-2.5-flash')
+  })
+
+  test('single-key 429 retries with backoff before falling back', async () => {
+    const gw = makeSubgateway({
+      retry: { maxAttempts: 3, baseMs: 1, maxMs: 2 },
+    })
+    const origFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = mock(() => {
+      calls++
+      if (calls === 1) {
+        return Promise.resolve(new Response('{"status":429,"title":"Too Many Requests"}', { status: 429 }))
+      }
+      return Promise.resolve(
+        new Response(
+          'data: {"choices":[{"delta":{"content":"recovered"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+    }) as unknown as typeof fetch
+    try {
+      const iter = await gw.stream({
+        model: 'openrouter/anthropic/claude-sonnet-4',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      let out = ''
+      for await (const chunk of iter) {
+        if (chunk.type === 'text-delta' && chunk.text) out += chunk.text
+      }
+      expect(calls).toBe(2)
+      expect(out).toBe('recovered')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('model-404 does not trip provider breaker and multi-candidate failures count once per provider', async () => {
+    const config = makeConfig({
+      routing: {
+        aliases: {},
+        fallbacks: ['openrouter/openai/gpt-4o', 'anthropic/claude-sonnet-4'],
+        defaultProvider: 'openrouter',
+      },
+    })
+    const gw = new Subgateway({
+      lane: 'default',
+      config: {
+        provider: 'openrouter',
+        model: 'openrouter/anthropic/claude-sonnet-4',
+        rateLimit: { rps: 100, burst: 200 },
+        retry: { maxAttempts: 1, baseMs: 1, maxMs: 2 },
+        circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
+      },
+      globalConfig: config,
+    })
+    const origFetch = globalThis.fetch
+    let step = 0
+    globalThis.fetch = mock(() => {
+      step++
+      if (step === 1) {
+        return Promise.resolve(new Response('model not found: retired', { status: 404 }))
+      }
+      if (step === 2) {
+        return Promise.resolve(new Response('upstream 503', { status: 503 }))
+      }
+      return Promise.resolve(new Response('anthropic 503', { status: 503 }))
+    }) as unknown as typeof fetch
+    try {
+      await expect(
+        gw.stream({
+          model: 'openrouter/anthropic/claude-sonnet-4',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      ).rejects.toThrow()
+      expect(createCircuitBreaker('openrouter').getFailureCount()).toBe(1)
+      expect(createCircuitBreaker('anthropic').getFailureCount()).toBe(1)
+
+      // Next request: 2 consecutive 404 model-unavailable candidates on openrouter, then anthropic fails 503.
+      // Model-unavailable 404s must not increment openrouter's breaker at all.
+      step = 0
+      globalThis.fetch = mock((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('openrouter')) {
+          return Promise.resolve(new Response('This model is no longer available to new users', { status: 404 }))
+        }
+        return Promise.resolve(new Response('anthropic 503', { status: 503 }))
+      }) as unknown as typeof fetch
+      await expect(
+        gw.stream({
+          model: 'openrouter/anthropic/claude-sonnet-4',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      ).rejects.toThrow()
+      expect(createCircuitBreaker('openrouter').getFailureCount()).toBe(1)
+      expect(createCircuitBreaker('anthropic').getFailureCount()).toBe(2)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
+

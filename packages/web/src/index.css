@@ -867,6 +867,10 @@ input:focus-visible,
   overflow: hidden;
   animation: fade-up var(--dur-med) var(--ease) both;
 }
+.modal.modal-wide {
+  width: min(1080px, 100%);
+  max-height: min(86vh, 780px);
+}
 .modal-sm {
   width: min(420px, 92%);
   max-height: min(50vh, 320px);
@@ -1082,6 +1086,194 @@ input:focus-visible,
   border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: var(--r-full);
+}
+
+/* ── Model Benchmark side-by-side view ───────────────────────────── */
+.bench-alert {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+}
+.bench-slots-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+.bench-slot-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bench-select {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fs-xs);
+}
+.bench-slot-add {
+  display: flex;
+  align-items: flex-end;
+}
+.bench-runner-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+.bench-empty {
+  padding: 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  text-align: center;
+  color: var(--fg-faint);
+  font-size: var(--fs-sm);
+}
+.bench-grid {
+  display: grid;
+  gap: 12px;
+  align-items: stretch;
+}
+.bench-col {
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.bench-col-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.bench-col-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-col-id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--fg-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-col-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: var(--fs-2xs);
+  color: var(--fg-subtle);
+}
+.bench-col-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.bench-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.bench-section:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.bench-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-subtle);
+}
+.bench-winner {
+  color: var(--ok);
+  font-weight: 700;
+}
+.bench-metric-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-xs);
+}
+.bench-metric-label {
+  color: var(--fg-muted);
+}
+.bench-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  font-weight: 600;
+  text-align: right;
+}
+.bench-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.bench-bar-track {
+  height: 4px;
+  background: var(--bg-surface);
+  border-radius: var(--r-full);
+  overflow: hidden;
+  margin: 1px 0 3px;
+}
+.bench-bar-fill {
+  height: 100%;
+  border-radius: var(--r-full);
+  transition: width 220ms var(--ease);
+}
+.bench-subnote {
+  font-size: var(--fs-2xs);
+  color: var(--fg-faint);
+  margin-top: 2px;
+}
+.bench-preview {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--fg-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 7px 9px;
+  max-height: 92px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+.bench-error-text {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--r-sm);
+  padding: 7px 9px;
+  word-break: break-word;
+}
+.bench-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow-x: auto;
+  background: var(--bg-app);
 }
 
 /* ── Command palette ─────────────────────────────────────────────── */

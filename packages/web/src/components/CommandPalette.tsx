@@ -1,109 +1,168 @@
 // @ts-nocheck
-import { createSignal, createEffect, For, Show } from 'solid-js'
+import { createSignal, createEffect, createMemo, For, Show } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
+import type { AppStore } from '../stores/app'
 import type { CommandEntry } from '../api/client'
+import {
+  fuzzyScore,
+  filterCommands,
+  buildPaletteItems,
+  type PaletteEntry,
+} from './commandHelpers'
 
-// ── Fuzzy ──────────────────────────────────────────────────────────
+export { fuzzyScore, filterCommands, buildPaletteItems, type PaletteEntry }
 
-/**
- * Simple fuzzy score: characters of `query` must appear in order in `target`.
- * Higher score = better match. Prefix and consecutive bonuses.
- * Returns 0 if no match.
- */
-export function fuzzyScore(query: string, target: string): number {
-  const q = query.toLowerCase()
-  const t = target.toLowerCase()
-  if (!q) return 1
-  if (t.includes(q)) return 100 + (t.startsWith(q) ? 50 : 0) - t.length * 0.1
-
-  let qi = 0
-  let ti = 0
-  let score = 0
-  let consecutive = 0
-  let lastMatch = -2
-
-  while (qi < q.length && ti < t.length) {
-    if (q[qi] === t[ti]) {
-      const bonus = ti === 0 ? 10 : 0
-      const contBonus = ti === lastMatch + 1 ? 5 + consecutive : 0
-      score += 10 + bonus + contBonus
-      consecutive = ti === lastMatch + 1 ? consecutive + 1 : 0
-      lastMatch = ti
-      qi++
-    } else {
-      consecutive = 0
-    }
-    ti++
-  }
-  if (qi < q.length) return 0
-  // Penalize long targets
-  score -= t.length * 0.2
-  return score
-}
-
-export function filterCommands(query: string, commands: CommandEntry[]): CommandEntry[] {
-  const q = query.trim().toLowerCase().replace(/^\//, '')
-  if (!q) return commands.slice(0, 20)
-  const scored = commands
-    .map((c) => {
-      const nameScore = fuzzyScore(q, c.name.replace(/^\//, ''))
-      const descScore = fuzzyScore(q, c.description) * 0.5
-      const s = Math.max(nameScore, descScore)
-      return { c, s }
-    })
-    .filter((x) => x.s > 0)
-    .sort((a, b) => b.s - a.s || a.c.name.localeCompare(b.c.name))
-  return scored.slice(0, 20).map((x) => x.c)
-}
-
-// ── Global palette (Ctrl+P) ────────────────────────────────────────
+// ── Global palette (Ctrl+K / Ctrl+P / :) ───────────────────────────
 
 export function CommandPalette(props: {
   settings: SettingsStore
   open: boolean
   onClose: () => void
   onInsert: (text: string) => void
+  store?: AppStore
+  files?: string[]
+  onNavigateView?: (workspace: string, subTab?: string) => void
+  onSelectSession?: (sessionId: string) => void
+  onOpenFile?: (path: string) => void
+  onOpenTrace?: () => void
+  onOpenHelp?: () => void
 }) {
   const [query, setQuery] = createSignal('')
   const [selected, setSelected] = createSignal(0)
   let inputRef: HTMLInputElement | undefined
+  let listRef: HTMLDivElement | undefined
 
   const commands = () => props.settings.allCommands()
-  const filtered = () => filterCommands(query(), commands())
+  const filtered = createMemo(() =>
+    buildPaletteItems({
+      query: query(),
+      commands: commands(),
+      sessions: props.store?.state.sessions,
+      files: props.files,
+      includeViews: Boolean(props.onNavigateView || props.store),
+      onNavigateView: props.onNavigateView,
+      onOpenTrace: props.onOpenTrace,
+      onOpenHelp: props.onOpenHelp,
+      onSetTheme: (t) => props.settings.setTheme(t),
+    }),
+  )
 
   createEffect(() => {
     if (props.open) {
       setQuery('')
       setSelected(0)
       queueMicrotask(() => inputRef?.focus())
-      // Ensure commands are loaded
       if (commands().length === 0) void props.settings.loadAll()
     }
   })
+
+  createEffect(() => {
+    const len = filtered().length
+    if (len === 0) {
+      setSelected(0)
+    } else if (selected() >= len || selected() < 0) {
+      setSelected(0)
+    }
+  })
+
+  createEffect(() => {
+    if (!props.open) return
+    const idx = selected()
+    const el = listRef?.querySelector(`[data-palette-idx="${idx}"]`) as HTMLElement | null
+    el?.scrollIntoView?.({ block: 'nearest' })
+  })
+
+  const activateItem = (item: PaletteEntry) => {
+    if (item.kind === 'command') {
+      props.onInsert(item.command.name + ' ')
+      props.onClose()
+      return
+    }
+    if (item.kind === 'view') {
+      if (props.onNavigateView) {
+        props.onNavigateView(item.view.workspace, item.view.subTab)
+      } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mira:navigate-workspace', {
+            detail: { workspace: item.view.workspace, subTab: item.view.subTab },
+          }),
+        )
+      }
+      props.onClose()
+      return
+    }
+    if (item.kind === 'action') {
+      item.run()
+      props.onClose()
+      return
+    }
+    if (item.kind === 'session') {
+      if (props.onSelectSession) {
+        props.onSelectSession(item.sessionId)
+      } else {
+        void props.store?.selectSession(item.sessionId)
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('mira:navigate-workspace', {
+              detail: { workspace: 'work', subTab: 'chat' },
+            }),
+          )
+        }
+      }
+      props.onClose()
+      return
+    }
+    if (item.kind === 'file') {
+      if (props.onOpenFile) {
+        props.onOpenFile(item.path)
+      } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mira:navigate-workspace', {
+            detail: { workspace: 'work', subTab: 'files', filePath: item.path },
+          }),
+        )
+      }
+      props.onClose()
+    }
+  }
 
   // Keyboard nav inside palette
   const onKeyDown = (e: KeyboardEvent) => {
     const list = filtered()
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setSelected((i) => Math.min(i + 1, list.length - 1))
+      if (list.length === 0) return
+      setSelected((i) => (i + 1 >= list.length ? 0 : i + 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setSelected((i) => Math.max(i - 1, 0))
+      if (list.length === 0) return
+      setSelected((i) => (i - 1 < 0 ? list.length - 1 : i - 1))
+    } else if (e.key === 'Home' && list.length > 0) {
+      e.preventDefault()
+      setSelected(0)
+    } else if (e.key === 'End' && list.length > 0) {
+      e.preventDefault()
+      setSelected(list.length - 1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      const item = list[selected()]
-      if (item) {
-        props.onInsert(item.name + ' ')
-        props.onClose()
-      }
+      const item = list[selected()] ?? list[0]
+      if (item) activateItem(item)
     } else if (e.key === 'Escape') {
       e.preventDefault()
-      props.onClose()
+      if (query()) {
+        setQuery('')
+        setSelected(0)
+      } else {
+        props.onClose()
+      }
     }
   }
 
-  // Global Ctrl+K / Ctrl+P toggling is handled centrally in App.tsx
+  const activeOptionId = () => {
+    const list = filtered()
+    const item = list[selected()]
+    return item ? `palette-opt-${selected()}` : undefined
+  }
 
   return (
     <Show when={props.open}>
@@ -134,15 +193,46 @@ export function CommandPalette(props: {
                 setSelected(0)
               }}
               onKeyDown={onKeyDown}
-              placeholder="Type a command or skill…  (/ for slash commands)"
+              placeholder="Search commands, views, sessions, or @files…"
               aria-label="Search commands"
+              aria-controls="mira-palette-listbox"
+              aria-activedescendant={activeOptionId()}
               spellcheck={false}
               autocomplete="off"
             />
+            <Show when={query()}>
+              <button
+                type="button"
+                aria-label="Clear command search"
+                onClick={() => {
+                  setQuery('')
+                  setSelected(0)
+                  inputRef?.focus()
+                }}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--fg-muted)',
+                  cursor: 'pointer',
+                  padding: '2px 5px',
+                  'border-radius': '4px',
+                  'font-size': '12px',
+                  'line-height': '1',
+                }}
+              >
+                ✕
+              </button>
+            </Show>
             <span class="palette-kbd">ESC</span>
           </div>
 
-          <div class="palette-list" role="listbox" aria-label="Commands">
+          <div
+            ref={listRef}
+            id="mira-palette-listbox"
+            class="palette-list"
+            role="listbox"
+            aria-label="Commands"
+          >
             <Show
               when={filtered().length > 0}
               fallback={
@@ -150,8 +240,10 @@ export function CommandPalette(props: {
                   when={props.settings.state.loading}
                   fallback={
                     <div class="palette-empty">
-                      No commands match “{query()}”. Try{' '}
-                      <code style={{ 'font-family': 'var(--font-mono)' }}>/</code> to see all.
+                      No matches for “{query()}”. Try{' '}
+                      <code style={{ 'font-family': 'var(--font-mono)' }}>/</code> commands,{' '}
+                      <code style={{ 'font-family': 'var(--font-mono)' }}>&gt;</code> views, or{' '}
+                      <code style={{ 'font-family': 'var(--font-mono)' }}>@</code> files.
                     </div>
                   }
                 >
@@ -160,17 +252,16 @@ export function CommandPalette(props: {
               }
             >
               <For each={filtered()}>
-                {(cmd, i) => (
+                {(item, i) => (
                   <button
+                    id={`palette-opt-${i()}`}
                     type="button"
                     role="option"
+                    data-palette-idx={i()}
                     aria-selected={selected() === i() ? 'true' : 'false'}
                     class="palette-item"
                     onMouseEnter={() => setSelected(i())}
-                    onClick={() => {
-                      props.onInsert(cmd.name + ' ')
-                      props.onClose()
-                    }}
+                    onClick={() => activateItem(item)}
                   >
                     <span
                       style={{
@@ -180,23 +271,39 @@ export function CommandPalette(props: {
                         'min-width': '0',
                       }}
                     >
-                      <span class="palette-item-name">{cmd.name}</span>
-                      <Show when={cmd.description}>
-                        <span class="palette-item-desc">{cmd.description}</span>
+                      <span
+                        class="palette-item-name"
+                        style={{
+                          'font-family':
+                            item.kind === 'command' || item.kind === 'file'
+                              ? 'var(--font-mono)'
+                              : 'var(--font-sans)',
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                      <Show when={item.subtitle}>
+                        <span class="palette-item-desc">{item.subtitle}</span>
                       </Show>
                     </span>
                     <span
                       style={{
                         display: 'flex',
-                        gap: '6px',
+                        gap: '8px',
                         'align-items': 'center',
                         'flex-shrink': '0',
                       }}
                     >
-                      <span class="pill" style={{ 'font-size': 'var(--fs-2xs)' }}>
-                        {cmd.source}
+                      <span
+                        style={{
+                          'font-size': 'var(--fs-2xs)',
+                          'font-family': 'var(--font-mono)',
+                          color: 'var(--fg-faint)',
+                        }}
+                      >
+                        {item.category}
                       </span>
-                      <span class="palette-kbd">↵</span>
+                      <span class="palette-kbd">{item.hint}</span>
                     </span>
                   </button>
                 )}
@@ -220,11 +327,12 @@ export function CommandPalette(props: {
             </span>
             <span>·</span>
             <span>
-              <span class="kbd">↵</span> insert
+              <span class="kbd">↵</span> run
             </span>
             <span>·</span>
             <span>
-              <span class="kbd">/</span> slash commands
+              <span class="kbd">/</span> cmd · <span class="kbd">&gt;</span> view ·{' '}
+              <span class="kbd">@</span> file
             </span>
             <span style={{ 'margin-left': 'auto', 'font-family': 'var(--font-mono)' }}>
               {filtered().length} results
@@ -242,67 +350,91 @@ export function SlashAutocomplete(props: {
   query: string
   commands: CommandEntry[]
   selected?: number
+  loading?: boolean
   onSelect: (name: string) => void
   onClose: () => void
 }) {
   const filtered = () => filterCommands(props.query, props.commands)
   const selected = () => props.selected ?? 0
+  let listRef: HTMLDivElement | undefined
 
-  // Arrow nav is handled by parent textarea; this is click-only + keyboard via prop
+  createEffect(() => {
+    const idx = selected()
+    const el = listRef?.querySelector(`[data-slash-idx="${idx}"]`) as HTMLElement | null
+    el?.scrollIntoView?.({ block: 'nearest' })
+  })
+
   return (
-    <Show when={props.query.startsWith('/') && filtered().length > 0}>
+    <Show when={props.query.startsWith('/')}>
       <div class="slash-dropdown" role="listbox" aria-label="Slash commands">
-        <div class="slash-list">
-          <For each={filtered().slice(0, 8)}>
-            {(cmd, i) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={selected() === i() ? 'true' : 'false'}
-                class="slash-item"
-                onClick={() => props.onSelect(cmd.name)}
-              >
-                <span
-                  style={{
-                    display: 'flex',
-                    'flex-direction': 'column',
-                    gap: '1px',
-                    'min-width': '0',
-                    'text-align': 'left',
-                  }}
+        <Show
+          when={filtered().length > 0}
+          fallback={
+            <div class="palette-empty" style={{ padding: '12px' }}>
+              {props.loading ? 'Loading slash commands…' : `No commands match “${props.query}”.`}
+            </div>
+          }
+        >
+          <div ref={listRef} class="slash-list">
+            <For each={filtered().slice(0, 8)}>
+              {(cmd, i) => (
+                <button
+                  type="button"
+                  role="option"
+                  data-slash-idx={i()}
+                  aria-selected={selected() === i() ? 'true' : 'false'}
+                  class="slash-item"
+                  onClick={() => props.onSelect(cmd.name)}
                 >
                   <span
                     style={{
-                      'font-family': 'var(--font-mono)',
-                      'font-size': 'var(--fs-sm)',
-                      'font-weight': '600',
-                      color: 'var(--fg)',
+                      display: 'flex',
+                      'flex-direction': 'column',
+                      gap: '1px',
+                      'min-width': '0',
+                      'text-align': 'left',
                     }}
                   >
-                    {cmd.name}
-                  </span>
-                  <Show when={cmd.description}>
                     <span
                       style={{
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        'white-space': 'nowrap',
-                        overflow: 'hidden',
-                        'text-overflow': 'ellipsis',
-                        'max-width': '36ch',
+                        'font-family': 'var(--font-mono)',
+                        'font-size': 'var(--fs-sm)',
+                        'font-weight': '600',
+                        color: 'var(--fg)',
                       }}
                     >
-                      {cmd.description}
+                      {cmd.name}
                     </span>
-                  </Show>
-                </span>
-                <span class="pill" style={{ 'font-size': 'var(--fs-2xs)', 'flex-shrink': '0' }}>
-                  {cmd.source}
-                </span>
-              </button>
-            )}
-          </For>
-        </div>
+                    <Show when={cmd.description}>
+                      <span
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-subtle)',
+                          'white-space': 'nowrap',
+                          overflow: 'hidden',
+                          'text-overflow': 'ellipsis',
+                          'max-width': '36ch',
+                        }}
+                      >
+                        {cmd.description}
+                      </span>
+                    </Show>
+                  </span>
+                  <span
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      'font-family': 'var(--font-mono)',
+                      color: 'var(--fg-faint)',
+                      'flex-shrink': '0',
+                    }}
+                  >
+                    {cmd.source}
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <div
           style={{
             padding: '6px 10px',

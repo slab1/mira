@@ -1034,6 +1034,7 @@ async function main() {
     repoGraph,
   })
   let evolutionLedgerInstance: ImprovementLedger | null = null
+  let evolutionCoordinator: ReturnType<typeof mountEvolutionRoutes>['coordinator'] | undefined
   // Phase 1 Evolution Core — read-only, no auto-promote, no canary/shadow (MIRA_WEAKNESSES_AND_OBSTACLES.md:23)
   try {
     const evolutionLedger = new ImprovementLedger(
@@ -1161,6 +1162,7 @@ async function main() {
       log('evolution candidate synthesizer enabled (MIRA_EVOLUTION_SYNTHESIZE=1)')
     }
 
+    evolutionCoordinator = evolutionMount.coordinator
     log(
       `evolution ready — observer watching Bus, ledger=evolution_ledger, routes /evolution/* (Phase 1 read-only)`,
     )
@@ -1171,6 +1173,7 @@ async function main() {
   mountPlaybookRoutes(app, {
     db: db as unknown as import('../storage/db.js').MiraDB,
     bus,
+    coordinator: evolutionCoordinator,
     resolveOwner,
     resolveRole,
     requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',

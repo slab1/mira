@@ -2861,6 +2861,7 @@ export class SessionPrompt {
     let step = 0
     let accumulatedText = ''
     let accumulatedReasoning = ''
+    let reasoningOnlyNudgeCount = 0
     let turnHadError = false
     this.getDoomDetector(sessionID).reset()
     const maxDoomRecoveriesRaw = Number(process.env.MIRA_DOOM_MAX_RECOVERIES ?? 3)
@@ -3318,7 +3319,8 @@ export class SessionPrompt {
             message?: string
           }
           if (e.name === 'AbortError') return false
-          if (e.code === 'NO_API_KEY' || e.code === 'UNAUTHORIZED') return false
+          if (e.code === 'NO_API_KEY' || e.code === 'UNAUTHORIZED' || e.code === 'CIRCUIT_OPEN')
+            return false
           const status = e.status ?? e.statusCode
           if (status && [400, 401, 403, 404, 410].includes(status)) return false
           if (status && (status === 429 || status >= 500)) return true
@@ -3377,18 +3379,25 @@ export class SessionPrompt {
             : systemPrompt
         activeDoomGuidance = null
 
+        const offeredTools = this.deps.tools.applyToolSearch(
+          this.filterToolsForAgent(opts.agent, activePlaybookBox), // lane + playbook contract intersection
+          sessionID,
+          opts.agent,
+        ) as ReturnType<ToolRegistry['toAISDKTools']>
+        const hasOfferedTools = Boolean(offeredTools && Object.keys(offeredTools).length > 0)
+        let deferredPromotedReasoning = ''
+        let reasoningNudgeTriggered = false
+
         const maxStreamAttempts = 5
         let streamDone = false
         for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
+          stepReasoning = ''
+          deferredPromotedReasoning = ''
           try {
             const stream = await this.deps.gateway.stream({
               model,
               messages: streamMessages,
-              tools: this.deps.tools.applyToolSearch(
-                this.filterToolsForAgent(opts.agent, activePlaybookBox), // lane + playbook contract intersection
-                sessionID,
-                opts.agent,
-              ) as ReturnType<ToolRegistry['toAISDKTools']>,
+              tools: offeredTools,
               system: effectiveSystemPrompt,
               signal: loopSignal,
               sessionID,
@@ -3401,6 +3410,10 @@ export class SessionPrompt {
                 accumulatedReasoning += chunk.text
                 send('reasoning_delta', { delta: chunk.text, step })
               } else if (chunk.type === 'text-delta' && chunk.text) {
+                if ((chunk as { promotedFromReasoning?: boolean }).promotedFromReasoning) {
+                  deferredPromotedReasoning += chunk.text
+                  continue
+                }
                 stepText += chunk.text
                 accumulatedText += chunk.text
                 send('text_delta', { delta: chunk.text, step })
@@ -3435,9 +3448,47 @@ export class SessionPrompt {
                     stepEstimate = { tin, tout }
                 }
                 if (chunk.finishReason === 'stop' && toolCalls.length === 0) {
-                  if (!accumulatedText.trim() && accumulatedReasoning.trim()) {
-                    accumulatedText = accumulatedReasoning.trim()
-                    send('text_delta', { delta: accumulatedText, step })
+                  const reasoningOnlyText = (
+                    stepReasoning || deferredPromotedReasoning
+                  ).trim()
+                  const isReasoningOnlyStep =
+                    stepText.trim().length === 0 && reasoningOnlyText.length > 0
+                  if (
+                    hasOfferedTools &&
+                    isReasoningOnlyStep &&
+                    reasoningOnlyNudgeCount < 1 &&
+                    step < MAX_STEPS
+                  ) {
+                    reasoningOnlyNudgeCount++
+                    reasoningNudgeTriggered = true
+                    for await (const tail of stream) {
+                      if (tail.type === 'usage-report') {
+                        const tu = tail.usage
+                        if (tu) {
+                          if (stepEstimate) {
+                            totalTokensIn -= stepEstimate.tin
+                            totalTokensOut -= stepEstimate.tout
+                            stepEstimate = null
+                          }
+                          totalTokensIn += Number(tu.inputTokens ?? tu.prompt_tokens ?? 0) || 0
+                          totalTokensOut += Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
+                        }
+                      }
+                    }
+                    messages.push({ role: 'assistant', content: reasoningOnlyText })
+                    messages.push({
+                      role: 'user',
+                      content:
+                        'Your previous response only output internal reasoning without calling any tools or giving a final answer. Invoke the required tool(s) now to inspect the codebase and verify before answering, or provide your direct final answer.',
+                    })
+                    break
+                  }
+                  if (!accumulatedText.trim()) {
+                    const promoted = (deferredPromotedReasoning || accumulatedReasoning).trim()
+                    if (promoted) {
+                      accumulatedText = promoted
+                      send('text_delta', { delta: accumulatedText, step })
+                    }
                   }
                   // Flush any remaining batched text before exiting
                   if (accumulatedText.length !== lastPersistedLen) {
@@ -3548,10 +3599,36 @@ export class SessionPrompt {
           break loop
         }
 
+        if (reasoningNudgeTriggered) {
+          continue loop
+        }
+
+        const stepReasoningFallback = (stepReasoning || deferredPromotedReasoning).trim()
+        if (
+          hasOfferedTools &&
+          toolCalls.length === 0 &&
+          stepText.trim().length === 0 &&
+          stepReasoningFallback.length > 0 &&
+          reasoningOnlyNudgeCount < 1 &&
+          step < MAX_STEPS
+        ) {
+          reasoningOnlyNudgeCount++
+          messages.push({ role: 'assistant', content: stepReasoningFallback })
+          messages.push({
+            role: 'user',
+            content:
+              'Your previous response only output internal reasoning without calling any tools or giving a final answer. Invoke the required tool(s) now to inspect the codebase and verify before answering, or provide your direct final answer.',
+          })
+          continue loop
+        }
+
         // If accumulatedText is still empty but we have reasoning and no tool calls, promote it
-        if (!accumulatedText.trim() && accumulatedReasoning.trim() && toolCalls.length === 0) {
-          accumulatedText = accumulatedReasoning.trim()
-          send('text_delta', { delta: accumulatedText, step })
+        if (!accumulatedText.trim() && toolCalls.length === 0) {
+          const promoted = (deferredPromotedReasoning || accumulatedReasoning).trim()
+          if (promoted) {
+            accumulatedText = promoted
+            send('text_delta', { delta: accumulatedText, step })
+          }
         }
         // Ensure any remaining batched text is persisted before tool execution / loop exit
         if (accumulatedText.length !== lastPersistedLen) {

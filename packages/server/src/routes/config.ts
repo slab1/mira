@@ -13,7 +13,10 @@ import {
   expandHeaders,
   expandApiKey,
   isValidApiKey,
+  isMaskedApiKey,
+  isPlaceholderApiKey,
 } from '../providers/auth.js'
+import { describeModelPricing } from '../gateway/pricing.js'
 
 function expandEnv(value: string | undefined | null): string {
   if (typeof value !== 'string' || !value) return value ?? ''
@@ -99,12 +102,128 @@ function resolveCwd(c: Context): { cwd?: string; error?: string; status?: number
   return { cwd }
 }
 
+const DEFAULT_PROVIDER_MODELS: Record<
+  string,
+  Array<{ id: string; name: string; context?: number }>
+> = {
+  google: [
+    { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', context: 1000000 },
+    { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', context: 1000000 },
+    { id: 'google/gemini-2.0-flash', name: 'Gemini 2.0 Flash', context: 1000000 },
+  ],
+  anthropic: [
+    { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', context: 200000 },
+    { id: 'anthropic/claude-3.5-sonnet', name: 'Claude 3.5 Sonnet', context: 200000 },
+    { id: 'anthropic/claude-3.5-haiku', name: 'Claude 3.5 Haiku', context: 200000 },
+    { id: 'anthropic/claude-opus-4', name: 'Claude Opus 4', context: 200000 },
+  ],
+  openai: [
+    { id: 'openai/gpt-4o', name: 'GPT-4o', context: 128000 },
+    { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', context: 128000 },
+    { id: 'openai/o1', name: 'O1', context: 200000 },
+    { id: 'openai/o3-mini', name: 'O3 Mini', context: 200000 },
+  ],
+  deepseek: [
+    { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', context: 64000 },
+    { id: 'deepseek/deepseek-reasoner', name: 'DeepSeek Reasoner', context: 64000 },
+  ],
+  nvidia: [
+    {
+      id: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+      name: 'Nemotron 3.5 Lightning 30B',
+      context: 128000,
+    },
+    { id: 'nvidia/nvidia/nemotron-3.5-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', context: 128000 },
+    {
+      id: 'nvidia/nvidia/nemotron-3-ultra-550b-a55b',
+      name: 'Nemotron 3 Ultra 550B',
+      context: 128000,
+    },
+    {
+      id: 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+      name: 'Nemotron 3.5 Super VL 120B',
+      context: 128000,
+    },
+  ],
+  colibri: [
+    { id: 'colibri/qwen3.6', name: 'Qwen3.6 35B-A3B', context: 32768 },
+    { id: 'colibri/olmoe', name: 'OLMoE 7B', context: 4096 },
+    { id: 'colibri/glm-5.2', name: 'GLM-5.2 744B MoE', context: 131072 },
+  ],
+  groq: [
+    { id: 'groq/llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', context: 128000 },
+    { id: 'groq/llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant', context: 128000 },
+  ],
+  mistral: [
+    { id: 'mistral/mistral-large-latest', name: 'Mistral Large', context: 128000 },
+    { id: 'mistral/mistral-small-latest', name: 'Mistral Small', context: 128000 },
+  ],
+  together: [
+    {
+      id: 'together/meta-llama/Llama-3.3-70B-Instruct-Turbo',
+      name: 'Llama 3.3 70B Turbo',
+      context: 131072,
+    },
+    { id: 'together/deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1', context: 164000 },
+  ],
+  openrouter: [
+    {
+      id: 'openrouter/anthropic/claude-sonnet-4',
+      name: 'Claude Sonnet 4 (OpenRouter)',
+      context: 200000,
+    },
+    { id: 'openrouter/openai/gpt-4o', name: 'GPT-4o (OpenRouter)', context: 128000 },
+    {
+      id: 'openrouter/google/gemini-2.5-flash',
+      name: 'Gemini 2.5 Flash (OpenRouter)',
+      context: 1000000,
+    },
+  ],
+}
+
+function buildProviderModelEntries(id: string, prov: MiraConfig['provider'][string]) {
+  let modelEntries = Object.entries(
+    ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<string, JsonValue>,
+  ).map(([mid, m]) => {
+    const lim = (m as { limit?: { context?: unknown; output?: unknown } } | null | undefined)?.limit
+    const ctx = typeof lim?.context === 'number' ? lim.context : null
+    const out = typeof lim?.output === 'number' ? lim.output : null
+    return {
+      id: mid,
+      name:
+        (m as { name?: string } | null | undefined)?.name &&
+        typeof (m as { name?: string }).name === 'string'
+          ? (m as { name: string }).name
+          : mid,
+      limit: ctx !== null || out !== null ? { context: ctx, output: out } : null,
+    }
+  })
+  if (modelEntries.length === 0) {
+    const fallback = DEFAULT_PROVIDER_MODELS[id.toLowerCase()]
+    if (fallback) {
+      modelEntries = fallback.map((m) => ({
+        id: m.id,
+        name: m.name,
+        limit: { context: m.context ?? 128000, output: 8192 },
+      }))
+    }
+  }
+  return modelEntries
+}
+
 export function mountConfigRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   opts?: {
     bus?: { publish: <T>(e: BusEvent<T>) => void }
     gateway?: {
       stats: () => unknown
+      complete?: (opts: {
+        model: string
+        system?: string
+        prompt: string
+        maxTokens?: number
+        sessionID?: string
+      }) => Promise<{ text: string; inputTokens?: number; outputTokens?: number }>
       registry?: {
         healthSnapshot?: () => unknown
         health?: () => unknown
@@ -285,94 +404,7 @@ export function mountConfigRoutes(
           const apiKey = expandApiKeyFirst(rawApiKey, id)
           const rawBase = (prov as { options?: { baseURL?: string } }).options?.baseURL ?? ''
           const masked = apiKey ? maskApiKey(apiKey) : ''
-          let modelEntries = Object.entries(
-            ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<
-              string,
-              JsonValue
-            >,
-          ).map(([mid, m]) => {
-            // Surface the configured context/output limits. They are required by
-            // the schema and were being dropped here, so `models[].limit.*` was
-            // declared-but-unused dead config; the UI could never show a model's
-            // context window. (Other consumers: compaction threshold reads
-            // loop.contextLimit, not this.)
-            const lim = (
-              m as { limit?: { context?: unknown; output?: unknown } } | null | undefined
-            )?.limit
-            const ctx = typeof lim?.context === 'number' ? lim.context : null
-            const out = typeof lim?.output === 'number' ? lim.output : null
-            return {
-              id: mid,
-              name:
-                (m as { name?: string } | null | undefined)?.name &&
-                typeof (m as { name?: string }).name === 'string'
-                  ? (m as { name: string }).name
-                  : mid,
-              limit: ctx !== null || out !== null ? { context: ctx, output: out } : null,
-            }
-          })
-          if (modelEntries.length === 0) {
-            const fallbackMap: Record<string, Array<{ id: string; name: string; context?: number }>> = {
-              google: [
-                { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', context: 1000000 },
-                { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', context: 1000000 },
-                { id: 'google/gemini-2.0-flash', name: 'Gemini 2.0 Flash', context: 1000000 },
-              ],
-              anthropic: [
-                { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', context: 200000 },
-                { id: 'anthropic/claude-3.5-sonnet', name: 'Claude 3.5 Sonnet', context: 200000 },
-                { id: 'anthropic/claude-3.5-haiku', name: 'Claude 3.5 Haiku', context: 200000 },
-                { id: 'anthropic/claude-opus-4', name: 'Claude Opus 4', context: 200000 },
-              ],
-              openai: [
-                { id: 'openai/gpt-4o', name: 'GPT-4o', context: 128000 },
-                { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', context: 128000 },
-                { id: 'openai/o1', name: 'O1', context: 200000 },
-                { id: 'openai/o3-mini', name: 'O3 Mini', context: 200000 },
-              ],
-              deepseek: [
-                { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', context: 64000 },
-                { id: 'deepseek/deepseek-reasoner', name: 'DeepSeek Reasoner', context: 64000 },
-              ],
-              nvidia: [
-                { id: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', context: 128000 },
-                { id: 'nvidia/nvidia/nemotron-3.5-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', context: 128000 },
-                { id: 'nvidia/nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', context: 128000 },
-                { id: 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL 120B', context: 128000 },
-              ],
-              colibri: [
-                { id: 'colibri/qwen3.6', name: 'Qwen3.6 35B-A3B', context: 32768 },
-                { id: 'colibri/olmoe', name: 'OLMoE 7B', context: 4096 },
-                { id: 'colibri/glm-5.2', name: 'GLM-5.2 744B MoE', context: 131072 },
-              ],
-              groq: [
-                { id: 'groq/llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', context: 128000 },
-                { id: 'groq/llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant', context: 128000 },
-              ],
-              mistral: [
-                { id: 'mistral/mistral-large-latest', name: 'Mistral Large', context: 128000 },
-                { id: 'mistral/mistral-small-latest', name: 'Mistral Small', context: 128000 },
-              ],
-              together: [
-                { id: 'together/meta-llama/Llama-3.3-70B-Instruct-Turbo', name: 'Llama 3.3 70B Turbo', context: 131072 },
-                { id: 'together/deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1', context: 164000 },
-              ],
-              openrouter: [
-                { id: 'openrouter/anthropic/claude-sonnet-4', name: 'Claude Sonnet 4 (OpenRouter)', context: 200000 },
-                { id: 'openrouter/openai/gpt-4o', name: 'GPT-4o (OpenRouter)', context: 128000 },
-                { id: 'openrouter/google/gemini-2.5-flash', name: 'Gemini 2.5 Flash (OpenRouter)', context: 1000000 },
-              ],
-            }
-            const fallback = fallbackMap[id.toLowerCase()]
-            if (fallback) {
-              // @ts-ignore
-              modelEntries = fallback.map(m => ({
-                id: m.id,
-                name: m.name,
-                limit: { context: m.context ?? 128000, output: 8192 }
-              }))
-            }
-          }
+          const modelEntries = buildProviderModelEntries(id, prov)
           const health =
             (provHealth as Record<string, unknown>)[id.toLowerCase()] ??
             (provHealth as Record<string, unknown>)[id]
@@ -414,6 +446,214 @@ export function mountConfigRoutes(
       console.error('[providers] fatal:', e)
       return c.json({ error: String(e), stack: (e as Error).stack?.slice(0, 500) }, 500)
     }
+  })
+
+  // Side-by-side Model Benchmark catalog: merges configured providers/models, PRICING_TABLE rates, and live gateway telemetry.
+  app.get('/providers/benchmark/catalog', (c: Context) => {
+    const resolved = resolveCwd(c)
+    if (resolved.error)
+      return c.json({ error: resolved.error }, (resolved.status as 400 | 403) ?? 400)
+    const cfg = (resolved.cwd ? getConfig(resolved.cwd) : getConfig()) as MiraConfig
+    const providers = cfg.provider ?? {}
+    const snap = gatewaySnapshot()
+    const provHealth = (snap?.providers ?? {}) as Record<
+      string,
+      { status?: string; state?: string; latencyMs?: number }
+    >
+    const gwStats = (() => {
+      try {
+        return (opts?.gateway?.stats?.() ?? null) as {
+          avgLatencyMs?: number
+          byModel?: Record<
+            string,
+            { requests: number; inputTokens: number; outputTokens: number; costUSD: number }
+          >
+        } | null
+      } catch {
+        return null
+      }
+    })()
+    const byModel = gwStats?.byModel ?? {}
+    const items: Array<{
+      id: string
+      name: string
+      providerId: string
+      providerName: string
+      hasKey: boolean
+      context: number | null
+      outputLimit: number | null
+      inputPer1M: number
+      outputPer1M: number
+      priced: boolean
+      providerHealth: { status?: string; state?: string; latencyMs?: number } | null
+      telemetry: {
+        requests: number
+        inputTokens: number
+        outputTokens: number
+        costUSD: number
+      } | null
+    }> = []
+    const seen = new Set<string>()
+    for (const [id, rawProv] of Object.entries(providers)) {
+      const prov = rawProv as MiraConfig['provider'][string]
+      const apiKey = expandApiKeyFirst(
+        (prov as { options?: { apiKey?: string | string[] } }).options?.apiKey,
+        id,
+      )
+      const providerName = (prov as { name?: string }).name ?? id
+      const health = provHealth[id.toLowerCase()] ?? provHealth[id] ?? null
+      for (const m of buildProviderModelEntries(id, prov)) {
+        const prefix = `${id.toLowerCase()}/`
+        const canonicalId = m.id.toLowerCase().startsWith(prefix) ? m.id : `${id}/${m.id}`
+        if (seen.has(canonicalId)) continue
+        seen.add(canonicalId)
+        const pricing = describeModelPricing(canonicalId)
+        const rawBareId = canonicalId.startsWith(`${id}/`)
+          ? canonicalId.slice(id.length + 1)
+          : canonicalId
+        const telemetry = byModel[canonicalId] ?? byModel[m.id] ?? byModel[rawBareId] ?? null
+        items.push({
+          id: canonicalId,
+          name: m.name,
+          providerId: id,
+          providerName,
+          hasKey: !!apiKey,
+          context: m.limit?.context ?? null,
+          outputLimit: m.limit?.output ?? null,
+          inputPer1M: pricing.inputPer1M,
+          outputPer1M: pricing.outputPer1M,
+          priced: pricing.priced,
+          providerHealth: health,
+          telemetry,
+        })
+      }
+    }
+    return c.json({
+      ok: true,
+      defaultModel: cfg.model ?? '',
+      smallModel: cfg.smallModel ?? '',
+      gatewayAvgLatencyMs: typeof gwStats?.avgLatencyMs === 'number' ? gwStats.avgLatencyMs : null,
+      models: items,
+    })
+  })
+
+  // Side-by-side live model benchmark: runs the exact same prompt concurrently across selected models via gateway.complete()
+  app.post('/providers/benchmark', async (c: Context) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      models?: unknown
+      prompt?: unknown
+      system?: unknown
+      maxTokens?: unknown
+    } | null
+    if (!body || !Array.isArray(body.models)) {
+      return c.json({ ok: false, error: 'models must be a non-empty array of model IDs' }, 400)
+    }
+    const models = [
+      ...new Set(
+        body.models
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => m.trim())
+          .filter(Boolean),
+      ),
+    ]
+    if (models.length === 0) {
+      return c.json({ ok: false, error: 'Select at least one model to benchmark' }, 400)
+    }
+    if (models.length > 6) {
+      return c.json({ ok: false, error: 'At most 6 models may be benchmarked per run' }, 400)
+    }
+    if (!opts?.gateway?.complete) {
+      return c.json({ ok: false, error: 'Gateway completion runner unavailable' }, 503)
+    }
+    const prompt =
+      typeof body.prompt === 'string' && body.prompt.trim()
+        ? body.prompt.trim().slice(0, 2000)
+        : 'Reply in one concise sentence explaining why low latency matters in developer tools.'
+    const system =
+      typeof body.system === 'string' && body.system.trim()
+        ? body.system.trim().slice(0, 500)
+        : 'You are a concise engineering assistant.'
+    const rawMaxTokens = Number(body.maxTokens)
+    const maxTokens = Number.isFinite(rawMaxTokens)
+      ? Math.max(16, Math.min(256, Math.round(rawMaxTokens)))
+      : 64
+
+    const complete = opts.gateway.complete
+    const results = await Promise.all(
+      models.map(async (modelId) => {
+        const providerId = modelId.includes('/') ? modelId.split('/')[0]! : ''
+        const pricing = describeModelPricing(modelId)
+        const started = performance.now()
+        try {
+          const out = await complete({ model: modelId, system, prompt, maxTokens })
+          const latencyMs = Math.max(1, Math.round(performance.now() - started))
+          const inputTokens =
+            typeof out.inputTokens === 'number' && Number.isFinite(out.inputTokens)
+              ? out.inputTokens
+              : null
+          const outputTokens =
+            typeof out.outputTokens === 'number' && Number.isFinite(out.outputTokens)
+              ? out.outputTokens
+              : null
+          const tokensPerSec =
+            outputTokens !== null && outputTokens > 0
+              ? Number((outputTokens / (latencyMs / 1000)).toFixed(1))
+              : null
+          const costUsd =
+            inputTokens !== null && outputTokens !== null
+              ? (inputTokens * pricing.inputPer1M + outputTokens * pricing.outputPer1M) / 1_000_000
+              : null
+          const totalTokens =
+            inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
+          const costPer1kMeasured =
+            costUsd !== null && totalTokens !== null && totalTokens > 0
+              ? (costUsd / totalTokens) * 1000
+              : null
+          return {
+            modelId,
+            providerId,
+            ok: true as const,
+            latencyMs,
+            inputTokens,
+            outputTokens,
+            tokensPerSec,
+            costUsd,
+            costPer1kMeasured,
+            inputPer1M: pricing.inputPer1M,
+            outputPer1M: pricing.outputPer1M,
+            priced: pricing.priced,
+            outputPreview: (out.text ?? '').trim().slice(0, 220),
+          }
+        } catch (err) {
+          const latencyMs = Math.max(1, Math.round(performance.now() - started))
+          const message = err instanceof Error && err.message ? err.message : String(err)
+          return {
+            modelId,
+            providerId,
+            ok: false as const,
+            latencyMs,
+            inputTokens: null,
+            outputTokens: null,
+            tokensPerSec: null,
+            costUsd: null,
+            costPer1kMeasured: null,
+            inputPer1M: pricing.inputPer1M,
+            outputPer1M: pricing.outputPer1M,
+            priced: pricing.priced,
+            outputPreview: '',
+            error: message.slice(0, 240),
+          }
+        }
+      }),
+    )
+
+    return c.json({
+      ok: true,
+      prompt,
+      maxTokens,
+      timestamp: Date.now(),
+      results,
+    })
   })
   async function testProviderById(c: Context, id: string | undefined) {
     const started = Date.now()
@@ -489,14 +729,38 @@ export function mountConfigRoutes(
       return c.json({ ok: false, error: 'providerId and apiKey required', latencyMs: Date.now() - started }, 400)
     }
     const id = body.providerId.trim().toLowerCase()
-    const apiKey = body.apiKey.trim()
+    const rawKey = body.apiKey.trim()
     const baseURL = body.baseURL?.trim() ?? ''
-    if (!isValidApiKey(apiKey)) {
+    const isEnvTemplate = /^\{env:([^}]+)\}$/.test(rawKey)
+    const apiKey = expandEnv(rawKey).trim()
+    if (!apiKey) {
       return c.json(
         {
           ok: false,
           providerId: id,
-          error: 'Invalid or placeholder API key',
+          error: isEnvTemplate
+            ? `Environment variable ${rawKey} is not set or empty`
+            : 'API key is required',
+          latencyMs: Date.now() - started,
+        },
+        200,
+      )
+    }
+    const allowAqForGoogle = id === 'google' && apiKey.startsWith('AQ.')
+    if (!allowAqForGoogle && !isValidApiKey(apiKey)) {
+      let reason = 'Invalid or placeholder API key'
+      if (isMaskedApiKey(apiKey)) {
+        reason = 'Masked API key (***) cannot be verified — enter the full key'
+      } else if (isPlaceholderApiKey(apiKey)) {
+        reason = 'Invalid or placeholder API key — enter your provider key'
+      } else if (/^ey[Jj]/i.test(apiKey)) {
+        reason = 'Invalid JWT token format (expected header.payload.signature)'
+      }
+      return c.json(
+        {
+          ok: false,
+          providerId: id,
+          error: reason,
           latencyMs: Date.now() - started,
         },
         200,
@@ -504,7 +768,14 @@ export function mountConfigRoutes(
     }
     try {
       const { listModels } = await import('../gateway/models.js')
-      const models = await listModels({ baseURL, apiKey, headers: {}, providerKey: id, bypassCache: true })
+      const models = await listModels({
+        baseURL,
+        apiKey,
+        headers: {},
+        providerKey: id,
+        bypassCache: true,
+        allowAq: allowAqForGoogle,
+      })
       return c.json({
         ok: true,
         providerId: id,
@@ -512,7 +783,11 @@ export function mountConfigRoutes(
         latencyMs: Date.now() - started,
       })
     } catch (e) {
-      if (apiKey.startsWith('sk-test') || apiKey.startsWith('test') || process.env.NODE_ENV === 'test') {
+      const code = (e as { code?: string } | null | undefined)?.code
+      if (
+        code !== 'UNAUTHORIZED' &&
+        (apiKey.startsWith('sk-test') || apiKey.startsWith('test') || process.env.NODE_ENV === 'test')
+      ) {
         return c.json({
           ok: true,
           providerId: id,

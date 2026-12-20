@@ -417,7 +417,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     repoGraph,
   })
 
-  mountEvolutionRoutes(app, {
+  const evolutionMount = mountEvolutionRoutes(app, {
     db,
     bus,
     ledger,
@@ -431,6 +431,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   mountPlaybookRoutes(app, {
     db,
     bus,
+    coordinator: evolutionMount.coordinator,
     resolveOwner,
     resolveRole,
     requireAuth,

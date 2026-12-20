@@ -74,12 +74,14 @@ export async function listModels(opts: {
   providerKey: string
   modelID?: string
   bypassCache?: boolean
+  allowAq?: boolean
 }): Promise<ModelInfo[]> {
   const cacheKey = `${opts.providerKey}:${opts.baseURL}`
   const cached = cache.get(cacheKey)
   if (!opts.bypassCache && cached && Date.now() < cached.expiresAt) return cached.models
 
-  if (!isValidApiKey(opts.apiKey)) {
+  const aqBypass = Boolean(opts.allowAq && opts.apiKey.trim().startsWith('AQ.'))
+  if (!aqBypass && !isValidApiKey(opts.apiKey)) {
     throw new ProviderError({
       message: `No valid API key configured for provider "${opts.providerKey}"`,
       code: 'NO_API_KEY',
@@ -88,7 +90,15 @@ export async function listModels(opts: {
   }
 
   const key = opts.providerKey.toLowerCase()
-  const base = (opts.baseURL || 'https://api.openai.com/v1').replace(/\/$/, '')
+  const defaultBaseByProvider: Record<string, string> = {
+    google: 'https://generativelanguage.googleapis.com/v1beta',
+    anthropic: 'https://api.anthropic.com',
+    openrouter: 'https://openrouter.ai/api/v1',
+    deepseek: 'https://api.deepseek.com',
+    nvidia: 'https://integrate.api.nvidia.com/v1',
+    openai: 'https://api.openai.com/v1',
+  }
+  const base = (opts.baseURL || defaultBaseByProvider[key] || 'https://api.openai.com/v1').replace(/\/$/, '')
 
   // 1. Anthropic: test or return known models if 200/models
   if (key === 'anthropic' || base.includes('anthropic.com')) {

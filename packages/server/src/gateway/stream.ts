@@ -90,7 +90,7 @@ export async function liveOpenAIStream(ctx: {
   // one when we captured it; when it is missing (thinking disabled, history reloaded from the DB),
   // send Google's documented bypass value rather than failing the whole run.
   const needsSigFallback =
-    /generativelanguage\.googleapis\.com/.test(baseURL) && /gemini-3/i.test(modelID)
+    /generativelanguage\.googleapis\.com/.test(baseURL) && /gemini-(?:3|4)/i.test(modelID)
 
   for (const m of opts.messages) {
     const isContentArray = Array.isArray(m.content)
@@ -457,7 +457,11 @@ export async function liveOpenAIStream(ctx: {
               pendingChunks.filter((c) => c.type === 'tool-call').length === 0
             ) {
               hasEmittedText = true
-              pendingChunks.push({ type: 'text-delta', text: accumulatedReasoning })
+              pendingChunks.push({
+                type: 'text-delta',
+                text: accumulatedReasoning,
+                promotedFromReasoning: true,
+              })
             }
             pendingChunks.push({
               type: 'finish',
@@ -555,7 +559,9 @@ export async function liveOpenAIStream(ctx: {
       }
 
       // Flush any remaining tool calls (stream ended without finish_reason)
+      let flushedToolCalls = false
       if (toolCallAccum.size > 0) {
+        flushedToolCalls = true
         for (const [id, acc] of toolCallAccum) {
           const assembled = acc.argsFragments.join('')
           let args: Record<string, JsonValue> = {}
@@ -580,9 +586,9 @@ export async function liveOpenAIStream(ctx: {
       }
 
       // If no text was ever emitted, but reasoning was accumulated and no tool calls, promote reasoning to text
-      if (!hasEmittedText && accumulatedReasoning.trim().length > 0) {
+      if (!hasEmittedText && !flushedToolCalls && accumulatedReasoning.trim().length > 0) {
         hasEmittedText = true
-        yield { type: 'text-delta', text: accumulatedReasoning }
+        yield { type: 'text-delta', text: accumulatedReasoning, promotedFromReasoning: true }
       }
 
       // Ensure finish is always emitted

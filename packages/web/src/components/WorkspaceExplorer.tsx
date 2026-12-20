@@ -151,6 +151,8 @@ export function WorkspaceExplorer(props: {
   cwd?: string
   sessionId?: string
   globalSearch?: string
+  requestedPath?: string | null
+  onRequestedPathHandled?: () => void
   isMobile?: boolean
   onAttachToChat: (path: string) => void
   onOpenChanges: () => void
@@ -285,6 +287,26 @@ export function WorkspaceExplorer(props: {
       setIsEditing(false)
       void fetchTreeAndGit()
     }
+  })
+
+  createEffect(() => {
+    const target = props.requestedPath?.trim()
+    if (!target) return
+    const parts = target.split('/').filter(Boolean)
+    if (parts.length > 1) {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev)
+        for (let i = 1; i < parts.length; i++) {
+          next.add(parts.slice(0, i).join('/'))
+        }
+        return next
+      })
+    }
+    setFocusedTreePath(target)
+    if (untrack(selectedPath) !== target) {
+      void loadFile(target)
+    }
+    props.onRequestedPathHandled?.()
   })
 
   const filteredEntries = createMemo(() => {

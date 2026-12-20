@@ -546,7 +546,7 @@ export function createSettingsStore() {
       description: s.description || `Skill: ${s.name}`,
       source: 'skill' as const,
     }))
-    // Synthetic /connect & /me commands (always available, even if server doesn't list them)
+    // Synthetic /connect, /me, & chat workflow commands (always available, even if server doesn't list them)
     const synthetic: CommandEntry[] = [
       {
         name: '/me',
@@ -557,6 +557,26 @@ export function createSettingsStore() {
         name: '/connect',
         description: 'Connect a provider — add API key (e.g. /connect openai)',
         source: 'command' as const,
+      },
+      {
+        name: '/research',
+        description: 'Run live online deep research with citations & editable plan',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/fanout',
+        description: 'Fan out competing hypotheses: /fanout Option A | Option B',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/checkpoint',
+        description: 'Save a named session checkpoint (files, chat & todos): /checkpoint [label]',
+        source: 'built-in' as const,
+      },
+      {
+        name: '/playbook',
+        description: 'Bind an approved operational playbook: /playbook <id> <prompt>',
+        source: 'built-in' as const,
       },
     ]
     // Deduplicate by name
