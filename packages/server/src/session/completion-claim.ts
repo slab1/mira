@@ -1,0 +1,34 @@
+/**
+ * Flag-only guard: when an answer claims a file change was made but no write-type tool call
+ * succeeded in the turn, append a short factual note. It never rewrites the model's text.
+ */
+
+/** Tools whose success means files may have changed. bash is included because it can modify files. */
+export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
+  'write',
+  'edit',
+  'patch',
+  'multiedit',
+  'bash',
+])
+
+const CLAIM_PATTERNS: readonly RegExp[] = [
+  /\b(?:I(?:'ve| have)?|we(?:'ve| have)?)\s+(?:now\s+|successfully\s+)*(?:changed|updated|fixed|applied|edited|modified|replaced|patched|made the (?:change|fix|edit))\b/i,
+  /(?<!\bno\s)\b(?:the\s+)?(?:fix|change|edit|patch|update)s?\s+(?:has|have|is|was|were)\s+(?:now\s+|been\s+|successfully\s+)*(?:applied|made|done|complete|completed)\b/i,
+  /\bthe\s+fix\s+is\s+confirmed\b/i,
+  /\b(?:the\s+)?(?:fix|change|edit|patch)\s+is\s+(?:confirmed\s+(?:and\s+)?)?(?:in place|live)\b/i,
+]
+
+export const UNVERIFIED_EDIT_NOTE =
+  '[Mira: this answer says a change was made, but no file-modifying tool call succeeded in this turn. Treat the change as NOT applied.]'
+
+export function claimsFileChange(text: string): boolean {
+  return CLAIM_PATTERNS.some((re) => re.test(text))
+}
+
+/** Returns the note to append, or null. `successfulMutations` counts non-error MUTATING_TOOLS results. */
+export function unverifiedEditNote(text: string, successfulMutations: number): string | null {
+  if (successfulMutations > 0) return null
+  if (text.includes(UNVERIFIED_EDIT_NOTE)) return null
+  return claimsFileChange(text) ? UNVERIFIED_EDIT_NOTE : null
+}
