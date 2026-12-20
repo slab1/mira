@@ -133,7 +133,7 @@ export class VariantWorkspace {
         const origin: 'git-worktree' | 'copy' =
           ws.isolationMode === 'worktree' ? 'git-worktree' : 'copy'
 
-        const applier = new Applier({}, { rootDir: ws.workingDirectory })
+        const applier = new Applier({}, { rootDir: ws.workingDirectory, allowWrite: true })
         const applied = await applier.apply(patch, verifyResult)
         if (!applied.applied) {
           this.workspaceManager.removeWorkspace(ws.workspaceId)
@@ -156,7 +156,10 @@ export class VariantWorkspace {
         }
         this.live.set(proposalId, candidate)
         this.persistRow(candidate, 'active', now)
-        return { candidate, reason: `materialized ${origin} via WorkspaceManager (${ws.workspaceId})` }
+        return {
+          candidate,
+          reason: `materialized ${origin} via WorkspaceManager (${ws.workspaceId})`,
+        }
       } catch (e) {
         if (managedWsId) {
           try {
@@ -175,7 +178,7 @@ export class VariantWorkspace {
       // Apply into the COPY. No db is passed, so the pre-image is not snapshotted
       // into the evolution marker session — the worktree is disposable and there
       // is nothing to roll back to.
-      const applier = new Applier({}, { rootDir: dir })
+      const applier = new Applier({}, { rootDir: dir, allowWrite: true })
       const applied = await applier.apply(patch, verifyResult)
       if (!applied.applied) {
         this.removeTree(dir, origin)

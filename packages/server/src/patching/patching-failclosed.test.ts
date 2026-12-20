@@ -29,6 +29,32 @@ const patch = (): Patch =>
     createdAt: 0,
   }) as unknown as Patch
 
+describe('Applier writes are an explicit capability', () => {
+  test('default Applier refuses to write and leaves the file untouched', async () => {
+    const d = repo()
+    const f = join(d, 'packages/server/src/tools/x.ts')
+    const before = readFileSync(f, 'utf8')
+    const r = await new Applier({}, { rootDir: d }).apply(patch(), { verified: true, reason: 'ok' })
+    expect(r.applied).toBe(false)
+    expect(r.reason).toContain('allowWrite=false')
+    expect(readFileSync(f, 'utf8')).toBe(before)
+  })
+
+  test('allowWrite:true applies; protected targets are still refused first', async () => {
+    const d = repo()
+    const a = new Applier({}, { rootDir: d, allowWrite: true })
+    expect((await a.apply(patch(), { verified: true, reason: 'ok' })).applied).toBe(true)
+    mkdirSync(join(d, 'packages/server/src/auth'), { recursive: true })
+    writeFileSync(join(d, 'packages/server/src/auth/roles.ts'), 'export const a = 1\n')
+    const r = await a.apply(
+      { ...patch(), targetFile: 'packages/server/src/auth/roles.ts' },
+      { verified: true, reason: 'ok' },
+    )
+    expect(r.applied).toBe(false)
+    expect(r.reason).toContain('control-plane')
+  })
+})
+
 describe('Applier fails closed when it cannot snapshot a rollback pre-image', () => {
   test('snapshot error with a db supplied: nothing is written', async () => {
     const d = repo()
@@ -39,7 +65,7 @@ describe('Applier fails closed when it cannot snapshot a rollback pre-image', ()
         },
       },
     } as never
-    const applier = new Applier({ db }, { rootDir: d })
+    const applier = new Applier({ db }, { rootDir: d, allowWrite: true })
     const before = readFileSync(join(d, 'packages/server/src/tools/x.ts'), 'utf8')
     const r = await applier.apply(patch(), { verified: true, reason: 'ok' })
     expect(r.applied).toBe(false)
@@ -49,7 +75,10 @@ describe('Applier fails closed when it cannot snapshot a rollback pre-image', ()
 
   test('no db supplied (disposable variant copy): still applies', async () => {
     const d = repo()
-    const r = await new Applier({}, { rootDir: d }).apply(patch(), { verified: true, reason: 'ok' })
+    const r = await new Applier({}, { rootDir: d, allowWrite: true }).apply(patch(), {
+      verified: true,
+      reason: 'ok',
+    })
     expect(r.applied).toBe(true)
     expect(readFileSync(join(d, 'packages/server/src/tools/x.ts'), 'utf8')).toContain(
       'improvement note',

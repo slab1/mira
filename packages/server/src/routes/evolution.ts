@@ -84,7 +84,11 @@ import { ShadowComparison } from '../shadow/comparison.js'
 import { GeneralizationGate } from '../evolution/generalization.js'
 import { BoundedLoopContextManager } from '../evolution/context-budget.js'
 import { EvolutionLineageStore, type GenerationStatus } from '../evolution/lineage.js'
-import { BanditSearchEngine, type SearchCandidateInput, type SearchStepOptions } from '../evolution/bandit.js'
+import {
+  BanditSearchEngine,
+  type SearchCandidateInput,
+  type SearchStepOptions,
+} from '../evolution/bandit.js'
 
 export interface EvolutionRouteDeps {
   db: MiraDB
@@ -2077,7 +2081,8 @@ export function mountEvolutionRoutes(
           .map((cand) => ({
             strategyArm: typeof cand.strategyArm === 'string' ? cand.strategyArm : undefined,
             title: typeof cand.title === 'string' ? cand.title.slice(0, 160) : undefined,
-            targetFile: typeof cand.targetFile === 'string' ? cand.targetFile.slice(0, 300) : undefined,
+            targetFile:
+              typeof cand.targetFile === 'string' ? cand.targetFile.slice(0, 300) : undefined,
             patch: cand.patch.slice(0, 15_000),
             summary: typeof cand.summary === 'string' ? cand.summary.slice(0, 400) : undefined,
             trainCaseIds: Array.isArray(cand.trainCaseIds)
@@ -2138,7 +2143,11 @@ export function mountEvolutionRoutes(
     }
     if (expectedHash && expectedHash !== existing.patchHash) {
       return c.json(
-        { ok: false, error: 'artifact hash mismatch: candidate changed since approval request', id },
+        {
+          ok: false,
+          error: 'artifact hash mismatch: candidate changed since approval request',
+          id,
+        },
         400,
       )
     }
@@ -2147,7 +2156,10 @@ export function mountEvolutionRoutes(
     const promoProp = propose(
       diagnose({
         failure: existing.summary || existing.title,
-        evidence: { generationId: existing.id, patchHash: existing.patchHash } as unknown as JsonValue,
+        evidence: {
+          generationId: existing.id,
+          patchHash: existing.patchHash,
+        } as unknown as JsonValue,
         timestamp: Date.now(),
         source: 'lineage_promote',
       }),
@@ -2158,7 +2170,11 @@ export function mountEvolutionRoutes(
     approvalGate.requestApproval(
       promoProp,
       AutonomyLevels.Suggest,
-      { level: 'high', score: 0.9, reasons: ['recursive baseline promotion requires human approval'] },
+      {
+        level: 'high',
+        score: 0.9,
+        reasons: ['recursive baseline promotion requires human approval'],
+      },
       artifact,
     )
     const expectedArtifactDigest = expectedHash ? artifactHash(artifact) : undefined
@@ -2172,7 +2188,10 @@ export function mountEvolutionRoutes(
       expectedArtifactDigest ? { expectedHash: expectedArtifactDigest } : undefined,
     )
     if (!gateDecision.approved) {
-      return c.json({ ok: false, error: gateDecision.reason ?? 'approval gate rejected promotion', id }, 403)
+      return c.json(
+        { ok: false, error: gateDecision.reason ?? 'approval gate rejected promotion', id },
+        403,
+      )
     }
 
     let appliedToWorkspace = false
@@ -2185,20 +2204,21 @@ export function mountEvolutionRoutes(
       })
       if (!built) {
         return c.json(
-          { ok: false, error: 'fail-closed: promoted generation diff is not appliable to configured repoRoot', id },
+          {
+            ok: false,
+            error: 'fail-closed: promoted generation diff is not appliable to configured repoRoot',
+            id,
+          },
           400,
         )
       }
-      const applier = new Applier({ bus, db }, { rootDir: deps.repoRoot })
+      const applier = new Applier({ bus, db }, { rootDir: deps.repoRoot, allowWrite: true })
       const applied = await applier.apply(
         { ...built.patch, id: promoProp.id },
         { verified: true, reason: `human-promoted generation ${existing.id} by ${approver}` },
       )
       if (!applied.applied) {
-        return c.json(
-          { ok: false, error: `workspace apply failed: ${applied.reason}`, id },
-          400,
-        )
+        return c.json({ ok: false, error: `workspace apply failed: ${applied.reason}`, id }, 400)
       }
       appliedToWorkspace = true
       rollbackManager.createRollbackPoint(promoProp.id, [promoProp.id])

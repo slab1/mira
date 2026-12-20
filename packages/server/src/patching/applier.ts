@@ -29,6 +29,13 @@ export interface ApplyResult {
 export interface ApplierConfig {
   rootDir?: string
   dryRun?: boolean
+  /**
+   * Writing files is an explicit capability. Default false: apply() verifies and refuses without
+   * touching disk. Only a caller that has already passed its own gate (the governance-gated
+   * direct-apply path, the human-approved promotion route) or that targets a disposable copy
+   * (variant workspaces) may pass true.
+   */
+  allowWrite?: boolean
 }
 
 /**
@@ -56,6 +63,7 @@ export class Applier {
     this.config = {
       rootDir: resolveMiraRepoRoot(config.rootDir),
       dryRun: config.dryRun ?? false,
+      allowWrite: config.allowWrite ?? false,
     }
   }
 
@@ -114,6 +122,14 @@ export class Applier {
       return {
         applied: false,
         reason: protectedReason,
+        patchId: patch.id,
+        targetFile: patch.targetFile,
+      }
+    }
+    if (!this.config.allowWrite) {
+      return {
+        applied: false,
+        reason: 'writes are not enabled for this Applier (allowWrite=false); nothing was changed',
         patchId: patch.id,
         targetFile: patch.targetFile,
       }
