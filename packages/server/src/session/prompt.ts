@@ -51,6 +51,7 @@ import {
   type LoadedPlaybookEntry,
 } from '../playbooks/loader.js'
 import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
+import { MUTATING_TOOLS, unverifiedEditNote } from './completion-claim.js'
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
 import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
@@ -2903,6 +2904,7 @@ export class SessionPrompt {
       let preflightBlocked = false
       const observedPlaybookToolCalls: ProofToolCallRecord[] = []
       let playbookMutatingCallCount = 0
+      let successfulMutationCount = 0
 
       if (opts.playbookId) {
         const loaded = await loadPlaybookById(opts.playbookId, undefined, this.deps.db)
@@ -3465,9 +3467,7 @@ export class SessionPrompt {
                     stepEstimate = { tin, tout }
                 }
                 if (chunk.finishReason === 'stop' && toolCalls.length === 0) {
-                  const reasoningOnlyText = (
-                    stepReasoning || deferredPromotedReasoning
-                  ).trim()
+                  const reasoningOnlyText = (stepReasoning || deferredPromotedReasoning).trim()
                   const isReasoningOnlyStep =
                     stepText.trim().length === 0 && reasoningOnlyText.length > 0
                   if (
@@ -3488,7 +3488,8 @@ export class SessionPrompt {
                             stepEstimate = null
                           }
                           totalTokensIn += Number(tu.inputTokens ?? tu.prompt_tokens ?? 0) || 0
-                          totalTokensOut += Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
+                          totalTokensOut +=
+                            Number(tu.outputTokens ?? tu.completion_tokens ?? 0) || 0
                         }
                       }
                     }
@@ -4305,6 +4306,7 @@ export class SessionPrompt {
         // ── finish-step: append tool results to context for next iteration ──
         messages.push({ role: 'assistant', content: stepText, toolCalls })
         for (const tr of toolResults) {
+          if (!tr.isError && MUTATING_TOOLS.has(tr.name)) successfulMutationCount++
           messages.push({
             role: 'tool',
             toolCallID: tr.toolCallID,
@@ -4316,6 +4318,15 @@ export class SessionPrompt {
 
         // Also persist accumulated text so far
         await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+      }
+
+      if (!turnHadError && !loopSignal.aborted) {
+        const claimNote = unverifiedEditNote(accumulatedText, successfulMutationCount)
+        if (claimNote) {
+          const appended = `\n\n${claimNote}`
+          accumulatedText += appended
+          send('text_delta', { delta: appended, step })
+        }
       }
 
       if (step >= MAX_STEPS && !turnHadError && !loopSignal.aborted) {
@@ -4609,10 +4620,7 @@ export class SessionPrompt {
           try {
             const resp = await this.streamResponse(sessionID, claimed.prompt)
             const bodyText = await resp.text()
-            if (
-              bodyText.includes('event: error\n') ||
-              bodyText.includes('event: aborted\n')
-            ) {
+            if (bodyText.includes('event: error\n') || bodyText.includes('event: aborted\n')) {
               this.followUpQueue.fail(claimed.id, 'follow-up turn did not finish cleanly', {
                 owner: followUpOwnerId,
               })
