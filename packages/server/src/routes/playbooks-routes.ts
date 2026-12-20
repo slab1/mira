@@ -24,6 +24,7 @@ import {
 } from '../playbooks/store.js'
 import { synthesizePlaybookProposalFromProofFailures } from '../playbooks/evolution-adapter.js'
 import type { EvolutionCoordinator } from '../evolution/coordinator.js'
+import { sessionVisibleTo } from '../auth/session-access.js'
 
 export interface PlaybookRouteDeps {
   db: MiraDB
@@ -34,6 +35,9 @@ export interface PlaybookRouteDeps {
   >
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => Role
+  ownerOfSession?: (id: string) => Promise<string | null>
+  orgOfSession?: (id: string) => Promise<string | null>
+  orgOfOwner?: (owner: string | null | undefined) => string | undefined
   requireAuth?: boolean
   playbooksDir?: string
 }
@@ -417,6 +421,21 @@ export function mountPlaybookRoutes(
     if (auth instanceof Response) return auth
     try {
       const sessionID = c.req.param('id')
+      if (deps.ownerOfSession && deps.resolveOwner && deps.db) {
+        const row = deps.db.sqlite
+          .prepare('SELECT owner_id, org_id FROM sessions WHERE id = ?')
+          .get(sessionID) as { owner_id?: string | null; org_id?: string | null } | undefined
+        if (row && row.owner_id) {
+          const visible = sessionVisibleTo(
+            { ownerID: row.owner_id, orgID: row.org_id ?? null },
+            auth.owner,
+            deps.orgOfOwner ?? (() => undefined),
+          )
+          if (!visible) {
+            return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
+          }
+        }
+      }
       const proof = getMissionProofBundle(deps.db, sessionID)
       const preflight = getMissionPreflightRecord(deps.db, sessionID)
       return c.json({ ok: true, proof: proof ?? null, preflight: preflight ?? null })

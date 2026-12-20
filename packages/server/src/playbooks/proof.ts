@@ -122,7 +122,7 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
 
   const snapshotCount = countSessionSnapshots(db, input.sessionID, turnStartedAt)
   const gitCleanFromRepo = input.gitDiffEmpty !== undefined ? input.gitDiffEmpty : checkGitWorkspaceClean(cwd)
-  const effectiveGitDiffEmpty = gitCleanFromRepo ?? true
+  const effectiveGitDiffEmpty = gitCleanFromRepo === true
 
   for (const reqCheck of playbook.proof.requiredChecks) {
     switch (reqCheck) {
