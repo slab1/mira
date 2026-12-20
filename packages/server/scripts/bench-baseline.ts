@@ -47,6 +47,7 @@ const parsePositiveInt = (raw: string | undefined, name: string): number | undef
 
 const reps = parsePositiveInt(val('reps'), 'reps') ?? 3
 const limit = parsePositiveInt(val('limit'), 'limit')
+const maxSteps = parsePositiveInt(val('max-steps'), 'max-steps')
 const judgeModel = process.env.MIRA_JUDGE_MODEL?.trim() || undefined
 
 const fmt = (m: Metric, d = 0) =>
@@ -67,6 +68,7 @@ const e = await runBenchmarkEvidence({
   judgeModel,
   repetitions: reps,
   limit,
+  maxSteps,
   suite: val('suite') === 'tools' ? 'tools' : 'stage1',
 })
 const out = val('out') ?? '.mira-eval'
@@ -120,7 +122,7 @@ const md = [
   heading,
   ...e.notes.map((n) => `> ${n}`),
   '',
-  `judge ${e.judge} (llm=${llmJudged}, heuristic=${heuristicJudged}${judgeModel ? `, model=${judgeModel}` : ''}); suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, profile ${profile}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
+  `judge ${e.judge} (llm=${llmJudged}, heuristic=${heuristicJudged}${judgeModel ? `, model=${judgeModel}` : ''}); suite ${e.suite} (${e.suiteHash.slice(0, 12)}), config ${e.configHash.slice(0, 12)}, profile ${profile}, max steps ${maxSteps ?? (e.suite === 'tools' ? 10 : 6)}, model ${e.model ?? 'n/a'}, ${e.repetitions} reps`,
   `runs ${s.totalRuns}, successes ${s.successfulRuns}, pass rate ${(s.passRate * 100).toFixed(1)}%, avg score ${avgScore === null ? 'n/a' : avgScore.toFixed(3)}`,
   '',
   '| metric | measured runs | total | mean |',
