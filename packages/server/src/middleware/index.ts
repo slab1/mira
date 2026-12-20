@@ -8,6 +8,7 @@ import {
   choosePeerIP,
   isSSERoute,
 } from '../rate-limit.js'
+import { isProduction } from '../auth/dev-mode.js'
 
 export interface MiddlewareDeps {
   CORS_ORIGIN_LIST: string[]
@@ -44,9 +45,10 @@ export function mountMiddleware(
   // When an explicit list is configured (prod), only origins in the list are
   // allowed; localhost is denied unless MIRA_ALLOW_LOCALHOST=1.
   const isVscodeOrigin = (origin: string): boolean =>
-    origin.startsWith('vscode-webview://') ||
-    origin.startsWith('vscode-file://') ||
-    origin.startsWith('vscode:')
+    !/[\r\n\s]/.test(origin) &&
+    (origin.startsWith('vscode-webview://') ||
+      origin.startsWith('vscode-file://') ||
+      origin.startsWith('vscode:'))
   const isLocalDevOrigin = (origin: string): boolean => {
     try {
       const u = new URL(origin)
@@ -128,11 +130,13 @@ export function mountMiddleware(
         }
   app.use('*', cors(corsOrigin))
 
-  // Assign a stable request id once per request
+  // Assign a stable request id once per request and baseline HTTP security headers
   app.use('*', (c: Context, next: () => Promise<void>) => {
     const requestId = c.get('requestId') ?? crypto.randomUUID()
     c.set('requestId', requestId)
     c.header('X-Request-Id', requestId)
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Referrer-Policy', 'no-referrer')
     return next()
   })
 
@@ -179,7 +183,11 @@ export function mountMiddleware(
   // Scrapers must send a bearer token. Deployments with no credentials configured
   // are unaffected — the whole gate below is skipped when REQUIRED_TOKEN is empty
   // and no API keys are issued.
-  const PUBLIC_PATHS = new Set(['/healthz', '/webhooks/github', '/auth/token', '/__mira/token'])
+  const PUBLIC_PATHS = new Set(
+    isProduction() || process.env.MIRA_STRICT_AUTH === '1'
+      ? ['/healthz', '/webhooks/github']
+      : ['/healthz', '/webhooks/github', '/auth/token', '/__mira/token'],
+  )
   const isPublicUiPath = (p: string) => {
     // Normalize traversal: /assets/../session -> /session (not public) (P3-5)
     let normalized = p

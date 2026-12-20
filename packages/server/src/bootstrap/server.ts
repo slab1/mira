@@ -270,7 +270,9 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     knowledge: learning.knowledge,
     authorizedSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
+    sessionOwnerCache,
   })
 
   mountCheckpointRoutes(app, {
@@ -278,6 +280,9 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     bus,
     prompt,
     authorizedSession,
+    resolveRole,
+    bearerOf,
+    sessionOwnerCache,
   })
 
   mountResearchRoutes(app, {
@@ -303,6 +308,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     orgOfOwner,
     orgOfSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
     sessionOwnerCache,
@@ -356,6 +362,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     orgOfOwner,
     orgOfSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
     API_KEY_OWNERS: apiKeys,
     sessionOwnerCache,
@@ -400,6 +407,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     db,
     bus,
     resolveOwner,
+    resolveRole,
     bearerOf,
     ownerOfSession,
     orgOfSession,
@@ -437,7 +445,19 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     requireAuth,
   })
 
-  mountEngineRoutes(app, { registry: engineRegistry })
+  mountEngineRoutes(app, {
+    registry: engineRegistry,
+    bus,
+    resolveOwner,
+    resolveRole,
+    requireAuth,
+    getRoutingInfo: () => ({
+      primary:
+        (config as unknown as { routing?: { defaultProvider?: string } }).routing?.defaultProvider ||
+        'openrouter',
+      fallback: 'colibri',
+    }),
+  })
 
   if (shadow) {
     mountShadowRoutes(app, { shadow })

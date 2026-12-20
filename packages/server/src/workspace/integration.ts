@@ -339,12 +339,26 @@ export class WorkspaceIntegration {
           return { ok: false, error: 'Unable to determine candidate branch/commit to merge' }
         }
 
+        const repoStatus = runGit(repoPath, ['status', '--porcelain=v1'])
+        if (repoStatus.stdout) {
+          return {
+            ok: false,
+            error:
+              'Target repository has uncommitted changes; commit or stash before promoting',
+          }
+        }
+
         const repoBranch = runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout
+        let switchedBranch = false
         if (repoBranch !== context.branch && context.branch && context.branch !== 'HEAD') {
+          if (context.branch.startsWith('-')) {
+            return { ok: false, error: `Invalid target branch name: ${context.branch}` }
+          }
           const checkoutRes = runGit(repoPath, ['checkout', context.branch])
           if (!checkoutRes.ok) {
             return { ok: false, error: checkoutRes.stderr || `git checkout ${context.branch} failed` }
           }
+          switchedBranch = true
         }
 
         const mergeRes = runGit(repoPath, [
@@ -360,6 +374,9 @@ export class WorkspaceIntegration {
         ])
         if (!mergeRes.ok) {
           runGit(repoPath, ['merge', '--abort'])
+          if (switchedBranch && repoBranch && repoBranch !== 'HEAD' && !repoBranch.startsWith('-')) {
+            runGit(repoPath, ['checkout', repoBranch])
+          }
           return {
             ok: false,
             error: mergeRes.stderr || mergeRes.stdout || 'Merge conflict promoting workspace',

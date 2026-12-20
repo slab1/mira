@@ -64,6 +64,32 @@ describe('WorkspaceIntelligence', () => {
     expect(s['issue:open']).toBe(1)
     expect(s['issue:resolved']).toBe(1)
   })
+
+  test('setStatus enforces optional scope and returns boolean', () => {
+    const item = ws.upsert({
+      kind: 'issue',
+      title: 'scoped bug',
+      workspaceId: 'ws-1',
+      projectId: 'proj-1',
+    })
+    expect(ws.setStatus(item.id, 'resolved', { workspaceId: 'ws-other' })).toBe(false)
+    expect(ws.get(item.id)?.status).toBe('open')
+    expect(ws.setStatus(item.id, 'resolved', { workspaceId: 'ws-1', projectId: 'proj-1' })).toBe(
+      true,
+    )
+    expect(ws.get(item.id)?.status).toBe('resolved')
+    expect(ws.setStatus('nonexistent-id', 'resolved')).toBe(false)
+  })
+
+  test('rowToItem degrades gracefully when metadata JSON is corrupt', () => {
+    const item = ws.upsert({ kind: 'tech-debt', title: 'corrupt row' })
+    const wsAny = ws as unknown as { deps: { db: MiraDB } }
+    wsAny.deps.db.sqlite
+      .prepare('UPDATE workspace_items SET metadata = ? WHERE id = ?')
+      .run('{not-valid-json', item.id)
+    expect(ws.get(item.id)?.metadata).toEqual({})
+    expect(ws.query({ kind: 'tech-debt' })[0]?.metadata).toEqual({})
+  })
 })
 
 describe('findings → workspace intelligence wiring', () => {

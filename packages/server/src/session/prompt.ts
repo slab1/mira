@@ -23,6 +23,7 @@
  */
 
 import type { ToolRegistry } from '../tools/registry.js'
+import { SessionAutonomyStore, type SessionAutonomyMode } from './autonomy.js'
 import type { GatewayContentPart } from '../gateway/index.js'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
@@ -106,6 +107,7 @@ import type {
 import {
   pruneReasoning,
   summarizeToolTraces,
+  truncateToolOutput,
   getRouter,
   getRegistry,
   resolveLane,
@@ -1529,28 +1531,33 @@ export class SessionPrompt {
     })
 
     const now = Date.now()
-    // Wrap message + parts copy in a transaction: all-or-nothing on failure
-    await this.deps.db.transaction(async (tx) => {
-      for (const m of selected) {
-        const newMessageID = crypto.randomUUID()
-        await tx.insert(this.deps.db.schema.messages).values({
-          id: newMessageID,
-          sessionID: fork.id,
-          role: m.role,
-          createdAt: m.createdAt ?? now,
-        })
-        for (const p of m.parts ?? []) {
-          const { id, ...rest } = p
-          void id
-          await tx.insert(this.deps.db.schema.parts).values({
-            id: crypto.randomUUID(),
-            ...rest,
-            messageID: newMessageID,
+    // Wrap message + parts copy in a transaction and clean up the orphan fork on failure
+    try {
+      await this.deps.db.transaction(async (tx) => {
+        for (const m of selected) {
+          const newMessageID = crypto.randomUUID()
+          await tx.insert(this.deps.db.schema.messages).values({
+            id: newMessageID,
             sessionID: fork.id,
+            role: m.role,
+            createdAt: m.createdAt ?? now,
           })
+          for (const p of m.parts ?? []) {
+            const { id, ...rest } = p
+            void id
+            await tx.insert(this.deps.db.schema.parts).values({
+              id: crypto.randomUUID(),
+              ...rest,
+              messageID: newMessageID,
+              sessionID: fork.id,
+            })
+          }
         }
-      }
-    })
+      })
+    } catch (err) {
+      await this.deleteSession(fork.id).catch(() => {})
+      throw err
+    }
 
     this.deps.bus.publish({
       type: 'session.created',
@@ -3218,10 +3225,12 @@ export class SessionPrompt {
         }
 
         // ── Compaction check ──
+        // Measure the summarized view actually sent to the model so old tool traces
+        // already compressed to 500 chars do not trigger unnecessary compaction passes.
         const contextLimit = limits.contextLimit
         const threshold = opts.compactionThreshold ?? limits.compactionThreshold
         const { needed, tokenEstimate, ratio } = await needsCompaction(
-          messages,
+          summarizeToolTraces(messages, step),
           contextLimit,
           threshold,
         )
@@ -3387,11 +3396,19 @@ export class SessionPrompt {
         const hasOfferedTools = Boolean(offeredTools && Object.keys(offeredTools).length > 0)
         let deferredPromotedReasoning = ''
         let reasoningNudgeTriggered = false
+        let lastPersistedReasoningLen = 0
+        const flushStepReasoning = async () => {
+          const trimmedLen = stepReasoning.trim().length
+          if (trimmedLen === 0 || stepReasoning.length === lastPersistedReasoningLen) return
+          await this.upsertReasoningPart(assistantMessageID, sessionID, step, stepReasoning)
+          lastPersistedReasoningLen = stepReasoning.length
+        }
 
         const maxStreamAttempts = 5
         let streamDone = false
         for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
           stepReasoning = ''
+          lastPersistedReasoningLen = 0
           deferredPromotedReasoning = ''
           try {
             const stream = await this.deps.gateway.stream({
@@ -3475,6 +3492,7 @@ export class SessionPrompt {
                         }
                       }
                     }
+                    await flushStepReasoning()
                     messages.push({ role: 'assistant', content: reasoningOnlyText })
                     messages.push({
                       role: 'user',
@@ -3483,6 +3501,7 @@ export class SessionPrompt {
                     })
                     break
                   }
+                  await flushStepReasoning()
                   if (!accumulatedText.trim()) {
                     const promoted = (deferredPromotedReasoning || accumulatedReasoning).trim()
                     if (promoted) {
@@ -3514,6 +3533,7 @@ export class SessionPrompt {
                 }
               } else if (chunk.type === 'error') {
                 if (loopSignal.aborted) {
+                  await flushStepReasoning()
                   if (accumulatedText.length !== lastPersistedLen) {
                     await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
                     lastPersistedLen = accumulatedText.length
@@ -3521,6 +3541,7 @@ export class SessionPrompt {
                   send('aborted', { step, reason: 'cancelled' })
                   break loop
                 }
+                await flushStepReasoning()
                 turnHadError = true
                 send('error', chunk)
                 break loop
@@ -3591,6 +3612,7 @@ export class SessionPrompt {
         }
 
         if (loopSignal.aborted) {
+          await flushStepReasoning()
           if (accumulatedText.length !== lastPersistedLen) {
             await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
             lastPersistedLen = accumulatedText.length
@@ -3613,6 +3635,7 @@ export class SessionPrompt {
           step < MAX_STEPS
         ) {
           reasoningOnlyNudgeCount++
+          await flushStepReasoning()
           messages.push({ role: 'assistant', content: stepReasoningFallback })
           messages.push({
             role: 'user',
@@ -3621,6 +3644,9 @@ export class SessionPrompt {
           })
           continue loop
         }
+
+        // Persist display-only per-step reasoning (never re-sent in loadContext)
+        await flushStepReasoning()
 
         // If accumulatedText is still empty but we have reasoning and no tool calls, promote it
         if (!accumulatedText.trim() && toolCalls.length === 0) {
@@ -3789,7 +3815,16 @@ export class SessionPrompt {
             break loop
           }
 
-          // Shared tool authorization boundary (lane contract + Playbook envelope + PermissionManager + L0->L2 escalation check)
+          // Read persisted session autonomy policy (only enforced when explicitly configured so legacy non-interactive flows keep existing defaults)
+          let sessionAutonomyMode: SessionAutonomyMode | undefined
+          try {
+            const rec = new SessionAutonomyStore(this.deps.db).getRecord(sessionID)
+            if (rec.updatedAt !== null) {
+              sessionAutonomyMode = rec.mode
+            }
+          } catch {}
+
+          // Shared tool authorization boundary (lane contract + Playbook envelope + PermissionManager + L0->L2 escalation check + session autonomy policy)
           const authOutcome = await this.deps.tools.authorizeToolCall({
             sessionID,
             tool: tc.name,
@@ -3798,6 +3833,7 @@ export class SessionPrompt {
             workspaceContext: sessionWorkspaceContext,
             workspaceManager: this.deps.workspaceManager,
             playbookBox: activePlaybookBox,
+            autonomyMode: sessionAutonomyMode,
             cwd: sessionCwd ?? process.cwd(),
           })
           const perm = authOutcome.decision
@@ -4273,7 +4309,7 @@ export class SessionPrompt {
             role: 'tool',
             toolCallID: tr.toolCallID,
             toolResults: [tr],
-            content: JSON.stringify(tr.result ?? null),
+            content: truncateToolOutput(JSON.stringify(tr.result ?? null)),
             isExecutorContext: true,
           })
         }
@@ -4821,6 +4857,8 @@ export class SessionPrompt {
     }
     const emittedToolCallIds = new Set<string>()
 
+    // Rebuild LLM prompt history strictly from text, file, tool-call, and tool-result parts.
+    // Persisted 'reasoning' parts are intentionally excluded (display-only; zero extra input tokens).
     for (const m of messages) {
       const parts = m.parts ?? []
       const text = parts
@@ -4901,7 +4939,7 @@ export class SessionPrompt {
         if (!emittedToolCallIds.has(p.toolCallID)) continue
         context.push({
           role: 'tool',
-          content: JSON.stringify(p.result ?? null),
+          content: truncateToolOutput(JSON.stringify(p.result ?? null)),
           toolCallID: p.toolCallID,
           isExecutorContext: true,
         })
@@ -4967,6 +5005,43 @@ export class SessionPrompt {
         messageID,
         sessionID,
         type: 'text',
+        text,
+        createdAt: Date.now(),
+      })
+    }
+  }
+
+  /**
+   * Persist per-step model reasoning strictly for UI display (Activity panel & reload history).
+   * One row per (messageID, step) keyed by toolCallID='reasoning-step-<step>'.
+   * Excluded from loadContext() so it never adds LLM input tokens on future turns.
+   */
+  private async upsertReasoningPart(
+    messageID: string,
+    sessionID: string,
+    step: number,
+    text: string,
+  ) {
+    if (!text.trim()) return
+    const stepKey = `reasoning-step-${step}`
+    const existing = await this.deps.db.query.parts.findFirst({
+      where: (p, { and, eq }) =>
+        and(eq(p.messageID, messageID), eq(p.type, 'reasoning'), eq(p.toolCallID, stepKey)),
+    })
+    if (existing) {
+      await this.deps.db
+        .update(this.deps.db.schema.parts)
+        .set({ text })
+        .where(eq(this.deps.db.schema.parts.id, existing.id))
+    } else {
+      await this.deps.db.insert(this.deps.db.schema.parts).values({
+        id: crypto.randomUUID(),
+        messageID,
+        sessionID,
+        type: 'reasoning',
+        tool: 'reasoning',
+        toolCallID: stepKey,
+        args: { step },
         text,
         createdAt: Date.now(),
       })

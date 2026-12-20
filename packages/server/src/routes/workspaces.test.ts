@@ -197,6 +197,44 @@ describe('GET /memory — real knowledge entries', () => {
     expect(items.length).toBe(1)
     expect(items[0].tier).toBe('episodic')
   })
+
+  test('enforces MemoryScope isolation when ownership is enabled', async () => {
+    const scopedApp = new Hono<{ Variables: { requestId: string } }>()
+    mountWorkspacesRoutes(scopedApp, {
+      db,
+      OWNERSHIP_ENABLED: true,
+      resolveOwner: (tok) => (tok === 'alice-tok' ? 'alice' : tok === 'bob-tok' ? 'bob' : undefined),
+    })
+    seedMemory(
+      'k-alice',
+      'semantic',
+      'Alice secret',
+      'private',
+      null,
+      JSON.stringify({
+        __scope: {
+          scope: { ownerID: 'alice' },
+          visibility: 'owner',
+        },
+      }),
+    )
+    seedMemory('k-global', 'semantic', 'Shared note', 'public', null, JSON.stringify({}))
+
+    const aliceRes = await scopedApp.fetch(
+      new Request('http://x/memory', { headers: { Authorization: 'Bearer alice-tok' } }),
+    )
+    const aliceItems = (await aliceRes.json()) as Array<{ id: string }>
+    expect(aliceItems.map((i) => i.id).sort()).toEqual(['k-alice', 'k-global'])
+
+    const bobRes = await scopedApp.fetch(
+      new Request('http://x/memory', { headers: { Authorization: 'Bearer bob-tok' } }),
+    )
+    const bobItems = (await bobRes.json()) as Array<{ id: string }>
+    expect(bobItems.map((i) => i.id)).toEqual(['k-global'])
+
+    const anonRes = await scopedApp.fetch(new Request('http://x/memory'))
+    expect(await anonRes.json()).toEqual([])
+  })
 })
 
 describe('GET /artifacts — real workspace artifacts', () => {
@@ -483,6 +521,134 @@ describe('GET /changes diffs, filters & POST /changes/:id/revert', () => {
       // Missing ID returns 404
       const missingRes = await fetch(`${BASE}/changes/does-not-exist/revert`, { method: 'POST' })
       expect(missingRes.status).toBe(404)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('enforces viewer RBAC on POST /changes/:id/revert', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-changes-rbac-'))
+    try {
+      const target = join(dir, 'guarded.ts')
+      writeFileSync(target, 'v2\n', 'utf-8')
+      const now = Date.now()
+      db.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model, provider, cwd, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?)`,
+        )
+        .run('s-rbac', 'RBAC', 'm', 'p', dir, now, now)
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-rbac', 's-rbac', 'm1', target, 'v1\n', now)
+
+      const rbacApp = new Hono<{ Variables: { requestId: string } }>()
+      mountWorkspacesRoutes(rbacApp, {
+        db,
+        bearerOf: (h) => (h?.startsWith('Bearer ') ? h.slice(7) : ''),
+        resolveRole: (tok) => (tok === 'viewer-tok' ? 'viewer' : tok === 'editor-tok' ? 'editor' : undefined),
+      })
+
+      const viewerRes = await rbacApp.fetch(
+        new Request('http://x/changes/snap-rbac/revert', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer viewer-tok' },
+        }),
+      )
+      expect(viewerRes.status).toBe(403)
+      expect(readFileSync(target, 'utf-8')).toBe('v2\n')
+
+      const editorRes = await rbacApp.fetch(
+        new Request('http://x/changes/snap-rbac/revert', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer editor-tok' },
+        }),
+      )
+      expect(editorRes.status).toBe(200)
+      expect(readFileSync(target, 'utf-8')).toBe('v1\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('returns 409 on out-of-order revert unless force: true is passed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-changes-order-'))
+    try {
+      const file = join(dir, 'seq.ts')
+      writeFileSync(file, 'v3\n', 'utf-8')
+      const now = Date.now()
+      db.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model, provider, cwd, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?)`,
+        )
+        .run('s-ord', 'Order', 'm', 'p', dir, now, now)
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-o1', 's-ord', 'm1', file, 'v1\n', now)
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-o2', 's-ord', 'm2', file, 'v2\n', now + 10)
+
+      const blocked = await fetch(`${BASE}/changes/snap-o1/revert`, { method: 'POST' })
+      expect(blocked.status).toBe(409)
+      const blockedBody = (await blocked.json()) as Record<string, unknown>
+      expect(blockedBody.code).toBe('NEWER_SNAPSHOT_EXISTS')
+      expect(blockedBody.newerSnapshotId).toBe('snap-o2')
+      expect(readFileSync(file, 'utf-8')).toBe('v3\n')
+
+      const forced = await fetch(`${BASE}/changes/snap-o1/revert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      })
+      expect(forced.status).toBe(200)
+      expect(readFileSync(file, 'utf-8')).toBe('v1\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('does not mislabel a snapshot as deleted when a later snapshot has null content and file exists', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-changes-recreate-'))
+    try {
+      const file = join(dir, 'recreated.ts')
+      writeFileSync(file, 'recreated content\n', 'utf-8')
+      const now = Date.now()
+      db.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model, provider, cwd, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?)`,
+        )
+        .run('s-rec', 'Recreate', 'm', 'p', dir, now, now)
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-r1', 's-rec', 'm1', file, 'original content\n', now)
+      // Later snapshot recorded file absent pre-recreation (content = null)
+      db.sqlite
+        .prepare(
+          `INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at)
+           VALUES (?,?,?,?,?,?)`,
+        )
+        .run('snap-r2', 's-rec', 'm2', file, null, now + 10)
+
+      const items = (await (await fetch(`${BASE}/changes`)).json()) as Array<Record<string, unknown>>
+      const r1 = items.find((i) => i.id === 'snap-r1')!
+      expect(r1.after).toBe('recreated content\n')
+      expect(String(r1.diff)).toContain('+recreated content')
+      expect(String(r1.diff)).not.toContain('+++ /dev/null')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

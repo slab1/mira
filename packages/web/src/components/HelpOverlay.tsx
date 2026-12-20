@@ -58,7 +58,7 @@ export function HelpOverlay(props: {
                 </div>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
                   <span style={{ color: 'var(--fg-muted)' }}>New Session</span>
-                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>n</kbd>
+                  <kbd style={{ background: 'var(--bg-app)', border: '1px solid var(--border)', padding: '1px 6px', 'border-radius': '4px', 'font-family': 'var(--font-mono)' }}>⌥N / ⌘⇧N</kbd>
                 </div>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '6px 10px', background: 'var(--bg-surface)', 'border-radius': 'var(--r-md)', border: '1px solid var(--border)' }}>
                   <span style={{ color: 'var(--fg-muted)' }}>Settings</span>

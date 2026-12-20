@@ -65,15 +65,25 @@ export interface DashboardData {
 
 export function mountDashboardRoutes(app: Hono<{ Variables: { requestId: string } }>, deps: DashboardDeps) {
   app.get('/dashboard', async (c) => {
-    const data = await aggregateDashboard(deps)
+    const workspaceId = c.req.query('workspaceId') || undefined
+    const projectId = c.req.query('projectId') || undefined
+    const data = await aggregateDashboard(deps, { workspaceId, projectId })
     return c.json(data)
   })
 }
 
-async function aggregateDashboard(deps: DashboardDeps): Promise<DashboardData> {
+async function aggregateDashboard(
+  deps: DashboardDeps,
+  scope?: { workspaceId?: string; projectId?: string },
+): Promise<DashboardData> {
   const agentStats = deps.agentMetrics?.stats() ?? []
   const memoryScores = deps.memoryQuality?.scores() ?? []
-  const workspaceSummary = deps.workspace?.summary() ?? {}
+  const workspaceSummary =
+    deps.workspace?.summary(
+      scope?.workspaceId || scope?.projectId
+        ? { workspaceId: scope.workspaceId, projectId: scope.projectId }
+        : undefined,
+    ) ?? {}
   const repoStats = deps.repoGraph?.stats() ?? { nodes: 0, edges: 0, byKind: {} }
 
   const proposals = (await deps.governance?.list()) ?? []

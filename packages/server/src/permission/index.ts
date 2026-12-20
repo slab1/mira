@@ -75,9 +75,88 @@ const GIT_OP_RE =
 const DEPLOY_RE =
   /^\s*(kubectl\s+(apply|create|replace|delete)|helm\s+(install|upgrade|rollback)|docker\s+(push|logout)|terraform\s+(apply|destroy)|vercel\s+(--prod|deploy)|netlify\s+deploy|aws\s+deploy|flyctl\s+deploy|gcloud\s+app\s+deploy|serverless\s+deploy|sls\s+deploy|npm\s+publish|bun\s+publish|pnpm\s+publish|yarn\s+publish)\b/i
 
+function splitShellSegments(command: string): {
+  segments: string[]
+  hasSubshell: boolean
+  hasFileRedirect: boolean
+} {
+  const segments: string[] = []
+  let cur = ''
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  let hasSubshell = false
+  let hasFileRedirect = false
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    const next = command[i + 1]
+    if (escaped) {
+      cur += ch
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && !inSingle) {
+      cur += ch
+      escaped = true
+      continue
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle
+      cur += ch
+      continue
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble
+      cur += ch
+      continue
+    }
+    if (!inSingle) {
+      if (ch === '`' || (ch === '$' && next === '(') || ((ch === '<' || ch === '>') && next === '(')) {
+        hasSubshell = true
+      }
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === '>') {
+        // Allow harmless fd duplication to stdout/stderr like 2>&1, block file writes (> foo, >> foo)
+        if (!(next === '&' && (command[i + 2] === '1' || command[i + 2] === '2'))) {
+          hasFileRedirect = true
+        }
+      }
+      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+        segments.push(cur)
+        cur = ''
+        i++
+        continue
+      }
+      if (ch === ';' || ch === '\n' || ch === '|') {
+        segments.push(cur)
+        cur = ''
+        continue
+      }
+      if (ch === '&') {
+        // Background operator `&` (except >&1 / >&2) separates commands
+        const prev = i > 0 ? command[i - 1] : ''
+        if (prev !== '>') {
+          segments.push(cur)
+          cur = ''
+          continue
+        }
+      }
+    }
+    cur += ch
+  }
+  segments.push(cur)
+  return {
+    segments: segments.map((s) => s.trim()).filter(Boolean),
+    hasSubshell,
+    hasFileRedirect,
+  }
+}
+
 /**
  * Classify an action into L0–L3.
- * Bash commands are inspected by command text; tools by name + args.
+ * Bash commands are inspected by every segment in the command; tools by name + args.
  */
 export function classifyActionClass(
   tool: string,
@@ -86,8 +165,13 @@ export function classifyActionClass(
   const lower = tool.toLowerCase()
   if (lower === 'bash') {
     const command = argStr(args, 'command') ?? ''
-    if (DEPLOY_RE.test(command)) return { level: 3, label: ACTION_CLASSES[3] }
-    if (GIT_OP_RE.test(command)) return { level: 2, label: ACTION_CLASSES[2] }
+    const { segments } = splitShellSegments(command)
+    if (DEPLOY_RE.test(command) || segments.some((seg) => DEPLOY_RE.test(seg))) {
+      return { level: 3, label: ACTION_CLASSES[3] }
+    }
+    if (GIT_OP_RE.test(command) || segments.some((seg) => GIT_OP_RE.test(seg))) {
+      return { level: 2, label: ACTION_CLASSES[2] }
+    }
     const arity = classifyBashArity(command)
     if (arity.level === 0) return { level: 0, label: ACTION_CLASSES[0] }
     return { level: 1, label: ACTION_CLASSES[1] }
@@ -157,14 +241,41 @@ const ARITY_LEVELS: Array<{ level: number; patterns: RegExp[]; label: string }> 
   },
 ]
 
+function classifySingleSegmentArity(trimmed: string): { level: number; label: string } {
+  for (const entry of [...ARITY_LEVELS].reverse()) {
+    if (entry.patterns.some((r) => r.test(trimmed))) {
+      return { level: entry.level, label: entry.label }
+    }
+  }
+  return { level: 1, label: 'unknown → ask' }
+}
+
 export function classifyBashArity(command: string): { level: number; label: string } {
   const trimmed = command.trim()
-  for (const entry of [...ARITY_LEVELS].reverse()) {
-    if (entry.patterns.some((r) => r.test(trimmed)))
-      return { level: entry.level, label: entry.label }
+  if (!trimmed) return { level: 1, label: 'unknown → ask' }
+
+  // Full-command destructive checks (covers patterns spanning pipes like curl ... | bash)
+  const fullDestructive = ARITY_LEVELS[2]!
+  if (fullDestructive.patterns.some((r) => r.test(trimmed))) {
+    return { level: fullDestructive.level, label: fullDestructive.label }
   }
-  // Unknown commands default to 1 (ask)
-  return { level: 1, label: 'unknown → ask' }
+
+  const { segments, hasSubshell, hasFileRedirect } = splitShellSegments(trimmed)
+  if (segments.length === 0) return { level: 1, label: 'unknown → ask' }
+
+  let highest = { level: 0, label: 'read-only' }
+  for (const seg of segments) {
+    const res = classifySingleSegmentArity(seg)
+    if (res.level > highest.level) {
+      highest = res
+    }
+  }
+
+  // Subshell command substitution or file output redirection is never auto-allowed read-only
+  if (highest.level === 0 && (hasSubshell || hasFileRedirect)) {
+    return { level: 1, label: 'write' }
+  }
+  return highest
 }
 
 export function bashArityDecision(command: string): PermissionDecision {

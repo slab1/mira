@@ -111,30 +111,62 @@ export function createUnifiedDiff(
     return lines.join('\n') + '\n'
   }
 
-  // Bound DP table size to avoid O(N*M) memory spikes on huge files
-  if (oldLines.length * newLines.length > 250_000) {
-    const rm = oldLines.slice(0, Math.floor(maxLines / 2))
-    const add = newLines.slice(0, Math.floor(maxLines / 2))
+  // Trim common prefix and suffix before running DP so localized edits in large
+  // files produce accurate hunks instead of dumping lines 1-200.
+  let prefix = 0
+  const minLen = Math.min(oldLines.length, newLines.length)
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix++
+  }
+
+  let suffix = 0
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix)
+  const newMid = newLines.slice(prefix, newLines.length - suffix)
+  if (oldMid.length === 0 && newMid.length === 0) return ''
+
+  const leadCtxStart = Math.max(0, prefix - ctxSize)
+  const leadCtx = oldLines.slice(leadCtxStart, prefix)
+  const trailCtxEnd = Math.min(oldLines.length, oldLines.length - suffix + ctxSize)
+  const trailCtx = oldLines.slice(oldLines.length - suffix, trailCtxEnd)
+
+  // Bound DP table size on the trimmed middle slice to avoid O(N*M) memory spikes
+  if (oldMid.length * newMid.length > 250_000) {
+    const cap = Math.floor(maxLines / 2)
+    const rm = oldMid.slice(0, cap)
+    const add = newMid.slice(0, cap)
+    const oldStart = leadCtxStart + 1
+    const newStart = leadCtxStart + 1
+    const oldCount = leadCtx.length + rm.length
+    const newCount = leadCtx.length + add.length
     return [
       headerOld,
       headerNew,
-      `@@ -1,${rm.length} +1,${add.length} @@`,
+      `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`,
+      ...leadCtx.map((l) => ` ${l}`),
       ...rm.map((l) => `-${l}`),
       ...add.map((l) => `+${l}`),
-      ...(oldLines.length > rm.length || newLines.length > add.length
+      ...(oldMid.length > rm.length || newMid.length > add.length
         ? ['... (large file diff truncated)']
         : []),
     ].join('\n') + '\n'
   }
 
-  const n = oldLines.length
-  const m = newLines.length
+  const n = oldMid.length
+  const m = newMid.length
   const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
   for (let i = n - 1; i >= 0; i--) {
     const row = dp[i]!
     const nextRow = dp[i + 1]!
     for (let j = m - 1; j >= 0; j--) {
-      if (oldLines[i] === newLines[j]) {
+      if (oldMid[i] === newMid[j]) {
         row[j] = nextRow[j + 1]! + 1
       } else {
         row[j] = nextRow[j]! >= row[j + 1]! ? nextRow[j]! : row[j + 1]!
@@ -144,25 +176,31 @@ export function createUnifiedDiff(
 
   type Op = { kind: 'eq' | 'del' | 'add'; text: string; oldLine: number; newLine: number }
   const ops: Op[] = []
+  let oldLn = leadCtxStart + 1
+  let newLn = leadCtxStart + 1
+  for (const line of leadCtx) {
+    ops.push({ kind: 'eq', text: line, oldLine: oldLn++, newLine: newLn++ })
+  }
   let i = 0
   let j = 0
-  let oldLn = 1
-  let newLn = 1
   while (i < n && j < m) {
-    if (oldLines[i] === newLines[j]) {
-      ops.push({ kind: 'eq', text: oldLines[i]!, oldLine: oldLn++, newLine: newLn++ })
+    if (oldMid[i] === newMid[j]) {
+      ops.push({ kind: 'eq', text: oldMid[i]!, oldLine: oldLn++, newLine: newLn++ })
       i++
       j++
     } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
-      ops.push({ kind: 'del', text: oldLines[i]!, oldLine: oldLn++, newLine: newLn })
+      ops.push({ kind: 'del', text: oldMid[i]!, oldLine: oldLn++, newLine: newLn })
       i++
     } else {
-      ops.push({ kind: 'add', text: newLines[j]!, oldLine: oldLn, newLine: newLn++ })
+      ops.push({ kind: 'add', text: newMid[j]!, oldLine: oldLn, newLine: newLn++ })
       j++
     }
   }
-  while (i < n) ops.push({ kind: 'del', text: oldLines[i++]!, oldLine: oldLn++, newLine: newLn })
-  while (j < m) ops.push({ kind: 'add', text: newLines[j++]!, oldLine: oldLn, newLine: newLn++ })
+  while (i < n) ops.push({ kind: 'del', text: oldMid[i++]!, oldLine: oldLn++, newLine: newLn })
+  while (j < m) ops.push({ kind: 'add', text: newMid[j++]!, oldLine: oldLn, newLine: newLn++ })
+  for (const line of trailCtx) {
+    ops.push({ kind: 'eq', text: line, oldLine: oldLn++, newLine: newLn++ })
+  }
 
   const changedIndices: number[] = []
   for (let k = 0; k < ops.length; k++) {

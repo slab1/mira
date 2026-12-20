@@ -1,51 +1,26 @@
-// @ts-nocheck
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
-import { api, req, type ResearchMode, type ResearchRunDTO } from '../api/client'
+import { api, type GraphNode, type KnowledgeGraph, type ResearchMode, type ResearchRunDTO } from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
-import { createIntelligenceFeatureStore } from '../features/intelligence'
+import {
+  createIntelligenceFeatureStore,
+  fetchIntelligenceDashboard,
+  fetchKnowledgeGraph,
+  fetchMemoryEntries,
+  type IntelligenceDashboardPayload,
+  type MemoryEntry,
+  type RepoStats,
+} from '../features/intelligence'
 import { Card, SectionHeader, StatusBadge } from '../components/DesignSystem'
 import { ProgressiveDisclosure } from '../components/ProgressiveDisclosure'
 import { ResearchTimeline } from '../components/ResearchTimeline'
 import { toast } from '../components/Toast'
 
-interface KnowledgeNode {
-  id: string
-  label: string
-  tier: string
-  source: string
-  tags: string[]
-  entities: string[]
-  createdAt: number
-  updatedAt: number
-  lastAccessedAt: number
-  accessCount: number
-  kind: string
-  severity?: string
-  status?: string
-}
-
-interface KnowledgeGraph {
-  nodes: KnowledgeNode[]
-  edges: Array<{ from: string; to: string; kind: string }>
-}
-
-interface MemoryEntry {
-  id: string
-  tier: string
-  source: string
-  title: string
-  content: string
-  tags: string[]
-  provenance: string
-  confidence: number
-  createdAt: number
-  updatedAt: number
-}
-
-interface RepoStats {
-  nodes: number
-  edges: number
-  byKind: Record<string, number>
+interface IntelligencePageProps {
+  store?: {
+    state?: { currentId?: string | null }
+    loadSessions?: () => void
+  }
+  onOpenInChat?: (id: string) => void
 }
 
 function provenanceTone(provenance: string): 'success' | 'warning' | 'error' | 'info' | 'muted' {
@@ -54,13 +29,10 @@ function provenanceTone(provenance: string): 'success' | 'warning' | 'error' | '
   return 'info'
 }
 
-export default function IntelligencePage(props: {
-  store?: any
-  onOpenInChat?: (id: string) => void
-} = {}) {
+export default function IntelligencePage(props: IntelligencePageProps = {}) {
   const [graph, setGraph] = createSignal<KnowledgeGraph | null>(null)
   const [memories, setMemories] = createSignal<MemoryEntry[]>([])
-  const [repoStats, setRepoStats] = createSignal<RepoStats | null>(null)
+  const [dashboard, setDashboard] = createSignal<IntelligenceDashboardPayload | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
   const intelligenceStore = createIntelligenceFeatureStore()
@@ -80,11 +52,26 @@ export default function IntelligencePage(props: {
     activeStreamAbort = null
   })
 
-  const repo = createMemo(() => {
-    const d = repoStats() as any
+  const repo = createMemo<RepoStats | null>(() => {
+    const d = dashboard()
     if (!d) return null
-    return d.repo ?? (d.nodes !== undefined ? d : null)
+    if (d.repo) return d.repo
+    if (d.nodes !== undefined) {
+      return {
+        nodes: d.nodes,
+        edges: d.edges ?? 0,
+        byKind: d.byKind ?? {},
+      }
+    }
+    return null
   })
+
+  const workspaceSummaryEntries = createMemo(() => {
+    const summary = dashboard()?.workspace?.summary ?? {}
+    return Object.entries(summary).sort(([a], [b]) => a.localeCompare(b))
+  })
+
+  const openWorkspaceItems = createMemo(() => dashboard()?.workspace?.openItems ?? 0)
 
   const filteredMemories = createMemo(() => {
     const q = intelligenceStore.state().searchQuery.trim().toLowerCase()
@@ -100,7 +87,7 @@ export default function IntelligencePage(props: {
     })
   })
 
-  const filteredNodes = createMemo(() => {
+  const filteredNodes = createMemo<GraphNode[]>(() => {
     const g = graph()
     if (!g?.nodes) return []
     const q = intelligenceStore.state().searchQuery.trim().toLowerCase()
@@ -174,23 +161,43 @@ export default function IntelligencePage(props: {
     setState('loading')
     setError(null)
     try {
-      const [g, m, r, runs, status] = await Promise.all([
-        req<KnowledgeGraph>('/knowledge/graph').catch(() => null),
-        req<MemoryEntry[]>('/memory').catch(() => null),
-        req<any>('/dashboard').catch(() => null),
-        api.listResearchRuns().catch(() => [] as ResearchRunDTO[]),
-        api.researchStatus().catch(() => null),
+      const [gRes, mRes, dRes, runsRes, statusRes] = await Promise.allSettled([
+        fetchKnowledgeGraph(100),
+        fetchMemoryEntries({ limit: 100 }),
+        fetchIntelligenceDashboard(),
+        api.listResearchRuns(),
+        api.researchStatus(),
       ])
+
+      const errors: string[] = []
+      const g = gRes.status === 'fulfilled' ? gRes.value : (errors.push(`knowledge graph: ${String(gRes.reason)}`), null)
+      const m = mRes.status === 'fulfilled' ? mRes.value : (errors.push(`memory: ${String(mRes.reason)}`), null)
+      const d = dRes.status === 'fulfilled' ? dRes.value : (errors.push(`dashboard: ${String(dRes.reason)}`), null)
+      const runs = runsRes.status === 'fulfilled' ? runsRes.value : []
+      const status = statusRes.status === 'fulfilled' ? statusRes.value : null
+
       setGraph(g)
       setMemories(Array.isArray(m) ? m : [])
-      setRepoStats(r)
+      setDashboard(d)
       setRecentRuns(runs)
       if (!activeRun() && runs.length > 0) setActiveRun(runs[0]!)
       if (status?.groundingProvider) setProviderLabel(status.groundingProvider)
+
+      if (errors.length > 0) {
+        setError(`Failed to load ${errors.join(' · ')}`)
+      }
+
       const hasNodes = (g?.nodes?.length ?? 0) > 0
       const hasMemories = Array.isArray(m) && m.length > 0
-      const hasRepo = (r?.repo?.nodes ?? r?.nodes ?? 0) > 0
-      setState(hasNodes || hasMemories || hasRepo || runs.length > 0 ? 'live' : 'empty')
+      const hasRepo = (d?.repo?.nodes ?? d?.nodes ?? 0) > 0
+      const hasWorkspace = Object.keys(d?.workspace?.summary ?? {}).length > 0
+      const hasAnyData = hasNodes || hasMemories || hasRepo || hasWorkspace || runs.length > 0
+
+      if (!hasAnyData && errors.length > 0) {
+        setState('error')
+      } else {
+        setState(hasAnyData ? 'live' : 'empty')
+      }
     } catch (e) {
       setError(String(e))
       setState('error')
@@ -429,7 +436,7 @@ export default function IntelligencePage(props: {
             {(run) => (
               <ResearchTimeline
                 run={run()}
-                onUpdated={(updated) => {
+                onUpdated={(updated: ResearchRunDTO) => {
                   setActiveRun(updated)
                   setRecentRuns((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
                   if (updated.status === 'running') subscribeRun(updated.id)
@@ -440,6 +447,26 @@ export default function IntelligencePage(props: {
             )}
           </Show>
         </Card>
+
+        {/* Workspace Intelligence Summary */}
+        <Show when={workspaceSummaryEntries().length > 0}>
+          <Card padding="16px">
+            <SectionHeader
+              title="Workspace Intelligence"
+              sub={`${openWorkspaceItems()} open item${openWorkspaceItems() === 1 ? '' : 's'} tracked across roadmaps, issues, tech debt & decisions`}
+            />
+            <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
+              <For each={workspaceSummaryEntries()}>
+                {([key, count]) => (
+                  <StatusBadge
+                    label={`${key.replace(':', ' · ')}: ${count}`}
+                    tone={key.endsWith(':open') ? 'warning' : key.endsWith(':resolved') ? 'success' : 'muted'}
+                  />
+                )}
+              </For>
+            </div>
+          </Card>
+        </Show>
 
         {/* Knowledge Graph — Progressive Disclosure */}
         <Show when={graph()}>

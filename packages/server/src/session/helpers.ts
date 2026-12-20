@@ -10,32 +10,55 @@ import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
 import { getConfig } from '../config/index.js'
 
+/** Max chars kept verbatim for any single tool result placed into LLM prompt context. */
+export const MAX_TOOL_RESULT_CHARS = 8_000
+
+/** Max chars kept per older tool result once summarized out of the recent tail. */
+export const OLD_TOOL_TRACE_MAX_CHARS = 500
+
 /**
- * Prune reasoning from messages to reduce context size.
- * Removes internal reasoning content while preserving tool calls and results.
+ * Truncate oversized tool output while preserving the head (setup/imports/header)
+ * and tail (errors/summary/final lines).
+ */
+export function truncateToolOutput(text: string, maxChars = MAX_TOOL_RESULT_CHARS): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 100) return text.slice(0, maxChars)
+  const omittedApprox = text.length - maxChars
+  const marker = `\n...[truncated ${omittedApprox} chars]...\n`
+  const budget = Math.max(20, maxChars - marker.length)
+  const headLen = Math.floor(budget * 0.65)
+  const tailLen = budget - headLen
+  return `${text.slice(0, headLen)}${marker}${tailLen > 0 ? text.slice(-tailLen) : ''}`
+}
+
+const EXPLICIT_REASONING_BLOCK_RE = /<(think|reasoning)>[\s\S]*?<\/\1>\s*/gi
+
+/**
+ * Prune explicit internal reasoning blocks (<think>/<reasoning>) from messages
+ * without truncating normal multi-line assistant answers or touching tool/multimodal messages.
  */
 export function pruneReasoning(messages: LoopMessage[]): LoopMessage[] {
   return messages.map((m) => {
-    // Keep tool calls and results
+    // Keep tool calls and results intact
     if (m.toolCalls || m.toolResults) {
       return m
     }
-    // For assistant messages, try to keep only the final answer
     if (m.role === 'assistant' && typeof m.content === 'string' && m.content) {
-      // Simple heuristic: keep content after last newline or 'Final answer:'
-      const content = m.content
-      const finalAnswerIdx = content.lastIndexOf('\n')
-      if (finalAnswerIdx > 0) {
-        return { ...m, content: content.slice(finalAnswerIdx + 1) }
+      if (!EXPLICIT_REASONING_BLOCK_RE.test(m.content)) {
+        EXPLICIT_REASONING_BLOCK_RE.lastIndex = 0
+        return m
       }
+      EXPLICIT_REASONING_BLOCK_RE.lastIndex = 0
+      const cleaned = m.content.replace(EXPLICIT_REASONING_BLOCK_RE, '').trim()
+      return { ...m, content: cleaned }
     }
     return m
   })
 }
 
 /**
- * Summarize tool traces to reduce context size.
- * Aggregates multiple tool calls into summary messages.
+ * Summarize tool traces outside the recent tail to reduce context size.
+ * Works for both live in-loop messages (with toolResults) and reloaded history (content only).
  */
 export function summarizeToolTraces(messages: LoopMessage[], stepCount: number): LoopMessage[] {
   if (stepCount < 3 || messages.length <= 10) return messages
@@ -65,20 +88,36 @@ export function summarizeToolTraces(messages: LoopMessage[], stepCount: number):
 
   const flushBuffer = () => {
     if (toolCallBuffer.length === 0) return
+    const callNamesById = new Map<string, string>()
+    for (const m of toolCallBuffer) {
+      for (const tc of m.toolCalls ?? []) {
+        callNamesById.set(tc.id, tc.name)
+      }
+    }
     const toolNames = toolCallBuffer
       .flatMap((m) => m.toolCalls?.map((tc) => tc.name) ?? [])
       .join(', ')
-    const results = toolCallBuffer
-      .flatMap(
-        (m) =>
-          m.toolResults?.map((tr) => `${tr.name}: ${JSON.stringify(tr.result).slice(0, 120)}`) ??
-          [],
-      )
-      .join('; ')
+    const results: string[] = []
+    for (const m of toolCallBuffer) {
+      if (m.toolResults?.length) {
+        for (const tr of m.toolResults) {
+          results.push(
+            `${tr.name}: ${truncateToolOutput(JSON.stringify(tr.result ?? null), OLD_TOOL_TRACE_MAX_CHARS)}`,
+          )
+        }
+      } else if (m.role === 'tool') {
+        const name = (m.toolCallID && callNamesById.get(m.toolCallID)) || 'tool'
+        const raw =
+          typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? null)
+        if (raw) {
+          results.push(`${name}: ${truncateToolOutput(raw, OLD_TOOL_TRACE_MAX_CHARS)}`)
+        }
+      }
+    }
     summarized.push({
       role: 'assistant',
-      content: results
-        ? `[Earlier Tool Execution Summary: ${toolNames || 'tools'}] Results: ${results}`
+      content: results.length
+        ? `[Earlier Tool Execution Summary: ${toolNames || 'tools'}] Results: ${results.join('; ')}`
         : `[Earlier Tool Execution Summary: ${toolNames || 'tools'}]`,
     })
     toolCallBuffer = []

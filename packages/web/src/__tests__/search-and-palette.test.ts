@@ -159,6 +159,23 @@ describe('Search & Command Palette unification', () => {
     })
     expect(cmdRes).toHaveLength(1)
     expect(cmdRes[0]?.kind).toBe('command')
+
+    // `>` narrows to views & actions just like the Command Palette
+    let appliedTheme = ''
+    const viewActionRes = buildGlobalSearchResults({
+      query: '>dark',
+      sessions: [{ id: 's2', title: 'dark mode fix', createdAt: '2026-01-01', updatedAt: '2026-01-01' }],
+      files: ['dark.css'],
+      commands: [{ name: '/dark', description: 'cmd', source: 'built-in' }],
+      onSetTheme: (t) => {
+        appliedTheme = t
+      },
+    })
+    expect(viewActionRes.every((r) => r.kind === 'view' || r.kind === 'action')).toBe(true)
+    const darkAct = viewActionRes.find((r) => r.kind === 'action' && r.title === 'Theme: Dark')
+    expect(darkAct).toBeTruthy()
+    if (darkAct && darkAct.kind === 'action') darkAct.run()
+    expect(appliedTheme).toBe('dark')
   })
 
   test('dispatchSlashCommand routes built-in commands consistently for palette & composer', () => {

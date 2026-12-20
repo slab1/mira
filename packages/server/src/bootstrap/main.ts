@@ -119,6 +119,8 @@ import { CoordinationHub, createSqliteCoordinationStore } from '../agents/coordi
 import { ShadowMira } from '../shadow/shadow.js'
 import { mountEngineRoutes } from '../routes/engines.js'
 import { createGovernanceArtifactVerifier } from '../engines/governance-verifier.js'
+import { createSqliteEngineStateStore } from '../engines/state-store.js'
+import { isEnforceEnabled } from '../guardrails/index.js'
 import { CanaryManager } from '../canary/canary.js'
 import { mountCanaryRoutes } from '../routes/canary.js'
 import { OnlineResearchService } from '../research/online-research.js'
@@ -901,13 +903,18 @@ async function main() {
     knowledge: learning.knowledge,
     authorizedSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
+    sessionOwnerCache,
   })
   mountCheckpointRoutes(app, {
     db,
     bus,
     prompt,
     authorizedSession,
+    resolveRole,
+    bearerOf,
+    sessionOwnerCache,
   })
   mountResearchRoutes(app, {
     service: onlineResearch,
@@ -931,6 +938,7 @@ async function main() {
     orgOfOwner,
     orgOfSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
     sessionOwnerCache,
@@ -977,6 +985,7 @@ async function main() {
     orgOfOwner,
     orgOfSession,
     resolveOwner,
+    resolveRole,
     bearerOf,
     API_KEY_OWNERS,
     sessionOwnerCache,
@@ -1017,6 +1026,7 @@ async function main() {
     bus,
     // P3.3 tenancy: file snapshots are scoped to the caller's sessions
     resolveOwner,
+    resolveRole,
     bearerOf,
     ownerOfSession,
     orgOfSession,
@@ -1179,10 +1189,56 @@ async function main() {
     requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
 
-  // Phase 3 Engine Registry — 9 modular engines per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_ENGINE_REGISTRY.md
+  // Phase 3 Engine Registry — 15 modular engines
   try {
     const engineRegistry = new EngineRegistry()
-    // keep nvidia primary + colibri opportunistic — ModelEngine probes but never requires colibri
+    try {
+      engineRegistry.setStateStore(
+        createSqliteEngineStateStore(db as unknown as import('../storage/db.js').MiraDB),
+      )
+    } catch {}
+    engineRegistry.setEventSink((ev) => {
+      try {
+        bus.publish({
+          type: ev.type,
+          payload: ev.payload,
+          timestamp: Date.now(),
+        })
+      } catch {}
+    })
+    const countTable = (sql: string): number => {
+      try {
+        const row = (db as unknown as import('../storage/db.js').MiraDB).sqlite
+          .prepare(sql)
+          .get() as { c?: number } | undefined
+        return typeof row?.c === 'number' ? row.c : 0
+      } catch {
+        return 0
+      }
+    }
+    const resolvePrimaryProvider = (): string => {
+      try {
+        return (
+          (getConfig() as unknown as { routing?: { defaultProvider?: string } }).routing
+            ?.defaultProvider || 'openrouter'
+        )
+      } catch {
+        return (
+          (config as unknown as { routing?: { defaultProvider?: string } }).routing
+            ?.defaultProvider || 'openrouter'
+        )
+      }
+    }
+    const resolveColibriBaseURL = (): string => {
+      try {
+        const raw = (
+          getConfig() as unknown as { provider?: { colibri?: { options?: { baseURL?: string } } } }
+        ).provider?.colibri?.options?.baseURL
+        return raw?.trim() || 'http://127.0.0.1:8000/v1'
+      } catch {
+        return 'http://127.0.0.1:8000/v1'
+      }
+    }
     const hasKeyCheck = (k: string): boolean => {
       try {
         const cfg = (
@@ -1231,7 +1287,7 @@ async function main() {
         hasKey: hasKeyCheck,
       }),
     )
-    engineRegistry.register(new SecurityEngine())
+    engineRegistry.register(new SecurityEngine({ isEnforceEnabled }))
     engineRegistry.register(
       new ModelEngine({
         providerKeys: () => {
@@ -1258,8 +1314,9 @@ async function main() {
             return { lanes: {}, providers: {} }
           }
         },
-        primary: 'nvidia',
+        primary: resolvePrimaryProvider,
         fallback: 'colibri',
+        colibriBaseURL: resolveColibriBaseURL,
       }),
     )
     engineRegistry.register(
@@ -1269,6 +1326,14 @@ async function main() {
             return (await learning.governance?.list())?.length ?? 0
           } catch {
             return 0
+          }
+        },
+        verifyLedgerIntegrity: () => {
+          if (!evolutionLedgerInstance) return false
+          try {
+            return evolutionLedgerInstance.verifyIntegrity().valid
+          } catch {
+            return false
           }
         },
       }),
@@ -1315,15 +1380,39 @@ async function main() {
         },
       }),
     )
-    engineRegistry.register(new ResearchEngine())
-    engineRegistry.register(new PatchEngine())
-    engineRegistry.register(new SelfHealingEngine())
+    engineRegistry.register(
+      new ResearchEngine({
+        validatedCount: () => countTable('SELECT COUNT(*) as c FROM knowledge_entries'),
+      }),
+    )
+    engineRegistry.register(
+      new PatchEngine({
+        snapshotCount: () => countTable('SELECT COUNT(*) as c FROM file_snapshots'),
+      }),
+    )
+    engineRegistry.register(
+      new SelfHealingEngine({
+        healedCount: () =>
+          countTable(`SELECT COUNT(*) as c FROM evolution_ledger WHERE verdict = 'verified'`),
+        activeAnomalies: () => 0,
+      }),
+    )
 
     if (learning.governance) {
       // Engine upgrades are only accepted for artifacts the governance gate actually promoted.
       engineRegistry.setArtifactVerifier(createGovernanceArtifactVerifier(learning.governance))
     }
-    mountEngineRoutes(app, { registry: engineRegistry })
+    mountEngineRoutes(app, {
+      registry: engineRegistry,
+      bus,
+      resolveOwner,
+      resolveRole,
+      requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
+      getRoutingInfo: () => ({
+        primary: resolvePrimaryProvider(),
+        fallback: 'colibri',
+      }),
+    })
     // expose for tests/routes that may import it dynamically (optional)
     ;(globalThis as unknown as Record<string, unknown>).__miraEngineRegistry = engineRegistry
     log(`engines ready — 15 registered (including 7 flagship engineering initiatives)`)

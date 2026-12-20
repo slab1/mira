@@ -441,6 +441,21 @@ function TurnChangesSummary(props: { changes: ChangedFileEntry[]; onUndoTurn?: (
           >
             {expanded() ? 'Hide diff' : 'Review diff'}
           </button>
+          <button
+            type="button"
+            class="msg-action-btn"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('mira:navigate-workspace', {
+                  detail: { workspace: 'changes' },
+                }),
+              )
+            }
+            aria-label="Open full Changes audit ledger"
+            title="Inspect all workspace changes and manifests"
+          >
+            Changes ↗
+          </button>
           <Show when={props.onUndoTurn}>
             <button
               type="button"

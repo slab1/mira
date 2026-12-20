@@ -195,6 +195,7 @@ describe('Remaining engine lifecycle probes', () => {
               verified: true,
               provenance: 'ci-verified',
             },
+            targetFiles: ['packages/server/src/evolution/candidate.ts'],
           },
         }),
       }),
@@ -336,7 +337,7 @@ describe('engines registry', () => {
     expect(j.ok).toBe(true)
     expect(j.count).toBe(15)
     expect(j.engines.length).toBe(15)
-    expect(j.primary).toBe('nvidia')
+    expect(j.primary).toBe('openrouter')
     // GET /engines/:id/health
     res = await app.fetch(new Request('http://x/engines/agent/health'))
     expect(res.status).toBe(200)
@@ -783,3 +784,173 @@ describe('PlanningEngine and ShadowEngine benchmark measurement accuracy', () =>
     expect(mixedBench.latencyMs).toBe(165)
   })
 })
+
+describe('Engine hardening: auth/RBAC, bus events, persistence, and dynamic primary', () => {
+  it('ModelEngine stays healthy with openrouter primary when credential exists', async () => {
+    const model = new ModelEngine({
+      providerKeys: () => ['openrouter', 'colibri'],
+      hasKey: (k) => k === 'openrouter',
+      primary: 'openrouter',
+      fallback: 'colibri',
+    })
+    const health = await model.health()
+    expect(health.status).toBe('healthy')
+    expect((health.details as Record<string, unknown>).primary).toBe('openrouter')
+    const bench = await model.benchmark()
+    expect(bench.successRate).toBe(1)
+    expect((bench.details as Record<string, unknown>).primary).toBe('openrouter')
+  })
+
+  it('persists verified upgrade and rollback state across EngineRegistry restarts', async () => {
+    const { createDatabase } = await import('../storage/db.js')
+    const { createSqliteEngineStateStore } = await import('./state-store.js')
+    const db = createDatabase(':memory:')
+    try {
+      const store = createSqliteEngineStateStore(db as unknown as import('../storage/db.js').MiraDB)
+      const reg1 = new EngineRegistry()
+      reg1.setStateStore(store)
+      reg1.register(new AgentEngine())
+
+      const up = await reg1.upgrade('agent', {
+        proposalId: 'prop_persist_1',
+        patchHash: '0123456789abcdef',
+        verification: { verified: true, provenance: 'measured' },
+        targetFiles: ['packages/server/src/agents/templates.ts'],
+      })
+      expect(up.upgraded).toBe(true)
+      expect(reg1.get('agent')!.version).toBe('0.1.1')
+
+      // Simulate restart with fresh registry and engine instance
+      const reg2 = new EngineRegistry()
+      reg2.setStateStore(store)
+      reg2.register(new AgentEngine())
+      expect(reg2.get('agent')!.version).toBe('0.1.1')
+      expect(reg2.priorOf('agent')).toBe('0.1.0')
+
+      await reg2.rollback('agent')
+      expect(reg2.get('agent')!.version).toBe('0.1.0')
+      expect(reg2.priorOf('agent')).toBeUndefined()
+    } finally {
+      db.sqlite.close()
+    }
+  })
+
+  it('enforces auth/RBAC, emits Bus events, and serves dynamic routing info', async () => {
+    const { Bus } = await import('../bus/index.js')
+    const bus = new Bus()
+    const seen: string[] = []
+    bus.subscribeAll((ev) => seen.push(ev.type))
+
+    const registry = new EngineRegistry()
+    registry.register(new AgentEngine())
+    registry.setArtifactVerifier(async () => ({ ok: true }))
+
+    const tokens: Record<string, { owner: string; role: 'viewer' | 'operator' | 'admin' }> = {
+      'tok-viewer': { owner: 'v', role: 'viewer' },
+      'tok-op': { owner: 'o', role: 'operator' },
+      'tok-admin': { owner: 'a', role: 'admin' },
+    }
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountEngineRoutes(app, {
+      registry,
+      bus,
+      requireAuth: true,
+      resolveOwner: (tok) => tokens[tok]?.owner,
+      resolveRole: (tok) => tokens[tok]?.role ?? 'viewer',
+      getRoutingInfo: () => ({ primary: 'google', fallback: 'colibri' }),
+    })
+
+    // Unauthenticated rejected
+    expect((await app.request('/engines')).status).toBe(401)
+
+    // Viewer can read, cannot benchmark or upgrade
+    const listRes = await app.request('/engines', {
+      headers: { Authorization: 'Bearer tok-viewer' },
+    })
+    expect(listRes.status).toBe(200)
+    expect(((await listRes.json()) as { primary: string }).primary).toBe('google')
+    expect(
+      (
+        await app.request('/engines/agent/benchmark', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok-viewer' },
+        })
+      ).status,
+    ).toBe(403)
+
+    // Operator can benchmark, cannot upgrade/rollback
+    expect(
+      (
+        await app.request('/engines/agent/benchmark', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok-op' },
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await app.request('/engines/agent/upgrade', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer tok-op',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            candidate: {
+              proposalId: 'prop_auth',
+              patchHash: '0123456789abcdef',
+              verification: { verified: true, provenance: 'measured' },
+              targetFiles: ['packages/server/src/agents/templates.ts'],
+            },
+          }),
+        })
+      ).status,
+    ).toBe(403)
+
+    // Admin can upgrade atomically and roll back
+    expect(
+      (
+        await app.request('/engines/agent/upgrade', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer tok-admin',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            candidate: {
+              proposalId: 'prop_auth',
+              patchHash: '0123456789abcdef',
+              verification: { verified: true, provenance: 'measured' },
+              targetFiles: ['packages/server/src/agents/templates.ts'],
+            },
+          }),
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await app.request('/engines/agent/rollback', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok-admin' },
+        })
+      ).status,
+    ).toBe(200)
+
+    expect(seen).toContain('engine.benchmark')
+    expect(seen).toContain('engine.upgrade')
+    expect(seen).toContain('engine.rollback')
+  })
+})
+
+describe('Intelligence engine benchmarks', () => {
+  it('ResearchEngine benchmarks full injection-block and retention matrix', async () => {
+    const engine = new ResearchEngine()
+    const bench = await engine.benchmark()
+    const details = bench.details as Record<string, unknown>
+    expect(details.measured).toBe(true)
+    expect(details.mode).toBe('sanitizer-matrix')
+    expect(details.iterations).toBe(7)
+    expect(bench.successRate).toBe(1)
+  })
+})
+

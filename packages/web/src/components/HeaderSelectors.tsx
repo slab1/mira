@@ -181,7 +181,12 @@ function LaneTooltip() {
 
 // ── Header Model Selector ───────────────────────────────────────────
 
-export function HeaderModelSelector(props: { settings: SettingsStore; id?: string }) {
+export function HeaderModelSelector(props: {
+  settings: SettingsStore
+  id?: string
+  activeSessionModel?: string
+  onSelectModel?: (id: string) => void
+}) {
   const [open, setOpen] = createSignal(false)
   const [query, setQuery] = createSignal('')
   const [highlight, setHighlight] = createSignal(0)
@@ -191,7 +196,8 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
   let listRef!: HTMLDivElement
   let triggerRef!: HTMLButtonElement
 
-  const currentModel = () => props.settings.state.config?.model ?? ''
+  const currentModel = () =>
+    (props.activeSessionModel?.trim() ? props.activeSessionModel : props.settings.state.config?.model) ?? ''
   const isAuto = () => currentModel().trim().toLowerCase() === AUTO_ID
   const providers = () => props.settings.state.providers ?? []
 
@@ -373,6 +379,10 @@ export function HeaderModelSelector(props: { settings: SettingsStore; id?: strin
   const selectModel = async (id: string) => {
     close()
     setQuery('')
+    props.onSelectModel?.(id)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('mira:model-selected', { detail: { model: id } }))
+    }
     try {
       const res = await props.settings.saveConfig({ model: id } as never)
       if (res) toast.success(`Model → ${id}`)

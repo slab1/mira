@@ -223,12 +223,34 @@ export class WorkspaceIntelligence {
     return row ? this.rowToItem(row) : null
   }
 
-  /** Update status of a workspace item. */
-  setStatus(id: string, status: WorkspaceItem['status']): void {
+  /**
+   * Update status of a workspace item. Optionally scoped by workspaceId/projectId.
+   * Returns true when a matching row was updated, false when not found or out of scope.
+   */
+  setStatus(
+    id: string,
+    status: WorkspaceItem['status'],
+    scope?: { workspaceId?: string; projectId?: string },
+  ): boolean {
+    const sqlite = this.deps.db?.sqlite
+    if (!sqlite) return false
     const now = Date.now()
-    this.deps.db?.sqlite
-      .prepare(`UPDATE workspace_items SET status = ?, freshness_at = ?, updated_at = ? WHERE id = ?`)
-      .run(status, now, now, id)
+    const conditions = ['id = ?']
+    const params: Array<string | number> = [status, now, now, id]
+    if (scope?.workspaceId) {
+      conditions.push('workspace_id = ?')
+      params.push(scope.workspaceId)
+    }
+    if (scope?.projectId) {
+      conditions.push('project_id = ?')
+      params.push(scope.projectId)
+    }
+    const res = sqlite
+      .prepare(
+        `UPDATE workspace_items SET status = ?, freshness_at = ?, updated_at = ? WHERE ${conditions.join(' AND ')}`,
+      )
+      .run(...params)
+    return (res?.changes ?? 0) > 0
   }
 
   /** Summary counts by kind and status (optionally scoped by workspaceId/projectId). */
@@ -257,6 +279,18 @@ export class WorkspaceIntelligence {
   }
 
   private rowToItem(r: Record<string, unknown>): WorkspaceItem {
+    let metadata: Record<string, string | number | boolean> = {}
+    if (typeof r.metadata === 'string' && r.metadata.length > 0) {
+      try {
+        const parsed = JSON.parse(r.metadata)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          metadata = parsed as Record<string, string | number | boolean>
+        }
+      } catch {
+        // Corrupt metadata row must not break workspace queries
+        metadata = {}
+      }
+    }
     return {
       id: r.id as string,
       workspaceId: (r.workspace_id as string | null) ?? null,
@@ -266,7 +300,7 @@ export class WorkspaceIntelligence {
       description: (r.description as string) ?? '',
       status: r.status as WorkspaceItem['status'],
       priority: r.priority as WorkspaceItem['priority'],
-      metadata: JSON.parse(r.metadata as string) as Record<string, string | number | boolean>,
+      metadata,
       provenance: (r.provenance as string) ?? 'system',
       freshnessAt: (r.freshness_at as number | null) ?? (r.updated_at as number),
       createdAt: r.created_at as number,

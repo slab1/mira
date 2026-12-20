@@ -221,12 +221,12 @@ function AuthGate(props: { onReady: () => void }) {
           <div
             style={{ 'font-size': '14px', 'font-weight': '600', 'margin-bottom': '4px', color: 'var(--fg)' }}
           >
-            Connect to your server
+            Connect to your Mira workspace
           </div>
           <div
             style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.55' }}
           >
-            Server URL = mira server address; Access token = MIRA_TOKEN from ~/.mira/mira.env.
+            Enter your server address and access token to continue. Leave Server URL blank on local connections.
           </div>
         </div>
 
@@ -241,7 +241,7 @@ function AuthGate(props: { onReady: () => void }) {
           type="url"
           class="input"
           value={apiUrl()}
-          placeholder="https://...trycloudflare.com (blank = auto-detect)"
+          placeholder="Auto-detect local server (or https://...)"
           autocomplete="off"
           spellcheck={false}
           onInput={(e) => setApiUrlValue(e.currentTarget.value)}
@@ -265,7 +265,7 @@ function AuthGate(props: { onReady: () => void }) {
           type="password"
           class="input"
           value={value()}
-          placeholder="64-hex MIRA_TOKEN from ~/.mira/mira.env"
+          placeholder="Paste your workspace access token"
           autocomplete="off"
           spellcheck={false}
           onInput={(e) => setValue(e.currentTarget.value)}
@@ -277,6 +277,24 @@ function AuthGate(props: { onReady: () => void }) {
             'border-radius': '8px',
           }}
         />
+
+        <details
+          style={{
+            'font-size': '11.5px',
+            color: 'var(--fg-subtle)',
+            'line-height': '1.5',
+          }}
+        >
+          <summary style={{ cursor: 'pointer', color: 'var(--fg-muted)', 'font-weight': '500' }}>
+            Where do I find my access token?
+          </summary>
+          <div style={{ 'padding-top': '6px' }}>
+            Look up <code style={{ 'font-family': 'var(--font-mono)' }}>MIRA_TOKEN</code> in{' '}
+            <code style={{ 'font-family': 'var(--font-mono)' }}>~/.mira/mira.env</code> on your host
+            machine, or paste the remote tunnel URL (e.g.{' '}
+            <code style={{ 'font-family': 'var(--font-mono)' }}>trycloudflare.com</code>) above.
+          </div>
+        </details>
 
         <Show when={error()}>
           <div
@@ -317,6 +335,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = createSignal(false)
   const [settingsTab, setSettingsTab] = createSignal<SettingsTabId | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = createSignal(false)
+  const [paletteInitialQuery, setPaletteInitialQuery] = createSignal('')
   const [paletteFiles, setPaletteFiles] = createSignal<string[]>([])
   const [traceOpen, setTraceOpen] = createSignal(false)
   const [connectOpen, setConnectOpen] = createSignal(false)
@@ -339,7 +358,8 @@ export default function App() {
     }
   }
 
-  const openPalette = () => {
+  const openPalette = (initialQuery = '') => {
+    setPaletteInitialQuery(initialQuery)
     setPaletteOpen(true)
     void loadPaletteFiles()
   }
@@ -425,7 +445,10 @@ export default function App() {
     }
     void probe()
 
-    const onPaletteEvent = () => openPalette()
+    const onPaletteEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ initialQuery?: string }>).detail
+      openPalette(detail?.initialQuery ?? '')
+    }
     window.addEventListener('mira:open-palette', onPaletteEvent)
 
     const onTreeChanged = () => {
@@ -484,7 +507,14 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && (k === 'k' || k === 'p')) {
         e.preventDefault()
         if (paletteOpen()) setPaletteOpen(false)
-        else openPalette()
+        else {
+          const fromGlobalSearch =
+            el?.id === 'mira-global-search'
+              ? ((el as HTMLInputElement).value ?? '').trim()
+              : ''
+          if (fromGlobalSearch && el instanceof HTMLElement) el.blur()
+          openPalette(fromGlobalSearch)
+        }
         return
       }
       if (e.key === ',' && (e.ctrlKey || e.metaKey)) {
@@ -493,10 +523,26 @@ export default function App() {
         setSettingsOpen(true)
         return
       }
-      if (isInput || e.ctrlKey || e.metaKey || e.altKey) return
       const anyModalOpen =
         paletteOpen() || settingsOpen() || helpOpen() || connectOpen() || meOpen() || traceOpen()
       if (anyModalOpen) return
+      if (
+        ((e.altKey && k === 'n' && !e.ctrlKey && !e.metaKey) ||
+          ((e.metaKey || e.ctrlKey) && e.shiftKey && k === 'n')) &&
+        !isInput &&
+        !el?.closest?.('[data-slot="workspace-explorer"]')
+      ) {
+        e.preventDefault()
+        store.startDraft()
+        window.dispatchEvent(
+          new CustomEvent('mira:navigate-workspace', {
+            detail: { workspace: 'work', subTab: 'chat' },
+          }),
+        )
+        queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
+        return
+      }
+      if (isInput || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key === '?') {
         e.preventDefault()
         setHelpOpen(true)
@@ -506,16 +552,6 @@ export default function App() {
         e.preventDefault()
         openPalette()
         return
-      }
-      if (k === 'n' && !el?.closest?.('[data-slot="workspace-explorer"]')) {
-        e.preventDefault()
-        store.startDraft()
-        window.dispatchEvent(
-          new CustomEvent('mira:navigate-workspace', {
-            detail: { workspace: 'work', subTab: 'chat' },
-          }),
-        )
-        queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
       }
     }
     window.addEventListener('keydown', onKey)
@@ -604,7 +640,11 @@ export default function App() {
         store={store}
         files={paletteFiles()}
         open={paletteOpen()}
-        onClose={() => setPaletteOpen(false)}
+        initialQuery={paletteInitialQuery()}
+        onClose={() => {
+          setPaletteOpen(false)
+          setPaletteInitialQuery('')
+        }}
         onInsert={handlePaletteInsert}
         onOpenTrace={() => setTraceOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}

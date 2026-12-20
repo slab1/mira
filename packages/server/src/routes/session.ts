@@ -1,4 +1,11 @@
 import { TrainingApprovals } from '../learning/training-export.js'
+import {
+  SessionAutonomyStore,
+  buildSessionGovernanceSnapshot,
+  isSessionAutonomyMode,
+} from '../session/autonomy.js'
+import { isEnforceEnabled } from '../guardrails/index.js'
+import type { Role } from '../auth/roles.js'
 import type { Hono, Context } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
@@ -144,6 +151,7 @@ export function mountSessionRoutes(
     /** Org a session was created under (null on legacy/personal sessions) */
     orgOfSession: (id: string) => Promise<string | null>
     resolveOwner: (t: string) => string | undefined
+    resolveRole?: (t: string) => Role
     bearerOf: (h?: string) => string
     OWNERSHIP_ENABLED: boolean | (() => boolean)
     sessionOwnerCache: Map<string, { owner: string | null; org: string | null; ts: number }>
@@ -307,6 +315,9 @@ export function mountSessionRoutes(
     return c.json(children.filter((s) => sessionVisibleTo(s, owner)))
   })
   app.post('/session/:id/fork', async (c: Context) => {
+    if (deps.resolveRole?.(deps.bearerOf(c.req.header('Authorization'))) === 'viewer') {
+      return c.json({ error: 'Viewer role cannot fork sessions' }, 403)
+    }
     const id = requireId(c)
     if (!id) return c.json({ error: 'not found' }, 404)
     const source = await deps.authorizedSession(id, c)
@@ -536,6 +547,89 @@ export function mountSessionRoutes(
     const session = await deps.authorizedSession(id, c)
     if (!session) return c.json({ error: 'not found' }, 404)
     return c.json({ approved: new TrainingApprovals(db).isApproved(id) })
+  })
+  // Per-session autonomy mode (watch / assist / autonomous) enforced by ToolRegistry.authorizeToolCall
+  app.get('/session/:id/autonomy', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    const rec = new SessionAutonomyStore(db).getRecord(id)
+    return c.json({
+      ok: true,
+      sessionID: id,
+      mode: rec.mode,
+      explicit: rec.updatedAt !== null,
+      updatedAt: rec.updatedAt,
+      updatedBy: rec.updatedBy,
+    })
+  })
+  app.post('/session/:id/autonomy', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    const token = deps.bearerOf(c.req.header('Authorization'))
+    const role: Role = token && deps.resolveRole ? deps.resolveRole(token) : 'operator'
+    if (role === 'viewer') {
+      return c.json({ error: 'Insufficient role: viewer cannot change autonomy mode' }, 403)
+    }
+    const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null
+    if (!body || !isSessionAutonomyMode(body.mode)) {
+      return c.json({ error: 'body must be {"mode": "watch" | "assist" | "autonomous"}' }, 400)
+    }
+    const actor = token ? (deps.resolveOwner(token) ?? 'operator') : 'local'
+    const saved = new SessionAutonomyStore(db).set(id, body.mode, actor)
+    bus.publish({
+      type: 'session.updated',
+      sessionID: id,
+      payload: {
+        id,
+        autonomyMode: saved.mode,
+        updatedBy: saved.updatedBy,
+      } as unknown as JsonValue,
+      timestamp: Date.now(),
+    })
+    const governance = buildSessionGovernanceSnapshot({
+      sessionID: id,
+      autonomyMode: saved.mode,
+      role,
+      guardrailsEnforced: isEnforceEnabled(),
+      updatedAt: saved.updatedAt,
+      updatedBy: saved.updatedBy,
+    })
+    return c.json({
+      ok: true,
+      sessionID: id,
+      mode: saved.mode,
+      explicit: true,
+      updatedAt: saved.updatedAt,
+      updatedBy: saved.updatedBy,
+      governance,
+    })
+  })
+  // Live runtime governance snapshot for Activity & Governance panel
+  app.get('/session/:id/governance', async (c: Context) => {
+    const id = requireId(c)
+    if (!id) return c.json({ error: 'not found' }, 404)
+    const session = await deps.authorizedSession(id, c)
+    if (!session) return c.json({ error: 'not found' }, 404)
+    const token = deps.bearerOf(c.req.header('Authorization'))
+    const role: Role = token && deps.resolveRole ? deps.resolveRole(token) : 'operator'
+    const rec = new SessionAutonomyStore(db).getRecord(id)
+    const governance = buildSessionGovernanceSnapshot({
+      sessionID: id,
+      autonomyMode: rec.mode,
+      role,
+      guardrailsEnforced: isEnforceEnabled(),
+      updatedAt: rec.updatedAt,
+      updatedBy: rec.updatedBy,
+    })
+    return c.json({
+      ok: true,
+      explicit: rec.updatedAt !== null,
+      governance,
+    })
   })
   app.post('/session/import', async (c: Context) => {
     const raw = await c.req.json().catch(() => null)

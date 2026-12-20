@@ -30,7 +30,6 @@ export class LearningEngine implements MiraEngine {
   id = 'learning'
   version = '0.1.0'
   capabilities = ['scheduler', 'knowledge', 'skill-synthesizer', 'online']
-  private prior: string | null = null
   constructor(
     private deps?: {
       schedulerStatus?: () => unknown
@@ -173,13 +172,6 @@ export class LearningEngine implements MiraEngine {
   }
   async rollback(): Promise<void> {
     const prev = this.upgrader.rollback()
-    if (prev) {
-      this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
-    }
+    if (prev) this.version = prev
   }
 }

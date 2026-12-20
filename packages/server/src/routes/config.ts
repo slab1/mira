@@ -379,9 +379,9 @@ export function mountConfigRoutes(
   app.get('/providers', async (c: Context) => {
     try {
       // Optional ?cwd= selects the project's config, matching
-      // GET /providers/:id/models and PATCH /config.
-      const cwdRaw = c.req.query('cwd')
-      const cfg = (cwdRaw ? getConfig(cwdRaw) : getConfig()) as MiraConfig
+      const resolved = resolveCwd(c)
+      if (resolved.error) return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
+      const cfg = (resolved.cwd ? getConfig(resolved.cwd) : getConfig()) as MiraConfig
       const providers = (cfg as MiraConfig).provider ?? {}
       const snap = gatewaySnapshot()
       const provHealth = (snap?.providers ?? {}) as Record<
@@ -811,10 +811,10 @@ export function mountConfigRoutes(
   app.get('/providers/:id/models', async (c: Context) => {
     const id = c.req.param('id')
     if (!id) return c.json({ ok: false, error: 'provider not found' }, 404)
-    // Optional ?cwd= selects the project's config, matching PATCH /config.
-    const cwdRaw = c.req.query('cwd')
+    const resolved = resolveCwd(c)
+    if (resolved.error) return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
     const bypassCache = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
-    const cfg = (cwdRaw ? getConfig(cwdRaw) : getConfig()) as MiraConfig
+    const cfg = (resolved.cwd ? getConfig(resolved.cwd) : getConfig()) as MiraConfig
     const prov = cfg.provider[id] as ProviderConfig | undefined
     if (!prov) return c.json({ ok: false, error: 'provider not found' }, 404)
     try {

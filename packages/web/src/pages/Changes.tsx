@@ -211,10 +211,31 @@ export default function ChangesPage(props: { store?: AppStore }) {
           <div style={{ flex: '1', 'min-width': '160px' }}>
             <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>Changes</div>
             <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-              Every autonomous mutation traceable — unified diff, snapshot provenance, and file-level rewind
+              Workspace-wide audit ledger — unified diff, snapshot provenance, and file-level rewind
             </div>
           </div>
-          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('mira:navigate-workspace', {
+                    detail: { workspace: 'work', subTab: 'chat' },
+                  }),
+                )
+              }
+              title="Return to Work chat & Coding Workbench"
+              style={{
+                padding: '5px 10px',
+                'font-size': 'var(--fs-xs)',
+                border: '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                'min-height': '32px',
+              }}
+            >
+              ← Work
+            </button>
             <button
               type="button"
               class="btn btn-ghost"
@@ -248,7 +269,7 @@ export default function ChangesPage(props: { store?: AppStore }) {
           </Card>
         </Show>
 
-        <Show when={changesStore.changes().length === 0 && changesStore.operationalState() !== 'loading'}>
+        <Show when={changesStore.changes().length === 0 && changesStore.operationalState() === 'empty'}>
           <div class="card" style={{ padding: '20px', color: 'var(--fg-muted)', 'text-align': 'center', 'font-size': 'var(--fs-xs)' }}>
             No file changes recorded in this workspace yet.
           </div>

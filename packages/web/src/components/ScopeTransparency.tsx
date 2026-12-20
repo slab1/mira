@@ -2,15 +2,26 @@
 /**
  * ScopeTransparency — shows what Mira can/cannot do in each workspace.
  *
- * Surfaces scope boundaries to prevent users from asking the agent
- * to perform tasks it's not designed for. Collapsible section with
- * checkmarks for capabilities and X marks for limitations.
+ * When `liveScope` is supplied (from GET /session/:id/governance), it renders
+ * live server-enforced role, autonomy mode, guardrail status, and dynamic
+ * capability/limitation lists instead of static copy.
  */
 
-import { createSignal, Show } from 'solid-js'
+import { createSignal, For, Show } from 'solid-js'
 import type { WorkspaceId } from './TopNav'
 
 interface ScopeDef {
+  can: string[]
+  cannot: string[]
+}
+
+export interface LiveGovernanceScope {
+  autonomyMode: 'watch' | 'assist' | 'autonomous'
+  role: 'viewer' | 'operator' | 'admin'
+  guardrailsEnforced: boolean
+  canMutate: boolean
+  askBeforeMutate: boolean
+  source: 'server'
   can: string[]
   cannot: string[]
 }
@@ -48,70 +59,165 @@ const SCOPE_MAP: Record<WorkspaceId, ScopeDef> = {
 
 export function ScopeTransparency(props: {
   workspace: WorkspaceId
+  liveScope?: LiveGovernanceScope | null
+  explicitPolicy?: boolean
 }) {
   const [expanded, setExpanded] = createSignal(false)
-  const scope = () => SCOPE_MAP[props.workspace]
+  const scope = (): ScopeDef =>
+    props.liveScope ? { can: props.liveScope.can, cannot: props.liveScope.cannot } : SCOPE_MAP[props.workspace]
 
   return (
     <div
       class="card"
-      style={{ padding: '12px 16px' }}
+      style={{ padding: '10px 12px' }}
     >
       <div
         onClick={() => setExpanded(!expanded())}
         role="button"
         tabindex="0"
         aria-expanded={expanded()}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpanded(!expanded()) } }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setExpanded(!expanded())
+          }
+        }}
         style={{
           display: 'flex',
           'align-items': 'center',
           'justify-content': 'space-between',
           cursor: 'pointer',
+          gap: '8px',
         }}
       >
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-          <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', 'text-transform': 'uppercase', 'letter-spacing': '0.04em', color: 'var(--fg-muted)' }}>
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'min-width': '0' }}>
+          <span
+            style={{
+              'font-size': 'var(--fs-xs)',
+              'font-weight': '700',
+              'text-transform': 'uppercase',
+              'letter-spacing': '0.04em',
+              color: 'var(--fg-muted)',
+            }}
+          >
             Scope
           </span>
+          <Show when={props.liveScope}>
+            {(ls) => (
+              <span
+                style={{
+                  'font-size': '10px',
+                  'font-weight': '600',
+                  padding: '1px 5px',
+                  'border-radius': '4px',
+                  background: ls().guardrailsEnforced ? 'var(--ok-soft, var(--accent-soft))' : 'var(--warn-soft, var(--bg-active))',
+                  color: ls().guardrailsEnforced ? 'var(--ok)' : 'var(--warn)',
+                }}
+              >
+                {ls().role} · {ls().guardrailsEnforced ? 'guardrails on' : 'guardrails off'}
+              </span>
+            )}
+          </Show>
           <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-faint)' }}>
             {expanded() ? '▲' : '▼'}
           </span>
         </div>
-        <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-faint)' }}>
-          {scope().can.length} capabilities · {scope().cannot.length} limitations
+        <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-faint)', 'flex-shrink': '0' }}>
+          {scope().can.length} can · {scope().cannot.length} limits
         </span>
       </div>
 
       <Show when={expanded()}>
-        <div style={{ 'margin-top': '12px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-          {/* Can do */}
+        <div style={{ 'margin-top': '10px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
+          <Show when={props.liveScope}>
+            {(ls) => (
+              <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                Mode: <strong style={{ color: 'var(--fg)' }}>{ls().autonomyMode}</strong>
+                {props.explicitPolicy === false ? ' (default — select a mode to persist)' : ' (enforced by server)'}
+              </div>
+            )}
+          </Show>
           <div>
-            <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--ok)', 'margin-bottom': '6px', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+            <div
+              style={{
+                'font-size': 'var(--fs-xs)',
+                'font-weight': '600',
+                color: 'var(--ok)',
+                'margin-bottom': '6px',
+                'text-transform': 'uppercase',
+                'letter-spacing': '0.04em',
+              }}
+            >
               Can Do
             </div>
-            <ul style={{ margin: 0, padding: 0, 'list-style': 'none', display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-              {scope().can.map((item) => (
-                <li  style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'font-size': 'var(--fs-sm)', color: 'var(--fg-muted)' }}>
-                  <span style={{ color: 'var(--ok)', 'font-weight': '700' }}>✓</span>
-                  {item}
-                </li>
-              ))}
+            <ul
+              style={{
+                margin: 0,
+                padding: 0,
+                'list-style': 'none',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '4px',
+              }}
+            >
+              <For each={scope().can}>
+                {(item) => (
+                  <li
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      gap: '8px',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-muted)',
+                    }}
+                  >
+                    <span style={{ color: 'var(--ok)', 'font-weight': '700' }}>✓</span>
+                    {item}
+                  </li>
+                )}
+              </For>
             </ul>
           </div>
 
-          {/* Cannot do */}
           <div>
-            <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--danger)', 'margin-bottom': '6px', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+            <div
+              style={{
+                'font-size': 'var(--fs-xs)',
+                'font-weight': '600',
+                color: 'var(--danger)',
+                'margin-bottom': '6px',
+                'text-transform': 'uppercase',
+                'letter-spacing': '0.04em',
+              }}
+            >
               Cannot Do
             </div>
-            <ul style={{ margin: 0, padding: 0, 'list-style': 'none', display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
-              {scope().cannot.map((item) => (
-                <li  style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'font-size': 'var(--fs-sm)', color: 'var(--fg-faint)' }}>
-                  <span style={{ color: 'var(--danger)', 'font-weight': '700' }}>✕</span>
-                  {item}
-                </li>
-              ))}
+            <ul
+              style={{
+                margin: 0,
+                padding: 0,
+                'list-style': 'none',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '4px',
+              }}
+            >
+              <For each={scope().cannot}>
+                {(item) => (
+                  <li
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      gap: '8px',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-faint)',
+                    }}
+                  >
+                    <span style={{ color: 'var(--danger)', 'font-weight': '700' }}>✕</span>
+                    {item}
+                  </li>
+                )}
+              </For>
             </ul>
           </div>
         </div>

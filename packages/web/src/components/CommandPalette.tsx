@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createEffect, createMemo, For, Show } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import type { AppStore } from '../stores/app'
@@ -19,6 +18,7 @@ export function CommandPalette(props: {
   open: boolean
   onClose: () => void
   onInsert: (text: string) => void
+  initialQuery?: string
   store?: AppStore
   files?: string[]
   onNavigateView?: (workspace: string, subTab?: string) => void
@@ -49,7 +49,7 @@ export function CommandPalette(props: {
 
   createEffect(() => {
     if (props.open) {
-      setQuery('')
+      setQuery(props.initialQuery ?? '')
       setSelected(0)
       queueMicrotask(() => inputRef?.focus())
       if (commands().length === 0) void props.settings.loadAll()

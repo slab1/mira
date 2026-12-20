@@ -1011,8 +1011,11 @@ export function ChatView(props: {
     )
   })
 
-  // Workspace details popover, preview-first rewind, and last prompt tracking for retry
+  // Workspace details popover, compact lineage/pinned disclosure, banner queue, preview-first rewind, and last prompt tracking for retry
   const [workspaceDetailsOpen, setWorkspaceDetailsOpen] = createSignal(false)
+  const [childrenMenuOpen, setChildrenMenuOpen] = createSignal(false)
+  const [pinnedStripOpen, setPinnedStripOpen] = createSignal(false)
+  const [showAllNotices, setShowAllNotices] = createSignal(false)
   const [pendingRewindMsg, setPendingRewindMsg] = createSignal<Message | null>(null)
   const [skipRewindPreview, setSkipRewindPreview] = createSignal<boolean>(
     (() => {
@@ -1024,6 +1027,7 @@ export function ChatView(props: {
     })(),
   )
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = createSignal<{
+    sessionId: string | null
     text: string
     attachments?: AttachmentPayload[]
     idempotencyKey: string
@@ -1059,11 +1063,16 @@ export function ChatView(props: {
       setSessionResearchRuns([])
       setActiveResearchRun(null)
       setResearchDismissed(false)
+      setWorkspaceDetailsOpen(false)
+      setChildrenMenuOpen(false)
+      setPinnedStripOpen(false)
+      setShowAllNotices(false)
       if (prevChatSessionId !== null) {
         setPinnedIds(new Set<string>())
         setFilePills([])
         setInlineSel({})
         setPinned(true)
+        setLastSubmittedPrompt(null)
       }
     }
     prevChatSessionId = id
@@ -1209,7 +1218,13 @@ export function ChatView(props: {
   const slashCommands = () => {
     const base = props.settings?.allCommands() ?? []
     const seen = new Set(base.map((c) => c.name))
-    return [...base, ...CHAT_WORKFLOW_COMMANDS.filter((e) => !seen.has(e.name))]
+    const merged = [...base, ...CHAT_WORKFLOW_COMMANDS.filter((e) => !seen.has(e.name))]
+    if (uxMode() !== 'beginner') return merged
+    return merged.map((c) =>
+      c.name === '/fanout' || c.name === '/checkpoint'
+        ? { ...c, description: `${c.description} (Pro)` }
+        : c,
+    )
   }
   const slashFiltered = () => filterCommands(slashQuery(), slashCommands())
   const [slashIndex, setSlashIndex] = createSignal(0)
@@ -1457,6 +1472,7 @@ export function ChatView(props: {
       const idempotencyKey = createIdempotencyKey()
       setFilePills([])
       setLastSubmittedPrompt({
+        sessionId: s().currentId ?? null,
         text: effectiveText,
         attachments: attachments.length > 0 ? attachments : undefined,
         idempotencyKey,
@@ -1508,12 +1524,18 @@ export function ChatView(props: {
         autoGrow()
       })
     }
+    const onModelSelected = (e: Event) => {
+      const m = (e as CustomEvent<{ model?: string }>).detail?.model
+      if (typeof m === 'string') setSelectedModel(m)
+    }
     window.addEventListener('keydown', onGlobalKey)
     window.addEventListener('mira:focus-composer', onFocusComposer)
+    window.addEventListener('mira:model-selected', onModelSelected)
     composerFormRef?.addEventListener('keydown', handleComposerKeyDownCapture, true)
     onCleanup(() => {
       window.removeEventListener('keydown', onGlobalKey)
       window.removeEventListener('mira:focus-composer', onFocusComposer)
+      window.removeEventListener('mira:model-selected', onModelSelected)
       composerFormRef?.removeEventListener('keydown', handleComposerKeyDownCapture, true)
     })
   })
@@ -1616,6 +1638,7 @@ export function ChatView(props: {
     const idempotencyKey = createIdempotencyKey()
     setFilePills([])
     setLastSubmittedPrompt({
+      sessionId: s().currentId ?? null,
       text: effectiveText,
       attachments: attachments.length > 0 ? attachments : undefined,
       idempotencyKey,
@@ -1793,21 +1816,13 @@ export function ChatView(props: {
           <Show when={props.onToggleSessions}>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost mira-bar-btn"
+              data-active={props.sessionsOpen ? 'true' : 'false'}
               onClick={() => props.onToggleSessions?.()}
               aria-expanded={props.sessionsOpen ? 'true' : 'false'}
               title="Toggle sessions list"
               aria-label="Toggle sessions list"
-              style={{
-                padding: '4px 8px',
-                'min-height': '28px',
-                'font-size': 'var(--fs-xs)',
-                border: '1px solid var(--border)',
-                'border-radius': 'var(--r-sm)',
-                background: props.sessionsOpen ? 'var(--accent-soft)' : 'transparent',
-                color: props.sessionsOpen ? 'var(--accent)' : 'var(--fg-muted)',
-                'flex-shrink': '0',
-              }}
+              style={{ padding: '4px 8px' }}
             >
               <svg
                 width="14"
@@ -1873,7 +1888,8 @@ export function ChatView(props: {
           <Show when={s().currentId && uxMode() !== 'beginner'}>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost mira-bar-btn"
+              data-active={checkpointsOpen() ? 'true' : 'false'}
               onClick={() => {
                 const next = !checkpointsOpen()
                 setCheckpointsOpen(next)
@@ -1881,23 +1897,13 @@ export function ChatView(props: {
               }}
               aria-expanded={checkpointsOpen() ? 'true' : 'false'}
               title="Save, inspect, restore, or branch from session checkpoints"
-              style={{
-                padding: '4px 9px',
-                'min-height': '28px',
-                'font-size': 'var(--fs-xs)',
-                border: checkpointsOpen()
-                  ? '1px solid var(--accent-border)'
-                  : '1px solid var(--border)',
-                'border-radius': 'var(--r-sm)',
-                background: checkpointsOpen() ? 'var(--accent-soft)' : 'transparent',
-                color: checkpointsOpen() ? 'var(--accent)' : 'var(--fg-muted)',
-              }}
             >
               ⚑ Checkpoints
             </button>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost mira-bar-btn"
+              data-active={branchesOpen() ? 'true' : 'false'}
               onClick={() => {
                 const next = !branchesOpen()
                 setBranchesOpen(next)
@@ -1905,59 +1911,31 @@ export function ChatView(props: {
               }}
               aria-expanded={branchesOpen() ? 'true' : 'false'}
               title="Open visual branch tree, parallel fan-out, compare & merge"
-              style={{
-                padding: '4px 9px',
-                'min-height': '28px',
-                'font-size': 'var(--fs-xs)',
-                border: branchesOpen()
-                  ? '1px solid var(--accent-border)'
-                  : '1px solid var(--border)',
-                'border-radius': 'var(--r-sm)',
-                background: branchesOpen() ? 'var(--accent-soft)' : 'transparent',
-                color: branchesOpen() ? 'var(--accent)' : 'var(--fg-muted)',
-              }}
             >
               ⎇ Branches
             </button>
           </Show>
           <button
             type="button"
-            class="btn btn-ghost"
+            class="btn btn-ghost mira-bar-btn"
             onClick={() => {
               props.store.startDraft()
               queueMicrotask(() => inputRef?.focus())
             }}
             title="Start a new chat"
-            style={{
-              padding: '4px 9px',
-              'min-height': '28px',
-              'font-size': 'var(--fs-xs)',
-              border: '1px solid var(--border)',
-              'border-radius': 'var(--r-sm)',
-              color: 'var(--accent)',
-            }}
+            style={{ color: 'var(--accent)' }}
           >
             + New
           </button>
           <Show when={props.onToggleWorkbench}>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost mira-bar-btn"
+              data-active={props.workbenchOpen ? 'true' : 'false'}
               onClick={() => props.onToggleWorkbench?.()}
               aria-expanded={props.workbenchOpen ? 'true' : 'false'}
               title="Toggle coding workbench — Files, Changes & Terminal (⌘J)"
               aria-label="Toggle coding workbench"
-              style={{
-                padding: '4px 9px',
-                'min-height': '28px',
-                'font-size': 'var(--fs-xs)',
-                border: props.workbenchOpen
-                  ? '1px solid var(--accent-border)'
-                  : '1px solid var(--border)',
-                'border-radius': 'var(--r-sm)',
-                background: props.workbenchOpen ? 'var(--accent-soft)' : 'transparent',
-                color: props.workbenchOpen ? 'var(--accent)' : 'var(--fg-muted)',
-              }}
             >
               <svg
                 width="13"
@@ -1979,20 +1957,12 @@ export function ChatView(props: {
           <Show when={props.onToggleActivity}>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost mira-bar-btn"
+              data-active={props.activityOpen ? 'true' : 'false'}
               onClick={() => props.onToggleActivity?.()}
               aria-expanded={props.activityOpen ? 'true' : 'false'}
               title="Toggle activity & governance inspector"
               aria-label="Toggle activity inspector"
-              style={{
-                padding: '4px 9px',
-                'min-height': '28px',
-                'font-size': 'var(--fs-xs)',
-                border: '1px solid var(--border)',
-                'border-radius': 'var(--r-sm)',
-                background: props.activityOpen ? 'var(--accent-soft)' : 'transparent',
-                color: props.activityOpen ? 'var(--accent)' : 'var(--fg-muted)',
-              }}
             >
               <svg
                 width="13"
@@ -2013,9 +1983,15 @@ export function ChatView(props: {
         </div>
       </div>
 
-      {/* Human-Readable Workspace Context Breadcrumb + Inspectable Details */}
+      {/* Unified Workspace Context & Session Lineage Strip */}
       <Show
-        when={activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()}
+        when={
+          activeSession()?.projectContext ||
+          currentCwd() ||
+          props.store.selectedProjectId() ||
+          parentSession() ||
+          childSessions().length > 0
+        }
       >
         <div
           class="mira-workspace-crumb"
@@ -2028,50 +2004,186 @@ export function ChatView(props: {
               'align-items': 'center',
               gap: '8px',
               'min-width': '0',
-              flex: '1',
+              flex: '1 1 200px',
               'flex-wrap': 'wrap',
             }}
           >
-            <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
-              {workspaceDisplayName() || props.store.selectedProjectId() || 'Workspace'}
-            </span>
-            <Show when={activeSession()?.projectContext?.branch}>
-              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
-                · {activeSession()?.projectContext?.branch}
-              </span>
-            </Show>
             <Show
               when={
-                activeSession()?.projectContext?.selectedSubpath &&
-                activeSession()?.projectContext?.selectedSubpath !== '.'
+                activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()
               }
             >
-              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
-                · {activeSession()?.projectContext?.selectedSubpath}
+              <span
+                class="mira-crumb-seg"
+                title={workspaceDisplayName() || props.store.selectedProjectId() || 'Workspace'}
+                style={{ color: 'var(--fg)', 'font-weight': '600' }}
+              >
+                {workspaceDisplayName() || props.store.selectedProjectId() || 'Workspace'}
               </span>
+              <Show when={activeSession()?.projectContext?.branch}>
+                <span
+                  class="mira-crumb-seg"
+                  title={activeSession()?.projectContext?.branch}
+                  style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}
+                >
+                  · {activeSession()?.projectContext?.branch}
+                </span>
+              </Show>
+              <Show
+                when={
+                  activeSession()?.projectContext?.selectedSubpath &&
+                  activeSession()?.projectContext?.selectedSubpath !== '.'
+                }
+              >
+                <span
+                  class="mira-crumb-seg"
+                  title={activeSession()?.projectContext?.selectedSubpath}
+                  style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}
+                >
+                  · {activeSession()?.projectContext?.selectedSubpath}
+                </span>
+              </Show>
+              <Show when={!activeSession()?.projectContext && props.store.selectedTargetFolder()}>
+                <span
+                  class="mira-crumb-seg"
+                  title={props.store.selectedTargetFolder()}
+                  style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}
+                >
+                  · {props.store.selectedTargetFolder()}
+                </span>
+              </Show>
             </Show>
-            <Show when={!activeSession()?.projectContext && props.store.selectedTargetFolder()}>
-              <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
-                · {props.store.selectedTargetFolder()}
-              </span>
+
+            <Show when={parentSession() || childSessions().length > 0}>
+              <div
+                aria-label="Session hierarchy"
+                style={{
+                  display: 'inline-flex',
+                  'align-items': 'center',
+                  gap: '6px',
+                  'flex-wrap': 'wrap',
+                  'min-width': '0',
+                }}
+              >
+                <Show when={parentSession()}>
+                  {(p) => (
+                    <button
+                      type="button"
+                      class="btn btn-ghost mira-crumb-btn"
+                      data-active="true"
+                      onClick={() => void props.store.selectSession(p().id)}
+                      title={`Return to parent session (${p().id})`}
+                      style={{
+                        'max-width': '200px',
+                        overflow: 'hidden',
+                        'text-overflow': 'ellipsis',
+                        'white-space': 'nowrap',
+                      }}
+                    >
+                      ← {p().title || `Parent ${p().id.slice(0, 6)}`}
+                    </button>
+                  )}
+                </Show>
+                <Show when={childSessions().length > 0}>
+                  <button
+                    type="button"
+                    class="btn btn-ghost mira-crumb-btn"
+                    data-active={childrenMenuOpen() ? 'true' : 'false'}
+                    onClick={() => {
+                      setChildrenMenuOpen((v) => !v)
+                      setWorkspaceDetailsOpen(false)
+                    }}
+                    aria-expanded={childrenMenuOpen() ? 'true' : 'false'}
+                    aria-label={`View ${childSessions().length} child sessions`}
+                  >
+                    ↳ {childSessions().length} branch{childSessions().length === 1 ? '' : 'es'} ▾
+                  </button>
+                </Show>
+              </div>
             </Show>
           </div>
-          <button
-            type="button"
-            class="btn btn-ghost"
-            onClick={() => setWorkspaceDetailsOpen((v) => !v)}
-            aria-expanded={workspaceDetailsOpen() ? 'true' : 'false'}
-            aria-label="Inspect workspace details"
-            style={{
-              padding: '2px 8px',
-              'min-height': '24px',
-              'font-size': 'var(--fs-2xs)',
-              color: workspaceDetailsOpen() ? 'var(--accent)' : 'var(--fg-muted)',
-              'flex-shrink': '0',
-            }}
+
+          <Show
+            when={
+              activeSession()?.projectContext || currentCwd() || props.store.selectedProjectId()
+            }
           >
-            {workspaceDetailsOpen() ? 'Hide details' : 'Workspace details'}
-          </button>
+            <button
+              type="button"
+              class="btn btn-ghost mira-crumb-btn"
+              data-active={workspaceDetailsOpen() ? 'true' : 'false'}
+              onClick={() => {
+                setWorkspaceDetailsOpen((v) => !v)
+                setChildrenMenuOpen(false)
+              }}
+              aria-expanded={workspaceDetailsOpen() ? 'true' : 'false'}
+              aria-label="Inspect workspace details"
+              style={{ border: 'none', background: 'transparent' }}
+            >
+              {workspaceDetailsOpen() ? 'Hide details' : 'Workspace details'}
+            </button>
+          </Show>
+
+          <Show when={childrenMenuOpen() && childSessions().length > 0}>
+            <div
+              class="mira-workspace-popover"
+              role="region"
+              aria-label="Child sessions"
+              style={{ gap: '6px' }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'justify-content': 'space-between',
+                  'font-size': 'var(--fs-xs)',
+                  'font-weight': '600',
+                  color: 'var(--fg)',
+                }}
+              >
+                <span>Child Sessions ({childSessions().length})</span>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  aria-label="Close child sessions"
+                  onClick={() => setChildrenMenuOpen(false)}
+                  style={{ padding: '2px 6px', 'font-size': 'var(--fs-xs)' }}
+                >
+                  ✕
+                </button>
+              </div>
+              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', 'max-height': '220px', overflow: 'auto' }}>
+                <For each={childSessions()}>
+                  {(child) => (
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      onClick={() => {
+                        setChildrenMenuOpen(false)
+                        void props.store.selectSession(child.id)
+                      }}
+                      title={`Open child session: ${child.title || child.id}`}
+                      style={{
+                        'justify-content': 'flex-start',
+                        padding: '6px 8px',
+                        'font-size': 'var(--fs-xs)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-app)',
+                        color: 'var(--fg)',
+                        'border-radius': 'var(--r-sm)',
+                        overflow: 'hidden',
+                        'text-overflow': 'ellipsis',
+                        'white-space': 'nowrap',
+                      }}
+                    >
+                      ↳ {child.title || `Session ${child.id.slice(0, 6)}`}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
           <Show when={workspaceDetailsOpen()}>
             <div class="mira-workspace-popover" role="region" aria-label="Workspace details">
               <Show when={activeSession()?.projectContext}>
@@ -2138,75 +2250,6 @@ export function ChatView(props: {
                 </button>
               </div>
             </div>
-          </Show>
-        </div>
-      </Show>
-
-      {/* Parent / child session lineage strip */}
-      <Show when={parentSession() || childSessions().length > 0}>
-        <div
-          aria-label="Session hierarchy"
-          style={{
-            display: 'flex',
-            'align-items': 'center',
-            gap: '8px',
-            'flex-wrap': 'wrap',
-            padding: '6px 14px',
-            'border-bottom': '1px solid var(--border)',
-            background: 'var(--bg-app)',
-            'font-size': 'var(--fs-2xs)',
-          }}
-        >
-          <Show when={parentSession()}>
-            {(p) => (
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={() => void props.store.selectSession(p().id)}
-                title={`Return to parent session (${p().id})`}
-                style={{
-                  padding: '2px 8px',
-                  'min-height': '24px',
-                  'font-size': 'var(--fs-2xs)',
-                  border: '1px solid var(--accent-border)',
-                  background: 'var(--accent-soft)',
-                  color: 'var(--accent)',
-                  'border-radius': 'var(--r-sm)',
-                }}
-              >
-                ← Parent: {p().title || `Session ${p().id.slice(0, 8)}`}
-              </button>
-            )}
-          </Show>
-          <Show when={childSessions().length > 0}>
-            <span style={{ color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
-              Children ({childSessions().length}):
-            </span>
-            <For each={childSessions()}>
-              {(child) => (
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => void props.store.selectSession(child.id)}
-                  title={`Open child session: ${child.title || child.id}`}
-                  style={{
-                    padding: '2px 8px',
-                    'min-height': '24px',
-                    'font-size': 'var(--fs-2xs)',
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg-surface)',
-                    color: 'var(--fg-muted)',
-                    'border-radius': 'var(--r-sm)',
-                    'max-width': '220px',
-                    overflow: 'hidden',
-                    'text-overflow': 'ellipsis',
-                    'white-space': 'nowrap',
-                  }}
-                >
-                  ↳ {child.title || `Session ${child.id.slice(0, 6)}`}
-                </button>
-              )}
-            </For>
           </Show>
         </div>
       </Show>
@@ -2392,54 +2435,119 @@ export function ChatView(props: {
                   </div>
                 </Show>
 
-                {/* Pinned messages strip */}
+                {/* Collapsible Pinned messages strip */}
                 <Show when={pinnedIds().size > 0}>
-                  <div
-                    data-slot="pinned-strip"
-                    style={{
-                      display: 'flex',
-                      gap: '6px',
-                      'flex-wrap': 'wrap',
-                      'align-items': 'center',
-                      padding: '6px 0',
-                      'border-bottom': '1px solid var(--border)',
-                      'margin-bottom': '4px',
-                    }}
-                  >
-                    <span
-                      style={{
-                        'font-size': 'var(--fs-2xs)',
-                        color: 'var(--fg-faint)',
-                        'font-weight': '600',
-                        'letter-spacing': '0.04em',
-                        'text-transform': 'uppercase',
-                      }}
-                    >
-                      Pinned
-                    </span>
-                    <For each={s().messages.filter((m) => pinnedIds().has(m.id))}>
-                      {(m) => (
-                        <span class="msg-pinned-badge">
-                          {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}…
+                  {(() => {
+                    const pinnedMessages = () =>
+                      s().messages.filter((m) => pinnedIds().has(m.id))
+                    const firstPinned = () => pinnedMessages()[0]
+                    return (
+                      <div
+                        data-slot="pinned-strip"
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '6px',
+                          padding: '6px 10px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border)',
+                          'border-radius': 'var(--r-md)',
+                          'margin-bottom': '4px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            'justify-content': 'space-between',
+                            gap: '8px',
+                          }}
+                        >
                           <button
                             type="button"
-                            onClick={() => togglePin(m.id)}
+                            class="btn btn-ghost"
+                            onClick={() => setPinnedStripOpen((v) => !v)}
+                            aria-expanded={pinnedStripOpen() ? 'true' : 'false'}
                             style={{
-                              background: 'transparent',
-                              border: 'none',
-                              cursor: 'pointer',
-                              color: 'inherit',
-                              'font-size': '10px',
-                              padding: '0 2px',
+                              padding: '2px 4px',
+                              'min-height': '24px',
+                              'font-size': 'var(--fs-xs)',
+                              color: 'var(--fg)',
+                              'justify-content': 'flex-start',
+                              flex: '1',
+                              'min-width': '0',
+                              gap: '6px',
                             }}
-                            aria-label="Unpin"
                           >
-                            ✕
+                            <span>📌</span>
+                            <span style={{ 'font-weight': '600' }}>
+                              Pinned ({pinnedIds().size})
+                            </span>
+                            <Show when={!pinnedStripOpen() && firstPinned()}>
+                              {(fp) => (
+                                <span
+                                  style={{
+                                    color: 'var(--fg-subtle)',
+                                    overflow: 'hidden',
+                                    'text-overflow': 'ellipsis',
+                                    'white-space': 'nowrap',
+                                    'font-weight': '400',
+                                  }}
+                                >
+                                  — {contentOf(fp()).slice(0, 48)}
+                                  {contentOf(fp()).length > 48 ? '…' : ''}
+                                </span>
+                              )}
+                            </Show>
                           </button>
-                        </span>
-                      )}
-                    </For>
-                  </div>
+                          <button
+                            type="button"
+                            class="btn btn-ghost"
+                            onClick={() => setPinnedStripOpen((v) => !v)}
+                            aria-label={
+                              pinnedStripOpen() ? 'Collapse pinned messages' : 'Show all pinned messages'
+                            }
+                            style={{
+                              padding: '2px 6px',
+                              'min-height': '24px',
+                              'font-size': 'var(--fs-2xs)',
+                              color: 'var(--fg-muted)',
+                              'flex-shrink': '0',
+                            }}
+                          >
+                            {pinnedStripOpen() ? 'Hide ▴' : 'Show ▾'}
+                          </button>
+                        </div>
+                        <Show when={pinnedStripOpen()}>
+                          <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
+                            <For each={pinnedMessages()}>
+                              {(m) => (
+                                <span class="msg-pinned-badge">
+                                  {m.role === 'user' ? 'You' : 'Mira'}: {contentOf(m).slice(0, 40)}
+                                  …
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePin(m.id)}
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      cursor: 'pointer',
+                                      color: 'inherit',
+                                      'font-size': '10px',
+                                      padding: '0 2px',
+                                    }}
+                                    aria-label="Unpin"
+                                  >
+                                    ✕
+                                  </button>
+                                </span>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    )
+                  })()}
                 </Show>
 
                 <TurnList
@@ -2699,122 +2807,310 @@ export function ChatView(props: {
             </For>
           </div>
         </Show>
-        <Show when={s().doomLoop}>
-          {(dl) => {
-            const d = dl()
-            return (
-              <div
-                role="alert"
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  gap: '8px',
-                  padding: '8px 10px',
-                  'margin-bottom': '8px',
-                  background: 'var(--warn-soft)',
-                  border: '1px solid var(--warn-border)',
-                  'border-radius': 'var(--r-md)',
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg)',
-                }}
-              >
-                <span style={{ flex: '1', 'min-width': '0' }}>
-                  ⚠ Doom-loop detected: {d.reason} — tool "{d.tool}"
-                  {d.pattern ? ` · ${d.pattern.slice(0, 3).join(' → ')}` : ''}
-                </span>
-                <button
-                  type="button"
-                  class="btn btn-warn-ghost"
-                  onClick={() => void props.store.rewindDoomLoop()}
-                  aria-label="Rewind doom-loop"
-                  style={{
-                    padding: '4px 10px',
-                    'font-size': 'var(--fs-xs)',
-                    'border-radius': 'var(--r-md)',
-                    flex: 'none',
-                    'min-height': '28px',
+        {/* Priority-queued advisory notices (blocking gates & errors stay always visible below) */}
+        {(() => {
+          const activeNotices = () => {
+            const list: Array<'doomLoop' | 'missingKey' | 'budgetWarning' | 'playbook'> = []
+            if (s().doomLoop) list.push('doomLoop')
+            if (!s().error && missingKeyProvider()) list.push('missingKey')
+            if (s().budgetWarning) list.push('budgetWarning')
+            if (s().activePlaybook || s().lastPlaybookProof) list.push('playbook')
+            return list
+          }
+          const visibleNotices = () => {
+            const all = activeNotices()
+            if (showAllNotices() || all.length <= 1) return all
+            return all.slice(0, 1)
+          }
+          const extraCount = () => Math.max(0, activeNotices().length - visibleNotices().length)
+          return (
+            <Show when={activeNotices().length > 0}>
+              <div data-slot="advisory-banner-queue" style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'margin-bottom': '8px' }}>
+                <Show when={visibleNotices().includes('doomLoop') && s().doomLoop}>
+                  {(dl) => {
+                    const d = dl()
+                    return (
+                      <div
+                        role="alert"
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          'flex-wrap': 'wrap',
+                          gap: '8px',
+                          padding: '8px 10px',
+                          background: 'var(--warn-soft)',
+                          border: '1px solid var(--warn-border)',
+                          'border-radius': 'var(--r-md)',
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg)',
+                        }}
+                      >
+                        <span style={{ flex: '1', 'min-width': '160px' }}>
+                          ⚠ Doom-loop detected: {d.reason} — tool "{d.tool}"
+                          {d.pattern ? ` · ${d.pattern.slice(0, 3).join(' → ')}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          class="btn btn-warn-ghost"
+                          onClick={() => void props.store.rewindDoomLoop()}
+                          aria-label="Rewind doom-loop"
+                          style={{
+                            padding: '4px 10px',
+                            'font-size': 'var(--fs-xs)',
+                            'border-radius': 'var(--r-md)',
+                            flex: 'none',
+                            'min-height': '28px',
+                          }}
+                        >
+                          ↩ Rewind
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          onClick={async () => {
+                            const tool = d.tool
+                            try {
+                              await addPermissionRule(tool, '*', 'deny')
+                              toast.success(`Will never repeat ${tool}`)
+                              props.store.clearDoomLoop()
+                            } catch (e) {
+                              toast.error(`Failed to add deny rule: ${(e as Error).message}`)
+                            }
+                          }}
+                          style={{
+                            padding: '4px 10px',
+                            'font-size': 'var(--fs-xs)',
+                            'border-radius': 'var(--r-md)',
+                            flex: 'none',
+                            'min-height': '28px',
+                          }}
+                          title="Never repeat this pattern — add deny rule"
+                          aria-label="Never repeat this tool"
+                        >
+                          ⛔ Never repeat
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          onClick={() => props.store.clearDoomLoop()}
+                          aria-label="Dismiss doom-loop warning"
+                          style={{
+                            padding: '4px 8px',
+                            'font-size': 'var(--fs-xs)',
+                            flex: 'none',
+                            'min-height': '28px',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )
                   }}
+                </Show>
+
+                <Show when={visibleNotices().includes('missingKey') && missingKeyProvider()}>
+                  {(mkp) => {
+                    const prov = mkp()
+                    const providers = () => props.settings?.state.providers ?? []
+                    const fallbackModel = () =>
+                      pickFirstConfiguredModel(providers(), props.settings?.state.config?.model)
+                    return (
+                      <div
+                        role="alert"
+                        data-slot="missing-key-model-banner"
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          'flex-wrap': 'wrap',
+                          gap: '8px',
+                          padding: '8px 10px',
+                          background: 'var(--warn-soft)',
+                          border: '1px solid var(--warn-border)',
+                          'border-radius': 'var(--r-md)',
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg)',
+                        }}
+                      >
+                        <span style={{ flex: '1', 'min-width': '200px' }}>
+                          ⚠ Model{' '}
+                          <code style={{ 'font-family': 'var(--font-mono)' }}>
+                            {activeEffectiveModel()}
+                          </code>{' '}
+                          has no API key configured for provider{' '}
+                          <strong>{prov.name || prov.id}</strong> on this device.
+                        </span>
+                        <button
+                          type="button"
+                          class="btn btn-solid"
+                          onClick={() => {
+                            window.dispatchEvent(
+                              new CustomEvent('mira:open-connect', {
+                                detail: { provider: prov.id },
+                              }),
+                            )
+                          }}
+                          style={{
+                            padding: '4px 10px',
+                            'font-size': 'var(--fs-xs)',
+                            'border-radius': 'var(--r-md)',
+                            'min-height': '28px',
+                            flex: 'none',
+                          }}
+                        >
+                          Connect {prov.id} Key
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          onClick={() => {
+                            const next = fallbackModel()
+                            setSelectedModel(next)
+                            const sid = s().currentId
+                            if (sid) void props.store.updateSession(sid, { model: next })
+                            toast.info(`Switched model to ${next}`)
+                          }}
+                          style={{
+                            padding: '4px 10px',
+                            'font-size': 'var(--fs-xs)',
+                            border: '1px solid var(--border)',
+                            'border-radius': 'var(--r-md)',
+                            'min-height': '28px',
+                            flex: 'none',
+                          }}
+                        >
+                          Switch to {fallbackModel()}
+                        </button>
+                      </div>
+                    )
+                  }}
+                </Show>
+
+                <Show when={visibleNotices().includes('budgetWarning') && s().budgetWarning}>
+                  {(msg) => (
+                    <div
+                      role="alert"
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        gap: '8px',
+                        padding: '8px 10px',
+                        background: 'var(--warn-soft)',
+                        border: '1px solid var(--warn-border)',
+                        'border-radius': 'var(--r-md)',
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg)',
+                      }}
+                    >
+                      <span style={{ flex: '1', 'min-width': '0' }}>⚠ {msg()}</span>
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        onClick={() => props.store.clearBudgetWarning()}
+                        aria-label="Dismiss budget warning"
+                        style={{
+                          padding: '4px 8px',
+                          'font-size': 'var(--fs-xs)',
+                          flex: 'none',
+                          'min-height': '28px',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+                </Show>
+
+                <Show
+                  when={
+                    visibleNotices().includes('playbook') &&
+                    (s().activePlaybook || s().lastPlaybookProof)
+                  }
                 >
-                  ↩ Rewind
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={async () => {
-                    const tool = d.tool
-                    try {
-                      await addPermissionRule(tool, '*', 'deny')
-                      toast.success(`Will never repeat ${tool}`)
-                      props.store.clearDoomLoop()
-                    } catch (e) {
-                      toast.error(`Failed to add deny rule: ${(e as Error).message}`)
-                    }
-                  }}
-                  style={{
-                    padding: '4px 10px',
-                    'font-size': 'var(--fs-xs)',
-                    'border-radius': 'var(--r-md)',
-                    flex: 'none',
-                    'min-height': '28px',
-                  }}
-                  title="Never repeat this pattern — add deny rule"
-                  aria-label="Never repeat this tool"
-                >
-                  ⛔ Never repeat
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => props.store.clearDoomLoop()}
-                  aria-label="Dismiss doom-loop warning"
-                  style={{
-                    padding: '4px 8px',
-                    'font-size': 'var(--fs-xs)',
-                    flex: 'none',
-                    'min-height': '28px',
-                  }}
-                >
-                  ✕
-                </button>
+                  <div
+                    data-slot="playbook-status-strip"
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      'flex-wrap': 'wrap',
+                      gap: '8px',
+                      padding: '6px 10px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      'border-radius': 'var(--r-sm)',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-muted)',
+                      'font-family': 'var(--font-mono)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                      <Show when={s().activePlaybook}>
+                        {(pb) => (
+                          <span>
+                            Playbook {pb().playbookId}@{pb().version} ·{' '}
+                            {pb().permissionsCap ?? 'readonly'} · Preflight L{pb().gateLevel ?? 0}
+                          </span>
+                        )}
+                      </Show>
+                      <Show when={s().lastPlaybookProof}>
+                        {(pr) => (
+                          <span
+                            style={{
+                              color:
+                                pr().verdict === 'VERIFIED'
+                                  ? 'var(--ok)'
+                                  : pr().verdict === 'FAILED_VERIFICATION'
+                                    ? 'var(--danger)'
+                                    : 'var(--warn)',
+                              'font-weight': '600',
+                            }}
+                          >
+                            · Proof {pr().verdict}
+                          </span>
+                        )}
+                      </Show>
+                    </div>
+                    <Show when={s().activePlaybook}>
+                      {(pb) => (
+                        <a
+                          href={`#/playbooks/${encodeURIComponent(pb().playbookId)}`}
+                          style={{
+                            color: 'var(--accent)',
+                            'text-decoration': 'none',
+                            'font-size': 'var(--fs-xs)',
+                          }}
+                        >
+                          Inspect Playbook →
+                        </a>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+
+                <Show when={activeNotices().length > 1}>
+                  <div style={{ display: 'flex', 'justify-content': 'flex-end' }}>
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      onClick={() => setShowAllNotices((v) => !v)}
+                      style={{
+                        padding: '2px 8px',
+                        'min-height': '22px',
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--fg-subtle)',
+                      }}
+                    >
+                      {showAllNotices()
+                        ? 'Collapse extra notices'
+                        : `+${extraCount()} more notice${extraCount() === 1 ? '' : 's'}`}
+                    </button>
+                  </div>
+                </Show>
               </div>
-            )
-          }}
-        </Show>
-        <Show when={s().budgetWarning}>
-          {(msg) => (
-            <div
-              role="alert"
-              style={{
-                display: 'flex',
-                'align-items': 'center',
-                gap: '8px',
-                padding: '8px 10px',
-                'margin-bottom': '8px',
-                background: 'var(--warn-soft)',
-                border: '1px solid var(--warn-border)',
-                'border-radius': 'var(--r-md)',
-                'font-size': 'var(--fs-xs)',
-                color: 'var(--fg)',
-              }}
-            >
-              <span style={{ flex: '1', 'min-width': '0' }}>⚠ {msg()}</span>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={() => props.store.clearBudgetWarning()}
-                aria-label="Dismiss budget warning"
-                style={{
-                  padding: '4px 8px',
-                  'font-size': 'var(--fs-xs)',
-                  flex: 'none',
-                  'min-height': '28px',
-                }}
-              >
-                ✕
-              </button>
-            </div>
-          )}
-        </Show>
+            </Show>
+          )
+        })()}
+
         <Show when={s().queued.length > 0}>
           <div
             style={{ padding: '0 2px 6px', 'font-size': 'var(--fs-xs)', color: 'var(--warn)' }}
@@ -2879,146 +3175,6 @@ export function ChatView(props: {
             />
           )}
         </Show>
-        {/* inline Active Playbook & Independent Proof strip */}
-        <Show when={s().activePlaybook || s().lastPlaybookProof}>
-          <div
-            data-slot="playbook-status-strip"
-            style={{
-              display: 'flex',
-              'align-items': 'center',
-              'justify-content': 'space-between',
-              'flex-wrap': 'wrap',
-              gap: '8px',
-              padding: '6px 10px',
-              'margin-bottom': '8px',
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border)',
-              'border-radius': 'var(--r-sm)',
-              'font-size': 'var(--fs-xs)',
-              color: 'var(--fg-muted)',
-              'font-family': 'var(--font-mono)',
-            }}
-          >
-            <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
-              <Show when={s().activePlaybook}>
-                {(pb) => (
-                  <span>
-                    Playbook {pb().playbookId}@{pb().version} · {pb().permissionsCap ?? 'readonly'} ·
-                    Preflight L{pb().gateLevel ?? 0}
-                  </span>
-                )}
-              </Show>
-              <Show when={s().lastPlaybookProof}>
-                {(pr) => (
-                  <span
-                    style={{
-                      color:
-                        pr().verdict === 'VERIFIED'
-                          ? 'var(--ok)'
-                          : pr().verdict === 'FAILED_VERIFICATION'
-                            ? 'var(--danger)'
-                            : 'var(--warn)',
-                      'font-weight': '600',
-                    }}
-                  >
-                    · Proof {pr().verdict}
-                  </span>
-                )}
-              </Show>
-            </div>
-            <Show when={s().activePlaybook}>
-              {(pb) => (
-                <a
-                  href={`#/playbooks/${encodeURIComponent(pb().playbookId)}`}
-                  style={{
-                    color: 'var(--accent)',
-                    'text-decoration': 'none',
-                    'font-size': 'var(--fs-xs)',
-                  }}
-                >
-                  Inspect Playbook →
-                </a>
-              )}
-            </Show>
-          </div>
-        </Show>
-        <Show when={!s().error && missingKeyProvider()}>
-          {(mkp) => {
-            const prov = mkp()
-            const providers = () => props.settings?.state.providers ?? []
-            const fallbackModel = () =>
-              pickFirstConfiguredModel(providers(), props.settings?.state.config?.model)
-            return (
-              <div
-                role="alert"
-                data-slot="missing-key-model-banner"
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  'flex-wrap': 'wrap',
-                  gap: '8px',
-                  padding: '8px 10px',
-                  'margin-bottom': '8px',
-                  background: 'var(--warn-soft)',
-                  border: '1px solid var(--warn-border)',
-                  'border-radius': 'var(--r-md)',
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg)',
-                }}
-              >
-                <span style={{ flex: '1', 'min-width': '200px' }}>
-                  ⚠ Model{' '}
-                  <code style={{ 'font-family': 'var(--font-mono)' }}>
-                    {activeEffectiveModel()}
-                  </code>{' '}
-                  has no API key configured for provider <strong>{prov.name || prov.id}</strong> on
-                  this device.
-                </span>
-                <button
-                  type="button"
-                  class="btn btn-solid"
-                  onClick={() => {
-                    window.dispatchEvent(
-                      new CustomEvent('mira:open-connect', {
-                        detail: { provider: prov.id },
-                      }),
-                    )
-                  }}
-                  style={{
-                    padding: '4px 10px',
-                    'font-size': 'var(--fs-xs)',
-                    'border-radius': 'var(--r-md)',
-                    'min-height': '28px',
-                    flex: 'none',
-                  }}
-                >
-                  Connect {prov.id} Key
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => {
-                    const next = fallbackModel()
-                    setSelectedModel(next)
-                    const sid = s().currentId
-                    if (sid) void props.store.updateSession(sid, { model: next })
-                    toast.info(`Switched model to ${next}`)
-                  }}
-                  style={{
-                    padding: '4px 10px',
-                    'font-size': 'var(--fs-xs)',
-                    border: '1px solid var(--border)',
-                    'border-radius': 'var(--r-md)',
-                    'min-height': '28px',
-                    flex: 'none',
-                  }}
-                >
-                  Switch to {fallbackModel()}
-                </button>
-              </div>
-            )
-          }}
-        </Show>
         <Show when={s().error}>
           <div style={{ 'margin-bottom': '8px' }}>
             <ErrorCard
@@ -3046,25 +3202,23 @@ export function ChatView(props: {
                 void props.store.sendPrompt(CONTINUE_PROMPT, selectedModel() || undefined)
               }}
               onRetry={() => {
-                const code = s().errorCode
                 props.store.clearError()
                 const prev = lastSubmittedPrompt()
-                if (prev) {
-                  const key =
-                    code === 'IDEMPOTENCY_KEY_CONFLICT'
-                      ? createIdempotencyKey()
-                      : prev.idempotencyKey
-                  if (key !== prev.idempotencyKey) {
-                    setLastSubmittedPrompt({ ...prev, idempotencyKey: key })
-                  }
+                const curSessionId = s().currentId ?? null
+                if (prev && prev.sessionId === curSessionId) {
+                  // Explicit retry after a surfaced error should start a fresh turn attempt
+                  // rather than replaying a terminal failed stream idempotency record.
+                  const freshKey = createIdempotencyKey()
+                  setLastSubmittedPrompt({ ...prev, idempotencyKey: freshKey })
                   void props.store.sendPrompt(
                     prev.text,
                     selectedModel() || undefined,
                     prev.attachments,
                     undefined,
-                    { idempotencyKey: key },
+                    { idempotencyKey: freshKey },
                   )
                 } else {
+                  setLastSubmittedPrompt(null)
                   queueMicrotask(() => inputRef?.focus())
                 }
               }}
@@ -3113,6 +3267,7 @@ export function ChatView(props: {
               const idempotencyKey = createIdempotencyKey()
               setFilePills([])
               setLastSubmittedPrompt({
+                sessionId: s().currentId ?? null,
                 text: effectiveText,
                 attachments: attachments.length > 0 ? attachments : undefined,
                 idempotencyKey,

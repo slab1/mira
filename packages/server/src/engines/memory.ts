@@ -31,7 +31,6 @@ export class MemoryEngine implements MiraEngine {
   id = 'memory'
   version = '0.1.0'
   capabilities = ['episodic', 'semantic', 'procedural', 'cognitive-packet', 'HCM']
-  private prior: string | null = null
 
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
@@ -92,11 +91,30 @@ export class MemoryEngine implements MiraEngine {
         } as unknown as JsonValue,
       }
     }
-    let experiences = 0
+    let totalExperiences = 0
+    let validExperiences = 0
+    let invalidExperiences = 0
     try {
       const { MemoryController } = await import('../memory/memory_controller.js')
       const mc = new MemoryController({ readOnly: true })
-      experiences = (await mc.list_experiences()).length
+      const entries = await mc.list_experiences()
+      totalExperiences = entries.length
+      for (const exp of entries) {
+        const rec = exp as unknown as Record<string, unknown>
+        const hasContext =
+          typeof rec.task === 'string' ||
+          typeof rec.context === 'string' ||
+          typeof rec.problem === 'string'
+        const hasOutcome =
+          typeof rec.outcome === 'string' ||
+          typeof rec.solution === 'string' ||
+          typeof rec.result === 'string'
+        if (rec && typeof rec === 'object' && hasContext && hasOutcome) {
+          validExperiences++
+        } else {
+          invalidExperiences++
+        }
+      }
     } catch {
       return {
         id: this.id,
@@ -108,14 +126,23 @@ export class MemoryEngine implements MiraEngine {
         details: { status: 'degraded', measured: false, unavailable: true } as unknown as JsonValue,
       }
     }
+    const successRate =
+      totalExperiences === 0 ? 1 : Math.round((validExperiences / totalExperiences) * 1000) / 1000
     return {
       id: this.id,
       version: this.version,
       latencyMs: Math.max(1, Date.now() - t0),
-      successRate: 1,
+      successRate,
       costDelta: 0,
       timestamp: Date.now(),
-      details: { status: h.status, measured: true, experiences } as unknown as JsonValue,
+      details: {
+        status: h.status,
+        measured: true,
+        mode: totalExperiences === 0 ? 'empty-store-readiness' : 'experience-schema-integrity',
+        experiences: totalExperiences,
+        validExperiences,
+        invalidExperiences,
+      } as unknown as JsonValue,
     }
   }
   private upgrader = new VerifiedArtifactUpgrader({
@@ -146,13 +173,6 @@ export class MemoryEngine implements MiraEngine {
 
   async rollback(): Promise<void> {
     const prev = this.upgrader.rollback()
-    if (prev) {
-      this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
-    }
+    if (prev) this.version = prev
   }
 }

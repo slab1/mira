@@ -114,6 +114,14 @@ export function createChangesFeatureStore(initialSelectedId: string | null = nul
       setState((prev) =>
         prev.selectedChangeId === id ? { ...prev, selectedChangeId: null } : prev,
       )
+      // Re-fetch so preceding snapshots for the same file refresh their `after` & diff
+      try {
+        const refreshed = await fetchChanges({ limit: 100 })
+        setChanges(refreshed)
+        setOperationalState(refreshed.length > 0 ? 'live' : 'empty')
+      } catch {
+        // Keep the optimistic removal if background refresh fails
+      }
       return result
     } finally {
       setRevertingId((cur) => (cur === id ? null : cur))

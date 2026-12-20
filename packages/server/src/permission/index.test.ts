@@ -191,6 +191,16 @@ describe('classifyBashArity / bashArityDecision', () => {
   test('unknown command defaults to level 1 (ask)', () => {
     expect(classifyBashArity('someunknownbin --flag').level).toBe(1)
   })
+
+  test('chained destructive or write commands cannot hide behind leading read-only prefix', () => {
+    expect(classifyBashArity('ls && rm -rf src/').level).toBe(2)
+    expect(classifyBashArity('git status; sudo apt purge foo').level).toBe(2)
+    expect(classifyBashArity('ls && someunknownbin').level).toBe(1)
+    expect(classifyBashArity('echo hacked > src/index.ts').level).toBe(1)
+    expect(classifyBashArity('ls $(whoami)').level).toBe(1)
+    expect(classifyActionClass('bash', { command: 'echo ok; git push --force' }).level).toBe(2)
+    expect(classifyActionClass('bash', { command: 'ls && terraform apply' }).level).toBe(3)
+  })
 })
 
 describe('PermissionManager end-to-end (5 layers)', () => {

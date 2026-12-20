@@ -118,6 +118,7 @@ export function mountSessionExtrasRoutes(
     /** Org a session was created under (null on legacy/personal sessions) */
     orgOfSession: (id: string) => Promise<string | null>
     resolveOwner: (t: string) => string | undefined
+    resolveRole?: (t: string) => string | undefined
     bearerOf: (h?: string) => string
     API_KEY_OWNERS: Map<string, string>
     sessionOwnerCache: Map<string, { owner: string | null; org: string | null; ts: number }>
@@ -648,6 +649,9 @@ export function mountSessionExtrasRoutes(
     })
   })
   app.post('/session/:id/revert', async (c: Context) => {
+    if (deps.resolveRole?.(deps.bearerOf(c.req.header('Authorization'))) === 'viewer') {
+      return c.json({ ok: false, error: 'Viewer role cannot revert sessions' }, 403)
+    }
     const body = await c.req.json().catch(() => ({}))
     const { revertLast, revertToMessage } = await import('../storage/snapshots.js')
     const id = requireId(c)

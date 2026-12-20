@@ -7,7 +7,7 @@ export interface LoopLimits {
   maxSteps: number
   /** provider context window used for compaction math (default 128_000 tokens) */
   contextLimit: number
-  /** fraction of contextLimit at which compaction triggers (default 0.8) */
+  /** fraction of contextLimit at which compaction triggers (default 0.6) */
   compactionThreshold: number
   /** small model used for compaction summaries */
   smallModel: string

@@ -123,19 +123,17 @@ export function revertLast(db: MiraDB, sessionID: string): RevertOutcome {
 
   restoreRow(row, sessionWorkspace(db, sessionID))
 
-  // Scope deletion to the snapshot's message and everything after it in
-  // conversation order — NOT a raw created_at cutoff (which would delete
-  // unrelated user messages sent after the snapshot was taken).
-  const boundary: MessageBoundary = (row.message_id &&
-    messageBoundary(db, sessionID, row.message_id)) || {
-    created_at: row.created_at,
-    rowid: 0,
-  }
+  // Scope deletion strictly to the snapshot's message and everything after it in
+  // conversation order. If the snapshot has no valid message_id (or the message
+  // was already deleted), restore the file without wiping unrelated messages.
+  const boundary: MessageBoundary | null = row.message_id
+    ? messageBoundary(db, sessionID, row.message_id)
+    : null
 
   sqlite.exec('BEGIN')
   try {
     sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
-    const messagesDeleted = deleteMessagesAtOrAfter(db, sessionID, boundary)
+    const messagesDeleted = boundary ? deleteMessagesAtOrAfter(db, sessionID, boundary) : 0
     sqlite.exec('COMMIT')
     return { reverted: [rowToSnapshot(row)], messagesDeleted }
   } catch (e) {
@@ -160,6 +158,32 @@ export function revertToMessage(db: MiraDB, sessionID: string, messageID: string
     .map((r) => (r as { id: string }).id)
 
   const restored: Snapshot[] = []
+  const workspace = sessionWorkspace(db, sessionID)
+  const diskBackups = new Map<string, { existed: boolean; bytes: Buffer | null }>()
+  const backupPath = (rawPath: string) => {
+    const safePath = safeWorkspacePath(rawPath, workspace)
+    if (!safePath || diskBackups.has(safePath)) return
+    if (existsSync(safePath)) {
+      diskBackups.set(safePath, { existed: true, bytes: readFileSync(safePath) })
+    } else {
+      diskBackups.set(safePath, { existed: false, bytes: null })
+    }
+  }
+  const rollbackDisk = () => {
+    for (const [safePath, backup] of diskBackups) {
+      try {
+        if (backup.existed && backup.bytes !== null) {
+          mkdirSync(dirname(safePath), { recursive: true })
+          writeFileSync(safePath, backup.bytes)
+        } else {
+          unlinkSync(safePath)
+        }
+      } catch {
+        // Best-effort rollback of previously touched files
+      }
+    }
+  }
+
   sqlite.exec('BEGIN')
   try {
     for (const mid of msgIds) {
@@ -169,7 +193,8 @@ export function revertToMessage(db: MiraDB, sessionID: string, messageID: string
         )
         .all(sessionID, mid) as SnapshotRow[]
       for (const row of rows) {
-        restoreRow(row, sessionWorkspace(db, sessionID))
+        backupPath(row.path)
+        restoreRow(row, workspace)
         sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
         restored.push(rowToSnapshot(row))
       }
@@ -178,6 +203,7 @@ export function revertToMessage(db: MiraDB, sessionID: string, messageID: string
     sqlite.exec('COMMIT')
     return { reverted: restored, messagesDeleted }
   } catch (e) {
+    rollbackDisk()
     sqlite.exec('ROLLBACK')
     throw e
   }
@@ -186,7 +212,7 @@ export function revertToMessage(db: MiraDB, sessionID: string, messageID: string
 function listAll(db: MiraDB, sessionID: string, limit = 50): Snapshot[] {
   const rows = (db.sqlite
     ?.prepare(
-      `SELECT id, session_id, message_id, path, content IS NOT NULL AS had_content, created_at FROM file_snapshots WHERE session_id = ? ORDER BY created_at DESC LIMIT ?`,
+      `SELECT id, session_id, message_id, path, content IS NOT NULL AS had_content, created_at FROM file_snapshots WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     )
     .all(sessionID, limit) ?? []) as Array<{
     id: string
@@ -248,8 +274,13 @@ export { listAll as listSnapshots }
 export function revertSnapshot(
   db: MiraDB,
   sessionID: string,
-  opts: { snapshotID?: string; path?: string },
-): { reverted: Snapshot | null; reason?: string } {
+  opts: { snapshotID?: string; path?: string; force?: boolean },
+): {
+  reverted: Snapshot | null
+  reason?: string
+  code?: 'NEWER_SNAPSHOT_EXISTS'
+  newerSnapshotID?: string
+} {
   const sqlite = db.sqlite
   if (!sqlite) return { reverted: null, reason: 'database unavailable' }
   if (!opts.snapshotID && !opts.path)
@@ -259,17 +290,36 @@ export function revertSnapshot(
   const row = (
     opts.snapshotID
       ? sqlite
-          .prepare(`SELECT * FROM file_snapshots WHERE id = ? AND session_id = ?`)
+          .prepare(`SELECT *, rowid FROM file_snapshots WHERE id = ? AND session_id = ?`)
           .get(opts.snapshotID, sessionID)
       : sqlite
           .prepare(
-            `SELECT * FROM file_snapshots WHERE session_id = ? AND path = ?
+            `SELECT *, rowid FROM file_snapshots WHERE session_id = ? AND path = ?
              ORDER BY created_at DESC, rowid DESC LIMIT 1`,
           )
           .get(sessionID, targetPath)
-  ) as SnapshotRow | undefined
+  ) as (SnapshotRow & { rowid: number }) | undefined
 
   if (!row) return { reverted: null, reason: 'no matching snapshot in this session' }
+
+  if (opts.snapshotID && !opts.force) {
+    const newer = sqlite
+      .prepare(
+        `SELECT id FROM file_snapshots
+         WHERE session_id = ? AND path = ? AND (created_at, rowid) > (?, ?)
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(sessionID, row.path, row.created_at, row.rowid) as { id: string } | undefined
+    if (newer) {
+      return {
+        reverted: null,
+        code: 'NEWER_SNAPSHOT_EXISTS',
+        newerSnapshotID: newer.id,
+        reason: `a newer snapshot (${newer.id}) exists for this file; revert it first or pass force: true`,
+      }
+    }
+  }
 
   restoreRow(row, sessionWorkspace(db, sessionID))
   sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)

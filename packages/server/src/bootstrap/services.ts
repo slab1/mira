@@ -12,6 +12,7 @@ import { PermissionManager } from '../permission/index.js'
 import { MCPManager } from '../mcp/index.js'
 import {
   GuardrailsManager,
+  isEnforceEnabled,
   parseEnforceEnv,
   isProductionEnvironment,
   warnIfEnforcementOffInProduction,
@@ -46,6 +47,8 @@ import { LedgerEngine } from '../engines/ledger.js'
 import { ResearchEngine } from '../engines/research.js'
 import { PatchEngine } from '../engines/patch.js'
 import { SelfHealingEngine } from '../engines/self-healing.js'
+import { createGovernanceArtifactVerifier } from '../engines/governance-verifier.js'
+import { createSqliteEngineStateStore } from '../engines/state-store.js'
 import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
 import { WorkspaceManager } from '../workspace/manager.js'
@@ -190,6 +193,35 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
   } catch {}
 
   const engineRegistry = new EngineRegistry()
+  try {
+    engineRegistry.setStateStore(createSqliteEngineStateStore(db))
+  } catch {}
+  engineRegistry.setEventSink((ev) => {
+    try {
+      bus.publish({
+        type: ev.type,
+        payload: ev.payload,
+        timestamp: Date.now(),
+      })
+    } catch {}
+  })
+  const countTable = (sql: string): number => {
+    try {
+      const row = db.sqlite.prepare(sql).get() as { c?: number } | undefined
+      return typeof row?.c === 'number' ? row.c : 0
+    } catch {
+      return 0
+    }
+  }
+  const resolvePrimaryProvider = (): string =>
+    (config as unknown as { routing?: { defaultProvider?: string } }).routing?.defaultProvider ||
+    'openrouter'
+  const resolveColibriBaseURL = (): string => {
+    const raw = (
+      config as unknown as { provider?: { colibri?: { options?: { baseURL?: string } } } }
+    ).provider?.colibri?.options?.baseURL
+    return raw?.trim() || 'http://127.0.0.1:8000/v1'
+  }
   engineRegistry.register(new AgentEngine())
   engineRegistry.register(new MemoryEngine())
   engineRegistry.register(new RetrievalEngine())
@@ -218,7 +250,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       hasKey: hasKeyCheck,
     }),
   )
-  engineRegistry.register(new SecurityEngine())
+  engineRegistry.register(new SecurityEngine({ isEnforceEnabled }))
   engineRegistry.register(
     new ModelEngine({
       providerKeys: () => Object.keys(config.provider ?? {}),
@@ -237,8 +269,9 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
           return { lanes: {}, providers: {} }
         }
       },
-      primary: 'nvidia',
+      primary: resolvePrimaryProvider,
       fallback: 'colibri',
+      colibriBaseURL: resolveColibriBaseURL,
     }),
   )
   engineRegistry.register(
@@ -248,6 +281,13 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
           return (await learning.governance?.list())?.length ?? 0
         } catch {
           return 0
+        }
+      },
+      verifyLedgerIntegrity: () => {
+        try {
+          return ledger.verifyIntegrity().valid
+        } catch {
+          return false
         }
       },
     }),
@@ -291,9 +331,26 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       integrityOk: () => ledger.verifyIntegrity().valid,
     }),
   )
-  engineRegistry.register(new ResearchEngine())
-  engineRegistry.register(new PatchEngine())
-  engineRegistry.register(new SelfHealingEngine())
+  engineRegistry.register(
+    new ResearchEngine({
+      validatedCount: () => countTable('SELECT COUNT(*) as c FROM knowledge_entries'),
+    }),
+  )
+  engineRegistry.register(
+    new PatchEngine({
+      snapshotCount: () => countTable('SELECT COUNT(*) as c FROM file_snapshots'),
+    }),
+  )
+  engineRegistry.register(
+    new SelfHealingEngine({
+      healedCount: () =>
+        countTable(`SELECT COUNT(*) as c FROM evolution_ledger WHERE verdict = 'verified'`),
+      activeAnomalies: () => 0,
+    }),
+  )
+  if (learning.governance) {
+    engineRegistry.setArtifactVerifier(createGovernanceArtifactVerifier(learning.governance))
+  }
 
   let shadow: ShadowMira | null = null
   if (config.features?.shadowMira !== false) {

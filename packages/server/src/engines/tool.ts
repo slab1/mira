@@ -29,8 +29,7 @@ import type { JsonValue } from '../types/index.js'
 export class ToolEngine implements MiraEngine {
   id = 'tool'
   version = '0.1.0'
-  capabilities = ['registry', 'hasKey', '22-tools', 'guardrails-check']
-  private prior: string | null = null
+  capabilities = ['registry', 'hasKey', 'dynamic-tools', 'guardrails-check']
 
   constructor(private deps?: { count?: () => number; hasKey?: (k: string) => boolean }) {}
 
@@ -38,7 +37,7 @@ export class ToolEngine implements MiraEngine {
     const t0 = Date.now()
     let details: JsonValue = null
     let status: HealthReport['status'] = 'healthy'
-    let message = 'tool registry ready (22 tools)'
+    let message = 'tool registry ready'
     try {
       const count = this.deps?.count ? this.deps.count() : null
       const detailsObj: Record<string, unknown> = {}
@@ -47,6 +46,8 @@ export class ToolEngine implements MiraEngine {
         if (count < 10) {
           status = 'degraded'
           message = `tool count ${count} <10`
+        } else {
+          message = `tool registry ready (${count} tools)`
         }
       } else {
         detailsObj.count = 'unknown (probe via import)'
@@ -125,11 +126,6 @@ export class ToolEngine implements MiraEngine {
     const prev = this.upgrader.rollback()
     if (prev) {
       this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
     }
   }
 }

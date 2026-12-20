@@ -23,6 +23,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
+import { applyAutonomyPolicy, type SessionAutonomyMode } from '../session/autonomy.js'
 import type { MiraDB } from '../storage/db.js'
 import {
   classifyBashArity,
@@ -727,6 +728,7 @@ export class ToolRegistry {
     workspaceManager?: WorkspaceManager
     enforcePerAgentProfiles?: boolean
     playbookBox?: PlaybookToolboxEnvelope
+    autonomyMode?: SessionAutonomyMode
     cwd?: string
   }): Promise<{ decision: PermissionDecision; pendingWriteEscalation: boolean }> {
     let perm: PermissionDecision | null = null
@@ -845,6 +847,10 @@ export class ToolRegistry {
           },
         }
       }
+    }
+
+    if (opts.autonomyMode) {
+      perm = applyAutonomyPolicy(opts.autonomyMode, opts.tool, isMutatingToolCall, perm)
     }
 
     return { decision: perm, pendingWriteEscalation }
@@ -978,21 +984,18 @@ export class ToolRegistry {
         // Bash allowlist enforcement
         if (name === 'bash' && tpl.bashAllowlist && tpl.bashAllowlist.length > 0) {
           const cmd = (args as Record<string, JsonValue>)?.command as string | undefined
-          if (cmd) {
-            const allowed = tpl.bashAllowlist.some((p) => cmd.startsWith(p))
-            if (!allowed) {
-              const err = toolError(
-                'AGENT_BASH_NOT_ALLOWED',
-                `Agent "${fullCtx.agent}" bash command not allowed: ${cmd}`,
-              )
-              ctx.bus?.publish({
-                type: 'agent.tool.denied',
-                sessionID: ctx.sessionID,
-                payload: { agent: fullCtx.agent, tool: name, reason: err.message },
-                timestamp: Date.now(),
-              })
-              throw err
-            }
+          if (!cmd || !isBashCommandAllowed(cmd, tpl.bashAllowlist)) {
+            const err = toolError(
+              'AGENT_BASH_NOT_ALLOWED',
+              `Agent "${fullCtx.agent}" bash command not allowed: ${cmd ?? ''}`,
+            )
+            ctx.bus?.publish({
+              type: 'agent.tool.denied',
+              sessionID: ctx.sessionID,
+              payload: { agent: fullCtx.agent, tool: name, reason: err.message },
+              timestamp: Date.now(),
+            })
+            throw err
           }
         }
       }

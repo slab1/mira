@@ -34,13 +34,12 @@ export class ModelEngine implements MiraEngine {
   capabilities = [
     'provider-registry',
     'gateway',
-    'nvidia-primary',
+    'provider-routing',
     'colibri-opportunistic',
     'inference-engine',
     'local-routing',
     'health',
   ]
-  private prior: string | null = null
   public readonly inference: InferenceEngine
 
   constructor(
@@ -48,31 +47,64 @@ export class ModelEngine implements MiraEngine {
       providerKeys?: () => string[]
       hasKey?: (k: string) => boolean
       healthSnapshot?: () => { lanes: Record<string, unknown>; providers: Record<string, unknown> }
-      primary?: string
-      fallback?: string
+      primary?: string | (() => string)
+      fallback?: string | (() => string)
+      colibriBaseURL?: string | (() => string)
       inferenceEngine?: InferenceEngine
     },
   ) {
     this.inference = deps?.inferenceEngine ?? new InferenceEngine()
   }
 
+  private resolvePrimary(): string {
+    const raw = typeof this.deps?.primary === 'function' ? this.deps.primary() : this.deps?.primary
+    return raw?.trim() || 'openrouter'
+  }
+
+  private resolveFallback(): string {
+    const raw =
+      typeof this.deps?.fallback === 'function' ? this.deps.fallback() : this.deps?.fallback
+    return raw?.trim() || 'colibri'
+  }
+
+  private resolveColibriBaseURL(): string {
+    const raw =
+      typeof this.deps?.colibriBaseURL === 'function'
+        ? this.deps.colibriBaseURL()
+        : this.deps?.colibriBaseURL
+    const candidate = raw?.trim() || 'http://127.0.0.1:8000/v1'
+    try {
+      const parsed = new URL(candidate)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return 'http://127.0.0.1:8000/v1'
+      }
+      return parsed.toString().replace(/\/+$/, '')
+    } catch {
+      return 'http://127.0.0.1:8000/v1'
+    }
+  }
+
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
-    const primary = this.deps?.primary ?? 'nvidia'
-    const fallback = this.deps?.fallback ?? 'colibri'
+    const primary = this.resolvePrimary()
+    const fallback = this.resolveFallback()
     let details: JsonValue = null
     let status: HealthReport['status'] = 'healthy'
     const message = `primary:${primary} fallback:${fallback} (opportunistic, no local hardware)`
     try {
       const keys = this.deps?.providerKeys ? this.deps.providerKeys() : []
-      const hasKey_nvidia = this.deps?.hasKey ? this.deps.hasKey('nvidia') : null
-      const hasKey_colibri = this.deps?.hasKey ? this.deps.hasKey('colibri') : null
+      const hasKeyPrimary = this.deps?.hasKey ? this.deps.hasKey(primary) : null
+      const hasKeyFallback = this.deps?.hasKey ? this.deps.hasKey(fallback) : null
+      const hasKeyMap: Record<string, boolean | null> = {
+        [primary]: hasKeyPrimary,
+        [fallback]: hasKeyFallback,
+      }
       const snap = this.deps?.healthSnapshot ? this.deps.healthSnapshot() : null
       // opportunistic colibri probe — never fails overall health, just reported
       let colibri: { ok: boolean; latencyMs?: number; error?: string; baseURL?: string } | null =
         null
       try {
-        const base = 'http://127.0.0.1:8000/v1'
+        const base = this.resolveColibriBaseURL()
         const url = `${base.replace(/\/v1$/, '')}/v1/models`
         const t0c = Date.now()
         const ctl = new AbortController()
@@ -105,16 +137,15 @@ export class ModelEngine implements MiraEngine {
         primary,
         fallback,
         providerKeys: keys,
-        hasKey: { nvidia: hasKey_nvidia, colibri: hasKey_colibri },
+        hasKey: hasKeyMap,
         lanes: snap?.lanes ? Object.keys(snap.lanes) : null,
         providers: snap?.providers ? Object.keys(snap.providers) : null,
         colibri,
+        primaryReady: hasKeyPrimary !== false,
         nvidiaPrimary: primary === 'nvidia',
         note: 'colibri opportunistic 800ms, never fails health',
       } as unknown as JsonValue
-      if (primary !== 'nvidia') {
-        status = 'degraded'
-      } else if (hasKey_nvidia === false) {
+      if (hasKeyPrimary === false) {
         status = 'degraded'
       }
     } catch (e) {
@@ -137,12 +168,13 @@ export class ModelEngine implements MiraEngine {
     const t0 = Date.now()
     const h = await this.health()
     const details = h.details as Record<string, unknown>
+    const primary = typeof details.primary === 'string' ? details.primary : this.resolvePrimary()
     const hasKey = details.hasKey as Record<string, unknown> | undefined
-    const providerReady = hasKey?.nvidia === true
-    const primaryReady = details.nvidiaPrimary === true
+    const providerReady = hasKey?.[primary] === true
+    const primaryConfigured = Boolean(primary)
     const checks = [
-      { name: 'nvidia_primary', passed: primaryReady },
-      { name: 'nvidia_credential', passed: providerReady },
+      { name: 'primary_configured', passed: primaryConfigured },
+      { name: 'primary_credential', passed: providerReady },
       {
         name: 'provider_snapshot',
         passed: Array.isArray(details.providers) || details.providers !== undefined,
@@ -157,7 +189,7 @@ export class ModelEngine implements MiraEngine {
       costDelta: 0,
       timestamp: Date.now(),
       details: {
-        primary: 'nvidia',
+        primary,
         status: h.status,
         measured: true,
         unavailable: false,
@@ -193,11 +225,6 @@ export class ModelEngine implements MiraEngine {
     const prev = this.upgrader.rollback()
     if (prev) {
       this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
     }
   }
 }

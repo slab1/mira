@@ -339,6 +339,139 @@ describe('Workspace Fingerprint, Review Coverage, Online Research & Mira Branche
 
     const parentMsgs = await sp.getMessages(root.id)
     expect(parentMsgs.some((m) => m.parts?.some((p) => p.text?.includes('Merged Branch: SQLite WAL')))).toBe(true)
+
+    // Double-merging the same branch into the same target returns 409 unless force: true
+    const dupMergeRes = await fetch(`${BASE}/session/${leftId}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+      body: JSON.stringify({ summary: 'Duplicate merge attempt' }),
+    })
+    expect(dupMergeRes.status).toBe(409)
+    const dupJson = (await dupMergeRes.json()) as { code?: string }
+    expect(dupJson.code).toBe('BRANCH_ALREADY_MERGED')
+  })
+
+  test('branch routes enforce tree authorization, exact sharedParentID, and viewer RBAC', async () => {
+    const owner1Root = await sp.createSession({ title: 'Owner1 Root', cwd: gitDir, ownerID: 'owner-1' })
+    const owner2Child = await sp.createSession({
+      title: 'Owner2 Sneaky Child',
+      cwd: gitDir,
+      ownerID: 'owner-2',
+      parentID: owner1Root.id,
+    })
+    const otherRoot = await sp.createSession({ title: 'Other Root', cwd: gitDir, ownerID: 'owner-1' })
+    const unrelatedChild = await sp.createSession({
+      title: 'Unrelated Child',
+      cwd: gitDir,
+      ownerID: 'owner-1',
+      parentID: otherRoot.id,
+    })
+
+    const scopedApp = new Hono<{ Variables: { requestId: string } }>()
+    const bearerOf = (h?: string) => (h?.startsWith('Bearer ') ? h.slice(7) : '')
+    const resolveOwner = (t: string) =>
+      t === 'owner1' ? 'owner-1' : t === 'viewer' ? 'owner-1' : t === 'owner2' ? 'owner-2' : undefined
+    const resolveRole = (t: string): 'viewer' | 'operator' => (t === 'viewer' ? 'viewer' : 'operator')
+    const authorizedSession = async (id: string, c: { req: { header: (k: string) => string | undefined } }) => {
+      const caller = resolveOwner(bearerOf(c.req.header('Authorization')))
+      const sess = await sp.getSession(id)
+      if (!sess || sess.ownerID !== caller) return null
+      return sess as Awaited<ReturnType<typeof sp.getSession>> & {
+        id: string
+        title: string
+        model: string
+        provider: string
+        createdAt: number
+        updatedAt: number
+        parentID: string | null
+        agent: string | null
+        ownerID: string | null
+        orgID: string | null
+        tokensIn: number | null
+        tokensOut: number | null
+        costUsd: number | null
+        cwd: string | null
+        projectId: string | null
+      }
+    }
+
+    mountBranchRoutes(scopedApp, {
+      db,
+      bus,
+      prompt: sp,
+      research: researchService,
+      knowledge,
+      authorizedSession,
+      resolveOwner,
+      resolveRole,
+      bearerOf,
+    })
+    mountSessionRoutes(scopedApp, {
+      db,
+      bus,
+      prompt: sp,
+      authorizedSession,
+      ownerOfSession: async () => null,
+      orgOfOwner: () => undefined,
+      orgOfSession: async () => null,
+      resolveOwner,
+      resolveRole,
+      bearerOf,
+      OWNERSHIP_ENABLED: () => true,
+      sessionOwnerCache: new Map(),
+    })
+
+    // owner-1's tree must NOT include owner-2's child node
+    const treeRes = await scopedApp.fetch(
+      new Request(`http://x/session/${owner1Root.id}/tree`, {
+        headers: { Authorization: 'Bearer owner1' },
+      }),
+    )
+    expect(treeRes.status).toBe(200)
+    const treeJson = (await treeRes.json()) as { nodes: Array<{ id: string }> }
+    expect(treeJson.nodes.map((n) => n.id)).toEqual([owner1Root.id])
+    expect(treeJson.nodes.some((n) => n.id === owner2Child.id)).toBe(false)
+
+    // compare on sessions with different parents returns sharedParentID: null
+    const cmpRes = await scopedApp.fetch(
+      new Request(`http://x/session/compare?left=${owner1Root.id}&right=${unrelatedChild.id}`, {
+        headers: { Authorization: 'Bearer owner1' },
+      }),
+    )
+    expect(cmpRes.status).toBe(200)
+    const cmpJson = (await cmpRes.json()) as { divergence: { sharedParentID: string | null } }
+    expect(cmpJson.divergence.sharedParentID).toBeNull()
+
+    // viewer is blocked with 403 on fanout, merge, and fork
+    const fanoutViewer = await scopedApp.fetch(
+      new Request(`http://x/session/${owner1Root.id}/fanout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer viewer' },
+        body: JSON.stringify({
+          mode: 'research',
+          hypotheses: [{ label: 'H1', query: 'test' }],
+        }),
+      }),
+    )
+    expect(fanoutViewer.status).toBe(403)
+
+    const mergeViewer = await scopedApp.fetch(
+      new Request(`http://x/session/${unrelatedChild.id}/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer viewer' },
+        body: JSON.stringify({}),
+      }),
+    )
+    expect(mergeViewer.status).toBe(403)
+
+    const forkViewer = await scopedApp.fetch(
+      new Request(`http://x/session/${owner1Root.id}/fork`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer viewer' },
+        body: JSON.stringify({}),
+      }),
+    )
+    expect(forkViewer.status).toBe(403)
   })
 
   test('isUsableGeminiApiKey & resolveResearchGeminiKey reject AQ. tokens and placeholders', () => {

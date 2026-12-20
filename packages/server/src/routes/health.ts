@@ -1,8 +1,30 @@
-import type { Hono } from 'hono'
+import type { Hono, Context } from 'hono'
 import type { MiraConfig, JsonValue } from '../types/index.js'
 import type { Bus } from '../bus/index.js'
 import { DURATION_BUCKETS_SECONDS } from '../metrics.js'
 import type { GatewayStats } from '../gateway/types.js'
+import { isProduction } from '../auth/dev-mode.js'
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', ''])
+
+function isLoopbackTokenRequest(c: Context): boolean {
+  if (isProduction()) return false
+  if (process.env.MIRA_STRICT_AUTH === '1') return false
+  const bindHost = (process.env.HOST ?? '').trim().toLowerCase()
+  if (bindHost && !LOOPBACK_HOSTS.has(bindHost)) return false
+  // Refuse proxied/forwarded requests from external hosts
+  if (c.req.header('x-forwarded-for') || c.req.header('forwarded')) return false
+  const forwardedHost = (c.req.header('x-forwarded-host') ?? '').trim()
+  if (forwardedHost) return false
+  const rawHost = (c.req.header('host') ?? '').split(',')[0].trim().toLowerCase()
+  if (rawHost) {
+    const bare = rawHost.startsWith('[')
+      ? rawHost.replace(/\]:\d+$/, '').replace(/^\[|\]$/g, '')
+      : rawHost.replace(/:\d+$/, '')
+    if (!LOOPBACK_HOSTS.has(bare)) return false
+  }
+  return true
+}
 
 export function mountHealthRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
@@ -40,18 +62,18 @@ export function mountHealthRoutes(
       uptime: process.uptime(),
     }),
   )
-  app.get('/auth/token', (c) =>
-    c.json({
+  const handleDevTokenRequest = (c: Context) => {
+    if (!isLoopbackTokenRequest(c)) {
+      return c.json({ ok: false, error: 'token endpoint is restricted to local development' }, 403)
+    }
+    c.header('Cache-Control', 'no-store')
+    return c.json({
       ok: true,
       token: deps.REQUIRED_TOKEN || process.env.MIRA_TOKEN || '',
-    }),
-  )
-  app.get('/__mira/token', (c) =>
-    c.json({
-      ok: true,
-      token: deps.REQUIRED_TOKEN || process.env.MIRA_TOKEN || '',
-    }),
-  )
+    })
+  }
+  app.get('/auth/token', handleDevTokenRequest)
+  app.get('/__mira/token', handleDevTokenRequest)
   // Non-blocking colibri probe for /health (800ms cap, never fails health)
   async function colibriStatus(): Promise<{ ok: boolean; baseURL: string; latencyMs?: number; error?: string }> {
     try {

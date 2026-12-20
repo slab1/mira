@@ -7,6 +7,7 @@ import {
   snapshotFile,
   revertLast,
   revertToMessage,
+  revertSnapshot,
   listSnapshots,
   getSnapshotContent,
 } from './snapshots.js'
@@ -169,6 +170,36 @@ describe('revertLast', () => {
     // m1 shares the millisecond but is earlier in conversation order — must survive
     expect(remaining).toEqual(['m1'])
   })
+
+  test('revertLast does not wipe messages when snapshot message_id is missing', async () => {
+    const s = 's-revert-nomid'
+    await mkSession(s)
+    const ts = 2000
+    await db
+      .insert(db.schema.messages)
+      .values({ id: 'm1', sessionID: s, role: 'user', createdAt: ts })
+    await db
+      .insert(db.schema.messages)
+      .values({ id: 'm2', sessionID: s, role: 'assistant', createdAt: ts + 100 })
+
+    const p = join(dir, 'revert-nomid.txt')
+    writeFileSync(p, 'v1')
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('snap-nomid', s, null, p, 'v1', ts)
+    writeFileSync(p, 'v2')
+
+    const outcome = revertLast(db, s)
+    expect(outcome.reverted).toHaveLength(1)
+    expect(outcome.messagesDeleted).toBe(0)
+    expect(readFileSync(p, 'utf-8')).toBe('v1')
+    const remaining = db.sqlite
+      .prepare('SELECT id FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
+      .all(s) as Array<{ id: string }>
+    expect(remaining.map((r) => r.id)).toEqual(['m1', 'm2'])
+  })
 })
 
 describe('revertToMessage', () => {
@@ -270,5 +301,88 @@ describe('getSnapshotContent', () => {
     expect(() => revertLast(db, 's-unsafe')).toThrow('outside the canonical session workspace')
     expect(readFileSync(outside, 'utf-8')).toBe('must stay unchanged')
     rmSync(outside, { force: true })
+  })
+})
+
+describe('revertSnapshot & listSnapshots ordering', () => {
+  test('listSnapshots breaks created_at ties with rowid DESC', async () => {
+    await mkSession('s-tie')
+    const p = join(dir, 'tie.txt')
+    const ts = 1_700_000_000_000
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('t1', 's-tie', 'm1', p, 'v1', ts)
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('t2', 's-tie', 'm2', p, 'v2', ts)
+
+    const list = listSnapshots(db, 's-tie')
+    expect(list.map((s) => s.id)).toEqual(['t2', 't1'])
+  })
+
+  test('revertSnapshot refuses out-of-order revert unless force is true', async () => {
+    await mkSession('s-guard')
+    const p = join(dir, 'guard.txt')
+    const ts = 1_700_000_000_000
+    writeFileSync(p, 'v3')
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('g1', 's-guard', 'm1', p, 'v1', ts)
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('g2', 's-guard', 'm2', p, 'v2', ts)
+
+    const refused = revertSnapshot(db, 's-guard', { snapshotID: 'g1' })
+    expect(refused.reverted).toBeNull()
+    expect(refused.code).toBe('NEWER_SNAPSHOT_EXISTS')
+    expect(refused.newerSnapshotID).toBe('g2')
+    expect(readFileSync(p, 'utf-8')).toBe('v3')
+
+    const forced = revertSnapshot(db, 's-guard', { snapshotID: 'g1', force: true })
+    expect(forced.reverted?.id).toBe('g1')
+    expect(readFileSync(p, 'utf-8')).toBe('v1')
+  })
+
+  test('revertToMessage rolls back disk writes if a later snapshot fails', async () => {
+    await mkSession('s-rollback')
+    await db
+      .insert(db.schema.messages)
+      .values({ id: 'm1', sessionID: 's-rollback', role: 'assistant', createdAt: 1000 })
+    const good = join(dir, 'rb-good.txt')
+    const outside = join(dir, '..', 'mira-rb-outside.txt')
+    writeFileSync(good, 'after-edit')
+    writeFileSync(outside, 'untouched')
+    const ts = 1_700_000_000_000
+    // Inserted earlier -> older rowid, restored second (throws)
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('rb-bad', 's-rollback', 'm1', outside, 'bad-restore', ts)
+    // Inserted later -> newer rowid, restored first (writes good -> before-edit)
+    db.sqlite
+      .prepare(
+        'INSERT INTO file_snapshots (id, session_id, message_id, path, content, created_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run('rb-good', 's-rollback', 'm1', good, 'before-edit', ts + 10)
+
+    try {
+      expect(() => revertToMessage(db, 's-rollback', 'm1')).toThrow(
+        'outside the canonical session workspace',
+      )
+      expect(readFileSync(good, 'utf-8')).toBe('after-edit')
+      expect(readFileSync(outside, 'utf-8')).toBe('untouched')
+      expect(listSnapshots(db, 's-rollback')).toHaveLength(2)
+    } finally {
+      rmSync(outside, { force: true })
+    }
   })
 })

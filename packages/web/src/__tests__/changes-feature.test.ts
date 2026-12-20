@@ -53,7 +53,7 @@ describe('Changes feature store and filtering', () => {
   })
 
   test('createChangesFeatureStore loads changes, preserves deep-linked selection, and reverts snapshots', async () => {
-    const dataset: ChangeEntry[] = Array.from({ length: 7 }, (_, idx) =>
+    let dataset: ChangeEntry[] = Array.from({ length: 7 }, (_, idx) =>
       makeEntry({
         id: `snap_${idx + 1}`,
         type: idx % 2 === 0 ? 'update' : 'create',
@@ -67,6 +67,7 @@ describe('Changes feature store and filtering', () => {
       const url = typeof input === 'string' ? input : input.toString()
       calledUrls.push(`${init?.method ?? 'GET'} ${url}`)
       if (url.includes('/changes/snap_7/revert') && init?.method === 'POST') {
+        dataset = dataset.filter((item) => item.id !== 'snap_7')
         return new Response(
           JSON.stringify({
             ok: true,
@@ -104,6 +105,8 @@ describe('Changes feature store and filtering', () => {
       expect(store.changes().some((c) => c.id === 'snap_7')).toBe(false)
       expect(store.state().selectedChangeId).toBeNull()
       expect(calledUrls.some((u) => u.includes('POST') && u.includes('/changes/snap_7/revert'))).toBe(true)
+      const listCalls = calledUrls.filter((u) => u.startsWith('GET ') && u.includes('/changes'))
+      expect(listCalls.length).toBeGreaterThanOrEqual(2)
       dispose()
     })
   })

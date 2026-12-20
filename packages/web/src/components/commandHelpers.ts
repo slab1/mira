@@ -483,6 +483,15 @@ export type GlobalSearchResultItem =
       score: number
       view: ViewShortcut
     }
+  | {
+      key: string
+      kind: 'action'
+      category: 'Actions'
+      title: string
+      subtitle: string
+      score: number
+      run: () => void
+    }
 
 export function buildGlobalSearchResults(opts: {
   query: string
@@ -492,6 +501,10 @@ export function buildGlobalSearchResults(opts: {
   tools?: ToolInfo[]
   commands?: CommandEntry[]
   views?: ViewShortcut[]
+  onOpenSettings?: (tab?: string) => void
+  onOpenTrace?: () => void
+  onOpenHelp?: () => void
+  onSetTheme?: (theme: 'light' | 'dark' | 'system') => void
   perGroupLimit?: number
   totalLimit?: number
 }): GlobalSearchResultItem[] {
@@ -503,16 +516,21 @@ export function buildGlobalSearchResults(opts: {
   const lowQ = q.toLowerCase()
   const isCommandQuery = lowQ.startsWith('/')
   const isFileQuery = lowQ.startsWith('@')
+  const isViewQuery = lowQ.startsWith('>')
   const cleanQ = q.replace(/^[@/>]+/, '').trim()
 
   const results: GlobalSearchResultItem[] = []
 
   if (!isCommandQuery && !isFileQuery) {
+    const viewQ = isViewQuery ? cleanQ : q
     const viewHits: GlobalSearchResultItem[] = []
     for (const view of opts.views ?? WORKSPACE_VIEW_SHORTCUTS) {
-      const s1 = fuzzyMatchScore(q, view.label)
-      const s2 = fuzzyMatchScore(q, `${view.description} ${view.keywords ?? ''}`) * 0.7
-      const score = Math.max(s1, s2)
+      const score = viewQ
+        ? Math.max(
+            fuzzyMatchScore(viewQ, view.label),
+            fuzzyMatchScore(viewQ, `${view.description} ${view.keywords ?? ''}`) * 0.7,
+          )
+        : 20
       if (score > 0) {
         viewHits.push({
           key: `view:${view.id}`,
@@ -526,8 +544,101 @@ export function buildGlobalSearchResults(opts: {
       }
     }
     viewHits.sort((a, b) => b.score - a.score)
-    results.push(...viewHits.slice(0, perGroup))
+    results.push(...viewHits.slice(0, isViewQuery ? 8 : perGroup))
 
+    const actionEntries: Array<{
+      id: string
+      title: string
+      subtitle: string
+      keywords: string
+      run?: () => void
+    }> = [
+      ...(opts.onOpenSettings
+        ? [
+            {
+              id: 'action:settings',
+              title: 'Open Settings',
+              subtitle: 'Preferences, providers, budgets, and telemetry',
+              keywords: 'settings preferences config providers',
+              run: () => opts.onOpenSettings?.('general'),
+            },
+          ]
+        : []),
+      ...(opts.onOpenTrace
+        ? [
+            {
+              id: 'action:trace',
+              title: 'Open Trace Viewer',
+              subtitle: 'Inspect live subagent job DAG and execution traces',
+              keywords: 'trace dag jobs inspect',
+              run: opts.onOpenTrace,
+            },
+          ]
+        : []),
+      ...(opts.onOpenHelp
+        ? [
+            {
+              id: 'action:help',
+              title: 'Open Help & Keyboard Shortcuts',
+              subtitle: 'View keybindings and quick command actions',
+              keywords: 'help shortcuts keybindings ?',
+              run: opts.onOpenHelp,
+            },
+          ]
+        : []),
+      ...(opts.onSetTheme
+        ? [
+            {
+              id: 'action:theme-light',
+              title: 'Theme: Light',
+              subtitle: 'Switch interface to light appearance',
+              keywords: 'theme light appearance mode',
+              run: () => opts.onSetTheme?.('light'),
+            },
+            {
+              id: 'action:theme-dark',
+              title: 'Theme: Dark',
+              subtitle: 'Switch interface to dark appearance',
+              keywords: 'theme dark appearance mode',
+              run: () => opts.onSetTheme?.('dark'),
+            },
+            {
+              id: 'action:theme-system',
+              title: 'Theme: System (Auto)',
+              subtitle: 'Follow OS light/dark preference',
+              keywords: 'theme system auto appearance',
+              run: () => opts.onSetTheme?.('system'),
+            },
+          ]
+        : []),
+    ]
+
+    const actionHits: GlobalSearchResultItem[] = []
+    for (const act of actionEntries) {
+      if (!act.run) continue
+      const score = viewQ
+        ? Math.max(
+            fuzzyMatchScore(viewQ, act.title),
+            fuzzyMatchScore(viewQ, `${act.subtitle} ${act.keywords}`) * 0.65,
+          )
+        : 15
+      if (score > 0) {
+        actionHits.push({
+          key: act.id,
+          kind: 'action',
+          category: 'Actions',
+          title: act.title,
+          subtitle: act.subtitle,
+          score,
+          run: act.run,
+        })
+      }
+    }
+    actionHits.sort((a, b) => b.score - a.score)
+    results.push(...actionHits.slice(0, isViewQuery ? 6 : perGroup))
+  }
+
+  if (!isCommandQuery && !isFileQuery && !isViewQuery) {
     const sessHits: GlobalSearchResultItem[] = []
     for (const session of opts.sessions ?? []) {
       const title = session.title?.trim() || 'Untitled session'
@@ -550,7 +661,7 @@ export function buildGlobalSearchResults(opts: {
     results.push(...sessHits.slice(0, perGroup))
   }
 
-  if (!isCommandQuery) {
+  if (!isCommandQuery && !isViewQuery) {
     const fileQ = isFileQuery ? cleanQ : q
     const fileHits: GlobalSearchResultItem[] = []
     for (const path of opts.files ?? []) {
@@ -574,7 +685,7 @@ export function buildGlobalSearchResults(opts: {
     results.push(...fileHits.slice(0, isFileQuery ? 8 : perGroup))
   }
 
-  if (!isCommandQuery && !isFileQuery) {
+  if (!isCommandQuery && !isFileQuery && !isViewQuery) {
     const agentHits: GlobalSearchResultItem[] = []
     for (const agent of opts.agents ?? []) {
       const s1 = fuzzyMatchScore(q, agent.name)
@@ -616,7 +727,7 @@ export function buildGlobalSearchResults(opts: {
     results.push(...toolHits.slice(0, perGroup))
   }
 
-  if (!isFileQuery) {
+  if (!isFileQuery && !isViewQuery) {
     const cmdQ = cleanQ || q.replace(/^\//, '')
     const cmdHits: GlobalSearchResultItem[] = []
     for (const command of opts.commands ?? []) {

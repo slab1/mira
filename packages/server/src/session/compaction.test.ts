@@ -1,6 +1,13 @@
 import { describe, test, expect } from "bun:test"
 import type { Gateway } from "../gateway/index.js"
+import { DEFAULT_LOOP_LIMITS } from "../config/defaults.js"
 import { estimateTokens, needsCompaction, compactMessages } from "./compaction.js"
+import {
+  OLD_TOOL_TRACE_MAX_CHARS,
+  pruneReasoning,
+  summarizeToolTraces,
+  truncateToolOutput,
+} from "./helpers.js"
 
 // Minimal gateway whose summarize echoes a marker (verifies wiring)
 const fakeGateway: Gateway = {
@@ -101,3 +108,77 @@ describe("compactMessages", () => {
     expect(lastToolResults?.toolResults?.[0].toolCallID).toBe("c2")
   })
 })
+
+describe("compaction bug fixes", () => {
+  test("estimateTokens does not double-count live tool messages with both content and toolResults", () => {
+    const payload = JSON.stringify({ output: "a".repeat(4000) })
+    const contentOnly = estimateTokens([{ role: "tool", toolCallID: "c1", content: payload }])
+    const withToolResults = estimateTokens([
+      {
+        role: "tool",
+        toolCallID: "c1",
+        content: payload,
+        toolResults: [{ toolCallID: "c1", name: "read", result: { output: "a".repeat(4000) }, isError: false }],
+      },
+    ])
+    expect(withToolResults).toBe(contentOnly)
+  })
+
+  test("default compaction threshold is 0.6", async () => {
+    expect(DEFAULT_LOOP_LIMITS.compactionThreshold).toBe(0.6)
+    // 100 token limit: 4 messages * (~10 + 10) = ~80 tokens (0.8 ratio) -> triggers at default 0.6
+    const msgs = Array.from({ length: 4 }, () => ({ role: "user" as const, content: "x".repeat(40) }))
+    expect((await needsCompaction(msgs, 100)).needed).toBe(true)
+    const small = Array.from({ length: 2 }, () => ({ role: "user" as const, content: "x".repeat(40) }))
+    expect((await needsCompaction(small, 100)).needed).toBe(false)
+  })
+
+  test("pruneReasoning preserves multi-line assistant answers and only strips explicit think/reasoning tags", () => {
+    const multiLine = "First paragraph.\n\nSecond paragraph.\n- bullet 1\n- bullet 2"
+    const withTags = "<think>internal scratchpad\nstep 2</think>\nFinal line 1.\nFinal line 2."
+    const out = pruneReasoning([
+      { role: "assistant", content: multiLine },
+      { role: "assistant", content: withTags },
+      { role: "assistant", content: "<reasoning>secret</reasoning>Visible answer." },
+    ])
+    expect(out[0].content).toBe(multiLine)
+    expect(out[1].content).toBe("Final line 1.\nFinal line 2.")
+    expect(out[2].content).toBe("Visible answer.")
+  })
+
+  test("truncateToolOutput keeps head and tail with a truncation marker", () => {
+    const text = `HEAD_MARKER_${"x".repeat(2000)}_TAIL_MARKER`
+    const capped = truncateToolOutput(text, 500)
+    expect(capped.length).toBeLessThanOrEqual(500)
+    expect(capped).toContain("HEAD_MARKER_")
+    expect(capped).toContain("_TAIL_MARKER")
+    expect(capped).toContain("[truncated ")
+  })
+
+  test("summarizeToolTraces summarizes reloaded content-only tool messages and caps old traces to 500 chars", () => {
+    const huge = `START_${"z".repeat(3000)}_END`
+    const messages = [
+      { role: "user" as const, content: "inspect codebase" },
+      { role: "assistant" as const, content: "", toolCalls: [{ id: "tc1", name: "read", args: { path: "big.ts" } }] },
+      // Reloaded from SQLite: no toolResults property, only content + toolCallID
+      { role: "tool" as const, toolCallID: "tc1", content: huge },
+      // Recent tail (>= 8 messages) kept verbatim
+      ...Array.from({ length: 8 }, (_, i) => ({
+        role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `tail ${i}`,
+      })),
+    ]
+    const summarized = summarizeToolTraces(messages, 5)
+    const summaryMsg = summarized.find(
+      m => typeof m.content === "string" && m.content.includes("[Earlier Tool Execution Summary:"),
+    )
+    expect(summaryMsg).toBeDefined()
+    const summaryText = String(summaryMsg?.content)
+    expect(summaryText).toContain("read:")
+    expect(summaryText).toContain("START_")
+    expect(summaryText).toContain("_END")
+    expect(summaryText.length).toBeLessThan(OLD_TOOL_TRACE_MAX_CHARS + 120)
+    expect(summarized.some(m => m.content === "tail 7")).toBe(true)
+  })
+})
+

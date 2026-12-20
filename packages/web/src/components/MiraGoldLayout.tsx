@@ -33,6 +33,7 @@ import {
 } from './commandHelpers'
 import {
   uxMode,
+  UX_MODES,
   visibleWorkspaces,
   visibleWorkSubTabs,
   telemetryDrawerEnabled,
@@ -772,6 +773,18 @@ export function MiraGoldLayout(props: {
       tools: realTools(),
       commands: props.settings.allCommands(),
       views: allowedSearchViews(),
+      onOpenSettings: (tab) => {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('mira:open-settings', { detail: { tab } }))
+        }
+      },
+      onOpenTrace: () => {
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-trace'))
+      },
+      onOpenHelp: () => {
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-help'))
+      },
+      onSetTheme: (t) => props.settings.setTheme(t),
     }),
   )
 
@@ -793,6 +806,10 @@ export function MiraGoldLayout(props: {
     setSearchOpen(false)
     if (item.kind === 'view') {
       selectWorkspace(item.view.workspace as WorkspaceId, item.view.subTab as WorkSubTabId | undefined)
+      return
+    }
+    if (item.kind === 'action') {
+      item.run()
       return
     }
     if (item.kind === 'session') {
@@ -824,11 +841,37 @@ export function MiraGoldLayout(props: {
       const handled = dispatchSlashCommand(item.command.name + ' ', {
         store: props.store,
         settings: props.settings,
+        openSettings: (tab) => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('mira:open-settings', { detail: { tab } }))
+          }
+        },
+        openConnect: (provider) => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('mira:open-connect', { detail: { provider } }))
+          }
+        },
+        openMe: () => {
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-me'))
+        },
+        openHelp: () => {
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-help'))
+        },
+        openTrace: () => {
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-trace'))
+        },
         navigateToChat: () => selectWorkspace('work', 'chat'),
+        focusComposer: () => {
+          selectWorkspace('work', 'chat')
+          if (typeof window !== 'undefined') {
+            queueMicrotask(() => window.dispatchEvent(new CustomEvent('mira:focus-composer')))
+          }
+        },
         openSessionsDrawer: () => {
           selectWorkspace('work', 'chat')
           setShowSessions(true)
         },
+        openChangesView: () => selectWorkspace('changes'),
       })
       if (!handled) {
         props.store.setInput(item.command.name + ' ')
@@ -2207,7 +2250,7 @@ export function MiraGoldLayout(props: {
                 placeholder={
                   isMobileScreen()
                     ? 'Search Mira…'
-                    : 'Search sessions, files, /commands… (/)'
+                    : 'Search sessions, files, /cmds, >views… (/)'
                 }
                 value={searchQuery()}
                 onFocus={() => {
@@ -2259,7 +2302,14 @@ export function MiraGoldLayout(props: {
               <Show when={!isMobileScreen() && !searchQuery()}>
                 <button
                   type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('mira:open-palette'))}
+                  onClick={() => {
+                    setSearchOpen(false)
+                    window.dispatchEvent(
+                      new CustomEvent('mira:open-palette', {
+                        detail: { initialQuery: searchQuery().trim() },
+                      }),
+                    )
+                  }}
                   aria-label="Open command palette"
                   title="Command Palette (⌘K)"
                   style={{
@@ -2424,6 +2474,7 @@ export function MiraGoldLayout(props: {
                     display: 'flex',
                     'align-items': 'center',
                     gap: '8px',
+                    'flex-wrap': 'wrap',
                   }}
                 >
                   <span>
@@ -2437,6 +2488,27 @@ export function MiraGoldLayout(props: {
                   <span>
                     <span class="kbd">Esc</span> clear
                   </span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() => {
+                      const q = searchQuery().trim()
+                      setSearchOpen(false)
+                      window.dispatchEvent(
+                        new CustomEvent('mira:open-palette', {
+                          detail: { initialQuery: q },
+                        }),
+                      )
+                    }}
+                    style={{
+                      padding: '2px 6px',
+                      'min-height': '22px',
+                      'font-size': '10.5px',
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    Full Palette (⌘K)
+                  </button>
                   <span style={{ 'margin-left': 'auto', 'font-family': 'var(--font-mono)' }}>
                     {globalSearchResults().length} matches
                   </span>
@@ -2445,13 +2517,19 @@ export function MiraGoldLayout(props: {
             </Show>
           </div>
 
-          {/* Model Selector in Header (shown outside Work/Chat to avoid duplicating PromptInput picker) */}
-          <Show
-            when={
-              !isMobileScreen() && !(currentWorkspace() === 'work' && activeSubTab() === 'chat')
-            }
-          >
-            <HeaderModelSelector settings={props.settings} />
+          {/* Model Selector anchored consistently across all desktop views */}
+          <Show when={!isMobileScreen()}>
+            <HeaderModelSelector
+              settings={props.settings}
+              activeSessionModel={
+                props.store.state.sessions.find((s) => s.id === props.store.state.currentId)
+                  ?.model || ''
+              }
+              onSelectModel={(id) => {
+                const sid = props.store.state.currentId
+                if (sid) void props.store.updateSession(sid, { model: id })
+              }}
+            />
           </Show>
 
           {/* Right Header Controls */}
@@ -2467,20 +2545,13 @@ export function MiraGoldLayout(props: {
             <Show when={!isMobileScreen()}>
               <button
                 type="button"
+                class="mira-header-icon-btn"
                 onClick={loadAllRealData}
                 disabled={loadingState()}
                 aria-label="Sync system telemetry"
                 title="Refresh workspace & gateway data"
                 style={{
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-strong)',
                   color: loadingState() ? 'var(--accent)' : 'var(--fg-muted)',
-                  width: '34px',
-                  height: '34px',
-                  'border-radius': '8px',
-                  cursor: 'pointer',
-                  display: 'grid',
-                  'place-items': 'center',
                 }}
               >
                 <svg
@@ -2505,20 +2576,10 @@ export function MiraGoldLayout(props: {
               {/* Settings Trigger */}
               <button
                 type="button"
+                class="mira-header-icon-btn"
                 onClick={() => window.dispatchEvent(new CustomEvent('mira:open-settings'))}
                 aria-label="Open Settings"
                 title="Mira Settings (⌘,)"
-                style={{
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-strong)',
-                  color: 'var(--fg-muted)',
-                  width: '34px',
-                  height: '34px',
-                  'border-radius': '8px',
-                  cursor: 'pointer',
-                  display: 'grid',
-                  'place-items': 'center',
-                }}
               >
                 <svg
                   width="15"
@@ -2541,25 +2602,14 @@ export function MiraGoldLayout(props: {
             <Show when={visibleWorkspaces(uxMode()).includes('evolution')}>
               <button
                 type="button"
+                class="mira-header-icon-btn"
+                data-active={currentWorkspace() === 'evolution' ? 'true' : 'false'}
                 onClick={() => selectWorkspace('evolution')}
                 aria-label={`View evolution proposals (${pendingProposalsCount()} pending)`}
                 title="Evolution proposals & approvals"
                 style={{
                   position: 'relative',
-                  cursor: 'pointer',
-                  background:
-                    currentWorkspace() === 'evolution' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                  border:
-                    currentWorkspace() === 'evolution'
-                      ? '1px solid var(--accent-border)'
-                      : '1px solid var(--border-strong)',
                   color: 'var(--accent)',
-                  width: isMobileScreen() ? '38px' : '34px',
-                  height: isMobileScreen() ? '38px' : '34px',
-                  'border-radius': '8px',
-                  display: 'grid',
-                  'place-items': 'center',
-                  'flex-shrink': '0',
                 }}
               >
                 <svg
@@ -2606,21 +2656,14 @@ export function MiraGoldLayout(props: {
             <Show when={telemetryDrawerEnabled(uxMode())}>
               <button
                 type="button"
+                class="mira-header-icon-btn"
                 onClick={() => setIsRightSidebarOpen((v) => !v)}
                 aria-label="Toggle System Overview panel"
                 aria-expanded={isRightSidebarOpen() ? 'true' : 'false'}
                 title="System Overview & Activity"
                 style={{
-                  background: isRightSidebarOpen() ? 'var(--accent)' : 'var(--bg-surface)',
-                  border: '1px solid var(--border-strong)',
+                  background: isRightSidebarOpen() ? 'var(--accent)' : undefined,
                   color: isRightSidebarOpen() ? 'var(--on-accent)' : 'var(--accent)',
-                  width: isMobileScreen() ? '38px' : '34px',
-                  height: isMobileScreen() ? '38px' : '34px',
-                  'border-radius': '8px',
-                  display: 'grid',
-                  'place-items': 'center',
-                  cursor: 'pointer',
-                  'flex-shrink': '0',
                 }}
               >
                 <svg
@@ -2640,17 +2683,48 @@ export function MiraGoldLayout(props: {
               </button>
             </Show>
 
-            {/* Account & Gateway Profile Menu */}
-            <div data-slot="profile-menu-root" style={{ position: 'relative', 'flex-shrink': '0' }}>
+            {/* Account & Gateway Profile Menu + Active Interface Mode Pill */}
+            <div
+              data-slot="profile-menu-root"
+              style={{
+                position: 'relative',
+                'flex-shrink': '0',
+                display: 'flex',
+                'align-items': 'center',
+                gap: '6px',
+              }}
+            >
+              <Show when={!isMobileScreen()}>
+                <button
+                  type="button"
+                  onClick={() => setShowProfileMenu((v) => !v)}
+                  aria-label={`Interface mode: ${UX_MODES.find((m) => m.id === uxMode())?.label ?? 'Standard'}`}
+                  aria-expanded={showProfileMenu() ? 'true' : 'false'}
+                  title="Switch interface complexity mode (Standard / Pro / Expert)"
+                  style={{
+                    height: '30px',
+                    padding: '0 9px',
+                    'border-radius': '8px',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-surface)',
+                    color: uxMode() === 'expert' ? 'var(--accent)' : 'var(--fg-muted)',
+                    'font-size': '11.5px',
+                    'font-weight': '600',
+                    cursor: 'pointer',
+                    'white-space': 'nowrap',
+                  }}
+                >
+                  {UX_MODES.find((m) => m.id === uxMode())?.label ?? 'Standard'}
+                </button>
+              </Show>
               <button
                 type="button"
+                class="mira-header-icon-btn"
                 onClick={() => setShowProfileMenu((v) => !v)}
                 aria-label={`Account menu (${meDisplayName()})`}
                 aria-expanded={showProfileMenu() ? 'true' : 'false'}
                 title={isMeUnnamed() ? 'Set your name (/me)' : `Signed in as ${meDisplayName()}`}
                 style={{
-                  width: isMobileScreen() ? '38px' : '34px',
-                  height: isMobileScreen() ? '38px' : '34px',
                   'border-radius': '50%',
                   overflow: 'hidden',
                   border: '2px solid var(--accent-strong)',
@@ -2658,9 +2732,6 @@ export function MiraGoldLayout(props: {
                   color: 'var(--on-accent)',
                   'font-weight': '800',
                   'font-size': '13px',
-                  display: 'grid',
-                  'place-items': 'center',
-                  cursor: 'pointer',
                   padding: '0',
                 }}
               >

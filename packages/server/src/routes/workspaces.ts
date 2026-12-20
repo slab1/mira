@@ -7,6 +7,9 @@ import { getSessionCost } from '../gateway/subgateway.js'
 import { createUnifiedDiff } from '../patching/diff.js'
 import { revertSnapshot } from '../storage/snapshots.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
+import { entryReadableBy } from '../learning/knowledge.js'
+import { createOwnerMemoryScope } from '../memory/scope.js'
+import type { JsonValue } from '../types/index.js'
 
 const MAX_CHANGE_AFTER_BYTES = 256 * 1024
 
@@ -21,6 +24,7 @@ export function mountWorkspacesRoutes(
         : { req: { header: (n: string) => string | undefined } },
     ) => Promise<string[]>
     resolveOwner?: (t: string) => string | undefined
+    resolveRole?: (t: string) => string | undefined
     bearerOf?: (h?: string) => string
     ownerOfSession?: (id: string) => Promise<string | null>
     orgOfSession?: (id: string) => Promise<string | null>
@@ -441,7 +445,9 @@ export function mountWorkspacesRoutes(
           const nextSnap = chain[idx + 1]!
           after = nextSnap.content
           afterResolved = nextSnap.content !== null
-          if (nextSnap.content === null) deletedOnDisk = true
+          // A subsequent snapshot with content === null means the file did not exist
+          // right before that later mutation (creation/re-creation), not necessarily
+          // that it is deleted now. Fall through to the disk check for accurate state.
         }
       }
 
@@ -575,6 +581,11 @@ export function mountWorkspacesRoutes(
 
   // POST /changes/:id/revert — snapshot-scoped rewind (restores pre-image or removes created file)
   app.post('/changes/:id/revert', async (c) => {
+    const token = deps.bearerOf?.(c.req.header('Authorization')) ?? ''
+    if (deps.resolveRole?.(token) === 'viewer') {
+      return c.json({ ok: false, error: 'Viewer role cannot revert file changes' }, 403)
+    }
+
     const id = c.req.param('id')?.trim()
     if (!id) return c.json({ ok: false, error: 'change id required' }, 400)
     const row = db.sqlite
@@ -587,10 +598,27 @@ export function mountWorkspacesRoutes(
       return c.json({ ok: false, error: 'change not found' }, 404)
     }
 
+    let force = false
     try {
-      const outcome = revertSnapshot(db, row.session_id, { snapshotID: id })
+      const body = (await c.req.json()) as { force?: unknown } | null
+      if (body && body.force === true) force = true
+    } catch {
+      // Optional JSON body; ignore empty/non-JSON POSTs.
+    }
+
+    try {
+      const outcome = revertSnapshot(db, row.session_id, { snapshotID: id, force })
       if (!outcome.reverted) {
-        return c.json({ ok: false, error: outcome.reason ?? 'revert failed' }, 400)
+        const status = outcome.code === 'NEWER_SNAPSHOT_EXISTS' ? 409 : 400
+        return c.json(
+          {
+            ok: false,
+            error: outcome.reason ?? 'revert failed',
+            ...(outcome.code ? { code: outcome.code } : {}),
+            ...(outcome.newerSnapshotID ? { newerSnapshotId: outcome.newerSnapshotID } : {}),
+          },
+          status,
+        )
       }
       deps.bus?.publish({
         type: 'session.updated',
@@ -935,11 +963,27 @@ export function mountWorkspacesRoutes(
     return c.json(filtered.slice(0, limit))
   })
 
-  // GET /memory — real knowledge_entries (was a `return []` placeholder, which
-  // meant the Intelligence page's Memory section never rendered anything).
+  // GET /memory — real knowledge_entries, scoped with the same MemoryScope rule
+  // as GET /knowledge/graph so private/owner/workspace entries never leak.
   app.get('/memory', async (c) => {
     const limit = Math.min(parseInt(c.req.query('limit') ?? '100', 10) || 100, 500)
     const tier = c.req.query('tier')
+    const token = deps.bearerOf
+      ? deps.bearerOf(c.req.header('Authorization'))
+      : (() => {
+          const raw = c.req.header('Authorization') ?? ''
+          return raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim()
+        })()
+    const caller = token ? deps.resolveOwner?.(token) : undefined
+    const tenancyOn =
+      typeof deps.OWNERSHIP_ENABLED === 'function'
+        ? (deps.OWNERSHIP_ENABLED as () => boolean)()
+        : !!deps.OWNERSHIP_ENABLED
+    if (tenancyOn && deps.resolveOwner && !caller) {
+      return c.json([])
+    }
+    const readerScope = caller ? createOwnerMemoryScope(caller) : undefined
+    const fetchLimit = Math.min(limit * 4, 2000)
     try {
       const rows = db.sqlite
         .prepare(
@@ -948,7 +992,7 @@ export function mountWorkspacesRoutes(
              ${tier ? 'WHERE tier = ?' : ''}
              ORDER BY created_at DESC LIMIT ?`,
         )
-        .all(...(tier ? [tier, limit] : [limit])) as Array<{
+        .all(...(tier ? [tier, fetchLimit] : [fetchLimit])) as Array<{
         id: string
         tier: string | null
         source: string | null
@@ -968,29 +1012,33 @@ export function mountWorkspacesRoutes(
           return []
         }
       }
-      return c.json(
-        rows.map((r) => {
-          let provenance = 'unverified'
-          let confidence = 0.5
-          try {
-            const meta = r.metadata ? (JSON.parse(r.metadata) as Record<string, unknown>) : {}
-            if (typeof meta.provenance === 'string') provenance = meta.provenance
-            if (typeof meta.confidence === 'number') confidence = meta.confidence
-          } catch {}
-          return {
-            id: r.id,
-            tier: r.tier ?? 'semantic',
-            source: r.source ?? 'user',
-            title: r.title ?? r.content.slice(0, 80),
-            content: r.content,
-            tags: parse(r.tags),
-            provenance,
-            confidence,
-            createdAt: r.created_at,
-            updatedAt: r.updated_at ?? r.created_at,
+      const visible: Array<Record<string, unknown>> = []
+      for (const r of rows) {
+        let meta: Record<string, JsonValue> = {}
+        try {
+          const parsed = r.metadata ? JSON.parse(r.metadata) : {}
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            meta = parsed as Record<string, JsonValue>
           }
-        }),
-      )
+        } catch {}
+        if (!entryReadableBy({ metadata: meta }, readerScope)) continue
+        const provenance = typeof meta.provenance === 'string' ? meta.provenance : 'unverified'
+        const confidence = typeof meta.confidence === 'number' ? meta.confidence : 0.5
+        visible.push({
+          id: r.id,
+          tier: r.tier ?? 'semantic',
+          source: r.source ?? 'user',
+          title: r.title ?? r.content.slice(0, 80),
+          content: r.content,
+          tags: parse(r.tags),
+          provenance,
+          confidence,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at ?? r.created_at,
+        })
+        if (visible.length >= limit) break
+      }
+      return c.json(visible)
     } catch {
       // A missing table must degrade to "no memories", not a 500.
       return c.json([])

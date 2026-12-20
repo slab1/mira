@@ -114,9 +114,15 @@ describe('engines adopt verified artifacts', () => {
     registry.setArtifactVerifier(async () => ({ ok: false, reason: 'governance says no' }))
     registry.register(evo) // registered after: still receives the verifier
     expect((await agent.upgrade(art())).reason).toContain('governance says no')
+    expect(
+      (await evo.upgrade(art({ targetFiles: [`${SRC}evolution/candidate.ts`] }))).reason,
+    ).toContain('governance says no')
     expect((await evo.upgrade(art({ targetFiles: undefined }))).reason).toContain(
-      'governance says no',
+      'targetFiles required',
     )
+    expect(
+      (await evo.upgrade(art({ targetFiles: [`${SRC}evolution/approval.ts`] }))).reason,
+    ).toContain('control-plane')
     registry.setArtifactVerifier(undefined)
     expect((await agent.upgrade(art())).upgraded).toBe(true)
   })

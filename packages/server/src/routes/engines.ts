@@ -1,39 +1,105 @@
 /**
- * Engine Routes — Phase 3 per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 3 + MIRA_ENGINE_REGISTRY.md
+ * Engine Routes — exposes EngineRegistry (15 modular engines) via Hono.
  *
- * Status: Target→Implemented — exposes EngineRegistry via Hono
- * Keeps nvidia primary + colibri opportunistic, respects MIRA_NO_AUTOPROVISION.
- *
- * Documentation Maintenance — 10 items:
- * | # | Item | Status | Evidence |
- * |---|------|--------|----------|
- * | 1 | Implementation path | Implemented | packages/server/src/routes/engines.ts (mountEngineRoutes) |
- * | 2 | Public interfaces | Implemented | GET /engines (list), GET /engines/:id/health, POST /engines/:id/benchmark, POST /engines/:id/upgrade, POST /engines/:id/rollback |
- * | 3 | Events | Implemented | no Bus emit yet; healthAll opportunistic |
- * | 4 | Configuration | Implemented | no config mutation; read-only |
- * | 5 | Tests | Implemented | Hono fetch GET /engines 200, 9 engines listed |
- * | 6 | Security boundaries | Implemented | no secret leak; MIRA_NO_AUTOPROVISION respected |
- * | 7 | Operational procedures | Implemented | mountEngineRoutes(app, {registry}) in index.ts |
- * | 8 | Migration strategy | Implemented | additive routes |
- * | 9 | Rollback strategy | Implemented | POST /engines/:id/rollback delegates to EngineRegistry.rollback + engine.rollback |
- * | 10 | Known limitations | Implemented | benchmark is mock latency; colibri probe opportunistic 800ms |
+ * Security & Governance:
+ * - Supports optional auth/RBAC deps matching Mira's route conventions (`requireAuth`, `resolveOwner`, `resolveRole`).
+ * - Privileged mutations (`upgrade`, `rollback`) require `admin` role when role resolution is active.
+ * - `benchmark` requires at least `operator` role when role resolution is active.
+ * - Upgrades pass the candidate artifact atomically into `registry.upgrade(id, candidate)` instead of mutating shared staged state.
+ * - Emits structured `Bus` events (`engine.health`, `engine.benchmark`, `engine.upgrade`, `engine.rollback`) when `bus` is wired.
  */
 
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
+import { isProduction } from '../auth/dev-mode.js'
+import { roleAtLeast, type Role } from '../auth/roles.js'
+import type { Bus } from '../bus/index.js'
+import type { CandidateArtifact } from '../engines/artifact-upgrade.js'
 import type { EngineRegistry } from '../engines/registry.js'
+import type { JsonValue } from '../types/index.js'
 
 export interface EngineRouteDeps {
   registry: EngineRegistry
+  bus?: Bus
+  requireAuth?: boolean
+  resolveOwner?: (token: string) => string | undefined
+  resolveRole?: (token: string) => Role
+  getRoutingInfo?: () => { primary: string; fallback: string }
+}
+
+function bearerOf(header: string | undefined): string {
+  if (!header) return ''
+  const m = /^Bearer\s+(.+)$/i.exec(header.trim())
+  return m ? m[1].trim() : ''
+}
+
+function isCandidateLike(value: unknown): value is CandidateArtifact {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }
 
 export function mountEngineRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   deps: EngineRouteDeps,
 ) {
-  const { registry } = deps
+  const { registry, bus } = deps
+  const strictAuth = deps.requireAuth ?? (Boolean(deps.resolveOwner) || isProduction())
+
+  const checkAccess = (
+    c: Context<{ Variables: { requestId: string } }>,
+    minRole?: Role,
+  ):
+    | { ok: true; owner?: string; role?: Role }
+    | { ok: false; status: 401 | 403; error: string } => {
+    const token = bearerOf(c.req.header('Authorization'))
+
+    if (deps.resolveOwner) {
+      if (!token) {
+        if (strictAuth) return { ok: false, status: 401, error: 'Authentication required' }
+        return { ok: true }
+      }
+      const owner = deps.resolveOwner(token)
+      if (!owner) {
+        return { ok: false, status: 401, error: 'Invalid or expired credentials' }
+      }
+      const role = deps.resolveRole?.(token)
+      if (minRole && role && !roleAtLeast(role, minRole)) {
+        return { ok: false, status: 403, error: `Insufficient role: requires ${minRole}` }
+      }
+      return { ok: true, owner, role }
+    }
+
+    if (strictAuth) {
+      return { ok: false, status: 401, error: 'Authentication required' }
+    }
+    return { ok: true }
+  }
+
+  const publish = (
+    type: 'engine.health' | 'engine.benchmark' | 'engine.upgrade' | 'engine.rollback',
+    payload: JsonValue,
+  ) => {
+    if (!bus) return
+    try {
+      bus.publish({
+        type,
+        payload,
+        timestamp: Date.now(),
+      })
+    } catch {}
+  }
+
+  const routingInfo = () => {
+    const info = deps.getRoutingInfo?.()
+    return {
+      primary: info?.primary?.trim() || 'openrouter',
+      fallback: info?.fallback?.trim() || 'colibri',
+    }
+  }
 
   // GET /engines — list all engines
   app.get('/engines', (c) => {
+    const auth = checkAccess(c)
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
+    const { primary, fallback } = routingInfo()
     const engines = registry.list().map((e) => ({
       id: e.id,
       version: e.version,
@@ -41,12 +107,11 @@ export function mountEngineRoutes(
     }))
     return c.json({
       ok: true,
-      status:
-        'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 3 + MIRA_ENGINE_REGISTRY.md',
+      status: 'Implemented — 15 modular engines governed by EngineRegistry',
       count: engines.length,
       engines,
-      primary: 'nvidia',
-      fallback: 'colibri',
+      primary,
+      fallback,
       hardware: 'no local hardware required (colibri opportunistic)',
       timestamp: Date.now(),
     })
@@ -54,6 +119,8 @@ export function mountEngineRoutes(
 
   // GET /engines/:id/health
   app.get('/engines/:id/health', async (c) => {
+    const auth = checkAccess(c)
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) {
@@ -62,71 +129,67 @@ export function mountEngineRoutes(
         const count = Object.keys(health).length
         const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
         const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
-        return c.json({
-          ok: true,
+        const report = {
           id: 'registry',
-          health: {
-            id: 'registry',
-            version: '1.0.0',
-            status,
-            latencyMs: 0,
-            message: `${count} modular engines governed`,
-            timestamp: Date.now(),
-            capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
-          },
-        })
+          version: '1.0.0',
+          status,
+          latencyMs: 0,
+          message: `${count} modular engines governed`,
+          timestamp: Date.now(),
+          capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
+        }
+        publish('engine.health', report as unknown as JsonValue)
+        return c.json({ ok: true, id: 'registry', health: report })
       }
       return c.json({ error: 'not found', id }, 404)
     }
     const report = await eng.health()
+    publish('engine.health', report as unknown as JsonValue)
     return c.json({ ok: true, id, health: report })
   })
 
   // POST /engines/:id/benchmark
   app.post('/engines/:id/benchmark', async (c) => {
+    const auth = checkAccess(c, 'operator')
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
     const report = await eng.benchmark()
+    publish('engine.benchmark', report as unknown as JsonValue)
     return c.json({ ok: true, id, benchmark: report })
   })
 
   // POST /engines/:id/upgrade
   app.post('/engines/:id/upgrade', async (c) => {
+    const auth = checkAccess(c, 'admin')
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
     try {
-      if (typeof (eng as unknown as { stageCandidate?: unknown }).stageCandidate === 'function') {
-        const body = (await c.req.json().catch(() => null)) as {
-          candidate?: Record<string, unknown>
-        } | null
-        if (body?.candidate) {
-          const candidate = body.candidate as {
-            proposalId: string
-            version?: string
-            patchHash: string
-            verification: {
-              verified: boolean
-              provenance?: string
-              timestamp?: number
-            }
-            targetFiles?: string[]
-            appliedBy?: string
-          }
-          const evolution = eng as unknown as {
-            stageCandidate: (artifact: typeof candidate) => { staged: boolean; reason?: string }
-          }
-          const staged = evolution.stageCandidate(candidate)
-          if (!staged.staged) {
-            return c.json(
-              { ok: false, id, upgrade: { upgraded: false, reason: staged.reason } },
-              409,
-            )
-          }
+      const body = (await c.req.json().catch(() => null)) as {
+        candidate?: unknown
+      } | null
+      let candidate: CandidateArtifact | undefined
+      if (body && body.candidate !== undefined) {
+        if (!isCandidateLike(body.candidate)) {
+          return c.json(
+            {
+              ok: false,
+              id,
+              upgrade: { upgraded: false, reason: 'candidate must be an object' },
+            },
+            400,
+          )
         }
+        candidate = body.candidate
       }
-      const result = await registry.upgrade(id)
+      const result = await registry.upgrade(id, candidate)
+      publish('engine.upgrade', {
+        ...result,
+        actor: auth.owner ?? null,
+      } as unknown as JsonValue)
       return c.json({ ok: result.upgraded, id, upgrade: result }, result.upgraded ? 200 : 409)
     } catch (e) {
       return c.json({ error: String(e).slice(0, 500), id }, 500)
@@ -135,6 +198,8 @@ export function mountEngineRoutes(
 
   // POST /engines/:id/rollback
   app.post('/engines/:id/rollback', async (c) => {
+    const auth = checkAccess(c, 'admin')
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
@@ -144,16 +209,28 @@ export function mountEngineRoutes(
         409,
       )
     }
+    const fromVersion = eng.version
     try {
       await registry.rollback(id)
     } catch (e) {
       return c.json({ error: String(e).slice(0, 500), id }, 500)
     }
+    const payload = {
+      id,
+      fromVersion,
+      toVersion: eng.version,
+      rolledBack: true,
+      actor: auth.owner ?? null,
+      timestamp: Date.now(),
+    }
+    publish('engine.rollback', payload as unknown as JsonValue)
     return c.json({ ok: true, id, rolledBack: true, version: eng.version })
   })
 
-  // GET /engines/health — aggregated healthAll (convenience, not required but useful)
+  // GET /engines/health — aggregated healthAll
   app.get('/engines/health', async (c) => {
+    const auth = checkAccess(c)
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const health = await registry.healthAll()
     const count = Object.keys(health).length
     const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
@@ -170,6 +247,12 @@ export function mountEngineRoutes(
         capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
       },
     }
+    publish('engine.health', {
+      id: 'registry',
+      count,
+      status,
+      timestamp: Date.now(),
+    } as unknown as JsonValue)
     return c.json({ ok: true, count, health: extendedHealth, timestamp: Date.now() })
   })
 }

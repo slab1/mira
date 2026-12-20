@@ -22,7 +22,8 @@
  * | 10 | Known limitations | Implemented | colibri opportunistic 800ms probe; empirical probes verify real runtime capabilities |
  */
 
-import type { ArtifactVerifier } from './artifact-upgrade.js'
+import type { ArtifactVerifier, CandidateArtifact, UpgraderSnapshot } from './artifact-upgrade.js'
+import type { EngineStateStore, PersistedEngineState } from './state-store.js'
 import type { JsonValue } from '../types/index.js'
 
 export interface HealthReport {
@@ -55,20 +56,109 @@ export interface UpgradeResult {
   timestamp: number
 }
 
+export type EngineLifecycleEvent =
+  | { type: 'engine.health'; engineId: string; payload: JsonValue }
+  | { type: 'engine.benchmark'; engineId: string; payload: JsonValue }
+  | { type: 'engine.upgrade'; engineId: string; payload: JsonValue }
+  | { type: 'engine.rollback'; engineId: string; payload: JsonValue }
+
 export interface MiraEngine {
   id: string
   version: string
   capabilities: string[]
   health(): Promise<HealthReport>
   benchmark(): Promise<BenchmarkReport>
-  upgrade(): Promise<UpgradeResult>
+  upgrade(candidate?: CandidateArtifact): Promise<UpgradeResult>
   rollback(): Promise<void>
+}
+
+type UpgraderAware = {
+  setArtifactVerifier?: (v: ArtifactVerifier | undefined) => void
+  upgrader?: {
+    getState?: () => UpgraderSnapshot
+    restoreState?: (snapshot: UpgraderSnapshot) => void
+  }
+  getUpgraderState?: () => UpgraderSnapshot
+  restoreUpgraderState?: (snapshot: UpgraderSnapshot) => void
+}
+
+function readUpgraderState(engine: MiraEngine): UpgraderSnapshot | null {
+  const e = engine as unknown as UpgraderAware
+  if (typeof e.getUpgraderState === 'function') return e.getUpgraderState()
+  if (typeof e.upgrader?.getState === 'function') return e.upgrader.getState()
+  return null
+}
+
+function writeUpgraderState(engine: MiraEngine, snapshot: UpgraderSnapshot): void {
+  const e = engine as unknown as UpgraderAware
+  if (typeof e.restoreUpgraderState === 'function') {
+    e.restoreUpgraderState(snapshot)
+    return
+  }
+  if (typeof e.upgrader?.restoreState === 'function') {
+    e.upgrader.restoreState(snapshot)
+  }
 }
 
 export class EngineRegistry {
   private engines = new Map<string, MiraEngine>()
   private priorVersion = new Map<string, string>()
   private artifactVerifier?: ArtifactVerifier
+  private stateStore?: EngineStateStore
+  private persistedCache = new Map<string, PersistedEngineState>()
+  private onEvent?: (event: EngineLifecycleEvent) => void
+
+  setEventSink(sink: ((event: EngineLifecycleEvent) => void) | undefined): void {
+    this.onEvent = sink
+  }
+
+  private emit(event: EngineLifecycleEvent): void {
+    if (!this.onEvent) return
+    try {
+      this.onEvent(event)
+    } catch {}
+  }
+
+  setStateStore(store: EngineStateStore | undefined): void {
+    this.stateStore = store
+    this.persistedCache = store ? store.load() : new Map()
+    if (!store) return
+    for (const [id, eng] of this.engines) {
+      this.hydrateEngine(id, eng)
+    }
+  }
+
+  private hydrateEngine(id: string, engine: MiraEngine): void {
+    const saved = this.persistedCache.get(id)
+    if (!saved) return
+    if (saved.version) {
+      engine.version = saved.version
+    }
+    if (saved.priorVersion) {
+      this.priorVersion.set(id, saved.priorVersion)
+    }
+    writeUpgraderState(engine, {
+      active: saved.activeArtifact,
+      history: saved.history,
+    })
+  }
+
+  private persistEngine(id: string, engine: MiraEngine): void {
+    if (!this.stateStore) return
+    const snap = readUpgraderState(engine)
+    const state: PersistedEngineState = {
+      id,
+      version: engine.version,
+      priorVersion: this.priorVersion.get(id) ?? null,
+      activeArtifact: snap?.active ?? null,
+      history: snap?.history ?? [],
+      updatedAt: Date.now(),
+    }
+    this.persistedCache.set(id, state)
+    try {
+      this.stateStore.save(state)
+    } catch {}
+  }
 
   register(engine: MiraEngine): void {
     if (this.engines.has(engine.id)) {
@@ -76,10 +166,9 @@ export class EngineRegistry {
     }
     this.engines.set(engine.id, engine)
     if (this.artifactVerifier) {
-      ;(
-        engine as unknown as { setArtifactVerifier?: (v: ArtifactVerifier | undefined) => void }
-      ).setArtifactVerifier?.(this.artifactVerifier)
+      ;(engine as unknown as UpgraderAware).setArtifactVerifier?.(this.artifactVerifier)
     }
+    this.hydrateEngine(engine.id, engine)
   }
 
   get(id: string): MiraEngine | undefined {
@@ -141,29 +230,50 @@ export class EngineRegistry {
   setArtifactVerifier(verifier: ArtifactVerifier | undefined): void {
     this.artifactVerifier = verifier
     for (const eng of this.engines.values()) {
-      const e = eng as unknown as {
-        setArtifactVerifier?: (v: ArtifactVerifier | undefined) => void
-      }
-      e.setArtifactVerifier?.(verifier)
+      ;(eng as unknown as UpgraderAware).setArtifactVerifier?.(verifier)
     }
   }
 
-  async upgrade(id: string): Promise<UpgradeResult> {
+  async upgrade(id: string, candidate?: CandidateArtifact): Promise<UpgradeResult> {
     const eng = this.engines.get(id)
     if (!eng) throw new Error(`Engine ${id} not found`)
     const before = eng.version
-    const result = await eng.upgrade()
+    const result = await eng.upgrade(candidate)
     if (result.upgraded) {
       this.priorVersion.set(id, before)
+      this.persistEngine(id, eng)
     }
+    this.emit({
+      type: 'engine.upgrade',
+      engineId: id,
+      payload: result as unknown as JsonValue,
+    })
     return result
   }
 
   async rollback(id: string): Promise<void> {
     const eng = this.engines.get(id)
     if (!eng) throw new Error(`Engine ${id} not found`)
+    const before = eng.version
     await eng.rollback()
-    this.priorVersion.delete(id)
+    const snap = readUpgraderState(eng)
+    const nextPrior = snap?.history.length ? snap.history[snap.history.length - 1]?.version : undefined
+    if (nextPrior) {
+      this.priorVersion.set(id, nextPrior)
+    } else {
+      this.priorVersion.delete(id)
+    }
+    this.persistEngine(id, eng)
+    this.emit({
+      type: 'engine.rollback',
+      engineId: id,
+      payload: {
+        id,
+        fromVersion: before,
+        toVersion: eng.version,
+        timestamp: Date.now(),
+      } as unknown as JsonValue,
+    })
   }
 
   /** For routes/tests: snapshot of prior version per engine, if any */

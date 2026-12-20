@@ -1379,6 +1379,8 @@ export function PromptInput(props: {
   const [atIndex, setAtIndex] = createSignal(0)
   const [atVisible, setAtVisible] = createSignal(false)
   const [atDismissed, setAtDismissed] = createSignal(false)
+  const [researchMenuOpen, setResearchMenuOpen] = createSignal(false)
+  let researchMenuRef: HTMLDivElement | undefined
   // Empty initial state — real files are fetched from the server on focus/mount.
   // MOCK_FILES removed: showing placeholder paths to users is a UX bug.
   const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([])
@@ -1423,9 +1425,23 @@ export function PromptInput(props: {
       workspaceFetchedForCwd = null
       void fetchWorkspaceFiles(undefined, true)
     }
+    const onDocDown = (e: MouseEvent) => {
+      if (researchMenuOpen() && researchMenuRef && !researchMenuRef.contains(e.target as Node)) {
+        setResearchMenuOpen(false)
+      }
+    }
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && researchMenuOpen()) setResearchMenuOpen(false)
+    }
     if (typeof window !== 'undefined') {
       window.addEventListener('mira:workspace-tree-changed', onTreeChanged)
-      onCleanup(() => window.removeEventListener('mira:workspace-tree-changed', onTreeChanged))
+      document.addEventListener('mousedown', onDocDown)
+      window.addEventListener('keydown', onDocKey)
+      onCleanup(() => {
+        window.removeEventListener('mira:workspace-tree-changed', onTreeChanged)
+        document.removeEventListener('mousedown', onDocDown)
+        window.removeEventListener('keydown', onDocKey)
+      })
     }
   })
   createEffect(() => {
@@ -1641,7 +1657,10 @@ export function PromptInput(props: {
           gap: '10px',
         }}
       >
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-wrap': 'wrap' }}>
+        <div
+          class="mira-prompt-tools"
+          style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-wrap': 'wrap' }}
+        >
           <ModelSelector
             settings={props.settings}
             value={props.selectedModel}
@@ -1649,53 +1668,128 @@ export function PromptInput(props: {
           />
           <AgentSelector value={props.selectedAgent} onSelect={props.onAgentSelect} />
           <Show when={props.onResearchModeChange}>
-            <button
-              type="button"
-              onClick={() => {
-                const cur = props.researchMode ?? 'off'
-                const next =
-                  cur === 'off'
-                    ? 'quick-grounded'
-                    : cur === 'quick-grounded'
-                      ? 'deep-investigation'
-                      : 'off'
-                props.onResearchModeChange?.(next)
-              }}
-              title="Toggle live web research mode (Off → Quick Grounded → Deep Investigation)"
-              aria-label="Toggle live web research mode"
-              style={{
-                display: 'inline-flex',
-                'align-items': 'center',
-                gap: '5px',
-                padding: '4px 9px',
-                'font-size': 'var(--fs-xs)',
-                border:
-                  props.researchMode && props.researchMode !== 'off'
-                    ? '1px solid var(--accent-border)'
-                    : '1px solid var(--border)',
-                'border-radius': 'var(--r-md)',
-                background:
-                  props.researchMode && props.researchMode !== 'off'
-                    ? 'var(--accent-soft)'
-                    : 'var(--bg-surface)',
-                color:
-                  props.researchMode && props.researchMode !== 'off'
-                    ? 'var(--accent)'
-                    : 'var(--fg-muted)',
-                'font-weight': props.researchMode && props.researchMode !== 'off' ? '600' : '500',
-                cursor: 'pointer',
-                'min-height': '32px',
-              }}
-            >
-              <span>🌐</span>
-              <span>
-                {props.researchMode === 'deep-investigation'
-                  ? 'Deep Research'
-                  : props.researchMode === 'quick-grounded'
-                    ? 'Web Search'
-                    : 'Research'}
-              </span>
-            </button>
+            <div ref={researchMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setResearchMenuOpen((v) => !v)}
+                title="Choose live web research mode"
+                aria-label="Choose live web research mode"
+                aria-haspopup="menu"
+                aria-expanded={researchMenuOpen() ? 'true' : 'false'}
+                style={{
+                  display: 'inline-flex',
+                  'align-items': 'center',
+                  gap: '5px',
+                  padding: '4px 9px',
+                  'font-size': 'var(--fs-xs)',
+                  border:
+                    props.researchMode && props.researchMode !== 'off'
+                      ? '1px solid var(--accent-border)'
+                      : '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                  background:
+                    props.researchMode && props.researchMode !== 'off'
+                      ? 'var(--accent-soft)'
+                      : 'var(--bg-surface)',
+                  color:
+                    props.researchMode && props.researchMode !== 'off'
+                      ? 'var(--accent)'
+                      : 'var(--fg-muted)',
+                  'font-weight': props.researchMode && props.researchMode !== 'off' ? '600' : '500',
+                  cursor: 'pointer',
+                  'min-height': '32px',
+                }}
+              >
+                <span aria-hidden="true">🌐</span>
+                <span>
+                  {props.researchMode === 'deep-investigation'
+                    ? 'Deep Research'
+                    : props.researchMode === 'quick-grounded'
+                      ? 'Web Search'
+                      : 'Research'}
+                </span>
+                <span aria-hidden="true" style={{ 'font-size': '9px', opacity: '0.75' }}>
+                  ▾
+                </span>
+              </button>
+              <Show when={researchMenuOpen()}>
+                <div
+                  role="menu"
+                  aria-label="Research mode"
+                  style={{
+                    position: 'absolute',
+                    bottom: 'calc(100% + 6px)',
+                    left: '0',
+                    width: '240px',
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-strong)',
+                    'border-radius': 'var(--r-md)',
+                    'box-shadow': 'var(--shadow-pop)',
+                    padding: '5px',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '3px',
+                    'z-index': '40',
+                  }}
+                >
+                  {(
+                    [
+                      {
+                        id: 'off',
+                        label: 'Off',
+                        desc: 'Standard workspace & coding chat',
+                      },
+                      {
+                        id: 'quick-grounded',
+                        label: 'Web Search',
+                        desc: 'Fast live web-grounded answers',
+                      },
+                      {
+                        id: 'deep-investigation',
+                        label: 'Deep Research',
+                        desc: 'Multi-step plan with approval',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = () => (props.researchMode ?? 'off') === opt.id
+                    return (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active() ? 'true' : 'false'}
+                        onClick={() => {
+                          props.onResearchModeChange?.(opt.id)
+                          setResearchMenuOpen(false)
+                        }}
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          'align-items': 'flex-start',
+                          gap: '2px',
+                          padding: '7px 9px',
+                          'border-radius': 'var(--r-sm)',
+                          border: active()
+                            ? '1px solid var(--accent-border)'
+                            : '1px solid transparent',
+                          background: active() ? 'var(--accent-soft)' : 'transparent',
+                          color: active() ? 'var(--accent)' : 'var(--fg)',
+                          cursor: 'pointer',
+                          'text-align': 'left',
+                          width: '100%',
+                        }}
+                      >
+                        <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600' }}>
+                          {opt.label} {active() ? '✓' : ''}
+                        </span>
+                        <span style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)' }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </Show>
+            </div>
           </Show>
 
           {/* Attachment File Input Button */}

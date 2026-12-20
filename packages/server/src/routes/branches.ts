@@ -36,6 +36,7 @@ const mergeSchema = z.object({
   targetSessionId: z.string().optional(),
   summary: z.string().optional(),
   promoteToMemory: z.boolean().optional(),
+  force: z.boolean().optional(),
 })
 
 type SessionRowFull = typeof import('../storage/schema.js').sessions.$inferSelect
@@ -50,9 +51,13 @@ export function mountBranchRoutes(
     knowledge?: KnowledgeBase
     authorizedSession: (id: string, c: Context) => Promise<unknown | null>
     resolveOwner: (t: string) => string | undefined
+    resolveRole?: (t: string) => string | undefined
     bearerOf: (header?: string) => string
+    sessionOwnerCache?: Map<string, { owner: string | null; org: string | null; ts: number }>
   },
 ) {
+  const isViewer = (c: Context) =>
+    deps.resolveRole?.(deps.bearerOf(c.req.header('Authorization'))) === 'viewer'
   const summarizeSessionMetrics = async (session: SessionRowFull) => {
     const msgs = await deps.prompt.getMessages(session.id)
     const runs = await deps.research.listRuns({ sessionID: session.id, limit: 5 })
@@ -121,7 +126,7 @@ export function mountBranchRoutes(
         sharedParentID:
           leftSess.parentID && leftSess.parentID === rightSess.parentID
             ? leftSess.parentID
-            : (leftSess.parentID ?? rightSess.parentID ?? null),
+            : null,
         leftForkedFromMessageId: leftSess.forkedFromMessageId ?? null,
         rightForkedFromMessageId: rightSess.forkedFromMessageId ?? null,
       },
@@ -172,22 +177,32 @@ export function mountBranchRoutes(
     const active = (await deps.authorizedSession(id, c)) as SessionRowFull | null
     if (!active) return c.json({ error: 'Session not found' }, 404)
 
+    const authCache = new Map<string, SessionRowFull | null>([[active.id, active]])
+    const getAuthorized = async (sid: string): Promise<SessionRowFull | null> => {
+      if (authCache.has(sid)) return authCache.get(sid) ?? null
+      const ok = (await deps.authorizedSession(sid, c)) as SessionRowFull | null
+      authCache.set(sid, ok ?? null)
+      return ok ?? null
+    }
+
     const allSessions = (await deps.db.query.sessions.findMany({
       orderBy: desc(deps.db.schema.sessions.createdAt),
     })) as SessionRowFull[]
     const byId = new Map(allSessions.map((s) => [s.id, s]))
 
-    // Walk up parentID to find root ancestor cleanly with cycle guard
+    // Walk up parentID to find highest authorized root ancestor cleanly with cycle guard
     let root = active
     const seenUp = new Set<string>([root.id])
     while (root.parentID && !seenUp.has(root.parentID)) {
       const parent = byId.get(root.parentID)
       if (!parent) break
-      seenUp.add(parent.id)
-      root = parent
+      const authedParent = await getAuthorized(parent.id)
+      if (!authedParent) break
+      seenUp.add(authedParent.id)
+      root = authedParent
     }
 
-    // Collect connected tree downward from root
+    // Collect connected tree downward from root, including only caller-authorized nodes
     const treeNodes: SessionRowFull[] = []
     const queue: SessionRowFull[] = [root]
     const visited = new Set<string>()
@@ -198,7 +213,8 @@ export function mountBranchRoutes(
       treeNodes.push(cur)
       for (const s of allSessions) {
         if (s.parentID === cur.id && !visited.has(s.id)) {
-          queue.push(s)
+          const authedChild = await getAuthorized(s.id)
+          if (authedChild) queue.push(authedChild)
         }
       }
     }
@@ -248,6 +264,9 @@ export function mountBranchRoutes(
   })
 
   app.post('/session/:id/fanout', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot launch fan-out branches' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     if (!id) return c.json({ error: 'Missing session ID' }, 400)
     const parent = (await deps.authorizedSession(id, c)) as SessionRowFull | null
@@ -260,45 +279,94 @@ export function mountBranchRoutes(
 
     const ownerID =
       deps.resolveOwner(deps.bearerOf(c.req.header('Authorization'))) ?? parent.ownerID ?? null
-    const results: Array<{ sessionId: string; label: string; researchRunId?: string }> = []
+    const branchKind = parsed.data.mode === 'research' ? 'research' : 'fanout'
 
-    for (const h of parsed.data.hypotheses) {
-      const forked = await deps.prompt.forkSession({
-        sourceSessionID: id,
-        messageID: parsed.data.messageID,
-        title: `⎇ ${h.label}`,
-      })
-      const branchKind = parsed.data.mode === 'research' ? 'research' : 'fanout'
-      await deps.db
-        .update(deps.db.schema.sessions)
-        .set({
-          branchKind,
-          forkedFromMessageId: parsed.data.messageID ?? null,
-          hypothesisLabel: h.label,
-          updatedAt: Date.now(),
+    // Phase 1: create all forked branch sessions atomically before launching runs
+    const createdBranches: Array<{ sessionId: string; label: string; query: string }> = []
+    try {
+      for (const h of parsed.data.hypotheses) {
+        const forked = await deps.prompt.forkSession({
+          sourceSessionID: id,
+          messageID: parsed.data.messageID,
+          title: `⎇ ${h.label}`,
         })
-        .where(eq(deps.db.schema.sessions.id, forked.sessionID))
+        await deps.db
+          .update(deps.db.schema.sessions)
+          .set({
+            branchKind,
+            forkedFromMessageId: parsed.data.messageID ?? null,
+            hypothesisLabel: h.label,
+            updatedAt: Date.now(),
+          })
+          .where(eq(deps.db.schema.sessions.id, forked.sessionID))
+        deps.sessionOwnerCache?.set(forked.sessionID, {
+          owner: parent.ownerID ?? null,
+          org: parent.orgID ?? null,
+          ts: Date.now(),
+        })
+        createdBranches.push({ sessionId: forked.sessionID, label: h.label, query: h.query })
+      }
+    } catch (err) {
+      for (const b of createdBranches) {
+        await deps.prompt.deleteSession(b.sessionId).catch(() => {})
+        deps.sessionOwnerCache?.delete(b.sessionId)
+      }
+      return c.json(
+        { error: `Fan-out failed: ${err instanceof Error ? err.message : String(err)}` },
+        500,
+      )
+    }
 
+    // Phase 2: launch research runs or background chat explorations
+    const results: Array<{
+      sessionId: string
+      label: string
+      researchRunId?: string
+      error?: string
+    }> = []
+
+    for (const b of createdBranches) {
       if (parsed.data.mode === 'research') {
-        const run = await deps.research.startRun({
-          query: h.query,
-          mode: parsed.data.researchTier,
-          autoRun: parsed.data.autoRun,
-          sessionID: id,
-          branchSessionID: forked.sessionID,
-          ownerID,
-          orgID: parent.orgID ?? null,
-        })
-        results.push({ sessionId: forked.sessionID, label: h.label, researchRunId: run.id })
+        try {
+          const run = await deps.research.startRun({
+            query: b.query,
+            mode: parsed.data.researchTier,
+            autoRun: parsed.data.autoRun,
+            sessionID: id,
+            branchSessionID: b.sessionId,
+            ownerID,
+            orgID: parent.orgID ?? null,
+          })
+          results.push({ sessionId: b.sessionId, label: b.label, researchRunId: run.id })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          deps.bus.publish({
+            type: 'server.error',
+            sessionID: b.sessionId,
+            payload: { source: 'fanout', error: msg } as unknown as JsonValue,
+            timestamp: Date.now(),
+          })
+          results.push({ sessionId: b.sessionId, label: b.label, error: msg })
+        }
       } else {
-        // Trigger parallel chat exploration asynchronously
+        // Trigger parallel chat exploration asynchronously with bus-reported errors
         void (async () => {
           try {
-            const res = await deps.prompt.streamResponse(forked.sessionID, h.query)
+            const res = await deps.prompt.streamResponse(b.sessionId, b.query)
             await res.text()
-          } catch {}
+          } catch (err) {
+            deps.bus.publish({
+              type: 'server.error',
+              sessionID: b.sessionId,
+              payload: {
+                source: 'fanout',
+                error: err instanceof Error ? err.message : String(err),
+              } as unknown as JsonValue,
+              timestamp: Date.now(),
+            })
+          }
         })()
-        results.push({ sessionId: forked.sessionID, label: h.label })
+        results.push({ sessionId: b.sessionId, label: b.label })
       }
     }
 
@@ -313,6 +381,9 @@ export function mountBranchRoutes(
   })
 
   app.post('/session/:id/merge', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot merge branches' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     if (!id) return c.json({ error: 'Missing session ID' }, 400)
     const branch = (await deps.authorizedSession(id, c)) as SessionRowFull | null
@@ -327,6 +398,18 @@ export function mountBranchRoutes(
     }
     const target = (await deps.authorizedSession(targetId, c)) as SessionRowFull | null
     if (!target) return c.json({ error: 'Target parent session not found' }, 404)
+
+    const force = parsed.success && parsed.data.force === true
+    if (branch.mergedAt != null && branch.mergedIntoSessionId === target.id && !force) {
+      return c.json(
+        {
+          error: 'Branch has already been merged into this target session',
+          code: 'BRANCH_ALREADY_MERGED',
+          mergedAt: branch.mergedAt,
+        },
+        409,
+      )
+    }
 
     const metrics = await summarizeSessionMetrics(branch)
     const citations = metrics.latestRun?.citations ?? []
@@ -391,6 +474,7 @@ export function mountBranchRoutes(
     })
 
     // Record auditable decision in LearningLedger
+    const warnings: string[] = []
     try {
       appendDecision(
         {
@@ -401,7 +485,9 @@ export function mountBranchRoutes(
         },
         target.cwd ?? undefined,
       )
-    } catch {}
+    } catch (err) {
+      warnings.push(`decision ledger: ${err instanceof Error ? err.message : String(err)}`)
+    }
 
     let memoryEntryId: string | null = null
     const mergeOwner = deps.resolveOwner(deps.bearerOf(c.req.header('Authorization')))
@@ -423,7 +509,9 @@ export function mountBranchRoutes(
           mergeOwner ? createOwnerMemoryScope(mergeOwner) : undefined,
         )
         memoryEntryId = entry.id
-      } catch {}
+      } catch (err) {
+        warnings.push(`memory promotion: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
 
     deps.bus.publish({
@@ -438,6 +526,7 @@ export function mountBranchRoutes(
       mergedInto: target.id,
       messageId: msgId,
       memoryEntryId,
+      ...(warnings.length > 0 ? { warnings } : {}),
     })
   })
 }

@@ -271,6 +271,8 @@ export function CodingWorkbenchPane(props: {
                 type="button"
                 onClick={() => props.onOpenFullChanges()}
                 class="btn btn-ghost"
+                title="Open workspace-wide Changes audit ledger & verification manifests"
+                aria-label="Open full workspace Changes audit ledger"
                 style={{
                   padding: '5px 9px',
                   'font-size': '11.5px',
@@ -278,7 +280,7 @@ export function CodingWorkbenchPane(props: {
                   'min-height': '30px',
                 }}
               >
-                Full view →
+                Audit ledger →
               </button>
             </div>
 

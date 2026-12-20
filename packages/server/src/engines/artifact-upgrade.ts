@@ -49,6 +49,11 @@ export interface ArtifactUpgraderOptions {
   artifactLabel?: string
 }
 
+export interface UpgraderSnapshot {
+  active: CandidateArtifact | null
+  history: Array<{ version: string; artifact: CandidateArtifact | null }>
+}
+
 export class VerifiedArtifactUpgrader {
   private staged: CandidateArtifact | null = null
   private active: CandidateArtifact | null = null
@@ -65,6 +70,31 @@ export class VerifiedArtifactUpgrader {
 
   activeArtifact(): CandidateArtifact | null {
     return this.active
+  }
+
+  stagedArtifact(): CandidateArtifact | null {
+    return this.staged
+  }
+
+  getState(): UpgraderSnapshot {
+    return {
+      active: this.active ? { ...this.active } : null,
+      history: this.history.map((h) => ({
+        version: h.version,
+        artifact: h.artifact ? { ...h.artifact } : null,
+      })),
+    }
+  }
+
+  restoreState(snapshot: UpgraderSnapshot): void {
+    this.active = snapshot.active ? { ...snapshot.active } : null
+    this.history = Array.isArray(snapshot.history)
+      ? snapshot.history.map((h) => ({
+          version: h.version,
+          artifact: h.artifact ? { ...h.artifact } : null,
+        }))
+      : []
+    this.staged = null
   }
 
   /** Synchronous shape/scope checks (no external verifier). */

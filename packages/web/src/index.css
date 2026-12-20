@@ -2278,7 +2278,8 @@ input:focus-visible,
 /* Message pin + branch */
 .msg-actions {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 5px;
   margin-top: 6px;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
@@ -2290,6 +2291,25 @@ input:focus-visible,
 @media (hover: none) {
   .msg-in .msg-actions {
     opacity: 1;
+  }
+  .msg-action-btn,
+  .mira-more-menu-item,
+  .mira-bar-btn,
+  .mira-crumb-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: var(--fs-xs);
+  }
+  .mira-header-icon-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .mira-prompt-tools > button,
+  .mira-prompt-tools > div > button {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 .msg-action-btn {
@@ -3228,11 +3248,79 @@ textarea:focus-visible {
 
 /* ── UX Refresh: Workspace Breadcrumb, Turn Changes, Live Stage & Menus ── */
 
+.mira-header-icon-btn {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--fg-muted);
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.mira-header-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.mira-header-icon-btn[data-active='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.mira-bar-btn {
+  padding: 4px 9px;
+  min-height: 28px;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+.mira-bar-btn[data-active='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mira-crumb-btn {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: var(--fs-2xs);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-app);
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+.mira-crumb-btn[data-active='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mira-crumb-seg {
+  display: inline-block;
+  max-width: min(30ch, 46vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 .mira-workspace-crumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
+  flex-wrap: wrap;
   padding: 5px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
@@ -3256,6 +3344,8 @@ textarea:focus-visible {
   flex-direction: column;
   gap: 8px;
   z-index: 90;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .mira-live-stage {
@@ -3377,9 +3467,24 @@ textarea:focus-visible {
   .msg-actions {
     opacity: 1;
   }
+  .mira-header-icon-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
   .msg-action-btn,
-  .mira-more-menu-item {
-    min-height: 36px;
+  .mira-more-menu-item,
+  .mira-bar-btn,
+  .mira-crumb-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: var(--fs-xs);
+  }
+  .mira-prompt-tools > button,
+  .mira-prompt-tools > div > button {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 

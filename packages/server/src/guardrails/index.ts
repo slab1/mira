@@ -187,18 +187,31 @@ export function sanitizePath(path: string): { ok: boolean; reason?: string; sani
   ) {
     return { ok: false, reason: 'path traversal detected' }
   }
-  // Denylist for sensitive files — block exact sensitive file/directory components
+  // Denylist for sensitive files — block sensitive path segments, .env* (except templates), and key/cert extensions
   const sensitive = ['/etc', '/root', '.ssh', '.aws', '.env', 'mira.db', '.pem', '.key']
+  const ENV_TEMPLATE_ALLOWLIST = new Set(['.env.example', '.env.sample', '.env.template'])
+  const pathSegments = parts.filter(Boolean)
   for (const blocked of sensitive) {
     if (blocked.startsWith('/')) {
       if (normalized === blocked || normalized.startsWith(blocked + '/')) {
         return { ok: false, reason: `blocked path ${blocked}` }
       }
-    } else {
-      const parts = normalized.split('/')
-      if (parts.some((p) => p.toLowerCase() === blocked.toLowerCase())) {
-        return { ok: false, reason: `blocked sensitive file ${blocked}` }
-      }
+    } else if (pathSegments.some((p) => p.toLowerCase() === blocked.toLowerCase())) {
+      return { ok: false, reason: `blocked sensitive file ${blocked}` }
+    }
+  }
+  for (const seg of pathSegments) {
+    const lowerSeg = seg.toLowerCase()
+    if (lowerSeg.startsWith('.env.') && !ENV_TEMPLATE_ALLOWLIST.has(lowerSeg)) {
+      return { ok: false, reason: `blocked sensitive file ${seg}` }
+    }
+    if (
+      lowerSeg.endsWith('.pem') ||
+      lowerSeg.endsWith('.key') ||
+      lowerSeg.endsWith('.p12') ||
+      lowerSeg.endsWith('.pfx')
+    ) {
+      return { ok: false, reason: `blocked sensitive file ${seg}` }
     }
   }
   return { ok: true, sanitized: normalized }
@@ -322,6 +335,60 @@ const TASK_INJECTION_PATTERNS: RegExp[] = [
  * Allow: only http/https with public DNS. Block: localhost, loopback,
  * private ranges, link-local/metadata (169.254.x.x), file:// and other schemes.
  */
+function checkIpv4Octets(o: number[]): string | null {
+  if (o.length !== 4 || o.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return 'invalid IPv4 literal'
+  }
+  if (o[0] === 127) return 'loopback address blocked (SSRF)'
+  if (o[0] === 10) return 'private range blocked (SSRF)'
+  if (o[0] === 172 && o[1]! >= 16 && o[1]! <= 31) return 'private range blocked (SSRF)'
+  if (o[0] === 192 && o[1] === 168) return 'private range blocked (SSRF)'
+  if (o[0] === 169 && o[1] === 254) return 'link-local/metadata blocked (SSRF)'
+  if (o[0] === 100 && o[1]! >= 64 && o[1]! <= 127) return 'shared address space blocked (SSRF)'
+  if (o[0] === 0 || o[0]! >= 224) return 'reserved IP blocked (SSRF)'
+  return null
+}
+
+function parseIpv6Groups(rawHost: string): number[] | null {
+  // Strip any %zone-id if present
+  const host = rawHost.split('%')[0] ?? rawHost
+  if (!host.includes(':')) return null
+  const halves = host.split('::')
+  if (halves.length > 2) return null
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return []
+    const tokens = side.split(':')
+    const out: number[] = []
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null
+        const v4 = tok.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+        if (!v4) return null
+        const o = v4.slice(1).map(Number)
+        if (o.some((n) => n > 255)) return null
+        out.push(((o[0]! << 8) | o[1]!) >>> 0, ((o[2]! << 8) | o[3]!) >>> 0)
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null
+        out.push(parseInt(tok, 16))
+      }
+    }
+    return out
+  }
+
+  if (halves.length === 1) {
+    const groups = parseSide(halves[0]!)
+    return groups && groups.length === 8 ? groups : null
+  }
+  const left = parseSide(halves[0]!)
+  const right = parseSide(halves[1]!)
+  if (!left || !right) return null
+  const missing = 8 - (left.length + right.length)
+  if (missing < 1) return null
+  return [...left, ...Array<number>(missing).fill(0), ...right]
+}
+
 export function isBlockedFetchUrl(raw: string): string | null {
   let u: URL
   try {
@@ -334,11 +401,14 @@ export function isBlockedFetchUrl(raw: string): string | null {
   }
   if (u.username || u.password) return 'URL with embedded credentials blocked'
   const rawHost = u.hostname.toLowerCase().replace(/\.$/, '')
+  if (!rawHost) return 'invalid URL'
   const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+  if (host.includes('%')) return 'IPv6 zone ID blocked (SSRF)'
   const blockedNames = new Set([
     'localhost',
     '127.0.0.1',
     '0.0.0.0',
+    '::',
     '::1',
     '::ffff:127.0.0.1',
     '169.254.169.254',
@@ -350,18 +420,57 @@ export function isBlockedFetchUrl(raw: string): string | null {
   if (blockedNames.has(rawHost) || blockedNames.has(host)) {
     return `blocked host ${u.hostname} (SSRF)`
   }
+  // Reject non-dotted integer / hex IPv4 literals (e.g. 2130706433, 0x7f000001)
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) {
+    const val = host.startsWith('0x') ? parseInt(host, 16) : Number(host)
+    if (Number.isInteger(val) && val >= 0 && val <= 0xffffffff) {
+      const octets = [(val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff]
+      return checkIpv4Octets(octets) ?? 'numeric IP literal blocked (SSRF)'
+    }
+    return 'numeric IP literal blocked (SSRF)'
+  }
   const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
   if (v4) {
-    const o = v4.slice(1).map(Number)
-    if (o.some((n) => n > 255)) return 'invalid IPv4 literal'
-    if (o[0] === 127) return 'loopback address blocked (SSRF)'
-    if (o[0] === 10) return 'private range blocked (SSRF)'
-    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return 'private range blocked (SSRF)'
-    if (o[0] === 192 && o[1] === 168) return 'private range blocked (SSRF)'
-    if (o[0] === 169 && o[1] === 254) return 'link-local/metadata blocked (SSRF)'
-    if (o[0] === 0) return 'reserved IP blocked (SSRF)'
+    const reason = checkIpv4Octets(v4.slice(1).map(Number))
+    if (reason) return reason
   }
-  if (/\.local$|\.internal$|\.localhost$|\.invalid$/.test(host)) {
+  if (host.includes(':')) {
+    const groups = parseIpv6Groups(host)
+    if (!groups) return 'invalid IPv6 literal'
+    const allZero = groups.every((g) => g === 0)
+    if (allZero) return 'unspecified IPv6 blocked (SSRF)'
+    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1
+    if (isLoopback) return 'loopback IPv6 blocked (SSRF)'
+    // IPv4-mapped (::ffff:0:0/96) or IPv4-compatible (::0:0/96)
+    const firstFiveZero = groups.slice(0, 5).every((g) => g === 0)
+    if (firstFiveZero && (groups[5] === 0xffff || groups[5] === 0)) {
+      const o = [
+        (groups[6]! >> 8) & 0xff,
+        groups[6]! & 0xff,
+        (groups[7]! >> 8) & 0xff,
+        groups[7]! & 0xff,
+      ]
+      const v4Reason = checkIpv4Octets(o)
+      if (v4Reason) return v4Reason
+    }
+    // 6to4 (2002::/16)
+    if (groups[0] === 0x2002) {
+      const o = [
+        (groups[1]! >> 8) & 0xff,
+        groups[1]! & 0xff,
+        (groups[2]! >> 8) & 0xff,
+        groups[2]! & 0xff,
+      ]
+      const v4Reason = checkIpv4Octets(o)
+      if (v4Reason) return v4Reason
+    }
+    // Link-local fe80::/10, ULA fc00::/7, Multicast ff00::/8
+    const w0 = groups[0]!
+    if ((w0 & 0xffc0) === 0xfe80) return 'link-local IPv6 blocked (SSRF)'
+    if ((w0 & 0xfe00) === 0xfc00) return 'private IPv6 ULA blocked (SSRF)'
+    if ((w0 & 0xff00) === 0xff00) return 'multicast IPv6 blocked (SSRF)'
+  }
+  if (/\.local$|\.internal$|\.localhost$|\.invalid$|\.home\.arpa$/.test(host)) {
     return `internal hostname blocked (SSRF): ${u.hostname}`
   }
   return null
@@ -649,16 +758,33 @@ export class GuardrailsManager {
               throw new Error(`Guardrail blocked bash: accesses /etc/passwd`)
             }
           }
-          // Allowed commands allowlist
-          if (
-            this.config.allowedCommands.length > 0 &&
-            !this.config.allowedCommands.some((p) => cmd.startsWith(p))
-          ) {
-            decision.decision = enforce ? 'deny' : 'warn'
-            decision.reason = 'command not in allowed list'
-            await this.logger.log(decision)
-            if (enforce) throw new Error(`Guardrail blocked bash: not in allowedCommands`)
-            return decision
+          // Allowed commands allowlist — validate every chained/piped segment on word boundaries
+          if (this.config.allowedCommands.length > 0) {
+            const segments = cmd
+              .split(/&&|\|\||;|\n/)
+              .flatMap((chain) => chain.split('|'))
+              .map((seg) => seg.trim())
+              .filter(Boolean)
+            const allSegmentsAllowed =
+              segments.length > 0 &&
+              segments.every((seg) =>
+                this.config.allowedCommands.some((p) => {
+                  const prefix = p.trim()
+                  if (!prefix) return false
+                  return (
+                    seg === prefix ||
+                    seg.startsWith(prefix + ' ') ||
+                    seg.startsWith(prefix + '\t')
+                  )
+                }),
+              )
+            if (!allSegmentsAllowed) {
+              decision.decision = enforce ? 'deny' : 'warn'
+              decision.reason = 'command not in allowed list'
+              await this.logger.log(decision)
+              if (enforce) throw new Error(`Guardrail blocked bash: not in allowedCommands`)
+              return decision
+            }
           }
         }
         // workdir sandbox — per-project roots

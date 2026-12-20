@@ -30,7 +30,6 @@ export class EvaluationEngine implements MiraEngine {
   id = 'evaluation'
   version = '0.1.0'
   capabilities = ['benchmarks', 'brio', 'verifier', 'tiers']
-  private prior: string | null = null
 
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
@@ -117,13 +116,6 @@ export class EvaluationEngine implements MiraEngine {
   }
   async rollback(): Promise<void> {
     const prev = this.upgrader.rollback()
-    if (prev) {
-      this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
-    }
+    if (prev) this.version = prev
   }
 }

@@ -147,6 +147,10 @@ export type BusEventType =
   | 'playbook.proof'
   | 'playbook.tool.denied'
   | 'playbook.governance'
+  | 'engine.health'
+  | 'engine.benchmark'
+  | 'engine.upgrade'
+  | 'engine.rollback'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType

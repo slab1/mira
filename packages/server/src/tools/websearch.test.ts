@@ -191,4 +191,21 @@ describe('websearch keyless fallbacks & deep_research', () => {
     expect(out.dossier).toContain('Source Excerpt: Global Healthcare Report')
     expect(out.dossier).toContain('Healthcare Sector 2026')
   })
+
+  test('webfetch blocks IPv6-mapped metadata URLs and HTTP redirects to internal addresses', async () => {
+    const { webfetchTool } = await import('./websearch.js')
+    await expect(
+      webfetchTool.execute({ url: 'http://[::ffff:169.254.169.254]/latest/meta-data/' }, baseCtx()),
+    ).rejects.toThrow()
+
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: 'http://169.254.169.254/latest/meta-data/' },
+      })) as unknown as typeof fetch
+
+    await expect(
+      webfetchTool.execute({ url: 'https://example.org/redirect' }, baseCtx()),
+    ).rejects.toThrow(/Blocked non-public host/)
+  })
 })

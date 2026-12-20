@@ -31,7 +31,6 @@ export class RetrievalEngine implements MiraEngine {
   id = 'retrieval'
   version = '0.1.0'
   capabilities = ['tfidf', 'cosine', 'semantic-query', 'similarity']
-  private prior: string | null = null
 
   async health(): Promise<HealthReport> {
     const t0 = Date.now()
@@ -104,14 +103,77 @@ export class RetrievalEngine implements MiraEngine {
         } as unknown as JsonValue,
       }
     }
-    return {
-      id: this.id,
-      version: this.version,
-      latencyMs: Math.max(1, Date.now() - t0),
-      successRate: 1,
-      costDelta: 0,
-      timestamp: Date.now(),
-      details: { status: h.status, measured: true } as unknown as JsonValue,
+    try {
+      const { MemoryController } = await import('../memory/memory_controller.js')
+      const mc = new MemoryController({ readOnly: true })
+      const entries = await mc.list_experiences()
+      const sample = entries.slice(0, 5)
+      if (sample.length === 0) {
+        await mc.retrieve_similar_experiences('readiness probe', SYSTEM_MEMORY_SCOPE, 1)
+        return {
+          id: this.id,
+          version: this.version,
+          latencyMs: Math.max(1, Date.now() - t0),
+          successRate: 1,
+          costDelta: 0,
+          timestamp: Date.now(),
+          details: {
+            status: h.status,
+            measured: true,
+            mode: 'empty-store-readiness',
+            sampled: 0,
+            hits: 0,
+          } as unknown as JsonValue,
+        }
+      }
+
+      let hits = 0
+      for (const exp of sample) {
+        const rec = exp as unknown as Record<string, unknown>
+        const query = String(rec.task ?? rec.context ?? rec.problem ?? '').trim()
+        if (!query) continue
+        const found = await mc.retrieve_similar_experiences(query, SYSTEM_MEMORY_SCOPE, 5)
+        const matched = found.some((f) => {
+          const frec = f as unknown as Record<string, unknown>
+          return (
+            (rec.id && frec.id === rec.id) ||
+            String(frec.task ?? frec.context ?? frec.problem ?? '').trim() === query
+          )
+        })
+        if (matched) hits++
+      }
+      const sampled = sample.length
+      const successRate = Math.round((hits / sampled) * 1000) / 1000
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: Math.max(1, Date.now() - t0),
+        successRate,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          status: h.status,
+          measured: true,
+          mode: 'self-retrieval-hit-rate',
+          sampled,
+          hits,
+        } as unknown as JsonValue,
+      }
+    } catch (e) {
+      return {
+        id: this.id,
+        version: this.version,
+        latencyMs: Math.max(1, Date.now() - t0),
+        successRate: 0,
+        costDelta: 0,
+        timestamp: Date.now(),
+        details: {
+          status: 'degraded',
+          measured: false,
+          unavailable: true,
+          reason: String(e).slice(0, 200),
+        } as unknown as JsonValue,
+      }
     }
   }
   private upgrader = new VerifiedArtifactUpgrader({
@@ -141,13 +203,6 @@ export class RetrievalEngine implements MiraEngine {
 
   async rollback(): Promise<void> {
     const prev = this.upgrader.rollback()
-    if (prev) {
-      this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
-    }
+    if (prev) this.version = prev
   }
 }

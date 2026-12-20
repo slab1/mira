@@ -43,8 +43,13 @@ export function mountCheckpointRoutes(
     bus: Bus
     prompt: SessionPrompt
     authorizedSession: (id: string, c: Context) => Promise<unknown | null>
+    resolveRole?: (t: string) => string | undefined
+    bearerOf?: (header?: string) => string
+    sessionOwnerCache?: Map<string, { owner: string | null; org: string | null; ts: number }>
   },
 ) {
+  const isViewer = (c: Context) =>
+    deps.resolveRole?.(deps.bearerOf?.(c.req.header('Authorization')) ?? '') === 'viewer'
   app.get('/session/:id/checkpoints', async (c: Context) => {
     const id = c.req.param('id') ?? ''
     if (!id) return c.json({ error: 'Missing session ID' }, 400)
@@ -54,6 +59,9 @@ export function mountCheckpointRoutes(
   })
 
   app.post('/session/:id/checkpoints', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot create checkpoints' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     if (!id) return c.json({ error: 'Missing session ID' }, 400)
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'Session not found' }, 404)
@@ -103,6 +111,9 @@ export function mountCheckpointRoutes(
   })
 
   app.post('/session/:id/checkpoints/:checkpointId/restore', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot restore checkpoints' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     const checkpointId = c.req.param('checkpointId') ?? ''
     if (!id || !checkpointId) return c.json({ error: 'Missing ID' }, 400)
@@ -150,6 +161,9 @@ export function mountCheckpointRoutes(
   })
 
   app.post('/session/:id/checkpoints/:checkpointId/branch', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot branch from checkpoints' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     const checkpointId = c.req.param('checkpointId') ?? ''
     if (!id || !checkpointId) return c.json({ error: 'Missing ID' }, 400)
@@ -182,7 +196,16 @@ export function mountCheckpointRoutes(
         })
         .where(eq(deps.db.schema.sessions.id, forked.sessionID))
 
-      const created = await deps.prompt.getSession(forked.sessionID)
+      const created = (await deps.prompt.getSession(forked.sessionID)) as
+        | { id: string; ownerID?: string | null; orgID?: string | null }
+        | undefined
+      if (created) {
+        deps.sessionOwnerCache?.set(created.id, {
+          owner: created.ownerID ?? null,
+          org: created.orgID ?? null,
+          ts: Date.now(),
+        })
+      }
       return c.json(
         {
           ok: true,
@@ -199,6 +222,9 @@ export function mountCheckpointRoutes(
   })
 
   app.delete('/session/:id/checkpoints/:checkpointId', async (c: Context) => {
+    if (isViewer(c)) {
+      return c.json({ error: 'Viewer role cannot delete checkpoints' }, 403)
+    }
     const id = c.req.param('id') ?? ''
     const checkpointId = c.req.param('checkpointId') ?? ''
     if (!id || !checkpointId) return c.json({ error: 'Missing ID' }, 400)

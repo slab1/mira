@@ -280,9 +280,23 @@ const proxyConfig = {
 }
 
 const mountTokenMiddlewares = (middlewares: any) => {
-  const sendToken = (_req: any, res: any) => {
+  const sendToken = (req: any, res: any) => {
+    const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin : ''
+    if (origin) {
+      try {
+        const u = new URL(origin)
+        const host = u.hostname.toLowerCase()
+        if (
+          (u.protocol === 'http:' || u.protocol === 'https:') &&
+          (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1')
+        ) {
+          res.setHeader('Access-Control-Allow-Origin', u.origin)
+          res.setHeader('Vary', 'Origin')
+        }
+      } catch {}
+    }
     res.setHeader('Content-Type', 'application/json')
-    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Cache-Control', 'no-store')
     res.end(JSON.stringify({ ok: true, token: resolveActiveToken() }))
   }
   middlewares.use('/auth/token', sendToken)

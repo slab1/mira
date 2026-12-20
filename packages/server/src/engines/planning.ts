@@ -32,7 +32,6 @@ export class PlanningEngine implements MiraEngine {
   id = 'planning'
   version = '0.1.0'
   capabilities = ['todowrite', 'plan', 'orchestration']
-  private prior: string | null = null
 
   constructor(
     private deps?: {
@@ -262,13 +261,6 @@ export class PlanningEngine implements MiraEngine {
   }
   async rollback(): Promise<void> {
     const prev = this.upgrader.rollback()
-    if (prev) {
-      this.version = prev
-      return
-    }
-    if (this.prior) {
-      this.version = this.prior
-      this.prior = null
-    }
+    if (prev) this.version = prev
   }
 }

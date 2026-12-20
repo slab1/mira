@@ -288,6 +288,6 @@ export const DEFAULT_CONFIG: MiraConfig = {
 export const DEFAULT_LOOP_LIMITS: LoopLimits = {
   maxSteps: 32,
   contextLimit: 128_000,
-  compactionThreshold: 0.8,
+  compactionThreshold: 0.6,
   smallModel: 'openrouter/google/gemini-2.0-flash',
 }

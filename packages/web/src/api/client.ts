@@ -1732,6 +1732,51 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ approved }) },
     ),
 
+  /** Live server-enforced autonomy policy and governance snapshot for a session. */
+  getSessionGovernance: (id: string) =>
+    req<{
+      ok: boolean
+      explicit: boolean
+      governance: {
+        sessionID: string
+        autonomyMode: 'watch' | 'assist' | 'autonomous'
+        role: 'viewer' | 'operator' | 'admin'
+        guardrailsEnforced: boolean
+        canMutate: boolean
+        askBeforeMutate: boolean
+        source: 'server'
+        can: string[]
+        cannot: string[]
+        updatedAt: number | null
+        updatedBy: string | null
+      }
+    }>(`/session/${encodeURIComponent(id)}/governance`),
+  setSessionAutonomy: (id: string, mode: 'watch' | 'assist' | 'autonomous') =>
+    req<{
+      ok: boolean
+      sessionID: string
+      mode: 'watch' | 'assist' | 'autonomous'
+      explicit: boolean
+      updatedAt: number
+      updatedBy: string | null
+      governance: {
+        sessionID: string
+        autonomyMode: 'watch' | 'assist' | 'autonomous'
+        role: 'viewer' | 'operator' | 'admin'
+        guardrailsEnforced: boolean
+        canMutate: boolean
+        askBeforeMutate: boolean
+        source: 'server'
+        can: string[]
+        cannot: string[]
+        updatedAt: number | null
+        updatedBy: string | null
+      }
+    }>(`/session/${encodeURIComponent(id)}/autonomy`, {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+
   getMessages: async (
     id: string,
     opts?: { limit?: number; before?: string },

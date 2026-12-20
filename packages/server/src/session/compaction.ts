@@ -14,7 +14,7 @@ import type { Gateway } from '../gateway/index.js'
 import type { LoopMessage } from './prompt.js'
 
 export interface CompactionOptions {
-  threshold?: number // 0.8 = compact at 80% of limit
+  threshold?: number // 0.6 = compact at 60% of limit
   keepTailRatio?: number // 0.25 = keep last 25%
   smallModel?: string
   contextLimit?: number // tokens
@@ -85,7 +85,10 @@ export function estimateTokens(messages: CompactionMessage[]): number {
     const { text: content, imageCount } = readableMessageContent(m.content)
     let extra = ''
     if (m.toolCalls?.length) extra += JSON.stringify(m.toolCalls)
-    if (m.toolResults?.length) extra += JSON.stringify(m.toolResults)
+    // Live tool-result messages already store serialized output in m.content; avoid double-counting.
+    if (m.toolResults?.length && !(m.role === 'tool' && content.length > 0)) {
+      extra += JSON.stringify(m.toolResults)
+    }
     if (m.toolCallID) extra += m.toolCallID
     const full = content + extra
     const tokens = (enc ? enc.encode(full).length : Math.ceil(full.length / 4)) + imageCount * 85
@@ -99,7 +102,7 @@ export function estimateTokens(messages: CompactionMessage[]): number {
 export async function needsCompaction(
   messages: CompactionMessage[],
   contextLimit: number,
-  threshold = 0.8,
+  threshold = 0.6,
 ): Promise<{ needed: boolean; tokenEstimate: number; ratio: number }> {
   const tokenEstimate = estimateTokens(messages)
   const ratio = tokenEstimate / contextLimit
@@ -120,7 +123,7 @@ export async function compactMessages(
 ): Promise<CompactionResult> {
   const {
     keepTailRatio = 0.25,
-    smallModel = 'openrouter/deepseek/deepseek-v3.2-exp',
+    smallModel = 'openrouter/google/gemini-2.0-flash',
     contextLimit = 128_000,
   } = opts
 
@@ -281,7 +284,7 @@ export async function progressiveCompact(
     const { needed, tokenEstimate, ratio } = await needsCompaction(
       current,
       opts.contextLimit ?? 128_000,
-      opts.threshold ?? 0.8,
+      opts.threshold ?? 0.6,
     )
     if (!needed) {
       return {

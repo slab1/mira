@@ -1,3 +1,13 @@
-// @ts-nocheck
 export { createIntelligenceFeatureStore } from './store'
-export type { IntelligenceFeatureState } from './types'
+export {
+  fetchIntelligenceDashboard,
+  fetchKnowledgeGraph,
+  fetchMemoryEntries,
+} from './api'
+export type {
+  IntelligenceDashboardPayload,
+  IntelligenceFeatureState,
+  MemoryEntry,
+  RepoStats,
+  WorkspaceIntelligenceSummary,
+} from './types'

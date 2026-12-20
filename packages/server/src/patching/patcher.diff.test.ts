@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { synthesizeAppendDiff } from './diff.js'
+import { createUnifiedDiff, synthesizeAppendDiff } from './diff.js'
 import { Patcher } from './patcher.js'
 import type { PainPoint } from './detector.js'
 
@@ -97,5 +97,22 @@ describe('Patcher diff + rollbackPlan (P1.3)', () => {
       change: 'manual change',
     })
     expect(patch.rollbackPlan?.strategy).toBe('snapshot')
+  })
+})
+
+describe('createUnifiedDiff', () => {
+  test('emits localized hunk for single-line edit in a >600-line file', () => {
+    const lines = Array.from({ length: 650 }, (_, i) => `const line_${i + 1} = ${i + 1}`)
+    const before = lines.join('\n') + '\n'
+    const modified = [...lines]
+    modified[549] = 'const line_550 = 9999'
+    const after = modified.join('\n') + '\n'
+
+    const diff = createUnifiedDiff('src/big.ts', before, after)
+    expect(diff).toContain('-const line_550 = 550')
+    expect(diff).toContain('+const line_550 = 9999')
+    expect(diff).toContain('@@ -547,7 +547,7 @@')
+    expect(diff).not.toContain('-const line_1 = 1')
+    expect(diff).not.toContain('large file diff truncated')
   })
 })

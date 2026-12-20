@@ -11,6 +11,7 @@ import { expandApiKey, isRejectedAqKey, readMiraEnv } from '../providers/auth.js
 import { getConfig } from '../config/index.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
+import { isBlockedFetchUrl } from '../guardrails/index.js'
 
 const websearchSchema = z.object({
   query: z.string().describe('Search query'),
@@ -560,22 +561,9 @@ function assertSafePublicHttpUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported URL scheme: ${parsed.protocol}`)
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '169.254.169.254' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^fc00:|^fd/i.test(host)
-  ) {
-    throw new Error(`Blocked non-public host: ${host}`)
+  const blocked = isBlockedFetchUrl(rawUrl)
+  if (blocked) {
+    throw new Error(`Blocked non-public host: ${blocked}`)
   }
   return parsed
 }
@@ -594,28 +582,52 @@ export const webfetchTool = {
   },
   schema: webfetchSchema,
   async execute({ url, extract = 'markdown', maxChars = 15000, sanitize = true }, ctx) {
-    if (ctx?.workspaceContext) {
-      const ws = ctx.workspaceContext
-      const isoPolicy = evaluateIsolationPolicy({
-        executionProfile: ws.executionProfile,
-        repositoryPath: ws.repositoryPath,
-        trustClass: ws.trustClass,
-        isMiraCoreDev: ws.isMiraCoreDev,
-      })
-      const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
-      const netCheck = validateOutboundAccess(url, netSpec)
-      if (!netCheck.allowed) {
-        throw new Error(
-          netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
-        )
+    const netSpec = ctx?.workspaceContext
+      ? (() => {
+          const ws = ctx.workspaceContext!
+          const isoPolicy = evaluateIsolationPolicy({
+            executionProfile: ws.executionProfile,
+            repositoryPath: ws.repositoryPath,
+            trustClass: ws.trustClass,
+            isMiraCoreDev: ws.isMiraCoreDev,
+          })
+          return resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+        })()
+      : null
+
+    const validateHop = (targetUrl: string): URL => {
+      if (netSpec) {
+        const netCheck = validateOutboundAccess(targetUrl, netSpec)
+        if (!netCheck.allowed) {
+          throw new Error(
+            netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
+          )
+        }
       }
+      return assertSafePublicHttpUrl(targetUrl)
     }
-    const safeUrl = assertSafePublicHttpUrl(url)
-    const res = await fetch(safeUrl.toString(), {
-      headers: { 'User-Agent': 'Mira/0.1 (+https://mira.ai)' },
-      signal: AbortSignal.timeout(30_000),
-    })
-    if (!res.ok) throw new Error(`Fetch failed: ${res.status} ${res.statusText} for ${url}`)
+
+    const MAX_REDIRECTS = 5
+    let currentUrl = validateHop(url).toString()
+    let res: Response | null = null
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      res = await fetch(currentUrl, {
+        headers: { 'User-Agent': 'Mira/0.1 (+https://mira.ai)' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+      })
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location')
+        if (!loc) throw new Error(`Redirect (${res.status}) missing Location header`)
+        if (hop === MAX_REDIRECTS) throw new Error(`Too many redirects (>${MAX_REDIRECTS})`)
+        const nextUrl = new URL(loc, currentUrl).toString()
+        currentUrl = validateHop(nextUrl).toString()
+        continue
+      }
+      break
+    }
+    if (!res) throw new Error(`Fetch failed for ${url}`)
+    if (!res.ok) throw new Error(`Fetch failed: ${res.status} ${res.statusText} for ${currentUrl}`)
     const html = await res.text()
     let extracted =
       extract === 'html'

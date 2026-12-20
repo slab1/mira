@@ -7,9 +7,10 @@
  *  - explicit allowlist (prod): only listed origins; localhost only when MIRA_ALLOW_LOCALHOST=1
  */
 const isVscodeOrigin = (origin: string): boolean =>
-  origin.startsWith('vscode-webview://') ||
-  origin.startsWith('vscode-file://') ||
-  origin.startsWith('vscode:')
+  !/[\r\n\s]/.test(origin) &&
+  (origin.startsWith('vscode-webview://') ||
+    origin.startsWith('vscode-file://') ||
+    origin.startsWith('vscode:'))
 
 export function isLocalDevOrigin(origin: string): boolean {
   try {
@@ -43,12 +44,14 @@ export function createOriginPolicy(corsOriginList: string[], env: NodeJS.Process
     if (isVscodeOrigin(origin)) return true
     try {
       const u = new URL(origin)
-      if (hostHeader) {
+      const isWebProto =
+        u.protocol === 'http:' ||
+        u.protocol === 'https:' ||
+        u.protocol === 'ws:' ||
+        u.protocol === 'wss:'
+      if (hostHeader && isWebProto) {
         const cleanHost = hostHeader.toLowerCase().trim()
-        if (
-          u.host.toLowerCase() === cleanHost ||
-          u.hostname.toLowerCase() === cleanHost.split(':')[0]
-        ) {
+        if (/^[a-z0-9.\-:\[\]]+$/.test(cleanHost) && u.host.toLowerCase() === cleanHost) {
           return true
         }
       }

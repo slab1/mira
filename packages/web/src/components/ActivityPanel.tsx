@@ -1,8 +1,23 @@
-import { For, Show, createSignal, createMemo } from 'solid-js'
+import { For, Show, createSignal, createMemo, createEffect, onCleanup } from 'solid-js'
 import type { AppStore } from '../stores/app'
-import type { Part, Todo } from '../api/client'
-import { AutonomyDial } from './AutonomyDial'
-import { ScopeTransparency } from './ScopeTransparency'
+import { api, req, type Part, type Todo } from '../api/client'
+import { AutonomyDial, type AutonomyMode } from './AutonomyDial'
+import { ScopeTransparency, type LiveGovernanceScope } from './ScopeTransparency'
+import {
+  extractReasoningStep,
+  groupEntriesByTodo,
+  mergeActivityEntries,
+} from './activityHelpers'
+import { toast } from './Toast'
+
+type PendingEvolutionApproval = {
+  id: string
+  title?: string
+  affectedEngine?: string
+  risk?: string
+  riskReasons?: string[]
+  requestedAt?: number
+}
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -81,10 +96,38 @@ function EntryDetail(props: { entry: ActivityEntry }) {
     }
   }
 
+  const isReasoning = () => props.entry.type === 'reasoning'
+  const reasoningText = () =>
+    props.entry.output === undefined || props.entry.output === null ? '' : String(props.entry.output)
+
   return (
     <div class="activity-entry-detail">
-      {/* Level 1: summary */}
-      <Show when={summary()}>
+      {/* Reasoning: show readable prose immediately without JSON escaping or extra click */}
+      <Show when={isReasoning()}>
+        <Show
+          when={reasoningText().trim().length > 0}
+          fallback={
+            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+              (empty reasoning)
+            </div>
+          }
+        >
+          <div
+            style={{
+              'font-size': 'var(--fs-xs)',
+              color: 'var(--fg-muted)',
+              'line-height': '1.6',
+              'white-space': 'pre-wrap',
+              'word-break': 'break-word',
+            }}
+          >
+            {reasoningText()}
+          </div>
+        </Show>
+      </Show>
+
+      {/* Level 1: tool summary */}
+      <Show when={!isReasoning() && summary()}>
         <div
           style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.5' }}
         >
@@ -92,8 +135,8 @@ function EntryDetail(props: { entry: ActivityEntry }) {
         </div>
       </Show>
 
-      {/* Level 2: formatted inputs */}
-      <Show when={level() >= 2}>
+      {/* Level 2: formatted inputs (non-reasoning entries) */}
+      <Show when={!isReasoning() && level() >= 2}>
         <Show when={props.entry.input !== undefined}>
           <div>
             <div
@@ -152,7 +195,9 @@ function EntryDetail(props: { entry: ActivityEntry }) {
       <div class="activity-entry-actions">
         <Show
           when={
-            level() === 1 && (props.entry.input !== undefined || props.entry.output !== undefined)
+            !isReasoning() &&
+            level() === 1 &&
+            (props.entry.input !== undefined || props.entry.output !== undefined)
           }
         >
           <button
@@ -167,6 +212,21 @@ function EntryDetail(props: { entry: ActivityEntry }) {
             }}
           >
             Show details
+          </button>
+        </Show>
+        <Show when={isReasoning() && level() === 1}>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => setLevel(3)}
+            style={{
+              padding: '3px 8px',
+              'font-size': 'var(--fs-xs)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-full)',
+            }}
+          >
+            Show raw
           </button>
         </Show>
         <Show when={level() === 2}>
@@ -257,7 +317,10 @@ function ActivityEntryRow(props: { entry: ActivityEntry; isLast: boolean }) {
                 border: '1px solid var(--accent-border)',
               }}
             >
-              reasoning
+              {(() => {
+                const s = extractReasoningStep(props.entry)
+                return s ? `step ${s}` : 'reasoning'
+              })()}
             </span>
           </Show>
           <Show when={props.entry.elapsedMs !== undefined}>
@@ -379,6 +442,121 @@ export function ActivityPanel(props: {
   width?: number
 }) {
   const [filter, setFilter] = createSignal<FilterType>('all')
+  const [liveScope, setLiveScope] = createSignal<LiveGovernanceScope | null>(null)
+  const [explicitPolicy, setExplicitPolicy] = createSignal<boolean>(false)
+  const [autonomySaving, setAutonomySaving] = createSignal(false)
+  const [evoApprovals, setEvoApprovals] = createSignal<PendingEvolutionApproval[]>([])
+  const [evoBusyId, setEvoBusyId] = createSignal<string | null>(null)
+  const [permBusyId, setPermBusyId] = createSignal<string | null>(null)
+
+  const activeSessionId = () => props.store.state.currentId ?? null
+
+  async function refreshGovernance(sessionId: string | null) {
+    if (!sessionId) {
+      setLiveScope(null)
+      setExplicitPolicy(false)
+      return
+    }
+    try {
+      const res = await api.getSessionGovernance(sessionId)
+      if (props.store.state.currentId !== sessionId) return
+      setLiveScope(res.governance)
+      setExplicitPolicy(res.explicit)
+    } catch {
+      if (props.store.state.currentId !== sessionId) return
+      setLiveScope(null)
+    }
+  }
+
+  async function refreshEvoApprovals() {
+    try {
+      const res = await req<{ ok: boolean; pending?: PendingEvolutionApproval[] }>(
+        '/evolution/approvals',
+      )
+      setEvoApprovals(Array.isArray(res?.pending) ? res.pending : [])
+    } catch {
+      // Non-operator or offline: leave list unchanged or empty
+      setEvoApprovals([])
+    }
+  }
+
+  async function handleAutonomyChange(next: AutonomyMode) {
+    const sid = activeSessionId()
+    if (!sid) return
+    const prevScope = liveScope()
+    const prevExplicit = explicitPolicy()
+    setAutonomySaving(true)
+    if (prevScope) {
+      setLiveScope({ ...prevScope, autonomyMode: next })
+    }
+    try {
+      const res = await api.setSessionAutonomy(sid, next)
+      setLiveScope(res.governance)
+      setExplicitPolicy(res.explicit)
+      toast(`Autonomy set to ${next} (enforced by server)`, 'success')
+    } catch (e) {
+      setLiveScope(prevScope)
+      setExplicitPolicy(prevExplicit)
+      const msg = e instanceof Error ? e.message : String(e)
+      toast(`Failed to update autonomy: ${msg.slice(0, 120)}`, 'error')
+    } finally {
+      setAutonomySaving(false)
+    }
+  }
+
+  async function handlePermissionDecision(
+    toolCallID: string,
+    nonce: string,
+    decision: 'allow' | 'deny',
+  ) {
+    setPermBusyId(toolCallID)
+    try {
+      await props.store.answerPermission(toolCallID, nonce, decision)
+      toast(decision === 'allow' ? 'Tool permission allowed' : 'Tool permission denied', decision === 'allow' ? 'success' : 'warn')
+    } finally {
+      setPermBusyId(null)
+    }
+  }
+
+  async function handleEvoDecision(id: string, decision: 'approve' | 'deny') {
+    setEvoBusyId(id)
+    try {
+      await req<{ ok: boolean }>(`/evolution/${decision}/${encodeURIComponent(id)}`, {
+        method: 'POST',
+      })
+      toast(
+        decision === 'approve' ? 'Proposal approved' : 'Proposal denied',
+        decision === 'approve' ? 'success' : 'warn',
+      )
+      await refreshEvoApprovals()
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      toast(`Decision failed: ${msg.slice(0, 120)}`, 'error')
+      await refreshEvoApprovals()
+    } finally {
+      setEvoBusyId(null)
+    }
+  }
+
+  createEffect(() => {
+    const sid = activeSessionId()
+    void refreshGovernance(sid)
+  })
+
+  createEffect(() => {
+    if (props.collapsed) return
+    void refreshEvoApprovals()
+    const timer = window.setInterval(() => void refreshEvoApprovals(), 30_000)
+    const onFocus = () => {
+      void refreshEvoApprovals()
+      void refreshGovernance(activeSessionId())
+    }
+    window.addEventListener('focus', onFocus)
+    onCleanup(() => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    })
+  })
 
   // Maintain referential identity across memo runs to prevent Solid <For> from destroying/remounting DOM nodes
   const entryCache = new Map<string, ActivityEntry>()
@@ -446,24 +624,44 @@ export function ActivityPanel(props: {
         }
       } else if (ev.type === 'reasoning_delta') {
         const p = ev.payload as Record<string, unknown>
-        const id = `live-reasoning-${String(p.step ?? '0')}-${ev.timestamp}`
-        let entry = entryCache.get(id)
-        if (!entry) {
-          entry = {
-            id,
-            tool: 'reasoning',
-            status: 'done',
-            output: p.delta ?? p.text,
-            timestamp: ev.timestamp,
-            type: 'reasoning',
-            raw: ev.payload as unknown as Part,
-          }
-          entryCache.set(id, entry)
+        const stepKey = String(p.step ?? '0')
+        const id = `live-reasoning-${stepKey}`
+        const chunkText = String(p.delta ?? p.text ?? '')
+        const existingIdx = entries.findIndex((e) => e.id === id)
+        if (existingIdx >= 0) {
+          const existing = entries[existingIdx]
+          existing.output = `${String(existing.output ?? '')}${chunkText}`
+          existing.raw = {
+            ...(p as Record<string, unknown>),
+            step: stepKey,
+            toolCallID: `reasoning-step-${stepKey}`,
+          } as unknown as Part
         } else {
-          entry.output = p.delta ?? p.text
-          entry.raw = ev.payload as unknown as Part
+          let entry = entryCache.get(id)
+          const rawPart = {
+            ...(p as Record<string, unknown>),
+            step: stepKey,
+            toolCallID: `reasoning-step-${stepKey}`,
+          } as unknown as Part
+          if (!entry) {
+            entry = {
+              id,
+              tool: 'reasoning',
+              status: 'done',
+              output: chunkText,
+              timestamp: ev.timestamp,
+              type: 'reasoning',
+              raw: rawPart,
+            }
+            entryCache.set(id, entry)
+          } else {
+            // Reset from scratch each memo pass so re-evaluating liveStreamEvents never doubles text
+            entry.output = chunkText
+            entry.timestamp = ev.timestamp
+            entry.raw = rawPart
+          }
+          entries.push(entry)
         }
-        entries.push(entry)
       } else if (ev.type === 'step_finish') {
         // Mark the most recent step entry as done
         for (let i = entries.length - 1; i >= 0; i--) {
@@ -556,15 +754,8 @@ export function ActivityPanel(props: {
         entries.push(entry)
       }
     }
-    // Merge live streaming entries (tool calls appearing via SSE before message sync)
-    const live = liveEntries()
-    // Deduplicate by tool+input JSON
-    const seen = new Set(entries.map((e) => `${e.tool}:${JSON.stringify(e.input)}`))
-    for (const le of live) {
-      const key = `${le.tool}:${JSON.stringify(le.input)}`
-      if (!seen.has(key)) entries.push(le)
-    }
-    return entries
+    // Merge live streaming entries (tool calls & reasoning appearing via SSE before message sync)
+    return mergeActivityEntries(entries, liveEntries())
   })
 
   // Track streaming tool calls via store's streamText changes
@@ -604,34 +795,13 @@ export function ActivityPanel(props: {
     return all
   })
 
-  // Group entries by todo step with stable group object references
+  // Group entries by todo step using pure chronological distribution helper
   const todos = () => props.store.state.todos
   const grouped = createMemo(() => {
     const t = todos()
     const entries = filteredEntries()
     if (t.length === 0) return null
-
-    // Distribute entries across todos by order with stable group objects
-    const groups = t.map((todo) => {
-      let g = groupCache.get(todo.id)
-      if (g) {
-        g.todo = todo
-        g.entries = []
-      } else {
-        g = { id: todo.id, todo, entries: [] }
-        groupCache.set(todo.id, g)
-      }
-      return g
-    })
-
-    entries.forEach((e, idx) => {
-      const gi = Math.min(idx, groups.length - 1)
-      // Prefer in_progress group for latest entries
-      const runningIdx = groups.findIndex((g) => g.todo.status === 'in_progress')
-      const target = runningIdx >= 0 ? runningIdx : gi
-      groups[target].entries.push(e)
-    })
-    return groups
+    return groupEntriesByTodo(t, entries, groupCache)
   })
 
   const progress = createMemo(() => {
@@ -640,6 +810,9 @@ export function ActivityPanel(props: {
     const done = t.filter((x) => x.status === 'completed').length
     return { done, total: t.length, pct: Math.round((done / t.length) * 100) }
   })
+
+  const pendingPermissionCount = () => props.store.state.pendingPermissions.length
+  const totalPendingApprovals = () => pendingPermissionCount() + evoApprovals().length
 
   const FILTERS: Array<{ id: FilterType; label: string }> = [
     { id: 'all', label: 'All' },
@@ -714,7 +887,25 @@ export function ActivityPanel(props: {
       >
         {/* Header */}
         <div class="activity-panel-header">
-          <span class="activity-panel-title">Activity & Governance</span>
+          <div style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}>
+            <span class="activity-panel-title">Activity & Governance</span>
+            <Show when={totalPendingApprovals() > 0}>
+              <button
+                type="button"
+                class="pill pill-warn"
+                onClick={() => setFilter('approval')}
+                title="Jump to pending approvals"
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  padding: '1px 6px',
+                  cursor: 'pointer',
+                  border: 'none',
+                }}
+              >
+                {totalPendingApprovals()} pending
+              </button>
+            </Show>
+          </div>
           <div style={{ display: 'flex', gap: '4px', 'align-items': 'center' }}>
             <Show when={isStreaming()}>
               <span
@@ -748,13 +939,24 @@ export function ActivityPanel(props: {
           </div>
         </div>
 
-        {/* Zeriq-Inspired Autonomy & Scope Governance Controls */}
+        {/* Server-enforced Autonomy & Live Scope Governance Controls */}
         <div style={{ padding: '8px 12px', 'border-bottom': '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-            <span style={{ 'font-size': '11px', 'font-weight': '600', color: 'var(--fg-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>Autonomy</span>
-            <AutonomyDial />
+          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '6px', 'flex-wrap': 'wrap' }}>
+            <span style={{ 'font-size': '11px', 'font-weight': '600', color: 'var(--fg-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+              Autonomy
+            </span>
+            <AutonomyDial
+              value={liveScope()?.autonomyMode}
+              disabled={!activeSessionId() || liveScope()?.role === 'viewer'}
+              saving={autonomySaving()}
+              onChange={(next) => void handleAutonomyChange(next)}
+            />
           </div>
-          <ScopeTransparency workspace="work" />
+          <ScopeTransparency
+            workspace="work"
+            liveScope={liveScope()}
+            explicitPolicy={explicitPolicy()}
+          />
         </div>
 
         {/* Progress */}
@@ -805,29 +1007,150 @@ export function ActivityPanel(props: {
                 onClick={() => setFilter(f.id)}
               >
                 {f.label}
+                {f.id === 'approval' && totalPendingApprovals() > 0
+                  ? ` (${totalPendingApprovals()})`
+                  : ''}
               </button>
             )}
           </For>
         </div>
 
-        {/* Timeline */}
+        {/* Timeline & Live Approvals */}
         <div class="activity-timeline scroll">
+          <Show when={filter() === 'approval'}>
+            <div
+              style={{
+                padding: '8px 12px',
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '8px',
+                'border-bottom': '1px solid var(--border)',
+              }}
+            >
+              <Show when={props.store.state.pendingPermissions.length > 0}>
+                <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '700', 'text-transform': 'uppercase', color: 'var(--warn)' }}>
+                  Pending Tool Permissions ({props.store.state.pendingPermissions.length})
+                </div>
+                <For each={props.store.state.pendingPermissions}>
+                  {(perm) => (
+                    <div
+                      class="card"
+                      style={{
+                        padding: '8px 10px',
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '6px',
+                      }}
+                    >
+                      <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg)' }}>
+                        {perm.tool}
+                      </div>
+                      <Show when={perm.reason}>
+                        <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
+                          {perm.reason}
+                        </div>
+                      </Show>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          class="btn btn-primary"
+                          disabled={permBusyId() === perm.toolCallID}
+                          onClick={() =>
+                            void handlePermissionDecision(perm.toolCallID, perm.nonce, 'allow')
+                          }
+                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px' }}
+                        >
+                          Allow
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          disabled={permBusyId() === perm.toolCallID}
+                          onClick={() =>
+                            void handlePermissionDecision(perm.toolCallID, perm.nonce, 'deny')
+                          }
+                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px', color: 'var(--danger)' }}
+                        >
+                          Deny
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </Show>
+
+              <Show when={evoApprovals().length > 0}>
+                <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '700', 'text-transform': 'uppercase', color: 'var(--accent)' }}>
+                  Pending Evolution Approvals ({evoApprovals().length})
+                </div>
+                <For each={evoApprovals()}>
+                  {(ap) => (
+                    <div
+                      class="card"
+                      style={{
+                        padding: '8px 10px',
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '6px',
+                      }}
+                    >
+                      <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg)' }}>
+                        {ap.title ?? ap.id}
+                      </div>
+                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
+                        {ap.affectedEngine ?? 'system'} · risk: {ap.risk ?? 'unknown'}
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          class="btn btn-primary"
+                          disabled={evoBusyId() === ap.id}
+                          onClick={() => void handleEvoDecision(ap.id, 'approve')}
+                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px' }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost"
+                          disabled={evoBusyId() === ap.id}
+                          onClick={() => void handleEvoDecision(ap.id, 'deny')}
+                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px', color: 'var(--danger)' }}
+                        >
+                          Deny
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </Show>
+
+              <Show when={totalPendingApprovals() === 0 && filteredEntries().length === 0}>
+                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
+                  No pending permissions or operator approvals right now.
+                </div>
+              </Show>
+            </div>
+          </Show>
+
           <Show
             when={derivedEntries().length > 0}
             fallback={
-              <div class="activity-empty">
-                <div class="activity-empty-icon">◈</div>
-                <div>No activity yet</div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg-faint)',
-                    'margin-top': '4px',
-                  }}
-                >
-                  Tool calls and reasoning will appear here as the agent works.
+              <Show when={filter() !== 'approval'}>
+                <div class="activity-empty">
+                  <div class="activity-empty-icon">◈</div>
+                  <div>No activity yet</div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-faint)',
+                      'margin-top': '4px',
+                    }}
+                  >
+                    Tool calls and reasoning will appear here as the agent works.
+                  </div>
                 </div>
-              </div>
+              </Show>
             }
           >
             <Show
