@@ -52,6 +52,11 @@ import {
 } from '../playbooks/loader.js'
 import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
 import { MUTATING_TOOLS, toolResultSucceeded, unverifiedEditNote } from './completion-claim.js'
+import {
+  AGENT_SPAWNING_TOOLS,
+  admitPlaybookRetry,
+  admitPlaybookToolCall,
+} from './playbook-admission.js'
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
 import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
@@ -2905,6 +2910,9 @@ export class SessionPrompt {
       const observedPlaybookToolCalls: ProofToolCallRecord[] = []
       let playbookMutatingCallCount = 0
       let successfulMutationCount = 0
+      let playbookAgentCount = 1
+      let playbookRetryCount = 0
+      let playbookBudgetStop = false
 
       if (opts.playbookId) {
         const loaded = await loadPlaybookById(opts.playbookId, undefined, this.deps.db)
@@ -3558,11 +3566,20 @@ export class SessionPrompt {
               send('aborted', { step, reason: 'cancelled' })
               break loop
             }
-            const canRetry =
+            let canRetry =
               attempt < maxStreamAttempts &&
               stepText.length === 0 &&
               toolCalls.length === 0 &&
               isTransientStreamErr(streamErr)
+            if (canRetry && clampedPlaybookCaps) {
+              const adm = admitPlaybookRetry(clampedPlaybookCaps, {
+                toolCalls: toolCallCount,
+                agents: playbookAgentCount,
+                retries: playbookRetryCount,
+              })
+              if (adm.ok) playbookRetryCount++
+              else canRetry = false
+            }
             if (canRetry) {
               const backoffMs = attempt * 900
               console.warn(
@@ -3710,6 +3727,41 @@ export class SessionPrompt {
               isError: true,
             })
             continue
+          }
+
+          // Playbook per-call admission (reserve-before-run): a single response with several tool
+          // calls must not overshoot maxToolCalls, and maxAgents is enforced on spawning tools.
+          if (activePlaybookEntry && clampedPlaybookCaps) {
+            const adm = admitPlaybookToolCall(
+              clampedPlaybookCaps,
+              { toolCalls: toolCallCount, agents: playbookAgentCount, retries: playbookRetryCount },
+              tc.name,
+            )
+            if (!adm.ok) {
+              const refused = `Playbook budget: ${adm.reason}`
+              playbookBudgetStop = true
+              send('tool_result', {
+                toolCallID: tc.id,
+                name: tc.name,
+                result: { error: refused },
+                isError: true,
+              })
+              await this.persistToolResult(
+                assistantMessageID,
+                sessionID,
+                tc,
+                { error: refused },
+                true,
+              )
+              toolResults.push({
+                toolCallID: tc.id,
+                name: tc.name,
+                result: { error: refused },
+                isError: true,
+              })
+              continue
+            }
+            if (AGENT_SPAWNING_TOOLS.has(tc.name)) playbookAgentCount++
           }
 
           // Doom-loop detection — per-session (two-stage: warn & adjust first, hard-break if repeated)
@@ -4314,6 +4366,14 @@ export class SessionPrompt {
             content: truncateToolOutput(JSON.stringify(tr.result ?? null)),
             isExecutorContext: true,
           })
+        }
+
+        if (playbookBudgetStop && activePlaybookEntry) {
+          const msg = `Playbook "${activePlaybookEntry.def.id}" budget reached mid-step; remaining tool calls were refused. Stopping execution cleanly.`
+          accumulatedText += `\n\n[System: ${msg}]\n`
+          send('text_delta', { delta: `\n\n[System: ${msg}]\n`, step })
+          await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+          break loop
         }
 
         // Also persist accumulated text so far
