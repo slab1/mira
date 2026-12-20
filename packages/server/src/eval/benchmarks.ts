@@ -817,6 +817,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         promptHash: sha256(formatTaskPrompt(task)),
         outputHash: sha256(output),
         outputExcerpt: redactSecrets(output).slice(0, 400),
+        ...(/\[Reached maximum step limit/.test(output) ? { stepLimit: true } : {}),
         passed,
         score,
         ...(checksResult

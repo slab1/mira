@@ -196,6 +196,8 @@ export interface RunRecord {
   verdict: string | null
   /** first 400 chars of the (redacted) agent answer, for failure diagnosis */
   outputExcerpt?: string
+  /** true when the agent was cut off by the step limit (answer is the limit note, not a real answer) */
+  stepLimit?: boolean
   telemetry: RunTelemetry
   /** set when the run threw; passed/score are then null */
   failure: string | null
