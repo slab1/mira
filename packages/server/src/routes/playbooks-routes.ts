@@ -31,7 +31,11 @@ export interface PlaybookRouteDeps {
   bus?: Bus
   coordinator?: Pick<
     EvolutionCoordinator,
-    'proposePlaybookFromFailedProofs' | 'getCycle' | 'recordApproval' | 'markPromoted' | 'markRolledBack'
+    | 'proposePlaybookFromFailedProofs'
+    | 'getCycle'
+    | 'recordApproval'
+    | 'markPromoted'
+    | 'markRolledBack'
   >
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => Role
@@ -101,7 +105,9 @@ export function mountPlaybookRoutes(
       const allRevs = listPlaybookRevisions(deps.db)
       const list = Array.from(map.values()).map((p) => {
         const revs = allRevs.filter((r) => r.playbookId === p.def.id)
-        const pendingCount = revs.filter((r) => r.state === 'draft' || r.state === 'under_review').length
+        const pendingCount = revs.filter(
+          (r) => r.state === 'draft' || r.state === 'under_review',
+        ).length
         return {
           id: p.def.id,
           version: p.def.version,
@@ -116,7 +122,13 @@ export function mountPlaybookRoutes(
           requiredChecks: p.def.proof.requiredChecks,
         }
       })
-      return c.json({ ok: true, playbooks: list, count: list.length, callerRole: auth.role, callerOwner: auth.owner })
+      return c.json({
+        ok: true,
+        playbooks: list,
+        count: list.length,
+        callerRole: auth.role,
+        callerOwner: auth.owner,
+      })
     } catch (err) {
       return c.json({ ok: false, error: String(err) }, 500)
     }
@@ -165,7 +177,11 @@ export function mountPlaybookRoutes(
       await loadPlaybooks(playbookDir, deps.db)
       const allRevs = listPlaybookRevisions(deps.db)
       const proposals = allRevs.filter(
-        (r) => r.state === 'draft' || r.state === 'under_review' || r.state === 'rejected' || Boolean(r.parentVersion),
+        (r) =>
+          r.state === 'draft' ||
+          r.state === 'under_review' ||
+          r.state === 'rejected' ||
+          Boolean(r.parentVersion),
       )
       return c.json({ ok: true, proposals, count: proposals.length })
     } catch (err) {
@@ -263,7 +279,10 @@ export function mountPlaybookRoutes(
       }
       const synthesizeInput = {
         playbookId: id,
-        sessionID: typeof body.sessionID === 'string' && body.sessionID.trim() ? body.sessionID.trim() : undefined,
+        sessionID:
+          typeof body.sessionID === 'string' && body.sessionID.trim()
+            ? body.sessionID.trim()
+            : undefined,
         createdBy: auth.owner,
         actorRole: auth.role,
         playbooksDir: playbookDir,
@@ -322,7 +341,10 @@ export function mountPlaybookRoutes(
       }
       const rationale = typeof body.rationale === 'string' ? body.rationale.trim() : ''
       if (!rationale) {
-        return c.json({ ok: false, error: 'A non-empty rationale is required for governance actions' }, 400)
+        return c.json(
+          { ok: false, error: 'A non-empty rationale is required for governance actions' },
+          400,
+        )
       }
 
       await loadPlaybooks(playbookDir, deps.db)
@@ -421,22 +443,24 @@ export function mountPlaybookRoutes(
     if (auth instanceof Response) return auth
     try {
       const sessionID = c.req.param('id')
-      if (deps.ownerOfSession && deps.resolveOwner && deps.db) {
+      // Fail closed under strict auth: ownership is read from the sessions table itself, so it
+      // no longer depends on optional deps that the mounts never passed.
+      if (strictAuth) {
         const row = deps.db.sqlite
           .prepare('SELECT owner_id, org_id FROM sessions WHERE id = ?')
           .get(sessionID) as { owner_id?: string | null; org_id?: string | null } | undefined
         if (!row) {
           return c.json({ ok: false, error: 'Session not found' }, 404)
         }
-        if (row.owner_id) {
-          const visible = sessionVisibleTo(
-            { ownerID: row.owner_id, orgID: row.org_id ?? null },
-            auth.owner,
-            deps.orgOfOwner ?? (() => undefined),
-          )
-          if (!visible) {
-            return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
-          }
+        const visible = row.owner_id
+          ? sessionVisibleTo(
+              { ownerID: row.owner_id, orgID: row.org_id ?? null },
+              auth.owner,
+              deps.orgOfOwner ?? (() => undefined),
+            )
+          : false
+        if (!visible) {
+          return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
         }
       }
       const proof = getMissionProofBundle(deps.db, sessionID)
