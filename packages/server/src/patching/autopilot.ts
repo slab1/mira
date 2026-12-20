@@ -24,6 +24,16 @@ export interface AutopilotResult {
   reason?: string
 }
 
+export function provenanceLine(p?: 'governance' | 'direct-apply'): string {
+  const note =
+    p === 'governance'
+      ? 'Passed the Mira governance gate.'
+      : p === 'direct-apply'
+        ? 'Applied directly by the patching pipeline; NO governance approval is recorded for this change.'
+        : 'Governance approval status was not recorded.'
+  return `_${note} Human review and CI required before merge._`
+}
+
 async function sh(
   cmd: string[],
   opts: { cwd?: string } = {},
@@ -53,6 +63,12 @@ export async function createPullRequestForPatch(opts: {
   reason: string
   change: string
   patchId: string
+  /**
+   * How the change reached this point. The PR text states ONLY what is true:
+   * 'governance' = it passed the governance gate; 'direct-apply' = applied without a recorded
+   * governance approval; omitted = unknown.
+   */
+  provenance?: 'governance' | 'direct-apply'
 }): Promise<AutopilotResult> {
   if (process.env.MIRA_AUTOPILOT !== '1') {
     return { created: false, reason: 'MIRA_AUTOPILOT not enabled' }
@@ -153,7 +169,7 @@ export async function createPullRequestForPatch(opts: {
       opts.change.slice(0, 1500),
       '```',
       '',
-      '_Verified and approved through Mira governance. Human review and CI required before merge._',
+      provenanceLine(opts.provenance),
     ].join('\n')
 
     if (pat && slug) {
