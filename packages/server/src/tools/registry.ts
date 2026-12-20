@@ -295,6 +295,30 @@ function blastRadiusBlockThreshold(): number {
   return 10
 }
 
+/**
+ * Argument names that carry a filesystem path across Mira's tools (read/write/edit/grep: path,
+ * codegraph: filePath, lsp: file, glob: cwd, bash/other: workdir/cwd, plan: planFile).
+ * Playbook path scopes must be enforced on all of them.
+ */
+export const PLAYBOOK_PATH_ARG_KEYS = [
+  'filePath',
+  'path',
+  'target',
+  'file',
+  'cwd',
+  'workdir',
+  'planFile',
+] as const
+
+export function playbookPathCandidates(args: Record<string, JsonValue>): string[] {
+  const out: string[] = []
+  for (const key of PLAYBOOK_PATH_ARG_KEYS) {
+    const v = args[key]
+    if (typeof v === 'string' && v.length > 0) out.push(v)
+  }
+  return out
+}
+
 export class ToolRegistry {
   private tools = new Map<string, ToolDef>()
   private subagentRunner?: ToolContext['subagentRunner']
@@ -697,7 +721,10 @@ export class ToolRegistry {
         message: `Playbook "${pBox.playbookId}" permissionsCap is restricted; mutating tool "${toolName}" is forbidden`,
       }
     }
-    if (toolName === 'bash' && (pBox.permissionsCap === 'restricted' || pBox.bashAllowlist.length > 0)) {
+    if (
+      toolName === 'bash' &&
+      (pBox.permissionsCap === 'restricted' || pBox.bashAllowlist.length > 0)
+    ) {
       const cmd = typeof argsObj.command === 'string' ? argsObj.command : ''
       if (!isPlaybookBashAllowed(cmd, pBox.bashAllowlist)) {
         return {
@@ -707,15 +734,13 @@ export class ToolRegistry {
       }
     }
     if (pBox.pathAllowlist.length > 0) {
-      const candidatePath =
-        (typeof argsObj.filePath === 'string' && argsObj.filePath) ||
-        (typeof argsObj.path === 'string' && argsObj.path) ||
-        (typeof argsObj.target === 'string' && argsObj.target) ||
-        undefined
-      if (candidatePath && !isPathInAllowlist(candidatePath, pBox.pathAllowlist, cwd)) {
-        return {
-          code: 'PLAYBOOK_PATH_NOT_ALLOWED',
-          message: `Playbook "${pBox.playbookId}" pathAllowlist forbids access to "${candidatePath}"`,
+      // Check EVERY path-like argument, not just the first one found.
+      for (const candidatePath of playbookPathCandidates(argsObj)) {
+        if (!isPathInAllowlist(candidatePath, pBox.pathAllowlist, cwd)) {
+          return {
+            code: 'PLAYBOOK_PATH_NOT_ALLOWED',
+            message: `Playbook "${pBox.playbookId}" pathAllowlist forbids access to "${candidatePath}"`,
+          }
         }
       }
     }
@@ -756,7 +781,8 @@ export class ToolRegistry {
       const tpl = getAgentTemplates()[opts.agent]
       if (!perm && tpl?.permissions === 'readonly') {
         const mutating = new Set(['write', 'edit', 'patch', 'todowrite', 'revert'])
-        const isLspRename = opts.tool === 'lsp' && (argsObj.operation === 'rename' || argsObj.action === 'rename')
+        const isLspRename =
+          opts.tool === 'lsp' && (argsObj.operation === 'rename' || argsObj.action === 'rename')
         const isConfigSet = opts.tool === 'config' && argsObj.action === 'set'
         if (mutating.has(opts.tool) || isLspRename || isConfigSet) {
           perm = {
@@ -766,7 +792,9 @@ export class ToolRegistry {
         } else if (opts.tool === 'bash') {
           const cmd = argsObj.command as string | undefined
           if (cmd) {
-            const allowed = tpl.bashAllowlist?.length ? isBashCommandAllowed(cmd, tpl.bashAllowlist) : false
+            const allowed = tpl.bashAllowlist?.length
+              ? isBashCommandAllowed(cmd, tpl.bashAllowlist)
+              : false
             const { level } = classifyBashArity(cmd)
             if (!allowed && level > 0) {
               perm = {
@@ -997,9 +1025,14 @@ export class ToolRegistry {
         // Permission posture enforcement
         if (tpl.permissions === 'readonly') {
           const MUTATING_TOOLS = new Set(['write', 'edit', 'patch', 'revert'])
-          const isLspRename = name === 'lsp' && (((args as Record<string, JsonValue>)?.operation === 'rename') || ((args as Record<string, JsonValue>)?.action === 'rename'))
-          const isConfigSet = name === 'config' && (args as Record<string, JsonValue>)?.action === 'set'
-          const isBlockedBash = name === 'bash' && (!tpl.bashAllowlist || tpl.bashAllowlist.length === 0)
+          const isLspRename =
+            name === 'lsp' &&
+            ((args as Record<string, JsonValue>)?.operation === 'rename' ||
+              (args as Record<string, JsonValue>)?.action === 'rename')
+          const isConfigSet =
+            name === 'config' && (args as Record<string, JsonValue>)?.action === 'set'
+          const isBlockedBash =
+            name === 'bash' && (!tpl.bashAllowlist || tpl.bashAllowlist.length === 0)
           if (MUTATING_TOOLS.has(name) || isLspRename || isConfigSet || isBlockedBash) {
             const err = toolError(
               'AGENT_PERMISSION_DENIED',
@@ -1230,7 +1263,10 @@ export class ToolRegistry {
     const targetWarnings: string[] = []
     /** Absolute paths this call mutates — in scope for the post-execution critic. */
     const targets: string[] = []
-    const isLspRename = name === 'lsp' && ((parsed.data as Record<string, JsonValue>)?.operation === 'rename' || (parsed.data as Record<string, JsonValue>)?.action === 'rename')
+    const isLspRename =
+      name === 'lsp' &&
+      ((parsed.data as Record<string, JsonValue>)?.operation === 'rename' ||
+        (parsed.data as Record<string, JsonValue>)?.action === 'rename')
     if (MUTATING.has(name) || name === 'revert' || isLspRename) {
       const rec = parsed.data as Record<string, string>
       const base = fullCtx.cwd ?? process.cwd()
