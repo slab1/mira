@@ -352,8 +352,8 @@ export class GovernanceGate implements GovernanceGateLike {
             targetFile: proposal.targetFile,
             verificationPassed: Boolean(
               (proposal.metadata.verifyResult as any)?.verified ??
-                (proposal.metadata.verifyResult as any)?.passed ??
-                true,
+              (proposal.metadata.verifyResult as any)?.passed ??
+              true,
             ),
           })
           proposal.metadata = { ...proposal.metadata, canary: result, generalization: gen }
@@ -482,7 +482,14 @@ export class GovernanceGate implements GovernanceGateLike {
   async promote(
     proposalId: string,
     opts?: { baseline?: Record<string, MetricPoint>; candidate?: Record<string, MetricPoint> },
-  ): Promise<{ applied: boolean; prUrl?: string; regressionBlocked?: boolean; reason?: string }> {
+  ): Promise<{
+    /** true = handed off as a PR (see outcome); NOT merged or live */
+    applied: boolean
+    outcome?: 'pr-opened' | 'not-promoted'
+    prUrl?: string
+    regressionBlocked?: boolean
+    reason?: string
+  }> {
     const proposal = await this.store.get(proposalId)
     if (!proposal) return { applied: false }
 
@@ -546,8 +553,8 @@ export class GovernanceGate implements GovernanceGateLike {
       targetFile: proposal.targetFile,
       verificationPassed: Boolean(
         (proposal.metadata.verifyResult as any)?.verified ??
-          (proposal.metadata.verifyResult as any)?.passed ??
-          true,
+        (proposal.metadata.verifyResult as any)?.passed ??
+        true,
       ),
     })
     if (!genCheck.passed) {
@@ -650,7 +657,9 @@ export class GovernanceGate implements GovernanceGateLike {
           from,
           to: 'PROMOTED',
           passed: true,
-          reason: result.prUrl ?? 'promoted',
+          reason: result.prUrl
+            ? `PR opened (not merged): ${result.prUrl}`
+            : 'PR opened (not merged)',
         },
         timestamp: Date.now(),
       })
