@@ -311,6 +311,16 @@ export const PLAYBOOK_PATH_ARG_KEYS = [
   'planFile',
 ] as const
 
+/**
+ * Tools whose path argument is optional and defaults to the project root. bash is not listed: its
+ * command can name any path regardless of workdir, so its scope is the bash allowlist, not this one.
+ */
+export const PLAYBOOK_ROOT_DEFAULTING_TOOLS: ReadonlySet<string> = new Set([
+  'glob',
+  'grep',
+  'diagnose',
+])
+
 export function playbookPathCandidates(args: Record<string, JsonValue>): string[] {
   const out: string[] = []
   for (const key of PLAYBOOK_PATH_ARG_KEYS) {
@@ -735,8 +745,17 @@ export class ToolRegistry {
       }
     }
     if (pBox.pathAllowlist.length > 0) {
+      // Tools that silently default to the project root must name an explicit path under a path scope;
+      // otherwise "no path" would mean "the whole repo" and slip past the allowlist.
+      const given = playbookPathCandidates(argsObj)
+      if (given.length === 0 && PLAYBOOK_ROOT_DEFAULTING_TOOLS.has(toolName)) {
+        return {
+          code: 'PLAYBOOK_PATH_REQUIRED',
+          message: `Playbook "${pBox.playbookId}" restricts paths to [${pBox.pathAllowlist.join(', ')}]; "${toolName}" must be given an explicit path (${toolName === 'glob' ? 'cwd' : toolName === 'grep' ? 'path' : 'cwd'}) inside it`,
+        }
+      }
       // Check EVERY path-like argument, not just the first one found.
-      for (const candidatePath of playbookPathCandidates(argsObj)) {
+      for (const candidatePath of given) {
         if (!isPathInAllowlist(candidatePath, pBox.pathAllowlist, cwd)) {
           return {
             code: 'PLAYBOOK_PATH_NOT_ALLOWED',
