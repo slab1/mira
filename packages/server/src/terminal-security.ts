@@ -135,21 +135,41 @@ function tokenizeSandboxedLine(line: string): { ok: true; tokens: string[] } | {
 function blockedSandboxFlags(cmd: string, args: string[]): string | null {
   if (cmd === 'find') {
     for (const a of args) {
-      if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir' || a === '-delete') {
+      if (
+        a === '-exec' ||
+        a === '-execdir' ||
+        a === '-ok' ||
+        a === '-okdir' ||
+        a === '-delete' ||
+        a === '-fprint' ||
+        a === '-fprint0' ||
+        a === '-fprintf' ||
+        a === '-fls'
+      ) {
         return `sandbox: flag "${a}" is not allowed for find in sandboxed mode`
       }
     }
   }
   if (cmd === 'node' || cmd === 'bun') {
+    if (cmd === 'bun' && (args[0] === 'x' || args[0] === 'repl' || args[0] === 'eval')) {
+      return `sandbox: subcommand "${args[0]}" is not allowed for bun in sandboxed mode`
+    }
     for (const a of args) {
+      const flag = a.split('=')[0] ?? a
       if (
-        a === '-e' ||
-        a === '--eval' ||
-        a === '-p' ||
-        a === '--print' ||
-        a === '-r' ||
-        a === '--require' ||
-        a === '--preload'
+        flag === '-e' ||
+        flag === '--eval' ||
+        flag === '-p' ||
+        flag === '--print' ||
+        flag === '-r' ||
+        flag === '--require' ||
+        flag === '--preload' ||
+        flag === '--import' ||
+        flag === '--loader' ||
+        flag === '--experimental-loader' ||
+        flag === '-i' ||
+        flag === '--interactive' ||
+        (/^-[a-zA-Z]+$/.test(flag) && /[epri]/.test(flag.slice(1)))
       ) {
         return `sandbox: flag "${a}" is not allowed for ${cmd} in sandboxed mode`
       }
@@ -157,13 +177,58 @@ function blockedSandboxFlags(cmd: string, args: string[]): string | null {
   }
   if (cmd === 'git') {
     for (const a of args) {
+      const flag = a.split('=')[0] ?? a
       if (
-        a === '-c' ||
-        a.startsWith('--exec-path') ||
-        a.startsWith('--upload-pack') ||
-        a.startsWith('--receive-pack')
+        flag === '-c' ||
+        flag === '-C' ||
+        a.startsWith('-C') ||
+        flag === '--config-env' ||
+        flag === '--exec-path' ||
+        flag === '--upload-pack' ||
+        flag === '--receive-pack' ||
+        flag === '--git-dir' ||
+        flag === '--work-tree' ||
+        flag === '--no-index'
       ) {
         return `sandbox: flag "${a}" is not allowed for git in sandboxed mode`
+      }
+    }
+  }
+  return null
+}
+
+const SANDBOX_ENV_TEMPLATE_ALLOW = new Set(['.env.example', '.env.sample', '.env.template'])
+
+function blockedSandboxPathArgs(args: string[]): string | null {
+  for (const rawArg of args) {
+    if (!rawArg) continue
+    if (rawArg.includes('\0')) return 'sandbox: null byte in argument is not allowed'
+    const normalized = rawArg.replace(/\\/g, '/')
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(normalized)) {
+      return `sandbox: path traversal "${rawArg}" is not allowed`
+    }
+    if (/^~(?:\/|$)/.test(normalized)) {
+      return `sandbox: home directory path "${rawArg}" is not allowed`
+    }
+    if (/^\/(?:etc|root|proc|sys|home|Users)(?:\/|$)/i.test(normalized)) {
+      return `sandbox: protected host path "${rawArg}" is not allowed`
+    }
+    const segs = normalized.split('/').filter(Boolean)
+    for (const seg of segs) {
+      const lower = seg.toLowerCase()
+      if (lower === '.ssh' || lower === '.aws' || lower === 'mira.db') {
+        return `sandbox: sensitive path "${rawArg}" is not allowed`
+      }
+      if (lower === '.env' || (lower.startsWith('.env.') && !SANDBOX_ENV_TEMPLATE_ALLOW.has(lower))) {
+        return `sandbox: sensitive env file "${rawArg}" is not allowed`
+      }
+      if (
+        lower.endsWith('.pem') ||
+        lower.endsWith('.key') ||
+        lower.endsWith('.p12') ||
+        lower.endsWith('.pfx')
+      ) {
+        return `sandbox: sensitive key/certificate file "${rawArg}" is not allowed`
       }
     }
   }
@@ -193,6 +258,9 @@ export function parseSandboxedCommand(
   if (cmd.includes('/') || cmd.includes('\\')) {
     return { ok: false, error: `sandbox: path-qualified command "${cmd}" is not allowed` }
   }
+
+  const pathArgErr = blockedSandboxPathArgs(args)
+  if (pathArgErr) return { ok: false, error: pathArgErr }
 
   if (SANDBOX_BUILTINS.has(cmd)) {
     return { ok: true, kind: 'builtin', cmd, args }

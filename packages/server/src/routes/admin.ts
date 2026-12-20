@@ -17,6 +17,7 @@ import {
   buildViolationReport,
   resolveRetentionDays,
 } from '../compliance/index.js'
+import { isProduction } from '../auth/dev-mode.js'
 
 const ownerSchema = z
   .string()
@@ -67,13 +68,26 @@ export function mountAdminRoutes(
   const isAdmin = (c: { req: { header: (n: string) => string | undefined } }): boolean => {
     if (!REQUIRED_TOKEN && API_KEY_OWNERS.size === 0) {
       // Open/dev mode: only allow admin on loopback, otherwise 401 (P3-2).
-      // A public bind (HOST=0.0.0.0 or any non-loopback) must NEVER open admin
-      // without auth — the strict gate below applies to 0.0.0.0 too. The only
-      // way to open admin on a non-loopback bind is the explicit operator
-      // opt-out MIRA_STRICT_AUTH=0 (still warned).
+      // A public bind (HOST=0.0.0.0 or any non-loopback), production mode, or
+      // proxied/non-loopback Host must NEVER open admin without auth unless
+      // MIRA_STRICT_AUTH=0 is explicitly set.
       const host = process.env.HOST ?? '127.0.0.1'
       const strictLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
-      if (!strictLoopback && process.env.MIRA_STRICT_AUTH !== '0') {
+      const hasProxyHeaders = Boolean(
+        c.req.header('x-forwarded-for') ||
+          c.req.header('x-forwarded-host') ||
+          c.req.header('forwarded'),
+      )
+      const reqHostRaw = (c.req.header('host') ?? '').split(',')[0].trim().toLowerCase()
+      const reqHostBare = reqHostRaw.startsWith('[')
+        ? reqHostRaw.replace(/\]:\d+$/, '').replace(/^\[|\]$/g, '')
+        : reqHostRaw.replace(/:\d+$/, '')
+      const reqLoopback =
+        !reqHostBare || reqHostBare === '127.0.0.1' || reqHostBare === 'localhost' || reqHostBare === '::1'
+      if (
+        (!strictLoopback || isProduction() || hasProxyHeaders || !reqLoopback) &&
+        process.env.MIRA_STRICT_AUTH !== '0'
+      ) {
         return false
       }
       if (!adminOpenWarned) {

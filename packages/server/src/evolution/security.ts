@@ -38,7 +38,11 @@ const SECRET_PATTERNS: Array<{ re: RegExp; msg: string }> = [
   { re: /api_key/i, msg: "patch contains api_key literal — possible secret" },
   { re: /password\s*[:=]/i, msg: "patch contains password — secret" },
   { re: /secret\s*[:=]/i, msg: "patch contains secret — possible leak" },
-  { re: /-----BEGIN (RSA )?PRIVATE KEY-----/, msg: "patch contains private key" },
+  { re: /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/, msg: "patch contains private key" },
+  { re: /sk-(proj-)?[A-Za-z0-9]{20,}/, msg: "patch contains OpenAI API key — secret leak risk" },
+  { re: /sk-ant-[A-Za-z0-9\-]{20,}/, msg: "patch contains Anthropic API key — secret leak risk" },
+  { re: /ghp_[A-Za-z0-9]{36,}/, msg: "patch contains GitHub token — secret leak risk" },
+  { re: /AKIA[0-9A-Z]{16}/, msg: "patch contains AWS access key — secret leak risk" },
 ]
 
 const PERMISSION_PATTERNS: Array<{ re: RegExp; msg: string }> = [
@@ -49,7 +53,18 @@ const PERMISSION_PATTERNS: Array<{ re: RegExp; msg: string }> = [
   { re: /\bsudo\b/i, msg: "permission escalation: sudo" },
   { re: /blockedCommands\s*:\s*\[\]/i, msg: "permission escalation: clears blockedCommands" },
   { re: /allowedRoots\s*:\s*\[.*\/.*\]/i, msg: "permission escalation: widens allowedRoots to / (needs review)" },
+  { re: /rejectUnauthorized\s*:\s*false/i, msg: "permission escalation: disables TLS certificate verification" },
 ]
+
+function extractAddedDiffText(text: string): string {
+  const lines = text.split("\n")
+  const isDiff = lines.some((l) => /^(diff --git |--- |\+\+\+ |@@ )/.test(l))
+  if (!isDiff) return text
+  return lines
+    .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+    .map((l) => l.slice(1))
+    .join("\n")
+}
 
 export class SecurityValidator {
   private bus?: Bus
@@ -58,14 +73,15 @@ export class SecurityValidator {
   validate(patch: string, changedFiles?: string[]): SecurityResult {
     const findings: string[] = []
     const text = String(patch ?? "")
+    const added = extractAddedDiffText(text)
 
     // secrets
     for (const { re, msg } of SECRET_PATTERNS) {
-      if (re.test(text)) findings.push(msg)
+      if (re.test(added)) findings.push(msg)
     }
     // permission escalation
     for (const { re, msg } of PERMISSION_PATTERNS) {
-      if (re.test(text)) findings.push(msg)
+      if (re.test(added)) findings.push(msg)
     }
     // protected control-plane & test/assertion weakening checks
     for (const hit of detectControlPlaneTampering(text, changedFiles)) {
@@ -73,9 +89,14 @@ export class SecurityValidator {
     }
     // static checks — treat external web content as untrusted (§10)
     if (text.length > 5000) findings.push("static: patch >5k chars — large blast radius, needs review")
-    if (/eval\s*\(|Function\s*\(|child_process|execSync/i.test(text)) findings.push("static: patch uses eval/child_process — code injection risk")
+    if (/(?:\beval|\bFunction|\bchild_process|\bexecSync|\bexec|\bspawnSync)\s*\(|\bchild_process\b/i.test(added)) {
+      findings.push("static: patch uses eval/child_process — code injection risk")
+    }
+    if (/\.(?:innerHTML|outerHTML)\s*=|dangerouslySetInnerHTML/i.test(added)) {
+      findings.push("static: patch introduces unescaped HTML sink — injection risk")
+    }
     // fail closed on secrets, permission escalation, code injection, control-plane tampering, or test weakening
-    const hasSecret = findings.some((f) => /secret|MIRA_TOKEN|API_KEY|private key|mira\.env|password/i.test(f))
+    const hasSecret = findings.some((f) => /secret|MIRA_TOKEN|API_KEY|private key|mira\.env|password|token/i.test(f))
     const hasEscalation = findings.some((f) => /permission escalation/i.test(f))
     const hasInjection = findings.some((f) => /eval|injection/i.test(f))
     const hasControlPlaneTamper = findings.some((f) =>

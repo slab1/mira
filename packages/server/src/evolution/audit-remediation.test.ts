@@ -737,6 +737,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
         proposalId: 'p_unverified',
         patchHash: 'abcdef123456',
         verification: { verified: false },
+        targetFiles: ['packages/server/src/evolution/candidate.ts'],
       }).staged,
     ).toBe(false)
     expect(
@@ -744,6 +745,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
         proposalId: 'p_heuristic',
         patchHash: 'abcdef123456',
         verification: { verified: true, provenance: 'heuristic' },
+        targetFiles: ['packages/server/src/evolution/candidate.ts'],
       }).staged,
     ).toBe(false)
 
@@ -752,6 +754,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
       proposalId: 'p_real',
       patchHash: '9f8e7d6c5b4a3210',
       verification: { verified: true, provenance: 'measured' },
+      targetFiles: ['packages/server/src/evolution/candidate.ts'],
     })
     expect(staged.staged).toBe(true)
     const up = await evo.upgrade()

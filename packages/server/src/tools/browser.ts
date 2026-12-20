@@ -69,7 +69,17 @@ async function getBrowser(): Promise<Browser | null> {
 async function getPage(): Promise<Page | null> {
   const browser = await getBrowser()
   if (!browser) return null
-  return browser.newPage()
+  const page = await browser.newPage()
+  try {
+    await page.route('**/*', (route: any) => {
+      const reqUrl = String(route.request?.()?.url?.() ?? '')
+      if (reqUrl === 'about:blank' || validateBrowserUrl(reqUrl).ok) {
+        return route.continue()
+      }
+      return route.abort('blockedbyclient')
+    })
+  } catch {}
+  return page
 }
 
 // ── Schema ─────────────────────────────────────────────────────────
@@ -217,11 +227,30 @@ async function pwFetch(url: string, maxChars: number): Promise<JsonValue> {
 }
 
 async function nativeFetch(url: string, maxChars: number): Promise<JsonValue> {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mira/0.1 (+https://mira.ai)' },
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!res.ok) throw new Error(`Browser fetch failed: ${res.status} ${res.statusText} for ${url}`)
+  const MAX_REDIRECTS = 5
+  let currentUrl = url
+  let res: Response | null = null
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const check = validateBrowserUrl(currentUrl)
+    if (!check.ok) {
+      throw new Error(check.error ?? `Blocked URL: ${currentUrl}`)
+    }
+    res = await fetch(currentUrl, {
+      headers: { 'User-Agent': 'Mira/0.1 (+https://mira.ai)' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (!loc) throw new Error(`Redirect (${res.status}) missing Location header`)
+      if (hop === MAX_REDIRECTS) throw new Error(`Too many redirects (>${MAX_REDIRECTS})`)
+      currentUrl = new URL(loc, currentUrl).toString()
+      continue
+    }
+    break
+  }
+  if (!res) throw new Error(`Browser fetch failed for ${url}`)
+  if (!res.ok) throw new Error(`Browser fetch failed: ${res.status} ${res.statusText} for ${currentUrl}`)
   const html = await res.text()
   const { text, truncated } = stripHtml(html, maxChars)
   return { url, content: text, truncated, via: 'fetch' } as JsonValue

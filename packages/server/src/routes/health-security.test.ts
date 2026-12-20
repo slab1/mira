@@ -143,4 +143,44 @@ describe('Security hardening — token endpoints, security headers, origin polic
     expect(isOriginAllowed('https://mira.internal:9999', 'mira.internal:8443')).toBe(false)
     expect(isOriginAllowed('vscode-webview://abc\r\nX-Injected: 1')).toBe(false)
   })
+
+  test('control-plane protects workspace, permission, and core routes and evolution validator flags added hazards', async () => {
+    const { isProtectedControlPlanePath } = await import('../evolution/control-plane.js')
+    const { SecurityValidator } = await import('../evolution/security.js')
+    const { mountAdminRoutes } = await import('./admin.js')
+    const { createDatabase, migrate } = await import('../storage/db.js')
+
+    expect(isProtectedControlPlanePath('packages/server/src/workspace/isolation-policy.ts')).toBe(true)
+    expect(isProtectedControlPlanePath('packages/server/src/permission/index.ts')).toBe(true)
+    expect(isProtectedControlPlanePath('packages/server/src/routes/health.ts')).toBe(true)
+
+    const validator = new SecurityValidator()
+    const res = validator.validate('+++ b/src/foo.ts\n+el.innerHTML = body\n+const k = "ghp_123456789012345678901234567890123456"')
+    expect(res.passed).toBe(false)
+    expect(res.findings.length).toBeGreaterThanOrEqual(2)
+
+    // Open-mode admin blocks forwarded/proxied requests even on local dev
+    process.env.NODE_ENV = 'development'
+    process.env.HOST = '127.0.0.1'
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const adminApp = new Hono<{ Variables: { requestId: string } }>()
+    mountAdminRoutes(adminApp, {
+      db,
+      REQUIRED_TOKEN: '',
+      API_KEY_OWNERS: new Map(),
+      API_KEY_CREDENTIAL_ROLES: new Map(),
+      API_KEY_EXPIRES_AT: new Map(),
+      API_KEY_REVOKED_AT: new Map(),
+      LEGACY_API_KEY_ROLES: new Map(),
+      resolveOwner: () => undefined,
+      resolveRole: () => 'operator',
+      bearerOf: () => '',
+      sessionOwnerCache: new Map(),
+    })
+    const proxiedRes = await adminApp.request('/admin/api-keys', {
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+    })
+    expect(proxiedRes.status).toBe(401)
+  })
 })

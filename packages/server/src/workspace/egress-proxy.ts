@@ -8,11 +8,13 @@
  */
 
 import * as net from 'node:net'
+import { lookup } from 'node:dns/promises'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { getWorkspaceSocketPath } from '../sandbox/rootfs-manager.js'
 import { recordIsolationAudit } from './isolation-audit.js'
 import { validateOutboundAccess, type NetworkPolicySpec } from './network-policy.js'
+import { isBlockedFetchUrl } from '../guardrails/index.js'
 
 export interface EgressProxyOptions {
   workspaceId: string
@@ -88,14 +90,16 @@ export class WorkspaceEgressProxy {
       client.removeListener('data', onData)
       const head = buffer.subarray(0, headerEnd).toString('utf-8')
       const remainder = buffer.subarray(headerEnd + 4)
-      this.dispatchRequest(client, head, remainder)
+      void this.dispatchRequest(client, head, remainder).catch(() => {
+        if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+      })
     }
 
     client.on('data', onData)
     client.on('error', () => client.destroy())
   }
 
-  private dispatchRequest(client: net.Socket, head: string, remainder: Buffer): void {
+  private async dispatchRequest(client: net.Socket, head: string, remainder: Buffer): Promise<void> {
     const lines = head.split('\r\n')
     const requestLine = lines[0] ?? ''
     const parts = requestLine.trim().split(/\s+/)
@@ -154,7 +158,52 @@ export class WorkspaceEgressProxy {
       return
     }
 
-    const upstream = net.createConnection({ host: connectHost, port: connectPort }, () => {
+    // DNS-rebinding defense: resolve hostname before connecting, reject if any returned IP is
+    // loopback/private/metadata, and connect directly to the verified IP.
+    let targetIp = connectHost
+    if (net.isIP(connectHost) === 0) {
+      let resolved: Array<{ address: string; family: number }>
+      try {
+        resolved = await lookup(connectHost, { all: true })
+      } catch {
+        if (!client.destroyed) {
+          client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+        }
+        return
+      }
+      if (resolved.length === 0) {
+        if (!client.destroyed) {
+          client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+        }
+        return
+      }
+      for (const entry of resolved) {
+        const ipUrl = entry.address.includes(':')
+          ? `http://[${entry.address}]/`
+          : `http://${entry.address}/`
+        const ipBlock = isBlockedFetchUrl(ipUrl)
+        if (ipBlock) {
+          recordIsolationAudit({
+            category: 'network-policy',
+            action: 'egress_proxy_deny',
+            allowed: false,
+            workspaceId: this.workspaceId,
+            sessionId: this.sessionId ?? null,
+            reason: `DNS resolved to blocked address: ${ipBlock}`,
+            metadata: { method, host: connectHost, resolvedIp: entry.address, port: connectPort },
+          })
+          if (!client.destroyed) {
+            client.end(
+              `HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${ipBlock}`,
+            )
+          }
+          return
+        }
+      }
+      targetIp = resolved[0]!.address
+    }
+
+    const upstream = net.createConnection({ host: targetIp, port: connectPort }, () => {
       this.sockets.add(upstream)
       upstream.once('close', () => this.sockets.delete(upstream))
 

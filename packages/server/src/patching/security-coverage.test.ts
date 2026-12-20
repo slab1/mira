@@ -119,4 +119,31 @@ describe('SecurityScanner — code injection coverage', () => {
     const suggestions = scanner.hardeningSuggestions(issues)
     expect(suggestions.length).toBeGreaterThan(0)
   })
+
+  test('detects multi-line dangerous calls and sanitizer-prefix call evasion', () => {
+    const multiEval = [
+      '+++ b/src/eval.ts',
+      '+const x = eval(',
+      '+  userInput',
+      '+)',
+    ].join('\n')
+    expect(blocking(multiEval).map((i) => i.kind)).toContain('code-eval')
+
+    const multiExec = [
+      '+++ b/src/exec.ts',
+      '+exec(',
+      '+  userCmd',
+      '+)',
+    ].join('\n')
+    expect(blocking(multiExec).map((i) => i.kind)).toContain('command-injection')
+
+    const multiXss = [
+      '+++ b/src/ui.ts',
+      '+el.innerHTML =',
+      '+  userControlled',
+    ].join('\n')
+    expect(blocking(multiXss).map((i) => i.kind)).toContain('xss')
+
+    expect(blocking('el.innerHTML = sanitized(req.body)').map((i) => i.kind)).toContain('xss')
+  })
 })

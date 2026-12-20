@@ -134,7 +134,7 @@ function isDynamicArg(arg: string): boolean {
  * `el.innerHTML = sanitizedHtml` is not reported — the author has already made
  * that call, and re-litigating it on every diff is how a gate gets bypassed.
  */
-const PRE_SANITIZED = /^(saniti[sz]ed|escaped|encoded|trusted|safe|clean)/i
+const PRE_SANITIZED = /^(saniti[sz]ed|escaped|encoded|trusted|safe|clean)[A-Za-z0-9_$]*$/i
 
 /** Pull the argument text of the first `sink(` call on a line. */
 function sinkArg(line: string, sink: string): string | null {
@@ -499,15 +499,34 @@ export class SecurityScanner {
   scanCode(text: string): SecurityIssue[] {
     const out: SecurityIssue[] = []
     const seen = new Set<string>()
-    for (const line of candidateLines(text)) {
-      // Strip line comments so documentation about eval() isn't flagged.
-      const trimmed = line.trim()
-      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+    const cleanLines = candidateLines(text)
+      .map((l) => l.trim())
+      .filter((t) => t.length > 0 && !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*'))
+
+    // Fold multi-line function calls and assignments (e.g. `eval(\n userInput\n)` or `el.innerHTML =\n x`)
+    const foldedStatements: string[] = []
+    let buf = ''
+    let parenDepth = 0
+    for (const line of cleanLines) {
+      buf = buf ? `${buf} ${line}` : line
+      for (const ch of line) {
+        if (ch === '(') parenDepth++
+        else if (ch === ')' && parenDepth > 0) parenDepth--
+      }
+      const continues = parenDepth > 0 || /[=+,(]$/.test(line)
+      if (!continues) {
+        foldedStatements.push(buf)
+        buf = ''
+      }
+    }
+    if (buf) foldedStatements.push(buf)
+
+    for (const stmt of [...cleanLines, ...foldedStatements]) {
       for (const rule of CODE_RULES) {
         if (seen.has(rule.kind)) continue
         let hit = false
         try {
-          hit = rule.test(trimmed)
+          hit = rule.test(stmt)
         } catch {
           hit = false
         }
@@ -518,7 +537,7 @@ export class SecurityScanner {
               rule.kind,
               rule.severity,
               rule.detail,
-              line.trim().slice(0, 200),
+              stmt.slice(0, 200),
               rule.suggestion,
             ),
           )
