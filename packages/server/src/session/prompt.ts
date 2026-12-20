@@ -51,7 +51,7 @@ import {
   type LoadedPlaybookEntry,
 } from '../playbooks/loader.js'
 import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
-import { MUTATING_TOOLS, unverifiedEditNote } from './completion-claim.js'
+import { MUTATING_TOOLS, toolResultSucceeded, unverifiedEditNote } from './completion-claim.js'
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
 import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
@@ -4306,7 +4306,7 @@ export class SessionPrompt {
         // ── finish-step: append tool results to context for next iteration ──
         messages.push({ role: 'assistant', content: stepText, toolCalls })
         for (const tr of toolResults) {
-          if (!tr.isError && MUTATING_TOOLS.has(tr.name)) successfulMutationCount++
+          if (MUTATING_TOOLS.has(tr.name) && toolResultSucceeded(tr)) successfulMutationCount++
           messages.push({
             role: 'tool',
             toolCallID: tr.toolCallID,

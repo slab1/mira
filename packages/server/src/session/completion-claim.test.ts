@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   claimsFileChange,
   MUTATING_TOOLS,
+  toolResultSucceeded,
   UNVERIFIED_EDIT_NOTE,
   unverifiedEditNote,
 } from './completion-claim.js'
@@ -40,5 +41,15 @@ describe('completion-claim guard', () => {
   test('mutating set covers write-type tools and bash', () => {
     for (const n of ['write', 'edit', 'patch', 'bash']) expect(MUTATING_TOOLS.has(n)).toBe(true)
     expect(MUTATING_TOOLS.has('read')).toBe(false)
+  })
+
+  test('refused or errored tool results do not count as success', () => {
+    expect(toolResultSucceeded({ isError: false, result: { ok: true, replaced: 1 } })).toBe(true)
+    expect(toolResultSucceeded({ isError: false, result: { ok: false, error: 'no match' } })).toBe(
+      false,
+    )
+    expect(toolResultSucceeded({ isError: false, result: { error: 'denied' } })).toBe(false)
+    expect(toolResultSucceeded({ isError: true, result: { ok: true } })).toBe(false)
+    expect(toolResultSucceeded({ isError: false, result: 'done' })).toBe(true)
   })
 })

@@ -32,3 +32,15 @@ export function unverifiedEditNote(text: string, successfulMutations: number): s
   if (text.includes(UNVERIFIED_EDIT_NOTE)) return null
   return claimsFileChange(text) ? UNVERIFIED_EDIT_NOTE : null
 }
+
+/** True when a tool result counts as a real success: not an error, and not an `ok:false` / `error` payload. */
+export function toolResultSucceeded(tr: { isError: boolean; result: unknown }): boolean {
+  if (tr.isError) return false
+  const r = tr.result
+  if (r && typeof r === 'object' && !Array.isArray(r)) {
+    const o = r as Record<string, unknown>
+    if (o.ok === false) return false
+    if (typeof o.error === 'string' && o.error.length > 0) return false
+  }
+  return true
+}
