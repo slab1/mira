@@ -40,6 +40,10 @@ on:
         description: 'Only run the first N tasks (empty = all 20)'
         required: false
         type: string
+      max_steps:
+        description: 'Agent step budget per task (empty = suite default: 6 stage1, 10 tools)'
+        required: false
+        type: string
       profile:
         description: 'baseline = Stage 1 harness; lean-readonly = Stage 2 default-deny read-only profile'
         required: true
@@ -153,9 +157,11 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           SUITE: ${{ inputs.suite }}
           PROFILE: ${{ inputs.profile }}
+          MAX_STEPS: ${{ inputs.max_steps }}
         run: |
           args=(--live --model "$MODEL" --reps "$REPS" --suite "$SUITE" --profile "$PROFILE" --out ../../eval-out)
           if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          if [ -n "$MAX_STEPS" ]; then args+=(--max-steps "$MAX_STEPS"); fi
           bun scripts/bench-baseline.ts "${args[@]}"
       - name: Publish summary
         if: always()
