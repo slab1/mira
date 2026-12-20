@@ -153,7 +153,7 @@ export class PatchingEngine {
     this.verifier = new Verifier({ rootDir, ...(config.verifier ?? {}) })
     this.applier = new Applier(
       { bus: deps.bus, knowledge: deps.knowledge, db: deps.db },
-      { rootDir, dryRun: config.dryRun ?? false, ...(config.applier ?? {}) },
+      { rootDir, dryRun: config.dryRun ?? false, allowWrite: true, ...(config.applier ?? {}) },
     )
     this.latency = new LatencyTracker(config.latencyBudget)
     this.security = new SecurityScanner(config.security)

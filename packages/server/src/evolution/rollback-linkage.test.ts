@@ -139,7 +139,7 @@ describe('applier records pre-images under the marker session', () => {
     const { Applier } = await import('../patching/applier.js')
     const target = join(dir, 'mod.ts')
     writeFileSync(target, 'ORIGINAL', 'utf-8')
-    const applier = new Applier({ db, bus: new Bus() }, { rootDir: dir })
+    const applier = new Applier({ db, bus: new Bus() }, { rootDir: dir, allowWrite: true })
     const res = await applier.apply(
       {
         id: 'patch_link1',
