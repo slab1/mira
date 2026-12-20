@@ -93,16 +93,16 @@ function checkGitWorkspaceClean(cwd?: string): boolean | null {
 }
 
 function countSessionSnapshots(db: MiraDB | undefined, sessionID: string, sinceTs?: number): number {
-  if (!db) return 0
+  if (!db) return -1
   try {
     const sqlite = (db as unknown as { sqlite?: { prepare?: (q: string) => { get: (...a: unknown[]) => unknown } } }).sqlite
-    if (typeof sqlite?.prepare !== 'function') return 0
+    if (typeof sqlite?.prepare !== 'function') return -1
     const row = sqlite
       .prepare('SELECT COUNT(*) AS cnt FROM file_snapshots WHERE session_id = ? AND created_at >= ?')
       .get(sessionID, sinceTs ?? 0) as { cnt?: number } | undefined
     return Number(row?.cnt ?? 0)
   } catch {
-    return 0
+    return -1
   }
 }
 
@@ -120,7 +120,7 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
   const checkResults: Record<string, boolean> = {}
   const unresolvedRisks: string[] = []
 
-  const snapshotCount = countSessionSnapshots(db, input.sessionID, turnStartedAt)
+  const snapshotCount = countSessionSnapshots(db, input.sessionID, turnStartedAt) as number
   const gitCleanFromRepo = input.gitDiffEmpty !== undefined ? input.gitDiffEmpty : checkGitWorkspaceClean(cwd)
   const effectiveGitDiffEmpty = gitCleanFromRepo === true
 

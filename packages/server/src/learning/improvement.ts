@@ -92,7 +92,7 @@ export class ImprovementEngine {
       rootDir: resolveMiraRepoRoot(config.rootDir),
       minInsightRelevance: config.minInsightRelevance ?? 0.5,
       failureRateThreshold: config.failureRateThreshold ?? 0.3,
-      dryRun: config.dryRun ?? false,
+      dryRun: config.dryRun ?? true,
     }
   }
 
@@ -375,10 +375,6 @@ export class ImprovementEngine {
       console.log(`[learning:improvement] skip apply — not verified: ${imp.id}`)
       return false
     }
-    if (this.config.dryRun) {
-      console.log(`[learning:improvement] dryRun — would apply ${imp.id} → ${imp.targetFile}`)
-      return true
-    }
     if (!imp.targetFile) return false
     const abs = safeWorkspacePath(resolve(this.config.rootDir, imp.targetFile), this.config.rootDir)
     if (!abs) {
@@ -389,6 +385,10 @@ export class ImprovementEngine {
     if (protectedReason) {
       console.log(`[learning:improvement] ${protectedReason} — skip ${imp.id}`)
       return false
+    }
+    if (this.config.dryRun) {
+      console.log(`[learning:improvement] dryRun — would apply ${imp.id} → ${imp.targetFile}`)
+      return true
     }
     const file = Bun.file(abs)
     if (!(await file.exists())) {

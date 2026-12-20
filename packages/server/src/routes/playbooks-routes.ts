@@ -425,7 +425,10 @@ export function mountPlaybookRoutes(
         const row = deps.db.sqlite
           .prepare('SELECT owner_id, org_id FROM sessions WHERE id = ?')
           .get(sessionID) as { owner_id?: string | null; org_id?: string | null } | undefined
-        if (row && row.owner_id) {
+        if (!row) {
+          return c.json({ ok: false, error: 'Session not found' }, 404)
+        }
+        if (row.owner_id) {
           const visible = sessionVisibleTo(
             { ownerID: row.owner_id, orgID: row.org_id ?? null },
             auth.owner,
