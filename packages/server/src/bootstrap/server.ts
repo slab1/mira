@@ -483,7 +483,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     requireAuth,
   })
 
-  mountCanaryRoutes(app, { manager: canary })
+  mountCanaryRoutes(app, { manager: canary, resolveOwner, resolveRole, bearerOf })
   mountMemoryEvolutionRoutes(app, {
     db,
     bus,
