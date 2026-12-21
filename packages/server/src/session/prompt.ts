@@ -3022,6 +3022,10 @@ export class SessionPrompt {
           bashAllowlist: pb.toolbox.bashAllowlist,
           pathAllowlist: effectivePathAllowlist,
           budgetCaps: pb.toolbox.budgetCaps,
+          // Step order / stop-on-failure is enforced only for playbooks that require it.
+          ...(pb.proof.requiredChecks.includes('steps_completed')
+            ? { stepGate: { steps: pb.steps, getCalls: () => observedPlaybookToolCalls } }
+            : {}),
         }
 
         const preflight = assessPreflight(pb, opts.userText, opts.preflightAnswers ?? {}, {

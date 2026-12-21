@@ -21,6 +21,7 @@ import { z } from 'zod'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { playbookPatchTargets } from '../playbooks/patch-targets.js'
+import { checkStepGate } from '../playbooks/step-state.js'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
@@ -784,6 +785,10 @@ export class ToolRegistry {
           }
         }
       }
+    }
+    if (pBox.stepGate) {
+      const stepViolation = checkStepGate(toolName, pBox.stepGate)
+      if (stepViolation) return stepViolation
     }
     return null
   }
