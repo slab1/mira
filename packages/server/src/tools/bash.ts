@@ -91,7 +91,10 @@ export const bashTool = {
     if (ws) {
       if (ws.isMiraCoreDev || ws.autonomyLevel === 'L5') {
         try {
-          verifyL5LeaseActive(ws.l5LeaseId)
+          verifyL5LeaseActive(ws.l5LeaseId, {
+            branch: ws.branch,
+            sessionId: ctx.sessionID,
+          })
         } catch (err) {
           return {
             stdout: '',

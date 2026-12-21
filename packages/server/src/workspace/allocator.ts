@@ -120,7 +120,10 @@ export class WorkspaceAllocator {
     }
 
     if (isL5Dev) {
-      verifyL5LeaseActive(options.l5LeaseId)
+      verifyL5LeaseActive(options.l5LeaseId, {
+        branch: options.branch,
+        sessionId: options.sessionId,
+      })
       if (!options.branch || options.branch === 'main' || options.branch === 'master' || !options.branch.startsWith('mira/dev-')) {
         throw new WorkspaceAuthorizationError(
           `L5 Mira development workspace requires a dedicated "mira/dev-*" feature branch (got "${options.branch ?? 'unset'}")`,

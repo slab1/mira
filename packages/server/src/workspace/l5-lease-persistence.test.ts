@@ -155,9 +155,9 @@ describe('SEC-2: Persistent SQLite L5 maintainer leases & revocation', () => {
     expect(() => verifyL5LeaseActive(lease.leaseId, { branch: 'mira/dev-two' })).toThrow(
       /branch mismatch/i,
     )
-    expect(() => verifyL5LeaseActive(lease.leaseId, { sessionId: 'sess-two' })).toThrow(
-      /session mismatch/i,
-    )
+    expect(() =>
+      verifyL5LeaseActive(lease.leaseId, { branch: 'mira/dev-one', sessionId: 'sess-two' }),
+    ).toThrow(/session mismatch/i)
     expect(verifyL5LeaseActive(lease.leaseId, { branch: 'mira/dev-one', sessionId: 'sess-one' }).leaseId).toBe(
       lease.leaseId,
     )
@@ -221,5 +221,101 @@ describe('SEC-2: Persistent SQLite L5 maintainer leases & revocation', () => {
     reader.sqlite.close()
     expect(() => verifyL5LeaseActive(lease.leaseId)).toThrow()
     writer.sqlite.close()
+  })
+
+  test('SEC2-09: omitting scope on a scoped lease fails closed and ToolRegistry.execute blocks cross-branch/session replay', async () => {
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    attachL5LeaseStore(db)
+
+    const lease = authorizeAndIssueL5Lease({
+      maintainerToken: 'maint-secret-token',
+      actorId: 'alice',
+      branch: 'mira/dev-bound',
+      sessionId: 'sess-bound',
+    })
+
+    // Omitting scope on a bound lease must fail closed
+    expect(() => verifyL5LeaseActive(lease.leaseId)).toThrow(/branch mismatch/i)
+    expect(() => verifyL5LeaseActive(lease.leaseId, { branch: 'mira/dev-bound' })).toThrow(
+      /session mismatch/i,
+    )
+    expect(
+      verifyL5LeaseActive(lease.leaseId, { branch: 'mira/dev-bound', sessionId: 'sess-bound' })
+        .leaseId,
+    ).toBe(lease.leaseId)
+
+    // ToolRegistry.execute must deny cross-session and cross-branch replay
+    const { ToolRegistry } = await import('../tools/registry.js')
+    const { Bus } = await import('../bus/index.js')
+    const { PermissionManager } = await import('../permission/index.js')
+    const { z } = await import('zod')
+    const reg = new ToolRegistry({
+      db,
+      bus: new Bus(),
+      permissions: new PermissionManager({ '*': 'allow' }),
+      gateway: {
+        stream: () => Promise.resolve((async function* () {})()),
+        complete: async () => ({ text: '' }),
+        summarize: async () => '',
+        listModels: async () => [],
+        stats: () => ({
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUSD: 0,
+          avgLatencyMs: 0,
+          byModel: {},
+        }),
+      },
+    })
+    reg.register({
+      name: 'noop',
+      description: 'noop',
+      category: 'other',
+      schema: z.object({}),
+      execute: async () => 'ok',
+    })
+
+    const baseWs = {
+      workspaceId: 'ws-l5',
+      projectId: 'p1',
+      projectName: 'Mira',
+      repositoryPath: tempDir,
+      workingDirectory: tempDir,
+      branch: 'mira/dev-bound',
+      isolationMode: 'worktree',
+      rolePolicy: 'writable',
+      status: 'active',
+      autonomyLevel: 'L5',
+      trustClass: 'trusted-local',
+      executionProfile: 'trusted-local',
+      isMiraCoreDev: true,
+      l5LeaseId: lease.leaseId,
+      sessionId: 'sess-bound',
+      metadata: {},
+    } as never
+
+    await expect(
+      reg.execute('noop', {}, {
+        sessionID: 'sess-other',
+        messageID: 'm1',
+        signal: new AbortController().signal,
+        cwd: tempDir,
+        workspaceContext: baseWs,
+      }),
+    ).rejects.toThrow(/session mismatch/i)
+
+    await expect(
+      reg.execute('noop', {}, {
+        sessionID: 'sess-bound',
+        messageID: 'm2',
+        signal: new AbortController().signal,
+        cwd: tempDir,
+        workspaceContext: { ...(baseWs as object), branch: 'mira/dev-other' } as never,
+      }),
+    ).rejects.toThrow(/branch mismatch/i)
+
+    db.sqlite.close()
   })
 })

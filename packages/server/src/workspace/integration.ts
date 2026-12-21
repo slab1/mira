@@ -288,7 +288,10 @@ export class WorkspaceIntegration {
   ): PromoteResult {
     if (context.isMiraCoreDev || context.autonomyLevel === 'L5') {
       try {
-        verifyL5LeaseActive(context.l5LeaseId)
+        verifyL5LeaseActive(context.l5LeaseId, {
+          branch: context.branch,
+          sessionId: context.sessionId,
+        })
       } catch (err) {
         return {
           ok: false,

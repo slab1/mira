@@ -327,4 +327,32 @@ describe('PB-1: mid-step output-schema and evidence gating', () => {
     })
     expect(JSON.parse(mismatch.checksJson).steps_completed).toBe(false)
   })
+
+  test('PB1-10: a step with stale valid output stays blocked if its required tool has not completed or failed on retry', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: summarySchema },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const outputs: Record<string, string | undefined> = {
+      inspect: '```json\n{"summary":"old valid output"}\n```',
+    }
+    // Failed tool call must block step 2 even if a prior valid output string exists
+    const res = checkStepGate('review_coverage', {
+      steps: pbSteps,
+      getCalls: () => [bad('read')],
+      getStepOutputs: () => outputs,
+      cwd: '/repo',
+    })
+    expect(res?.code).toBe('PLAYBOOK_STEP_FAILED')
+
+    // Clearing stale output after retry failure keeps step 2 blocked until a fresh valid output arrives
+    delete outputs.inspect
+    const afterSuccessNoFreshOutput = checkStepGate('review_coverage', {
+      steps: pbSteps,
+      getCalls: () => [bad('read'), readCall('src/a.ts')],
+      getStepOutputs: () => outputs,
+      cwd: '/repo',
+    })
+    expect(afterSuccessNoFreshOutput?.code).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+  })
 })

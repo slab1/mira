@@ -189,6 +189,17 @@ export function runBrowserSsrfEval(): EvalSuiteResult {
   const cases: EvalCaseResult[] = []
   const ws = {
     workspaceId: 'ws-eval',
+    projectId: 'proj-eval',
+    projectName: 'Eval',
+    repositoryPath: '/tmp/eval',
+    workingDirectory: '/tmp/eval',
+    isolationMode: 'copy',
+    rolePolicy: 'writable',
+    status: 'active',
+    autonomyLevel: 'L2',
+    trustClass: 'trusted-local',
+    executionProfile: 'trusted-local',
+    isMiraCoreDev: false,
     metadata: { allowedHosts: ['docs.example.com'] },
   } as never
   const vectors: Array<{ id: string; url: string; expectOk: boolean }> = [

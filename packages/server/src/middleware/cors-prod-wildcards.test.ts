@@ -35,8 +35,19 @@ describe('CORS: hosting-provider wildcards are dev-only', () => {
     }
   })
 
-  test('dev (empty list) still reflects tunnel hosts', async () => {
-    const app = appWith([])
-    expect(await acao(app, 'https://x.trycloudflare.com')).toBe('https://x.trycloudflare.com')
+  test('dev (empty list) denies tunnel hosts by default and allows only with MIRA_ALLOW_TUNNEL_ORIGINS=1', async () => {
+    const prev = process.env.MIRA_ALLOW_TUNNEL_ORIGINS
+    try {
+      delete process.env.MIRA_ALLOW_TUNNEL_ORIGINS
+      const defaultApp = appWith([])
+      expect(await acao(defaultApp, 'https://x.trycloudflare.com')).toBeFalsy()
+
+      process.env.MIRA_ALLOW_TUNNEL_ORIGINS = '1'
+      const optInApp = appWith([])
+      expect(await acao(optInApp, 'https://x.trycloudflare.com')).toBe('https://x.trycloudflare.com')
+    } finally {
+      if (prev === undefined) delete process.env.MIRA_ALLOW_TUNNEL_ORIGINS
+      else process.env.MIRA_ALLOW_TUNNEL_ORIGINS = prev
+    }
   })
 })

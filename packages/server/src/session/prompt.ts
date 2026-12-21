@@ -59,6 +59,7 @@ import {
   admitPlaybookToolCall,
 } from './playbook-admission.js'
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
+import { replayStepState } from '../playbooks/step-state.js'
 import { proofFormatNotice } from '../playbooks/evidence.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
 import {
@@ -1162,7 +1163,10 @@ export class SessionPrompt {
       })
       boundWorkspace = resolved.workspace!
       if (boundWorkspace.isMiraCoreDev || boundWorkspace.autonomyLevel === 'L5') {
-        verifyL5LeaseActive(boundWorkspace.l5LeaseId)
+        verifyL5LeaseActive(boundWorkspace.l5LeaseId, {
+          branch: boundWorkspace.branch,
+          sessionId: boundWorkspace.sessionId,
+        })
       }
       projectId = resolved.project.id
       workspaceId = boundWorkspace.workspaceId
@@ -1627,7 +1631,10 @@ export class SessionPrompt {
         )
       }
       if (ws.isMiraCoreDev || ws.autonomyLevel === 'L5') {
-        verifyL5LeaseActive(ws.l5LeaseId)
+        verifyL5LeaseActive(ws.l5LeaseId, {
+          branch: ws.branch,
+          sessionId: session.id,
+        })
       }
       const projectContext = buildAgentProjectContext(ws, {
         project: wsManager.getProject(ws.projectId),
@@ -4183,7 +4190,10 @@ export class SessionPrompt {
               if (latestWs) {
                 sessionWorkspaceContext = latestWs
                 if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
-                  verifyL5LeaseActive(latestWs.l5LeaseId)
+                  verifyL5LeaseActive(latestWs.l5LeaseId, {
+                    branch: latestWs.branch,
+                    sessionId: sessionID,
+                  })
                 }
                 sessionProjectContext = buildAgentProjectContext(latestWs, {
                   project: this.deps.workspaceManager.getProject(latestWs.projectId),
@@ -4465,16 +4475,29 @@ export class SessionPrompt {
           }
         }
 
-        // Capture per-step assistant output for playbooks declaring output/citation contracts.
-        if (activePlaybookEntry && stepText.trim().length > 0) {
+        // Capture per-step assistant output bound strictly to the currently active
+        // contract step. If the active step failed on this attempt, clear any stale
+        // prior output so an earlier valid response cannot mask a failed retry.
+        if (activePlaybookEntry) {
           const steps = activePlaybookEntry.def.steps ?? []
-          const nextContractStep = steps.find(
-            (st) =>
-              (st.expectedOutputSchema || st.requireCitations) &&
-              !observedPlaybookStepOutputs[st.id],
+          const liveCwd = sessionCwd ?? process.cwd()
+          const records = replayStepState(steps, observedPlaybookToolCalls, {
+            stepOutputs: observedPlaybookStepOutputs,
+            cwd: liveCwd,
+          })
+          const activeIdx = records.findIndex(
+            (r) => r.state !== 'completed' && r.state !== 'unverifiable',
           )
-          if (nextContractStep && stepText.includes('```json')) {
-            observedPlaybookStepOutputs[nextContractStep.id] = stepText
+          if (activeIdx >= 0) {
+            const activeStep = steps[activeIdx]
+            const activeRec = records[activeIdx]
+            if (activeStep.expectedOutputSchema || activeStep.requireCitations) {
+              if (activeRec.state === 'failed') {
+                delete observedPlaybookStepOutputs[activeStep.id]
+              } else if (stepText.trim().length > 0 && stepText.includes('```json')) {
+                observedPlaybookStepOutputs[activeStep.id] = stepText
+              }
+            }
           }
         }
 

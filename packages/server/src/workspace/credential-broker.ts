@@ -566,15 +566,16 @@ export function verifyL5LeaseActive(
     )
   }
 
-  // Enforce scope bindings to prevent replaying a lease against a different branch or session.
-  if (scope?.branch && lease.branch && scope.branch !== lease.branch) {
+  // Enforce scope bindings fail-closed to prevent replaying a lease against a different
+  // branch or session, or omitting scope on a scoped lease.
+  if (lease.branch && scope?.branch !== lease.branch) {
     throw new WorkspaceAuthorizationError(
-      `L5 maintainer lease ${leaseId} branch mismatch (bound to "${lease.branch}", got "${scope.branch}")`,
+      `L5 maintainer lease ${leaseId} branch mismatch (bound to "${lease.branch}", got "${scope?.branch ?? 'unset'}")`,
     )
   }
-  if (scope?.sessionId && lease.sessionId && scope.sessionId !== lease.sessionId) {
+  if (lease.sessionId && scope?.sessionId !== lease.sessionId) {
     throw new WorkspaceAuthorizationError(
-      `L5 maintainer lease ${leaseId} session mismatch (bound to "${lease.sessionId}", got "${scope.sessionId}")`,
+      `L5 maintainer lease ${leaseId} session mismatch (bound to "${lease.sessionId}", got "${scope?.sessionId ?? 'unset'}")`,
     )
   }
 

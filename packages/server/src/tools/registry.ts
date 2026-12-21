@@ -1177,7 +1177,10 @@ export class ToolRegistry {
       activeWorkspace &&
       (activeWorkspace.isMiraCoreDev || activeWorkspace.autonomyLevel === 'L5')
     ) {
-      verifyL5LeaseActive(activeWorkspace.l5LeaseId)
+      verifyL5LeaseActive(activeWorkspace.l5LeaseId, {
+        branch: activeWorkspace.branch,
+        sessionId: fullCtx.sessionID,
+      })
     }
 
     if (activeWorkspace) {
