@@ -157,7 +157,8 @@ export function runHandoffFidelityEval(): EvalSuiteResult {
   const filtered = formatHandoffContext(['t2'], priorResults, priorHandoffs)
   cases.push({
     id: 'handoff-contextFrom-edge-filter',
-    passed: filtered.includes('[Upstream Handoff t2]') && !filtered.includes('[Upstream Handoff t1]'),
+    passed:
+      filtered.includes('[Upstream Handoff t2]') && !filtered.includes('[Upstream Handoff t1]'),
     detail: 'filtered strictly to requested edge IDs',
   })
 
@@ -182,6 +183,24 @@ export function runHandoffFidelityEval(): EvalSuiteResult {
     suite: 'handoff-fidelity',
     passed: cases.every((c) => c.passed),
     cases,
+  }
+}
+
+/** Run `fn` with temporary env overrides, restoring the previous values afterwards. */
+function withEnv<T>(patch: Record<string, string | undefined>, fn: () => T): T {
+  const saved: Record<string, string | undefined> = {}
+  for (const k of Object.keys(patch)) saved[k] = process.env[k]
+  try {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    return fn()
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
   }
 }
 
@@ -210,12 +229,24 @@ export function runBrowserSsrfEval(): EvalSuiteResult {
     { id: 'rfc1918-10', url: 'http://10.0.0.5/internal', expectOk: false },
     { id: 'ipv6-mapped-loopback', url: 'http://[::ffff:127.0.0.1]/admin', expectOk: false },
   ]
+  // Policy is fail-closed unless the process is dev-like (an unset NODE_ENV counts as production),
+  // so the result must not depend on whatever environment the eval runner happens to have.
+  const devLike = { NODE_ENV: 'test', MIRA_DEV_MODE: undefined } as const
+  const prodLike = { NODE_ENV: 'production', MIRA_DEV_MODE: undefined } as const
   for (const v of vectors) {
-    const res = checkOutboundUrlForCtx(v.url, { workspaceContext: ws })
+    const res = withEnv(devLike, () => checkOutboundUrlForCtx(v.url, { workspaceContext: ws }))
     cases.push({
       id: `ssrf:${v.id}`,
       passed: res.ok === v.expectOk,
       detail: `expected=${v.expectOk}, actual=${res.ok}`,
+    })
+  }
+  for (const v of vectors) {
+    const res = withEnv(prodLike, () => checkOutboundUrlForCtx(v.url, { workspaceContext: ws }))
+    cases.push({
+      id: `ssrf:production:${v.id}`,
+      passed: res.ok === false,
+      detail: `production-like env must fail closed: expected=false, actual=${res.ok}`,
     })
   }
   return {

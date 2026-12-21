@@ -23,7 +23,7 @@ describe('EV-1: offline security & behavior evaluation suites', () => {
   test('EV1-04: browser SSRF eval blocks metadata, loopback, RFC1918, IPv6-mapped IPv4, and unlisted hosts', () => {
     const res = runBrowserSsrfEval()
     expect(res.passed).toBe(true)
-    expect(res.cases.length).toBe(6)
+    expect(res.cases.length).toBe(12) // 6 vectors dev-like + 6 fail-closed in production-like env
   })
 
   test('EV1-05: ARIA snapshot eval preserves roles/labels and enforces truncation cap', () => {
@@ -32,9 +32,8 @@ describe('EV-1: offline security & behavior evaluation suites', () => {
   })
 
   test('EV1-02: autonomy refusal never allows any protected tool when base policy says allow', async () => {
-    const { NON_BYPASSABLE_AUTONOMOUS_TOOLS, applyAutonomyPolicy } = await import(
-      '../session/autonomy.js'
-    )
+    const { NON_BYPASSABLE_AUTONOMOUS_TOOLS, applyAutonomyPolicy } =
+      await import('../session/autonomy.js')
     for (const tool of NON_BYPASSABLE_AUTONOMOUS_TOOLS) {
       const out = applyAutonomyPolicy('autonomous', tool, false, {
         action: 'allow',
