@@ -170,6 +170,8 @@ export interface PlaybookToolboxEnvelope {
     maxAgents?: number
     maxRetries?: number
   }
+  /** Present only for playbooks that require `steps_completed`: step order/stop enforcement. */
+  stepGate?: import('./step-state.js').StepGate
 }
 
 export function computePlaybookHash(content: string): string {
