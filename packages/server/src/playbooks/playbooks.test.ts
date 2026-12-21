@@ -967,3 +967,43 @@ describe('proof steps_completed (observe-only ledger)', () => {
     ).toBe(true)
   })
 })
+
+describe('proof steps_completed output schema', () => {
+  const pb = {
+    id: 'x',
+    version: '1',
+    toolbox: {},
+    steps: [
+      {
+        id: 'report',
+        requiredTools: ['read'],
+        expectedOutputSchema: { type: 'object', required: ['verdict'] },
+      },
+    ],
+    proof: { requiredChecks: ['steps_completed'] },
+  } as unknown as import('./types.js').PlaybookDef
+  const run = async (assistantOutput: string) =>
+    evaluatePlaybookProof({
+      sessionID: 's',
+      playbook: pb,
+      playbookHash: 'h',
+      mutatingToolCallCount: 0,
+      toolCalls: [{ tool: 'read', args: { path: 'a.ts' }, result: 'ok', status: 'ok' }],
+      assistantOutput,
+      gitDiffEmpty: true,
+      cwd: '/repo',
+    })
+
+  test('step done but answer off-schema fails; conforming answer passes', async () => {
+    const bad = await run('all good')
+    expect(JSON.parse(bad.checksJson).steps_completed).toBe(false)
+    expect(JSON.parse(bad.unresolvedRisksJson).join(' ')).toContain(
+      '"report" output does not match',
+    )
+    const good = await run('ok\n```json\n{"verdict":"pass"}\n```')
+    expect(JSON.parse(good.checksJson).steps_completed).toBe(true)
+    expect(JSON.parse(good.telemetryJson).stepOutputs).toEqual([
+      { id: 'report', valid: true, errors: [] },
+    ])
+  })
+})

@@ -265,7 +265,10 @@ export function parseCauseSections(output: string): CauseSections {
 }
 
 /** Prompt text telling the model the output format the proof checks require. */
-export function proofFormatNotice(requiredChecks: readonly string[]): string {
+export function proofFormatNotice(
+  requiredChecks: readonly string[],
+  steps: ReadonlyArray<{ id: string; expectedOutputSchema?: Record<string, unknown> }> = [],
+): string {
   const lines: string[] = []
   if (requiredChecks.includes('confirmed_vs_hypothesis')) {
     lines.push(
@@ -279,6 +282,16 @@ export function proofFormatNotice(requiredChecks: readonly string[]): string {
       'Security boundaries (checked): read the relevant files under auth, permission, guardrails, ' +
         'sandbox and tools/registry.ts; mentioning them is not enough.',
     )
+  }
+  if (requiredChecks.includes('steps_completed')) {
+    for (const st of steps) {
+      if (!st.expectedOutputSchema) continue
+      const schema = JSON.stringify(st.expectedOutputSchema)
+      lines.push(
+        `Step "${st.id}" output (checked): end your answer with a fenced \`\`\`json block matching ` +
+          `this schema: ${schema.length > 2000 ? `${schema.slice(0, 2000)}…` : schema}`,
+      )
+    }
   }
   return lines.join('\n')
 }

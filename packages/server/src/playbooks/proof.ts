@@ -17,6 +17,7 @@ import { playbookPatchTargets } from './patch-targets.js'
 import { isProvablyReadOnlyBash } from './readonly-bash.js'
 import { PLAYBOOK_PATH_ARG_KEYS } from '../tools/registry.js'
 import { replayStepState, unfinishedSteps } from './step-state.js'
+import { validateStepOutput } from './output-schema.js'
 import {
   buildEvidenceLedger,
   checkSecurityBoundaries,
@@ -132,6 +133,7 @@ export async function evaluatePlaybookProof(
   const checkResults: Record<string, boolean> = {}
   const evidenceCwd = cwd ?? process.cwd()
   const ledger = buildEvidenceLedger(toolCalls, evidenceCwd)
+  const outputValidations: Array<{ id: string; valid: boolean; errors: string[] }> = []
   const stepRecords = replayStepState(playbook.steps ?? [], toolCalls)
   const citationVerdicts: Array<{ citation: string; verified: boolean }> = []
   const unresolvedRisks: string[] = []
@@ -340,7 +342,19 @@ export async function evaluatePlaybookProof(
 
       case 'steps_completed': {
         const unfinished = unfinishedSteps(stepRecords)
-        checkResults['steps_completed'] = unfinished.length === 0
+        let schemasOk = true
+        for (const st of playbook.steps ?? []) {
+          if (!st.expectedOutputSchema) continue
+          const v = validateStepOutput(assistantOutput, st.expectedOutputSchema)
+          outputValidations.push({ id: st.id, valid: v.valid, errors: v.errors })
+          if (!v.valid) {
+            schemasOk = false
+            unresolvedRisks.push(
+              `Step "${st.id}" output does not match its schema: ${v.errors.join('; ')}`,
+            )
+          }
+        }
+        checkResults['steps_completed'] = unfinished.length === 0 && schemasOk
         for (const r of unfinished) {
           unresolvedRisks.push(`Playbook step "${r.id}" ${r.state}: ${r.reason ?? ''}`.trim())
         }
@@ -486,6 +500,7 @@ export async function evaluatePlaybookProof(
       evaluatedAt: Date.now(),
       totalToolCalls: toolCalls.length,
       steps: stepRecords,
+      stepOutputs: outputValidations,
       evidence: {
         records: ledger.length,
         files: evidencePaths(ledger).size,

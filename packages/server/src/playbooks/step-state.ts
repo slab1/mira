@@ -14,6 +14,7 @@ export interface StepDef {
   id: string
   requiredTools?: string[]
   stopOnFailure?: boolean
+  expectedOutputSchema?: Record<string, unknown>
 }
 
 export interface StepRecord {
