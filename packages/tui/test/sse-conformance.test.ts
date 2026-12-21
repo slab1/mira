@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { describe, expect, test } from 'bun:test'
 // Real module instance, immune to mock.module of '../src/rpc/client' in other test files.
 const { consumeTuiSseResponse } =

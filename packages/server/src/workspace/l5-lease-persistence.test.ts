@@ -318,4 +318,84 @@ describe('SEC-2: Persistent SQLite L5 maintainer leases & revocation', () => {
 
     db.sqlite.close()
   })
+
+  test('SEC2-10: GET /workspaces/mira-dev requires maintainer auth and lists active/revoked L5 leases', async () => {
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const { WorkspaceManager } = await import('./manager.js')
+    const { mountWorkspaceRoutes } = await import('../routes/workspace.js')
+    const { Hono } = await import('hono')
+
+    const mgr = new WorkspaceManager({ db, registryDir: tempDir })
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountWorkspaceRoutes(app, {
+      db,
+      workspaceManager: mgr,
+      resolveOwner: (t) => (t === 'maint-secret-token' ? 'alice' : t === 'viewer-tok' ? 'bob' : undefined),
+      resolveRole: (t) => (t === 'maint-secret-token' ? 'maintainer' : t === 'viewer-tok' ? 'viewer' : 'viewer'),
+    })
+
+    const unauth = await app.request('/workspaces/mira-dev')
+    expect(unauth.status).toBe(403)
+
+    const viewer = await app.request('/workspaces/mira-dev', {
+      headers: { Authorization: 'Bearer viewer-tok' },
+    })
+    expect(viewer.status).toBe(403)
+
+    const created = mgr.createMiraDevWorkspace({
+      maintainerToken: 'maint-secret-token',
+      actorId: 'alice',
+      actorRole: 'maintainer',
+      branch: 'mira/dev-list',
+      sessionId: 'sess-list',
+    })
+
+    const listed = await app.request('/workspaces/mira-dev', {
+      headers: { Authorization: 'Bearer maint-secret-token' },
+    })
+    expect(listed.status).toBe(200)
+    const listedBody = (await listed.json()) as {
+      ok: boolean
+      count: number
+      leases: Array<{ leaseId: string; branch: string; workspaceId: string | null; revoked: boolean }>
+    }
+    expect(listedBody.ok).toBe(true)
+    expect(listedBody.count).toBe(1)
+    expect(listedBody.leases[0]?.leaseId).toBe(created.lease.leaseId)
+    expect(listedBody.leases[0]?.workspaceId).toBe(created.workspace.workspaceId)
+    expect(listedBody.leases[0]?.revoked).toBe(false)
+
+    const revRes = await app.request(
+      `/workspaces/mira-dev/${encodeURIComponent(created.workspace.workspaceId)}/revoke`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer maint-secret-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: 'done' }),
+      },
+    )
+    expect(revRes.status).toBe(200)
+
+    const activeAfter = await app.request('/workspaces/mira-dev', {
+      headers: { Authorization: 'Bearer maint-secret-token' },
+    })
+    expect(((await activeAfter.json()) as { count: number }).count).toBe(0)
+
+    const allAfter = await app.request('/workspaces/mira-dev?all=1', {
+      headers: { Authorization: 'Bearer maint-secret-token' },
+    })
+    const allBody = (await allAfter.json()) as {
+      count: number
+      leases: Array<{ revoked: boolean; revokedReason?: string }>
+    }
+    expect(allBody.count).toBe(1)
+    expect(allBody.leases[0]?.revoked).toBe(true)
+    expect(allBody.leases[0]?.revokedReason).toBe('done')
+
+    db.sqlite.close()
+  })
 })
+

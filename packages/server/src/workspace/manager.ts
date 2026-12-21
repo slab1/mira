@@ -39,6 +39,7 @@ import {
 import {
   attachL5LeaseStore,
   authorizeAndIssueL5Lease,
+  listL5Leases,
   revokeL5Lease,
   type L5MaintainerLease,
 } from './credential-broker.js'
@@ -472,6 +473,30 @@ export class WorkspaceManager {
       }
     }
     return revoked
+  }
+
+  /**
+   * List L5 maintainer leases paired with their Mira Dev workspace status (if any).
+   */
+  public listMiraDevLeases(opts?: { includeRevoked?: boolean }): Array<
+    L5MaintainerLease & {
+      workspaceId: string | null
+      workspaceStatus: string | null
+      expired: boolean
+    }
+  > {
+    const leases = listL5Leases(opts)
+    const allWorkspaces = this.registry.listWorkspaces({ includeArchived: true })
+    const now = Date.now()
+    return leases.map((lease) => {
+      const ws = allWorkspaces.find((w) => w.l5LeaseId === lease.leaseId)
+      return {
+        ...lease,
+        workspaceId: ws?.workspaceId ?? null,
+        workspaceStatus: ws?.status ?? null,
+        expired: lease.expiresAt <= now,
+      }
+    })
   }
 
   public getWorkspace(workspaceId: string, actor?: WorkspaceActor): WorkspaceContext | undefined {

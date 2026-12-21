@@ -16,6 +16,9 @@ type PendingApproval = {
   id: string
   title?: string
   affectedEngine?: string
+  targetFile?: string | null
+  change?: string
+  artifactHash?: string | null
   risk?: string
   riskScore?: number
   riskReasons?: string[]
@@ -61,12 +64,24 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     }
   }
 
-  async function decide(id: string, decision: 'approve' | 'deny'): Promise<void> {
+  async function decide(
+    id: string,
+    decision: 'approve' | 'deny',
+    expectedHash?: string | null,
+  ): Promise<void> {
     setBusyId(id)
     try {
+      const init: RequestInit =
+        decision === 'approve' && expectedHash
+          ? {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ expectedHash }),
+            }
+          : { method: 'POST' }
       await req<{ ok: boolean; approved: boolean; reason?: string }>(
         `/evolution/${decision}/${encodeURIComponent(id)}`,
-        { method: 'POST' },
+        init,
       )
       toast(
         decision === 'approve' ? 'Approved by operator' : 'Denied by operator',
@@ -197,7 +212,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                     type="button"
                     class="btn btn-solid"
                     disabled={busyId() === p.id}
-                    onClick={() => void decide(p.id, 'approve')}
+                    onClick={() => void decide(p.id, 'approve', p.artifactHash)}
                     aria-label={`Approve ${p.title ?? p.id}`}
                     style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
                   >
@@ -225,19 +240,58 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                 </div>
 
                 <Show when={expanded() === p.id}>
-                  <ul
-                    style={{
-                      margin: 0,
-                      'padding-left': '18px',
-                      'font-size': 'var(--fs-2xs)',
-                      color: 'var(--fg-subtle)',
-                    }}
-                  >
-                    <For each={p.riskReasons ?? []}>{(r) => <li>{r}</li>}</For>
-                    <Show when={(p.riskReasons ?? []).length === 0}>
-                      <li>no risk reasons recorded</li>
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                    <Show when={p.targetFile || p.artifactHash}>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-2xs)',
+                          color: 'var(--fg-muted)',
+                          'font-family': 'var(--font-mono, monospace)',
+                          display: 'flex',
+                          gap: '10px',
+                          'flex-wrap': 'wrap',
+                        }}
+                      >
+                        <Show when={p.targetFile}>
+                          <span>file: {p.targetFile}</span>
+                        </Show>
+                        <Show when={p.artifactHash}>
+                          <span title={p.artifactHash ?? ''}>
+                            hash: {p.artifactHash?.slice(0, 12)}…
+                          </span>
+                        </Show>
+                      </div>
                     </Show>
-                  </ul>
+                    <Show when={p.change}>
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: '8px',
+                          'font-size': 'var(--fs-2xs)',
+                          'font-family': 'var(--font-mono, monospace)',
+                          background: 'var(--surface-sunken, rgba(0,0,0,0.06))',
+                          'border-radius': '6px',
+                          'overflow-x': 'auto',
+                          'max-height': '200px',
+                        }}
+                      >
+                        {p.change}
+                      </pre>
+                    </Show>
+                    <ul
+                      style={{
+                        margin: 0,
+                        'padding-left': '18px',
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--fg-subtle)',
+                      }}
+                    >
+                      <For each={p.riskReasons ?? []}>{(r) => <li>{r}</li>}</For>
+                      <Show when={(p.riskReasons ?? []).length === 0}>
+                        <li>no risk reasons recorded</li>
+                      </Show>
+                    </ul>
+                  </div>
                 </Show>
               </div>
             )}

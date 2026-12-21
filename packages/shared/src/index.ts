@@ -78,6 +78,16 @@ export {
 } from './utils/paths.js'
 export type { Logger, LogLevel } from './utils/logger.js'
 export type { ClientOptions, ReqInit } from './utils/client.js'
+export {
+  WS_CLOSE_UNAUTHORIZED,
+  MAX_WS_EVENT_BYTES,
+  MAX_REPORTED_WS_GAPS,
+  safeParseWsServerEvent,
+  boundedMissingSequences,
+  classifyWsClose,
+  formatHttpErrorMessage,
+} from './utils/ws-contract.js'
+export type { ValidatedWsServerEvent, WsParseResult } from './utils/ws-contract.js'
 
 // Types (canonical TS types; schemas also export inferred Zod types)
 export * from './types/index.js'

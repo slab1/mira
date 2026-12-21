@@ -7,6 +7,17 @@ import {
   type ChatSseEvent,
   type ChatSseProgress,
 } from './chatSse'
+import {
+  buildApprovalQuickPickDescription,
+  buildApproveRequestBody,
+  buildL5LeaseQuickPickDescription,
+  buildSessionCreateBody,
+  classifyWsClose,
+  formatHttpErrorMessage,
+  resolveWebPanelUrl,
+  type EvolutionApprovalSummary,
+  type L5LeaseSummary,
+} from './helpers'
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
@@ -90,18 +101,21 @@ async function miraFetch(
 
 async function listSessions(context: vscode.ExtensionContext): Promise<Session[]> {
   const res = await miraFetch(context, '/session')
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+  if (!res.ok) throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
   return (await res.json()) as Session[]
 }
 
 async function createSession(context: vscode.ExtensionContext, title?: string): Promise<Session> {
   const cfg = vscode.workspace.getConfiguration('mira')
-  const model = cfg.get<string>('model') ?? 'openrouter/anthropic/claude-sonnet-4'
+  const body = buildSessionCreateBody({
+    title,
+    model: cfg.get<string>('model'),
+  })
   const res = await miraFetch(context, '/session', {
     method: 'POST',
-    body: JSON.stringify({ title: title ?? 'VS Code Session', model }),
+    body: JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`)
+  if (!res.ok) throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
   return (await res.json()) as Session
 }
 
@@ -470,9 +484,18 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.window.showInformationMessage('Mira: agent platform — try "Mira: Create Session"')
   })
 
+  const outputChannel = vscode.window.createOutputChannel('Mira')
+  context.subscriptions.push(outputChannel)
+
   const openWeb = vscode.commands.registerCommand('mira.openWeb', () => {
-    const cfgUrl = getApiUrl().replace(':4096', ':5173')
-    vscode.env.openExternal(vscode.Uri.parse(cfgUrl))
+    try {
+      const cfg = vscode.workspace.getConfiguration('mira')
+      const webOverride = cfg.inspect<string>('webUrl')?.globalValue ?? cfg.get<string>('webUrl')
+      const targetUrl = resolveWebPanelUrl(getApiUrl(), webOverride)
+      vscode.env.openExternal(vscode.Uri.parse(targetUrl))
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira open web failed: ${String(e)}`)
+    }
   })
 
   const createSessCmd = vscode.commands.registerCommand('mira.createSession', async () => {
@@ -526,59 +549,122 @@ export function activate(context: vscode.ExtensionContext) {
     const writeEmitter = new vscode.EventEmitter<string>()
     let ws: WebSocket | null = null
     let authed = false
+    let disposed = false
+    let lastDimensions: vscode.TerminalDimensions | null = null
     const buffer: string[] = []
     const sendToWs = (data: string) => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'terminal.input', data }))
-      else buffer.push(data)
+      if (ws && ws.readyState === 1 && authed) {
+        ws.send(JSON.stringify({ type: 'terminal.input', data }))
+      } else {
+        buffer.push(data)
+      }
+    }
+    const sendResize = (dimensions: vscode.TerminalDimensions) => {
+      if (
+        ws &&
+        ws.readyState === 1 &&
+        authed &&
+        dimensions.columns > 0 &&
+        dimensions.rows > 0
+      ) {
+        ws.send(
+          JSON.stringify({
+            type: 'terminal.resize',
+            cols: dimensions.columns,
+            rows: dimensions.rows,
+          }),
+        )
+      }
     }
     const pty: vscode.Pseudoterminal = {
       onDidWrite: writeEmitter.event,
-      open: () => {
+      open: (initialDimensions?: vscode.TerminalDimensions) => {
+        if (initialDimensions) lastDimensions = initialDimensions
         writeEmitter.fire('Mira terminal — connecting to /terminal …\r\n')
         // Minimal WS bridge — runs in extension host (Node has global WebSocket in VS Code 1.99+ via `ws` polyfill fallback)
         const base = getApiUrl()
         const url = base.replace(/^http/, 'ws') + '/terminal'
         getToken(context)
           .then((token) => {
-            ws = new WebSocket(url)
-            ws.onopen = () => {
-              if (token) ws?.send(JSON.stringify({ type: 'auth', token }))
-              authed = true
-              writeEmitter.fire('● connected\r\n')
-              // Flush input typed before the socket was ready
-              for (const d of buffer.splice(0)) sendToWs(d)
+            if (disposed) return
+            const sock = new WebSocket(url)
+            ws = sock
+            sock.onopen = () => {
+              if (ws !== sock) return
+              if (token) sock.send(JSON.stringify({ type: 'auth', token }))
             }
-            ws.onmessage = (ev: MessageEvent) => {
+            sock.onmessage = (ev: MessageEvent) => {
+              if (ws !== sock) return
               try {
                 const m = JSON.parse(String(ev.data)) as {
                   type: string
                   payload?: Record<string, JsonValue>
                 }
-                if (m.type === 'terminal.output') writeEmitter.fire(String(m.payload?.data ?? ''))
-                else if (m.type === 'terminal.exit') {
+                if (m.type === 'terminal.connected') {
+                  authed = true
+                  writeEmitter.fire('● connected\r\n')
+                  if (lastDimensions) sendResize(lastDimensions)
+                  for (const d of buffer.splice(0)) sendToWs(d)
+                } else if (m.type === 'terminal.output') {
+                  writeEmitter.fire(String(m.payload?.data ?? ''))
+                } else if (m.type === 'terminal.exit') {
+                  authed = false
                   writeEmitter.fire(`\r\n[exit ${String(m.payload?.code ?? '')}]\r\n`)
                   try {
-                    ws?.close(1000, 'terminal exit')
+                    sock.close(1000, 'terminal exit')
                   } catch {}
                   ws = null
                 }
               } catch {}
             }
-            ws.onclose = () => writeEmitter.fire('\r\n[closed]\r\n')
-            ws.onerror = () => writeEmitter.fire('\r\n[error]\r\n')
+            sock.onclose = (ev: { code?: number; reason?: string }) => {
+              if (ws !== sock) return
+              ws = null
+              authed = false
+              const info = classifyWsClose(ev?.code, ev?.reason)
+              writeEmitter.fire(`\r\n${info.message}\r\n`)
+              if (info.unauthorized) {
+                void vscode.window
+                  .showWarningMessage(info.message, 'Set API Token')
+                  .then((choice) => {
+                    if (choice === 'Set API Token') {
+                      void vscode.commands.executeCommand('mira.setToken')
+                    }
+                  })
+              }
+            }
+            sock.onerror = () => {
+              if (ws !== sock) return
+              writeEmitter.fire('\r\n[error]\r\n')
+            }
           })
-          .catch((e) => writeEmitter.fire(`\r\n[failed: ${String(e)}]\r\n`))
+          .catch((e) => {
+            if (!disposed) writeEmitter.fire(`\r\n[failed: ${String(e)}]\r\n`)
+          })
       },
       close: () => {
-        // Terminal closed by user — tear down the WS cleanly
-        try {
-          if (ws && ws.readyState <= 1) ws.close(1000, 'terminal closed by user')
-        } catch {}
+        disposed = true
+        authed = false
+        const target = ws
         ws = null
+        if (target) {
+          target.onopen = null
+          target.onmessage = null
+          target.onclose = null
+          target.onerror = null
+          try {
+            if (target.readyState <= 1) target.close(1000, 'terminal closed by user')
+          } catch {}
+        }
+        writeEmitter.dispose()
+      },
+      setDimensions: (dimensions: vscode.TerminalDimensions) => {
+        lastDimensions = dimensions
+        sendResize(dimensions)
       },
       handleInput: (data: string) => {
         if (!authed) {
-          // Socket not ready yet — buffer the input
+          // Wait for terminal.connected before forwarding keystrokes
           buffer.push(data)
           return
         }
@@ -594,6 +680,212 @@ export function activate(context: vscode.ExtensionContext) {
     await createChatWebview(context)
   })
 
+  const doctorCmd = vscode.commands.registerCommand('mira.checkDoctor', async () => {
+    try {
+      const apiUrl = getApiUrl()
+      const healthRes = await miraFetch(context, '/health')
+      if (!healthRes.ok) {
+        throw new Error(
+          formatHttpErrorMessage(healthRes.status, healthRes.statusText, await healthRes.text()),
+        )
+      }
+      const health = (await healthRes.json()) as {
+        status?: string
+        version?: string
+        tools?: number
+        model?: string
+      }
+      let sandboxLine = 'unavailable'
+      try {
+        const sbRes = await miraFetch(context, '/sandbox/status')
+        if (sbRes.ok) {
+          const sb = (await sbRes.json()) as Record<string, unknown>
+          sandboxLine = JSON.stringify(sb)
+        } else {
+          sandboxLine = `${sbRes.status} ${sbRes.statusText}`
+        }
+      } catch (sbErr) {
+        sandboxLine = String(sbErr)
+      }
+
+      outputChannel.clear()
+      outputChannel.appendLine(`Mira Doctor — ${new Date().toISOString()}`)
+      outputChannel.appendLine(`API URL: ${apiUrl}`)
+      outputChannel.appendLine(
+        `Server: ${String(health.status ?? 'ok')} (version=${String(health.version ?? 'unknown')}, tools=${String(health.tools ?? 0)})`,
+      )
+      if (health.model) outputChannel.appendLine(`Default model: ${String(health.model)}`)
+      outputChannel.appendLine(`Sandbox status: ${sandboxLine}`)
+      outputChannel.show(true)
+      vscode.window.showInformationMessage(
+        `Mira healthy (${String(health.version ?? 'server')} · ${String(health.tools ?? 0)} tools)`,
+      )
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira doctor failed: ${String(e)}`)
+    }
+  })
+
+  const approvalsCmd = vscode.commands.registerCommand('mira.evolutionApprovals', async () => {
+    try {
+      const res = await miraFetch(context, '/evolution/approvals')
+      if (!res.ok) {
+        throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
+      }
+      const data = (await res.json()) as { pending?: EvolutionApprovalSummary[] }
+      const pending = Array.isArray(data.pending) ? data.pending : []
+      if (pending.length === 0) {
+        vscode.window.showInformationMessage('Mira: no pending evolution approvals')
+        return
+      }
+
+      const pick = await vscode.window.showQuickPick(
+        pending.map((item) => ({
+          label: item.title || item.cause || item.id,
+          description: buildApprovalQuickPickDescription(item),
+          detail: Array.isArray(item.riskReasons) ? item.riskReasons.slice(0, 2).join('; ') : undefined,
+          item,
+        })),
+        { placeHolder: 'Select an evolution proposal to review' },
+      )
+      if (!pick) return
+
+      const selected = pick.item
+      const previewLines = [
+        `# Evolution Proposal: ${selected.title || selected.id}`,
+        '',
+        `- ID: \`${selected.id}\``,
+        `- Engine: \`${selected.affectedEngine ?? 'unknown'}\``,
+        `- Target file: \`${selected.targetFile ?? 'n/a'}\``,
+        `- Artifact hash: \`${selected.artifactHash ?? 'none'}\``,
+        `- Risk: \`${selected.risk ?? 'unknown'}\` (score: ${String(selected.riskScore ?? 'n/a')}, L${String(selected.level ?? 'n/a')})`,
+        ...(selected.riskReasons?.length
+          ? [`- Risk reasons: ${selected.riskReasons.join('; ')}`]
+          : []),
+        '',
+        '## Proposed Change',
+        '```diff',
+        selected.change ?? '(empty diff)',
+        '```',
+      ]
+      const doc = await vscode.workspace.openTextDocument({
+        language: 'markdown',
+        content: previewLines.join('\n'),
+      })
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside })
+
+      const hashLabel = selected.artifactHash ? `hash:${selected.artifactHash.slice(0, 12)}` : 'no-hash'
+      const action = await vscode.window.showInformationMessage(
+        `Review proposal ${selected.id} (${hashLabel})`,
+        { modal: false },
+        'Approve',
+        'Deny',
+      )
+      if (action === 'Approve') {
+        const approveRes = await miraFetch(
+          context,
+          `/evolution/approve/${encodeURIComponent(selected.id)}`,
+          {
+            method: 'POST',
+            body: JSON.stringify(buildApproveRequestBody(selected.artifactHash)),
+          },
+        )
+        if (!approveRes.ok) {
+          throw new Error(
+            formatHttpErrorMessage(approveRes.status, approveRes.statusText, await approveRes.text()),
+          )
+        }
+        vscode.window.showInformationMessage(`Mira: approved ${selected.id} (${hashLabel})`)
+      } else if (action === 'Deny') {
+        const reason = await vscode.window.showInputBox({
+          prompt: `Reason for denying ${selected.id}`,
+          value: 'Denied by operator in VS Code',
+        })
+        if (reason === undefined) return
+        const denyRes = await miraFetch(
+          context,
+          `/evolution/deny/${encodeURIComponent(selected.id)}`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ reason }),
+          },
+        )
+        if (!denyRes.ok) {
+          throw new Error(
+            formatHttpErrorMessage(denyRes.status, denyRes.statusText, await denyRes.text()),
+          )
+        }
+        vscode.window.showInformationMessage(`Mira: denied ${selected.id}`)
+      }
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira approvals failed: ${String(e)}`)
+    }
+  })
+
+  const l5LeasesCmd = vscode.commands.registerCommand('mira.l5Leases', async () => {
+    try {
+      const res = await miraFetch(context, '/workspaces/mira-dev?all=1')
+      if (!res.ok) {
+        throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
+      }
+      const data = (await res.json()) as { leases?: L5LeaseSummary[] }
+      const leases = Array.isArray(data.leases) ? data.leases : []
+      if (leases.length === 0) {
+        vscode.window.showInformationMessage('Mira: no L5 maintainer leases recorded')
+        return
+      }
+
+      const pick = await vscode.window.showQuickPick(
+        leases.map((lease) => ({
+          label: `${lease.branch} · ${lease.workspaceId ?? lease.leaseId}`,
+          description: buildL5LeaseQuickPickDescription(lease),
+          detail: lease.revokeReason ? `Revoke reason: ${lease.revokeReason}` : undefined,
+          lease,
+        })),
+        { placeHolder: 'Select an L5 maintainer lease to inspect or revoke' },
+      )
+      if (!pick) return
+
+      const selected = pick.lease
+      if (selected.revokedAt) {
+        vscode.window.showInformationMessage(
+          `Mira: L5 lease ${selected.leaseId} on ${selected.branch} is already revoked`,
+        )
+        return
+      }
+
+      const action = await vscode.window.showWarningMessage(
+        `Active L5 lease ${selected.workspaceId ?? selected.leaseId} on ${selected.branch} (actor: ${selected.actorId})`,
+        { modal: false },
+        'Revoke Lease',
+      )
+      if (action !== 'Revoke Lease') return
+
+      const reason = await vscode.window.showInputBox({
+        prompt: `Reason for revoking L5 lease ${selected.workspaceId ?? selected.leaseId}`,
+        value: 'Revoked by operator in VS Code',
+      })
+      if (reason === undefined) return
+
+      const targetId = selected.workspaceId ?? selected.leaseId
+      const revokeRes = await miraFetch(
+        context,
+        `/workspaces/mira-dev/${encodeURIComponent(targetId)}/revoke`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        },
+      )
+      if (!revokeRes.ok) {
+        throw new Error(
+          formatHttpErrorMessage(revokeRes.status, revokeRes.statusText, await revokeRes.text()),
+        )
+      }
+      vscode.window.showInformationMessage(`Mira: revoked L5 lease ${targetId}`)
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira L5 leases failed: ${String(e)}`)
+    }
+  })
+
   context.subscriptions.push(
     hello,
     openWeb,
@@ -602,6 +894,9 @@ export function activate(context: vscode.ExtensionContext) {
     setTokenCmd,
     termCmd,
     chatCmd,
+    doctorCmd,
+    approvalsCmd,
+    l5LeasesCmd,
   )
 
   // Inline autocomplete (Kilo K4) — ghost-text via POST /complete

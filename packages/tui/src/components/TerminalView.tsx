@@ -52,9 +52,14 @@ export default function TerminalView(props: Props) {
         append(`\n[exit ${code}]\n`)
         setConnected(false)
       },
-      onClose: () => {
+      onUnauthorized: (reason) => {
         setConnected(false)
-        append('\n[disconnected]\n')
+        setError(`Authentication rejected (1008): ${reason} — update API token`)
+        append(`\n[unauthorized: ${reason}]\n`)
+      },
+      onClose: (info) => {
+        setConnected(false)
+        if (!info?.unauthorized) append('\n[disconnected]\n')
       },
       onError: () => {
         setError('WebSocket error — is the server running?')

@@ -666,6 +666,27 @@ export function getL5Lease(leaseId: string): L5MaintainerLease | undefined {
   return l5Leases.get(leaseId)
 }
 
+export function listL5Leases(opts?: { includeRevoked?: boolean }): L5MaintainerLease[] {
+  const includeRevoked = Boolean(opts?.includeRevoked)
+  if (attachedLeaseSqlite) {
+    try {
+      const sql = includeRevoked
+        ? `SELECT * FROM l5_maintainer_leases ORDER BY issued_at DESC`
+        : `SELECT * FROM l5_maintainer_leases WHERE revoked = 0 ORDER BY issued_at DESC`
+      const rows = attachedLeaseSqlite.prepare(sql).all() as L5LeaseRow[]
+      return rows.map(rowToLease)
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `Failed to list L5 maintainer leases (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
+  return Array.from(l5Leases.values())
+    .filter((l) => includeRevoked || !l.revoked)
+    .sort((a, b) => b.issuedAt - a.issuedAt)
+}
+
 export function listL5LeaseAudit(leaseId?: string): L5LeaseAuditEntry[] {
   if (!attachedLeaseSqlite) return []
   try {

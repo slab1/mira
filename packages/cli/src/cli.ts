@@ -24,6 +24,14 @@ declare const process: {
 }
 declare const require: (m: string) => unknown
 import { resolveBunBinary } from '../../shared/src/utils/paths.js'
+import { cmdDoctor, collectOfflineSandboxDiagnostics } from './commands/doctor.js'
+import {
+  cmdEvolutionApprovals,
+  cmdEvolutionDecide,
+  cmdEvolutionRollback,
+  cmdL5List,
+  cmdL5Revoke,
+} from './commands/governance.js'
 
 /**
  * Mira CLI — thin wrapper around @mira/server
@@ -284,6 +292,9 @@ Usage:
   mira project init [--template ts] [--path <dir>]        Init mira.json in project
   mira sandbox status | doctor                            Inspect container & sandbox isolation
   mira sandbox dispose <workspaceId>                      Dispose warm sandbox session & proxy
+  mira evolution approvals | approve <id> [--hash <sha>] | deny <id> | rollback <id> [--idempotency-key <key>]  Govern evolution
+  mira l5 list [--all] [--json] | revoke <workspaceId> [--reason "..."]  Inspect or revoke L5 leases
+  mira doctor [--json] [--strict] [--offline]             Adaptive machine & server readiness check
   mira manager                                            Active jobs + recent sessions
   mira health                                             Liveness (/healthz)
   mira login --token <token>                              Persist bearer token to ~/.mira/mira.env
@@ -945,54 +956,6 @@ async function cmdHealth(): Promise<void> {
   console.log(JSON.stringify(await res.json(), null, 2))
 }
 
-function collectOfflineSandboxDiagnostics(): Record<string, unknown> {
-  const { existsSync, readdirSync } = require('node:fs') as typeof import('node:fs')
-  const { homedir } = require('node:os') as typeof import('node:os')
-  const { join, resolve } = require('node:path') as typeof import('node:path')
-
-  const docker = Bun.which?.('docker') ?? null
-  const podman = Bun.which?.('podman') ?? null
-  const containerRuntime = docker ? 'docker' : podman ? 'podman' : null
-  const bwrapBinary =
-    process.env.MIRA_SANDBOX_BWRAP_BIN?.trim() || (Bun.which?.('bwrap') ?? null)
-  const procMounted = existsSync('/proc')
-  const bwrapAvailable = Boolean(bwrapBinary && existsSync(bwrapBinary) && procMounted)
-  const sidecarSock = process.env.MIRA_SANDBOX_SIDECAR_SOCK?.trim()
-  const sidecarUrl = process.env.MIRA_SANDBOX_SIDECAR_URL?.trim()
-  const sidecarAvailable = Boolean((sidecarSock && existsSync(sidecarSock)) || sidecarUrl)
-
-  const baseDir = process.env.MIRA_SANDBOX_DIR?.trim()
-    ? resolve(process.env.MIRA_SANDBOX_DIR.trim())
-    : process.env.MIRA_DIR?.trim()
-      ? resolve(process.env.MIRA_DIR.trim(), 'sandbox')
-      : join(homedir(), '.mira', 'sandbox')
-  const rootfsBase = process.env.MIRA_SANDBOX_ROOTFS_DIR?.trim() || join(baseDir, 'rootfs')
-  let rootfsCount = 0
-  if (existsSync(rootfsBase)) {
-    try {
-      rootfsCount = readdirSync(rootfsBase).length
-    } catch {}
-  }
-
-  return {
-    ok: true,
-    source: 'offline-probe',
-    containerRuntime,
-    bwrapAvailable,
-    sidecarAvailable,
-    procMounted,
-    sandboxDir: baseDir,
-    embeddedRootfsDirs: rootfsCount,
-    compliantForUntrusted: sidecarAvailable || Boolean(containerRuntime) || bwrapAvailable,
-    preferredProvider: sidecarAvailable
-      ? 'sidecar'
-      : containerRuntime
-        ? 'container'
-        : bwrapAvailable
-          ? 'bwrap'
-          : 'scoped-host',
-  }
-}
 
 async function cmdSandboxStatus(opts: Record<string, string | boolean>): Promise<void> {
   if (opts.offline) {
@@ -1041,6 +1004,7 @@ async function cmdSandboxDispose(opts: Record<string, string | boolean>): Promis
   }
   console.log(JSON.stringify(await res.json(), null, 2))
 }
+
 
 async function cmdWorkspaceList(): Promise<void> {
   try {
@@ -1771,6 +1735,35 @@ async function main(): Promise<void> {
         console.error(`unknown sandbox subcommand: ${sub} — try: status, doctor, dispose`)
         process.exit(1)
       }
+      return
+    case 'evolution':
+      if (sub === 'approvals' || sub === 'pending' || sub === null) {
+        await cmdEvolutionApprovals({ apiFetch })
+      } else if (sub === 'approve') {
+        await cmdEvolutionDecide('approve', opts, { apiFetch })
+      } else if (sub === 'deny') {
+        await cmdEvolutionDecide('deny', opts, { apiFetch })
+      } else if (sub === 'rollback') {
+        await cmdEvolutionRollback(opts, { apiFetch })
+      } else {
+        console.error(
+          `unknown evolution subcommand: ${sub} — try: approvals, approve, deny, rollback`,
+        )
+        process.exit(1)
+      }
+      return
+    case 'l5':
+      if (sub === 'list' || sub === 'ls' || sub === null) {
+        await cmdL5List(opts, { apiFetch })
+      } else if (sub === 'revoke') {
+        await cmdL5Revoke(opts, { apiFetch })
+      } else {
+        console.error(`unknown l5 subcommand: ${sub ?? ''} — try: list, revoke <workspaceId>`)
+        process.exit(1)
+      }
+      return
+    case 'doctor':
+      await cmdDoctor(opts, { apiFetch, apiUrl, hasToken: () => Boolean(token()) })
       return
     case 'health':
       await cmdHealth()

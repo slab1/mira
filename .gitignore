@@ -37,3 +37,4 @@ eval-results/
 # runtime memory bank (generated; never commit)
 /packages/server/data/memory/
 .mira-eval/
+*.vsix

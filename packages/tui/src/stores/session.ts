@@ -107,9 +107,24 @@ export function createSessionStore(
   const [input, setInput] = createSignal('')
 
   // ── WebSocket: GlobalBus subscription ────────────────────────────
+  let authBlocked = false
   const socket = createSocket({
-    open: () => setState('connected', true),
+    open: () => {
+      authBlocked = false
+      setState('connected', true)
+      if (state.error?.startsWith('Authentication rejected')) setState('error', null)
+    },
     close: () => setState('connected', false),
+    unauthorized: (info) => {
+      authBlocked = true
+      setState('connected', false)
+      setState(
+        'error',
+        info?.reason
+          ? `Authentication rejected (1008): ${info.reason}`
+          : 'Authentication rejected (1008) — update API token to reconnect',
+      )
+    },
     error: () => setState('connected', false),
     gap: (info) => {
       if (!info.reset && info.expected > 0) {
@@ -131,15 +146,36 @@ export function createSessionStore(
       socket.connect()
     } catch {}
     const iv = setInterval(() => {
+      if (authBlocked) return
       if (!socket.ws || socket.ws.readyState === WebSocket.CLOSED) {
         try {
           socket.connect()
         } catch {}
       }
     }, 3000)
+    const onTokenChanged = (ev: Event) => {
+      const token = (ev as CustomEvent<{ token?: string }>)?.detail?.token ?? ''
+      if (token) {
+        authBlocked = false
+        if (state.error?.startsWith('Authentication rejected')) setState('error', null)
+        if (!socket.ws || socket.ws.readyState === WebSocket.CLOSED) {
+          try {
+            socket.connect()
+          } catch {}
+        }
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mira:token-change', onTokenChanged)
+    }
     // solid onCleanup only works inside a reactive root; guard
     try {
-      onCleanup(() => clearInterval(iv))
+      onCleanup(() => {
+        clearInterval(iv)
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('mira:token-change', onTokenChanged)
+        }
+      })
     } catch {
       // ignore outside root
     }

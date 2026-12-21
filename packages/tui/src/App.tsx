@@ -44,6 +44,7 @@ import MemoryGraph from './components/MemoryGraph'
 import TraceView from './components/TraceView'
 import ModelPicker from './components/ModelPicker'
 import AutopilotView from './components/AutopilotView'
+import PlaybooksView from './components/PlaybooksView'
 import { SkillSelector } from './components/SkillSelector'
 import { ToastViewport } from './components/Toast'
 import TerminalView from './components/TerminalView'
@@ -81,6 +82,7 @@ export default function App() {
   const [miraScore, setMiraScore] = createSignal<{ score: number; costUSD: number } | null>(null)
   const [selectedAgent, setSelectedAgent] = createSignal('')
   const [autopilotOpen, setAutopilotOpen] = createSignal(false)
+  const [playbooksOpen, setPlaybooksOpen] = createSignal(false)
   const [terminalOpen, setTerminalOpen] = createSignal(false)
   let inputRef: HTMLTextAreaElement | undefined
 
@@ -406,6 +408,7 @@ export default function App() {
     traceOpen() ||
     autopilotOpen() ||
     terminalOpen() ||
+    playbooksOpen() ||
     Boolean(store.state.pendingPermission) ||
     Boolean(store.state.pendingQuestion)
 
@@ -419,6 +422,7 @@ export default function App() {
     setTraceOpen(false)
     setAutopilotOpen(false)
     setTerminalOpen(false)
+    setPlaybooksOpen(false)
   }
 
   // ── Global keyboard handler (keyboard-first, focus-aware) ─────
@@ -747,6 +751,10 @@ export default function App() {
         break
       case 'autopilot':
         setAutopilotOpen(true)
+        break
+      case 'playbooks':
+      case 'missions':
+        setPlaybooksOpen(true)
         break
       default: {
         store.setInput(`/${cmd} `)
@@ -1206,6 +1214,11 @@ export default function App() {
           onClose={() => setTraceOpen(false)}
         />
         <AutopilotView open={autopilotOpen()} onClose={() => setAutopilotOpen(false)} />
+        <PlaybooksView
+          open={playbooksOpen()}
+          onClose={() => setPlaybooksOpen(false)}
+          sessionId={store.state.currentId}
+        />
         <TerminalView open={terminalOpen()} onClose={() => setTerminalOpen(false)} />
         <ToastViewport />
         {/* a11y announcer */}

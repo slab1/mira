@@ -79,6 +79,16 @@ const FALLBACK_COMMANDS: CommandEntry[] = [
     description: 'Autopilot — scheduler, eval delta, patches',
     source: 'command',
   },
+  {
+    name: '/playbooks',
+    description: 'Operational playbooks & revision approvals',
+    source: 'command',
+  },
+  {
+    name: '/missions',
+    description: 'Mission control — subagents & preflight proof',
+    source: 'command',
+  },
 ]
 
 export default function CommandPalette(props: Props) {

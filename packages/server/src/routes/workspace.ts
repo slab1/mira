@@ -548,6 +548,24 @@ export function mountWorkspaceRoutes(
     }
   })
 
+  app.get('/workspaces/mira-dev', async (c) => {
+    try {
+      const actor = actorFromReq(c)
+      const bearer = extractBearer(c)
+      assertMaintainerAuthorizedForL5Action({
+        maintainerToken: bearer || undefined,
+        actorId: actor?.ownerId ?? null,
+        actorRole: actor?.role ?? null,
+        action: 'l5_list_denied_unauthorized',
+      })
+      const includeRevoked = c.req.query('includeRevoked') === '1' || c.req.query('all') === '1'
+      const leases = manager.listMiraDevLeases({ includeRevoked })
+      return c.json({ ok: true, count: leases.length, leases })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
   app.post('/workspaces/mira-dev', async (c) => {
     let body: { branch?: string; optIn?: boolean; ttlMs?: number; sessionId?: string } = {}
     try {

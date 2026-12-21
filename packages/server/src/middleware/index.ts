@@ -240,6 +240,8 @@ export function mountMiddleware(
 
   // Body-size limit
   const MAX_BODY_BYTES = Number(process.env.MIRA_MAX_BODY_BYTES ?? 5 * 1024 * 1024)
+  // voice.ts accepts up to 15MB decoded audio; allow overhead for base64 JSON / multipart.
+  const MAX_VOICE_BODY_BYTES = Math.max(MAX_BODY_BYTES, 22 * 1024 * 1024)
   const bodyExceedsLimit = async (
     body: ReadableStream<Uint8Array> | null,
     limit: number,
@@ -264,17 +266,20 @@ export function mountMiddleware(
   }
   app.use('*', async (c: Context, next: () => Promise<void>) => {
     if (c.req.method === 'GET' || c.req.method === 'HEAD') return await next()
+    const path = new URL(c.req.url).pathname
+    const effectiveLimit =
+      c.req.method === 'POST' && path === '/voice/transcribe'
+        ? MAX_VOICE_BODY_BYTES
+        : MAX_BODY_BYTES
     const cl = c.req.header('content-length')
-    if (cl && Number(cl) > MAX_BODY_BYTES) {
-      return c.json({ error: 'payload too large', limit: MAX_BODY_BYTES }, 413)
+    if (cl && Number(cl) > effectiveLimit) {
+      return c.json({ error: 'payload too large', limit: effectiveLimit }, 413)
     }
     if (!cl) {
-      const url = new URL(c.req.url)
-      const path = url.pathname
       if (path.startsWith('/health') || path === '/metrics') return await next()
       const body = c.req.raw.body
-      if (body && (await bodyExceedsLimit(body, MAX_BODY_BYTES))) {
-        return c.json({ error: 'payload too large', limit: MAX_BODY_BYTES }, 413)
+      if (body && (await bodyExceedsLimit(body, effectiveLimit))) {
+        return c.json({ error: 'payload too large', limit: effectiveLimit }, 413)
       }
     }
     await next()

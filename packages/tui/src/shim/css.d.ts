@@ -1,10 +1,8 @@
-import "csstype"
-
-declare module "csstype" {
-  export interface Properties {
-    [index: string]: any
+declare module 'csstype' {
+  export interface Properties<TLength = string | number, TTime = string> {
+    [index: string]: string | number | undefined
   }
-  export interface PropertiesHyphen {
-    [index: string]: any
+  export interface PropertiesHyphen<TLength = string | number, TTime = string> {
+    [index: string]: string | number | undefined
   }
 }

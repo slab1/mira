@@ -64,6 +64,18 @@
       {
         "command": "mira.toggleAutocomplete",
         "title": "Mira: Toggle Autocomplete"
+      },
+      {
+        "command": "mira.checkDoctor",
+        "title": "Mira: Check Server & Sandbox Health"
+      },
+      {
+        "command": "mira.evolutionApprovals",
+        "title": "Mira: Review Evolution Approvals"
+      },
+      {
+        "command": "mira.l5Leases",
+        "title": "Mira: Inspect / Revoke L5 Leases"
       }
     ],
     "configuration": {
@@ -74,10 +86,15 @@
           "default": "http://127.0.0.1:4096",
           "description": "Mira server URL"
         },
+        "mira.webUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Mira Web UI URL override for Open Web Panel"
+        },
         "mira.model": {
           "type": "string",
-          "default": "openrouter/anthropic/claude-sonnet-4",
-          "description": "Default model for new sessions"
+          "default": "",
+          "description": "Optional model override for new sessions (empty uses server default routing)"
         },
         "mira.autocomplete": {
           "type": "boolean",

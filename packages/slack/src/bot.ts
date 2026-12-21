@@ -10,7 +10,10 @@
  *
  * Env:
  *  MIRA_API_URL   — Mira server URL (default http://127.0.0.1:4096)
- *  MIRA_API_KEY   — issued per-user key (owner mapping in Mira via MIRA_API_KEYS or /admin/api-keys)
+ *  MIRA_SLACK_RELAY_TOKEN — preferred dedicated relay token for Slack
+ *  MIRA_API_KEY   — scoped per-user key (fallback when relay token unset)
+ *  MIRA_SLACK_ALLOW_MASTER_TOKEN — set to "1" to explicitly permit reusing MIRA_TOKEN
+ *  MIRA_SLACK_ALLOWED_CHANNELS — optional comma-separated Slack channel ID allowlist
  *  SLACK_BOT_TOKEN — xoxb-...
  *  SLACK_APP_TOKEN — xapp-... (Socket Mode)
  *  MIRA_SLACK_AGENT — default agent for Slack turns (default "code")
@@ -19,6 +22,7 @@
 import { App, LogLevel } from "@slack/bolt"
 import type { SlackCommandMiddlewareArgs, SlackEventMiddlewareArgs, AllMiddlewareArgs } from "@slack/bolt"
 import { createSession, streamPrompt, checkHealth, truncateForSlack } from "./mira.js"
+import { isSlackChannelAllowed, parseAllowedChannels, resolveSlackRelayToken } from "./policy.js"
 
 declare const process: {
   env: Record<string, string | undefined>
@@ -27,7 +31,9 @@ declare const process: {
 }
 
 const MIRA_API_URL = process.env.MIRA_API_URL ?? "http://127.0.0.1:4096"
-const MIRA_API_KEY = process.env.MIRA_API_KEY ?? process.env.MIRA_TOKEN ?? ""
+const RELAY_AUTH = resolveSlackRelayToken(process.env)
+const MIRA_API_KEY = RELAY_AUTH.token
+const ALLOWED_CHANNELS = parseAllowedChannels(process.env.MIRA_SLACK_ALLOWED_CHANNELS)
 const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN ?? ""
 const SLACK_APP_TOKEN = process.env.SLACK_APP_TOKEN ?? ""
 const DEFAULT_AGENT = process.env.MIRA_SLACK_AGENT ?? "code"
@@ -109,6 +115,11 @@ async function start() {
     process.exit(0)
   }
 
+  if (RELAY_AUTH.error) {
+    console.error(`[mira-slack] ${RELAY_AUTH.error}`)
+    process.exit(1)
+  }
+
   const healthy = await checkHealth(MIRA_API_URL)
   if (!healthy) {
     console.warn(`[mira-slack] Mira server not reachable at ${MIRA_API_URL}/healthz — bot will start but turns will fail until the server is up`)
@@ -127,6 +138,10 @@ async function start() {
   // In Slack: create a slash command named "mira" pointing at this bot (Socket Mode needs no Request URL).
   app.command("/mira", async ({ command, ack, respond, client }: SlackCommandMiddlewareArgs & AllMiddlewareArgs) => {
     await ack()
+    if (!isSlackChannelAllowed(command.channel_id, ALLOWED_CHANNELS)) {
+      await respond({ text: ":lock: `/mira` is not enabled in this channel.", response_type: "ephemeral" } as any)
+      return
+    }
     const prompt = (command.text ?? "").trim()
     if (!prompt) {
       await respond({ text: "Usage: `/mira <prompt>` — e.g. `/mira explain ./src/index.ts`\nOr mention @Mira in a channel.", response_type: "ephemeral" } as any)
@@ -185,6 +200,9 @@ async function start() {
       return
     }
     const channel = (event as { channel?: string }).channel ?? ""
+    if (!isSlackChannelAllowed(channel, ALLOWED_CHANNELS)) {
+      return
+    }
     const threadTs = (event as { thread_ts?: string; ts?: string }).thread_ts ?? (event as { ts?: string }).ts
 
     // Acknowledge in thread

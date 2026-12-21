@@ -17,6 +17,7 @@
     "lint": "eslint . --max-warnings 0",
     "deps:install": "scripts/install.sh",
     "deps:check": "node scripts/verify-install.js",
+    "doctor": "node scripts/doctor.mjs",
     "scripts:chmod": "chmod +x oc-aether-pulse.sh opencode_improvement/track.py scripts/*.sh scripts/gen-mira-token.sh scripts/*.fish scripts/verify-install.js scripts/ci/*.js scripts/gc-db.ts .husky/*",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

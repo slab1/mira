@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { api } from '../../api/client'
 
 export async function fetchWorkSessions() {

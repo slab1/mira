@@ -177,5 +177,172 @@ describe('mira CLI basics', () => {
     },
     CLI_TIMEOUT * 2,
   )
+
+  test(
+    'doctor --offline --json reports adaptive profile and missing ids exit 1 cleanly',
+    async () => {
+      const doc = await runCli('doctor', '--offline', '--json')
+      expect(doc.code).toBe(0)
+      const parsed = JSON.parse(doc.out) as {
+        ok: boolean
+        profile: string
+        checks: Array<{ name: string; ok: boolean }>
+      }
+      expect(parsed.ok).toBe(true)
+      expect(['lite', 'standard', 'full']).toContain(parsed.profile)
+      expect(Array.isArray(parsed.checks)).toBe(true)
+
+      const badApprove = await runCli('evolution', 'approve')
+      expect(badApprove.code).toBe(1)
+      expect(badApprove.out).toContain('requires <id>')
+
+      const badRevoke = await runCli('l5', 'revoke')
+      expect(badRevoke.code).toBe(1)
+      expect(badRevoke.out).toContain('requires <workspaceId>')
+    },
+    CLI_TIMEOUT * 2,
+  )
+
+  test(
+    'evolution approve auto-binds expectedHash from /evolution/approvals and l5 revoke posts bearer',
+    async () => {
+      const seen: Array<{ path: string; body?: string; auth?: string | null }> = []
+      const server = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url)
+          const body = req.method === 'POST' ? await req.text() : undefined
+          seen.push({ path: url.pathname, body, auth: req.headers.get('authorization') })
+          if (url.pathname === '/healthz') return Response.json({ ok: true })
+          if (url.pathname === '/evolution/approvals') {
+            return Response.json({
+              ok: true,
+              pending: [{ id: 'prop-42', title: 'Fix bug', artifactHash: 'sha256-abc123' }],
+            })
+          }
+          if (url.pathname === '/evolution/approve/prop-42') {
+            return Response.json({ ok: true, approved: true })
+          }
+          if (url.pathname === '/evolution/rollback/prop-42') {
+            return Response.json({ ok: true, rolledBack: true })
+          }
+          if (url.pathname === '/workspaces/mira-dev') {
+            const includeRevoked = url.searchParams.get('all') === '1'
+            const leases = [
+              {
+                leaseId: 'lease-1',
+                workspaceId: 'ws-l5',
+                branch: 'mira/evolve-1',
+                actorId: 'maintainer-1',
+                issuedAt: 1_700_000_000_000,
+                expiresAt: 1_900_000_000_000,
+                revokedAt: null,
+                expired: false,
+              },
+              ...(includeRevoked
+                ? [
+                    {
+                      leaseId: 'lease-0',
+                      workspaceId: 'ws-l5-old',
+                      branch: 'mira/evolve-0',
+                      actorId: 'maintainer-1',
+                      issuedAt: 1_600_000_000_000,
+                      expiresAt: 1_600_003_600_000,
+                      revokedAt: 1_600_001_000_000,
+                      expired: true,
+                    },
+                  ]
+                : []),
+            ]
+            return Response.json({ ok: true, count: leases.length, leases })
+          }
+          if (url.pathname === '/workspaces/mira-dev/ws-l5/revoke') {
+            return Response.json({ ok: true, revoked: true })
+          }
+          return new Response('not found', { status: 404 })
+        },
+      })
+      try {
+        const base = `http://127.0.0.1:${server.port}`
+        const approveRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'approve',
+          'prop-42',
+        )
+        expect(approveRes.code).toBe(0)
+        const approveCall = seen.find((s) => s.path === '/evolution/approve/prop-42')
+        expect(approveCall?.auth).toBe('Bearer cli-test-tok')
+        expect(JSON.parse(approveCall?.body ?? '{}')).toEqual({ expectedHash: 'sha256-abc123' })
+
+        const approveFlagFirstRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'approve',
+          '--hash',
+          'deadbeef',
+          'prop-42',
+        )
+        expect(approveFlagFirstRes.code).toBe(0)
+        const approveFlagFirstCall = seen
+          .filter((s) => s.path === '/evolution/approve/prop-42')
+          .at(-1)
+        expect(JSON.parse(approveFlagFirstCall?.body ?? '{}')).toEqual({
+          expectedHash: 'deadbeef',
+        })
+
+        const rollbackRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'rollback',
+          '--idempotency-key',
+          'rk-1',
+          'prop-42',
+        )
+        expect(rollbackRes.code).toBe(0)
+        const rollbackCall = seen.find((s) => s.path === '/evolution/rollback/prop-42')
+        expect(JSON.parse(rollbackCall?.body ?? '{}')).toEqual({ idempotencyKey: 'rk-1' })
+
+        const l5ListRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'l5',
+          'list',
+        )
+        expect(l5ListRes.code).toBe(0)
+        expect(l5ListRes.out).toContain('ws-l5')
+        expect(l5ListRes.out).toContain('branch:mira/evolve-1')
+
+        const l5AllJsonRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'l5',
+          'list',
+          '--all',
+          '--json',
+        )
+        expect(l5AllJsonRes.code).toBe(0)
+        const parsedLeases = JSON.parse(l5AllJsonRes.out) as {
+          count: number
+          leases: Array<{ leaseId: string }>
+        }
+        expect(parsedLeases.count).toBe(2)
+        expect(parsedLeases.leases.map((l) => l.leaseId)).toEqual(['lease-1', 'lease-0'])
+
+        const revokeRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'l5',
+          'revoke',
+          '--reason',
+          'done',
+          'ws-l5',
+        )
+        expect(revokeRes.code).toBe(0)
+        const revokeCall = seen.find((s) => s.path === '/workspaces/mira-dev/ws-l5/revoke')
+        expect(JSON.parse(revokeCall?.body ?? '{}')).toEqual({ reason: 'done' })
+      } finally {
+        server.stop(true)
+      }
+    },
+    CLI_TIMEOUT * 2,
+  )
 })
 

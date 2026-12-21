@@ -7,6 +7,11 @@
  * WS: / (BusEvent) + /terminal (PTY)
  */
 
+import {
+  WS_CLOSE_UNAUTHORIZED,
+  safeParseWsServerEvent,
+} from '../../../shared/src/utils/ws-contract'
+
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
@@ -364,6 +369,58 @@ export type Patch = {
   source?: 'approval' | 'generation'
   severity?: string
   score?: number
+}
+
+export type L5LeaseSummary = {
+  leaseId: string
+  actorId: string
+  branch: string
+  sessionId?: string | null
+  issuedAt: number
+  expiresAt: number
+  revoked: boolean
+  revokedReason?: string
+  workspaceId: string | null
+  workspaceStatus: string | null
+  expired: boolean
+}
+
+export type PlaybookSummary = {
+  id: string
+  version: string
+  title: string
+  category: string
+  state: string
+  permissionsCap: string
+  riskTier?: string
+  artifactHash?: string
+}
+
+export type PlaybookPendingApproval = {
+  id: string
+  playbookId: string
+  version: string
+  state: string
+  yamlContent?: string
+  artifactHash?: string
+  createdBy?: string
+  createdAt?: number
+}
+
+export type MissionSummary = {
+  id: string
+  title?: string
+  status?: string
+  agent?: string
+  model?: string
+  createdAt?: number
+  updatedAt?: number
+}
+
+export type MissionProof = {
+  sessionId?: string
+  preflight?: Record<string, unknown>
+  proofBundle?: Record<string, unknown>
 }
 
 // ── Base URL + Auth ───────────────────────────────────────────────
@@ -1190,6 +1247,79 @@ export const rpc = {
     return { ok: true }
   },
 
+  denyPatch: async (
+    id: string,
+    opts?: { reason?: string; source?: 'approval' | 'generation' },
+  ): Promise<{ ok: boolean }> => {
+    const isGen = opts?.source === 'generation' || id.startsWith('gen_')
+    const reason = opts?.reason?.trim() || 'Denied by human operator in TUI'
+    if (isGen) {
+      const res = await req<{ ok?: boolean; error?: string }>(
+        `/evolution/generations/${encodeURIComponent(id)}/reject`,
+        { method: 'POST', body: JSON.stringify({ reason }) },
+      )
+      if (!res.ok) throw new Error(res.error ?? `Failed to reject generation ${id}`)
+      return { ok: true }
+    }
+    const res = await req<{ ok?: boolean; denied?: boolean; reason?: string; error?: string }>(
+      `/evolution/deny/${encodeURIComponent(id)}`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    )
+    if (res.denied === false) {
+      throw new Error(res.reason ?? res.error ?? `Denial rejected for ${id}`)
+    }
+    return { ok: true }
+  },
+
+  listL5Leases: async (includeRevoked = false): Promise<L5LeaseSummary[]> => {
+    const q = includeRevoked ? '?all=1' : ''
+    const res = await req<{ ok?: boolean; leases?: L5LeaseSummary[] }>(`/workspaces/mira-dev${q}`)
+    return res.leases ?? []
+  },
+
+  revokeL5Lease: async (
+    workspaceOrLeaseId: string,
+    reason = 'Revoked by operator in TUI',
+  ): Promise<{ ok: boolean; revoked: boolean }> =>
+    req<{ ok: boolean; revoked: boolean }>(
+      `/workspaces/mira-dev/${encodeURIComponent(workspaceOrLeaseId)}/revoke`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    ),
+
+  listPlaybooks: async (): Promise<PlaybookSummary[]> => {
+    const res = await req<{ playbooks?: PlaybookSummary[] }>('/playbooks')
+    return res.playbooks ?? []
+  },
+
+  listPendingPlaybookApprovals: async (): Promise<PlaybookPendingApproval[]> => {
+    const res = await req<
+      | { pending?: PlaybookPendingApproval[]; approvals?: PlaybookPendingApproval[] }
+      | PlaybookPendingApproval[]
+    >('/playbooks/approvals/pending')
+    if (Array.isArray(res)) return res
+    return res.pending ?? res.approvals ?? []
+  },
+
+  decidePlaybookRevision: async (
+    id: string,
+    version: string,
+    action: 'approve' | 'reject' | 'suspend' | 'restore' | 'request_changes',
+    rationale: string,
+  ): Promise<{ ok: boolean }> =>
+    req<{ ok: boolean }>(
+      `/playbooks/${encodeURIComponent(id)}/revisions/${encodeURIComponent(version)}/decision`,
+      { method: 'POST', body: JSON.stringify({ action, rationale }) },
+    ),
+
+  listMissions: async (): Promise<MissionSummary[]> => {
+    const res = await req<MissionSummary[] | { missions?: MissionSummary[] }>('/missions')
+    if (Array.isArray(res)) return res
+    return res.missions ?? []
+  },
+
+  getMissionProof: async (sessionId: string): Promise<MissionProof> =>
+    req<MissionProof>(`/missions/${encodeURIComponent(sessionId)}/proof`),
+
   checkGuardrails: (body: { tool: string; args?: Record<string, JsonValue>; sessionID?: string }) =>
     req<{ decision: 'allow' | 'deny' | 'warn'; reason?: string; tool: string; sessionID: string }>(
       '/guardrails/check',
@@ -1511,12 +1641,37 @@ export type WSGapInfo = {
   reset: boolean
 }
 
+export { WS_CLOSE_UNAUTHORIZED }
+export const MAX_WS_EVENT_BYTES = 256 * 1024
+
 export type WSEvents = {
   open: () => void
   event: (e: BusEvent) => void
   gap: (info: WSGapInfo) => void
   close: () => void
+  unauthorized: (info: { code: number; reason: string }) => void
   error: (err: Event) => void
+}
+
+function byteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+  return text.length
+}
+
+export function validateBusEvent(raw: string): BusEvent | null {
+  const res = safeParseWsServerEvent(raw, MAX_WS_EVENT_BYTES)
+  if (!res.ok) return null
+  const record = res.data
+  const sessionID = typeof record.sessionID === 'string' ? record.sessionID : undefined
+  const sequence = typeof record.sequence === 'number' ? record.sequence : undefined
+  const timestamp = typeof record.timestamp === 'number' ? record.timestamp : Date.now()
+  return {
+    type: record.type as BusEventType,
+    ...(sessionID !== undefined ? { sessionID } : {}),
+    payload: (record.payload ?? null) as JsonValue,
+    ...(sequence !== undefined ? { sequence } : {}),
+    timestamp,
+  }
 }
 
 function wsUrl(path: string): string {
@@ -1550,58 +1705,99 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
   let ws: WebSocket | null = null
   let lastSequence = 0
 
-  function doConnect(): WebSocket {
-    if (ws && ws.readyState === WebSocket.OPEN) return ws
-    ws = new WebSocket(wsUrl('/'))
-    ws.onopen = () => {
-      const t = getToken()
-      if (t) ws?.send(JSON.stringify({ type: 'auth', token: t }))
-      handlers.open?.()
-    }
-    ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(String((ev as MessageEvent).data)) as BusEvent
-        const seq =
-          typeof data.sequence === 'number' && Number.isFinite(data.sequence)
-            ? data.sequence
-            : undefined
-        if (seq !== undefined) {
-          if (seq > 0 && lastSequence > 0) {
-            if (seq < lastSequence) {
-              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
-            } else if (
-              (data.type === 'server.heartbeat' && seq > lastSequence) ||
-              (data.type !== 'server.heartbeat' &&
-                data.type !== 'server.sync' &&
-                seq > lastSequence + 1)
-            ) {
-              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
-            }
-          }
-          if (seq > lastSequence || seq < lastSequence) {
-            lastSequence = seq
-          }
-        }
-        handlers.event?.(data)
-      } catch {}
-    }
-    ws.onclose = () => handlers.close?.()
-    ws.onerror = (e) => handlers.error?.(e as Event)
-    return ws
+  function detachAndClose(target: WebSocket | null) {
+    if (!target) return
+    target.onopen = null
+    target.onmessage = null
+    target.onclose = null
+    target.onerror = null
+    try {
+      target.close()
+    } catch {}
   }
 
-  if (typeof window !== 'undefined') {
-    const onTokenChange = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        const t = getToken()
-        try {
-          if (t) ws.send(JSON.stringify({ type: 'auth', token: t }))
-          else ws.close()
-        } catch {}
-      }
+  function doConnect(): WebSocket {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return ws
     }
+    detachAndClose(ws)
+    const sock = new WebSocket(wsUrl('/'))
+    ws = sock
+    sock.onopen = () => {
+      if (ws !== sock) return
+      const t = getToken()
+      if (t) sock.send(JSON.stringify({ type: 'auth', token: t }))
+      handlers.open?.()
+    }
+    sock.onmessage = (ev) => {
+      if (ws !== sock) return
+      const raw = (ev as MessageEvent).data
+      if (typeof raw !== 'string') return
+      const data = validateBusEvent(raw)
+      if (!data) return
+      const seq =
+        typeof data.sequence === 'number' && Number.isFinite(data.sequence)
+          ? data.sequence
+          : undefined
+      if (seq !== undefined) {
+        if (seq > 0 && lastSequence > 0) {
+          if (seq < lastSequence) {
+            handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
+          } else if (
+            (data.type === 'server.heartbeat' && seq > lastSequence) ||
+            (data.type !== 'server.heartbeat' &&
+              data.type !== 'server.sync' &&
+              seq > lastSequence + 1)
+          ) {
+            handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
+          }
+        }
+        if (seq > lastSequence || seq < lastSequence) {
+          lastSequence = seq
+        }
+      }
+      handlers.event?.(data)
+    }
+    sock.onclose = (ev) => {
+      if (ws !== sock) return
+      ws = null
+      const code = typeof (ev as CloseEvent)?.code === 'number' ? (ev as CloseEvent).code : 1000
+      const reason =
+        typeof (ev as CloseEvent)?.reason === 'string' ? (ev as CloseEvent).reason : ''
+      if (code === WS_CLOSE_UNAUTHORIZED) {
+        clearTokenOn401()
+        handlers.unauthorized?.({ code, reason: reason || 'unauthorized' })
+      }
+      handlers.close?.()
+    }
+    sock.onerror = (e) => {
+      if (ws !== sock) return
+      handlers.error?.(e as Event)
+    }
+    return sock
+  }
+
+  let listenersAttached = false
+  const onTokenChange = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      const t = getToken()
+      try {
+        if (t) ws.send(JSON.stringify({ type: 'auth', token: t }))
+        else detachAndClose(ws)
+      } catch {}
+    }
+  }
+  function attachTokenListeners() {
+    if (listenersAttached || typeof window === 'undefined') return
     window.addEventListener('mira:auth-invalid', onTokenChange)
     window.addEventListener('mira:token-change', onTokenChange)
+    listenersAttached = true
+  }
+  function detachTokenListeners() {
+    if (!listenersAttached || typeof window === 'undefined') return
+    window.removeEventListener('mira:auth-invalid', onTokenChange)
+    window.removeEventListener('mira:token-change', onTokenChange)
+    listenersAttached = false
   }
 
   return {
@@ -1609,19 +1805,20 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
       return ws
     },
     connect() {
+      attachTokenListeners()
       return doConnect()
     },
     disconnect() {
-      try {
-        ws?.close()
-      } catch {}
+      detachTokenListeners()
+      const target = ws
       ws = null
+      detachAndClose(target)
     },
     reconnect() {
-      try {
-        ws?.close()
-      } catch {}
+      attachTokenListeners()
+      const target = ws
       ws = null
+      detachAndClose(target)
       return doConnect()
     },
     send(msg: JsonValue) {
@@ -1634,11 +1831,13 @@ export function createTerminalSocket(handlers: {
   onConnected?: (payload: JsonValue) => void
   onOutput?: (stream: string, data: string) => void
   onExit?: (code: number) => void
-  onClose?: () => void
+  onClose?: (info?: { code: number; reason: string; unauthorized: boolean }) => void
+  onUnauthorized?: (reason: string) => void
   onError?: (err: Event) => void
 }): {
   connect: () => WebSocket
   sendInput: (data: string) => void
+  sendResize: (cols: number, rows: number) => void
   disconnect: () => void
   get ws(): WebSocket | null
 } {
@@ -1648,17 +1847,32 @@ export function createTerminalSocket(handlers: {
       return ws
     },
     connect() {
-      ws = new WebSocket(wsUrl('/terminal'))
-      ws.onopen = () => {
-        const t = getToken()
-        if (t) ws?.send(JSON.stringify({ type: 'auth', token: t }))
-      }
-      ws.onmessage = (ev) => {
+      if (ws) {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onclose = null
+        ws.onerror = null
         try {
-          const m = JSON.parse(String((ev as MessageEvent).data)) as {
-            type: string
+          ws.close()
+        } catch {}
+      }
+      const sock = new WebSocket(wsUrl('/terminal'))
+      ws = sock
+      sock.onopen = () => {
+        if (ws !== sock) return
+        const t = getToken()
+        if (t) sock.send(JSON.stringify({ type: 'auth', token: t }))
+      }
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return
+        const raw = (ev as MessageEvent).data
+        if (typeof raw !== 'string' || byteLength(raw) > MAX_WS_EVENT_BYTES) return
+        try {
+          const m = JSON.parse(raw) as {
+            type?: unknown
             payload?: Record<string, JsonValue>
           }
+          if (!m || typeof m !== 'object' || typeof m.type !== 'string') return
           if (m.type === 'terminal.connected') handlers.onConnected?.(m.payload as JsonValue)
           else if (m.type === 'terminal.output')
             handlers.onOutput?.(
@@ -1668,19 +1882,45 @@ export function createTerminalSocket(handlers: {
           else if (m.type === 'terminal.exit') handlers.onExit?.(Number(m.payload?.code ?? 0))
         } catch {}
       }
-      ws.onclose = () => handlers.onClose?.()
-      ws.onerror = (e) => handlers.onError?.(e as Event)
-      return ws
+      sock.onclose = (ev) => {
+        if (ws !== sock) return
+        ws = null
+        const code = typeof (ev as CloseEvent)?.code === 'number' ? (ev as CloseEvent).code : 1000
+        const reason =
+          typeof (ev as CloseEvent)?.reason === 'string' ? (ev as CloseEvent).reason : ''
+        const unauthorized = code === WS_CLOSE_UNAUTHORIZED
+        if (unauthorized) {
+          clearTokenOn401()
+          handlers.onUnauthorized?.(reason || 'unauthorized')
+        }
+        handlers.onClose?.({ code, reason, unauthorized })
+      }
+      sock.onerror = (e) => {
+        if (ws !== sock) return
+        handlers.onError?.(e as Event)
+      }
+      return sock
     },
     sendInput(data: string) {
       if (ws?.readyState === WebSocket.OPEN)
         ws.send(JSON.stringify({ type: 'terminal.input', data }))
     },
+    sendResize(cols: number, rows: number) {
+      if (ws?.readyState === WebSocket.OPEN && cols > 0 && rows > 0)
+        ws.send(JSON.stringify({ type: 'terminal.resize', cols, rows }))
+    },
     disconnect() {
-      try {
-        ws?.close()
-      } catch {}
+      const target = ws
       ws = null
+      if (target) {
+        target.onopen = null
+        target.onmessage = null
+        target.onclose = null
+        target.onerror = null
+        try {
+          target.close()
+        } catch {}
+      }
     },
   }
 }

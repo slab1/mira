@@ -1,41 +1,35 @@
-// @ts-nocheck
 /**
  * AutopilotView — TUI port of web/src/components/AutopilotPanel.tsx
  *
- * Shows scheduler status, next/last run, eval delta, pending patches with Approve.
+ * Shows scheduler status, next/last run, eval delta, pending patches with Approve/Deny,
+ * and active L5 maintainer leases with Revoke.
  * Dark TUI styling (rgba, no CSS vars) to match TraceView/SettingsView.
  * Exposed via /autopilot command and Settings → Autopilot tab.
  */
 
-import { createSignal, createEffect, onMount, Show, For } from 'solid-js'
-import { rpc, type SchedulerStatus, type EvalDelta, type Patch } from '../rpc/client'
+import { createEffect, onMount, Show, For } from 'solid-js'
+import { createAutopilotController, formatAutopilotTime } from '../stores/autopilot'
 
 export default function AutopilotView(props: { open: boolean; onClose: () => void }) {
-  const [status, setStatus] = createSignal<SchedulerStatus | null>(null)
-  const [delta, setDelta] = createSignal<EvalDelta | null>(null)
-  const [patches, setPatches] = createSignal<Patch[]>([])
-  const [loading, setLoading] = createSignal(true)
-  const [error, setError] = createSignal<string | null>(null)
-  const [approving, setApproving] = createSignal<string | null>(null)
-
-  const load = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [s, d, p] = await Promise.all([
-        rpc.getLearningSchedulerStatus().catch(() => ({ status: 'idle' }) as SchedulerStatus),
-        rpc.getLearningLastEvalDelta().catch(() => ({ delta: 0, sessionID: '' }) as EvalDelta),
-        rpc.listPendingPatches().catch(() => [] as Patch[]),
-      ])
-      setStatus(s as SchedulerStatus)
-      setDelta(d as EvalDelta)
-      setPatches(p as Patch[])
-    } catch (e) {
-      setError((e as Error).message ?? 'Failed to load autopilot')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const ctrl = createAutopilotController()
+  const {
+    delta,
+    patches,
+    leases,
+    loading,
+    error,
+    approving,
+    denying,
+    revoking,
+    load,
+    approve,
+    deny,
+    revokeLease,
+    statusLabel,
+    isRunning,
+    nextRun,
+    lastRun,
+  } = ctrl
 
   onMount(() => {
     if (props.open) void load()
@@ -43,82 +37,18 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
 
   // reload when opened
   const isOpen = () => props.open
-  // trigger load on open
   let prevOpen = false
   const checkOpen = () => {
     const o = isOpen()
     if (o && !prevOpen) void load()
     prevOpen = o
   }
-  // use effect via polling open state — simpler: createEffect
   createEffect(() => {
     void props.open
     checkOpen()
   })
 
-  const approve = async (patch: Patch) => {
-    setApproving(patch.id)
-    try {
-      await rpc.approvePatch(patch.id, {
-        expectedHash: patch.expectedHash,
-        source: patch.source,
-      })
-      setPatches((ps) => ps.filter((p) => p.id !== patch.id))
-    } catch (e) {
-      setError((e as Error).message ?? 'Failed to approve patch')
-    } finally {
-      setApproving(null)
-    }
-  }
-
-  const fmt = (iso?: string | number | null) => {
-    if (iso == null || iso === '') return '—'
-    try {
-      if (typeof iso === 'number') return new Date(iso).toLocaleString()
-      return new Date(iso).toLocaleString()
-    } catch {
-      return String(iso)
-    }
-  }
-
-  const statusLabel = () => {
-    const s = status()
-    if (!s) return 'idle'
-    if (typeof s.status === 'string') return s.status
-    if (s.started) return s.running && s.running.length ? 'running' : 'idle'
-    return 'idle'
-  }
-
-  const isRunning = () => statusLabel() === 'running'
-
-  const nextRun = () => {
-    const s = status()
-    if (!s) return null
-    if (s.nextRunAt) return s.nextRunAt
-    if (s.lastRun && typeof s.lastRun === 'object') {
-      // derive from intervals if available
-      const last =
-        (s.lastRun as Record<string, number | null>).patching ??
-        (s.lastRun as Record<string, number | null>).improvement ??
-        null
-      const interval = s.intervals?.patchingMs ?? s.intervals?.improvementMs ?? null
-      if (last && interval) return new Date(last + interval).toISOString()
-    }
-    return null
-  }
-
-  const lastRun = () => {
-    const s = status()
-    if (!s) return null
-    if (s.lastRunAt) return s.lastRunAt
-    if (s.lastRun && typeof s.lastRun === 'object') {
-      const vals = Object.values(s.lastRun as Record<string, number | null>).filter(
-        (v): v is number => typeof v === 'number' && v > 0,
-      )
-      if (vals.length) return Math.max(...vals)
-    }
-    return null
-  }
+  const fmt = formatAutopilotTime
 
   return (
     <Show when={props.open}>
@@ -425,22 +355,52 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                             gap: '4px',
                           }}
                         >
-                          <span
+                          <div
                             style={{
-                              display: 'inline-flex',
-                              padding: '1px 6px',
-                              'border-radius': '999px',
-                              background: 'rgba(99,102,241,0.15)',
-                              border: '1px solid rgba(99,102,241,0.25)',
-                              color: '#a5b4fc',
-                              'font-size': '10px',
-                              'font-weight': '600',
-                              'font-family': 'ui-monospace, monospace',
-                              'align-self': 'flex-start',
+                              display: 'flex',
+                              gap: '6px',
+                              'flex-wrap': 'wrap',
+                              'align-items': 'center',
                             }}
                           >
-                            {p.painPointId}
-                          </span>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                padding: '1px 6px',
+                                'border-radius': '999px',
+                                background: 'rgba(99,102,241,0.15)',
+                                border: '1px solid rgba(99,102,241,0.25)',
+                                color: '#a5b4fc',
+                                'font-size': '10px',
+                                'font-weight': '600',
+                                'font-family': 'ui-monospace, monospace',
+                              }}
+                            >
+                              {p.painPointId}
+                            </span>
+                            <Show when={p.targetFile}>
+                              <span
+                                style={{
+                                  'font-size': '10px',
+                                  color: '#93c5fd',
+                                  'font-family': 'ui-monospace, monospace',
+                                }}
+                              >
+                                {p.targetFile}
+                              </span>
+                            </Show>
+                            <Show when={p.expectedHash}>
+                              <span
+                                style={{
+                                  'font-size': '10px',
+                                  color: '#9ca3af',
+                                  'font-family': 'ui-monospace, monospace',
+                                }}
+                              >
+                                hash:{p.expectedHash!.slice(0, 12)}
+                              </span>
+                            </Show>
+                          </div>
                           <div
                             style={{
                               'font-size': '11px',
@@ -470,32 +430,110 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                             {p.change.slice(0, 300)}
                           </pre>
                         </div>
-                        <button
-                          type="button"
-                          disabled={approving() === p.id}
-                          onClick={() => void approve(p)}
-                          style={{
-                            padding: '6px 12px',
-                            'border-radius': '6px',
-                            border: '1px solid rgba(99,102,241,0.5)',
-                            background:
-                              approving() === p.id
-                                ? 'rgba(255,255,255,0.06)'
-                                : 'rgba(99,102,241,0.85)',
-                            color: approving() === p.id ? 'rgba(255,255,255,0.5)' : 'white',
-                            cursor: approving() === p.id ? 'not-allowed' : 'pointer',
-                            'font-size': '11px',
-                            'font-weight': '600',
-                            'flex-shrink': '0',
-                          }}
-                        >
-                          {approving() === p.id ? 'Approving…' : 'Approve'}
-                        </button>
+                        <div style={{ display: 'flex', gap: '6px', 'flex-shrink': '0' }}>
+                          <button
+                            type="button"
+                            disabled={approving() === p.id || denying() === p.id}
+                            onClick={() => void approve(p)}
+                            style={{
+                              padding: '6px 12px',
+                              'border-radius': '6px',
+                              border: '1px solid rgba(99,102,241,0.5)',
+                              background:
+                                approving() === p.id
+                                  ? 'rgba(255,255,255,0.06)'
+                                  : 'rgba(99,102,241,0.85)',
+                              color: approving() === p.id ? 'rgba(255,255,255,0.5)' : 'white',
+                              cursor:
+                                approving() === p.id || denying() === p.id
+                                  ? 'not-allowed'
+                                  : 'pointer',
+                              'font-size': '11px',
+                              'font-weight': '600',
+                            }}
+                          >
+                            {approving() === p.id ? 'Approving…' : 'Approve'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approving() === p.id || denying() === p.id}
+                            onClick={() => void deny(p)}
+                            style={{
+                              padding: '6px 10px',
+                              'border-radius': '6px',
+                              border: '1px solid rgba(239,68,68,0.45)',
+                              background:
+                                denying() === p.id
+                                  ? 'rgba(255,255,255,0.06)'
+                                  : 'rgba(239,68,68,0.18)',
+                              color: denying() === p.id ? 'rgba(255,255,255,0.5)' : '#fca5a5',
+                              cursor:
+                                approving() === p.id || denying() === p.id
+                                  ? 'not-allowed'
+                                  : 'pointer',
+                              'font-size': '11px',
+                              'font-weight': '600',
+                            }}
+                          >
+                            {denying() === p.id ? 'Denying…' : 'Deny'}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </For>
                 </div>
               </div>
+
+              <Show when={leases().length > 0}>
+                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                  <div style={{ 'font-size': '12px', 'font-weight': '700', color: '#e5e7eb' }}>
+                    Active L5 Maintainer Leases
+                  </div>
+                  <For each={leases()}>
+                    {(lease) => (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          'border-radius': '8px',
+                          background: 'rgba(255,255,255,0.03)',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          display: 'flex',
+                          'justify-content': 'space-between',
+                          'align-items': 'center',
+                          gap: '8px',
+                          'font-size': '11px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                          <span style={{ color: '#e5e7eb', 'font-family': 'ui-monospace, monospace' }}>
+                            {lease.branch} · {lease.workspaceId ?? lease.leaseId}
+                          </span>
+                          <span style={{ color: '#9ca3af' }}>
+                            actor:{lease.actorId} · expires:{fmt(lease.expiresAt)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={revoking() === lease.leaseId}
+                          onClick={() => void revokeLease(lease)}
+                          style={{
+                            padding: '4px 10px',
+                            'border-radius': '6px',
+                            border: '1px solid rgba(239,68,68,0.45)',
+                            background: 'rgba(239,68,68,0.18)',
+                            color: '#fca5a5',
+                            cursor: revoking() === lease.leaseId ? 'not-allowed' : 'pointer',
+                            'font-size': '11px',
+                            'font-weight': '600',
+                          }}
+                        >
+                          {revoking() === lease.leaseId ? 'Revoking…' : 'Revoke'}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </Show>
           </div>
 

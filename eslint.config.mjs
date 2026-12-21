@@ -36,6 +36,7 @@ export default tseslint.config(
             'packages/tui/test/*.ts',
             'packages/vscode-mira/test/*.ts',
           ],
+          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 32,
         },
       },
     },

@@ -23,17 +23,25 @@ jobs:
           response=$(gh api "repos/${{ github.repository }}/branches/main/protection" 2>&1 || echo "")
 
           if [ -z "$response" ] || echo "$response" | grep -q "Not Found" || echo "$response" | grep -q "Branch not protected"; then
-            echo "::warning::Branch protection not configured for main on ${{ github.repository }}"
+            echo "::error::Branch protection not configured for main on ${{ github.repository }}"
             echo "status=missing" >> $GITHUB_OUTPUT
-            exit 0
+            exit 1
           fi
 
+          failed=0
           # Check for required fields
           if ! echo "$response" | grep -q '"required_status_checks"'; then
-            echo "::warning::required_status_checks not configured"
+            echo "::error::required_status_checks not configured for main"
+            failed=1
           fi
           if ! echo "$response" | grep -q '"enforce_admins".*true'; then
-            echo "::warning::enforce_admins not enabled"
+            echo "::error::enforce_admins not enabled for main"
+            failed=1
+          fi
+
+          if [ "$failed" -ne 0 ]; then
+            echo "status=incomplete" >> $GITHUB_OUTPUT
+            exit 1
           fi
 
           echo "status=protected" >> $GITHUB_OUTPUT

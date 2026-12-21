@@ -434,8 +434,8 @@ export class ImprovementEngine {
   // ── Full cycle (RCSI loop) ─────────────────────────────────────────
 
   /**
-   * Empirical RCSI loop: synthesize → shadow-verify → apply.
-   * Returns a CycleResult for observability.
+   * Empirical RCSI loop: synthesize → shadow-verify → propose (proposal-only;
+   * never promotes or mutates live source). Returns a CycleResult for observability.
    */
   async runCycle(insights: Insight[], analysis: UsageAnalysis | null): Promise<CycleResult> {
     console.log(

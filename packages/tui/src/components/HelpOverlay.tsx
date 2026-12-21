@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * HelpOverlay — Searchable keybindings reference (keyboard-first rebuild)
  *
@@ -254,7 +253,9 @@ export default function HelpOverlay(props: Props) {
               'justify-content': 'space-between',
             }}
           >
-            <span>Commands: /cost · /undo · /queue · /jobs · /fork · /export · /autopilot</span>
+            <span>
+              Commands: /cost · /undo · /queue · /jobs · /fork · /export · /autopilot · /playbooks · /missions
+            </span>
             <span>NO_COLOR=1 · TERM=dumb · --json / --plain</span>
           </div>
 
