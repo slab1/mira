@@ -799,3 +799,68 @@ describe('Governance Lifecycle, RBAC & HTTP Routes', () => {
     expect(second.revision.state).toBe('draft')
   })
 })
+
+describe('proof scoped_diff_verified (strict path matching)', () => {
+  const def = (allow: string[]) =>
+    ({
+      id: 'x',
+      version: '1',
+      toolbox: { pathAllowlist: allow },
+      proof: { requiredChecks: ['scoped_diff_verified'] },
+    }) as unknown as import('./types.js').PlaybookDef
+  const run = async (allow: string[], toolCalls: any[]) =>
+    JSON.parse(
+      (
+        await evaluatePlaybookProof({
+          sessionID: 's',
+          playbook: def(allow),
+          playbookHash: 'h',
+          mutatingToolCallCount: toolCalls.length,
+          toolCalls,
+          gitDiffEmpty: false,
+          cwd: '/repo',
+        })
+      ).checksJson,
+    ).scoped_diff_verified as boolean
+
+  test('look-alike directory and patch targets outside scope fail', async () => {
+    expect(
+      await run(['config'], [{ tool: 'edit', args: { filePath: 'config/a.ts' }, status: 'ok' }]),
+    ).toBe(true)
+    expect(
+      await run(
+        ['config'],
+        [{ tool: 'edit', args: { filePath: 'evil/config/a.ts' }, status: 'ok' }],
+      ),
+    ).toBe(false)
+    expect(
+      await run(
+        ['config'],
+        [{ tool: 'patch', args: { patch: '--- a/src/x.ts\n+++ b/src/x.ts\n' }, status: 'ok' }],
+      ),
+    ).toBe(false)
+    expect(
+      await run(
+        ['config'],
+        [
+          {
+            tool: 'patch',
+            args: { patch: '--- a/config/x.ts\n+++ b/config/x.ts\n' },
+            status: 'ok',
+          },
+        ],
+      ),
+    ).toBe(true)
+  })
+  test('bash that is not provably read-only fails scope', async () => {
+    expect(
+      await run(
+        ['config'],
+        [{ tool: 'bash', args: { command: 'echo hi > src/a.ts' }, status: 'ok' }],
+      ),
+    ).toBe(false)
+    expect(
+      await run(['config'], [{ tool: 'bash', args: { command: 'git status' }, status: 'ok' }]),
+    ).toBe(true)
+  })
+})

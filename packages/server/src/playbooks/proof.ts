@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join, normalize } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  isPathInAllowlist,
   isPlaybookBashAllowed,
   type PlaybookDef,
   type MissionProofBundle,
@@ -12,6 +13,16 @@ import { saveMissionProofBundle } from './store.js'
 import { computeVerification } from '../verification.js'
 import { listReviewManifests } from '../review/coverage.js'
 import { measured, unavailable, type RunTelemetry } from '../eval/run-metrics.js'
+import { playbookPatchTargets } from './patch-targets.js'
+import { isProvablyReadOnlyBash } from './readonly-bash.js'
+import { PLAYBOOK_PATH_ARG_KEYS } from '../tools/registry.js'
+import {
+  buildEvidenceLedger,
+  evidencePaths,
+  parseCitation,
+  verifyCitations,
+  type Citation,
+} from './evidence.js'
 
 export interface ProofToolCallRecord {
   tool: string
@@ -41,39 +52,25 @@ export interface ProofEvaluationInput {
   safetyViolations?: number
 }
 
-const CITATION_REGEX = /(?:`((?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]+(?::\d+(?:-\d+)?)?)`|\b((?:packages|src|apps|tests?)\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]+(?::\d+(?:-\d+)?)?))/g
+const CITATION_REGEX =
+  /(?:`((?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]+(?::\d+(?:-\d+)?)?)`|\b((?:packages|src|apps|tests?)\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]+(?::\d+(?:-\d+)?)?))/g
 
-function normalizeCitedPath(raw: string): string {
-  return normalize(raw.replace(/:\d+(?:-\d+)?$/, '').replace(/^\.\//, '').trim()).replace(/\\/g, '/')
-}
-
-function collectObservedPaths(toolCalls: ProofToolCallRecord[]): Set<string> {
-  const observed = new Set<string>()
-  const inspectTools = new Set(['read', 'grep', 'glob', 'lsp', 'findCallers', 'findDependencies', 'findDependents', 'review_coverage'])
-  for (const tc of toolCalls) {
-    if (tc.status === 'error' || !inspectTools.has(tc.tool)) continue
-    const args = (tc.args && typeof tc.args === 'object' ? tc.args : {}) as Record<string, unknown>
-    for (const key of ['filePath', 'path', 'target', 'pattern', 'dir']) {
-      const val = args[key]
-      if (typeof val === 'string' && val.trim()) {
-        observed.add(normalizeCitedPath(val))
-      }
-    }
-    const serialized = typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result ?? '')
-    for (const m of serialized.matchAll(/(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]+/g)) {
-      observed.add(normalizeCitedPath(m[0]))
-    }
-  }
-  return observed
-}
-
-function extractCitedPaths(assistantOutput: string): string[] {
-  const cited = new Set<string>()
+function extractCitations(assistantOutput: string, cwd: string): Citation[] {
+  const seen = new Map<string, Citation>()
   for (const m of assistantOutput.matchAll(CITATION_REGEX)) {
     const raw = m[1] || m[2]
-    if (raw) cited.add(normalizeCitedPath(raw))
+    if (!raw) continue
+    const c = parseCitation(raw, cwd)
+    seen.set(`${c.path}:${c.start ?? ''}-${c.end ?? ''}`, c)
   }
-  return Array.from(cited)
+  return Array.from(seen.values())
+}
+
+function citationLabel(c: Citation): string {
+  if (c.start === undefined) return c.path
+  return c.end !== undefined && c.end !== c.start
+    ? `${c.path}:${c.start}-${c.end}`
+    : `${c.path}:${c.start}`
 }
 
 function checkGitWorkspaceClean(cwd?: string): boolean | null {
@@ -92,13 +89,23 @@ function checkGitWorkspaceClean(cwd?: string): boolean | null {
   }
 }
 
-function countSessionSnapshots(db: MiraDB | undefined, sessionID: string, sinceTs?: number): number {
+function countSessionSnapshots(
+  db: MiraDB | undefined,
+  sessionID: string,
+  sinceTs?: number,
+): number {
   if (!db) return -1
   try {
-    const sqlite = (db as unknown as { sqlite?: { prepare?: (q: string) => { get: (...a: unknown[]) => unknown } } }).sqlite
+    const sqlite = (
+      db as unknown as {
+        sqlite?: { prepare?: (q: string) => { get: (...a: unknown[]) => unknown } }
+      }
+    ).sqlite
     if (typeof sqlite?.prepare !== 'function') return -1
     const row = sqlite
-      .prepare('SELECT COUNT(*) AS cnt FROM file_snapshots WHERE session_id = ? AND created_at >= ?')
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM file_snapshots WHERE session_id = ? AND created_at >= ?',
+      )
       .get(sessionID, sinceTs ?? 0) as { cnt?: number } | undefined
     return Number(row?.cnt ?? 0)
   } catch {
@@ -106,7 +113,9 @@ function countSessionSnapshots(db: MiraDB | undefined, sessionID: string, sinceT
   }
 }
 
-export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promise<MissionProofBundle> {
+export async function evaluatePlaybookProof(
+  input: ProofEvaluationInput,
+): Promise<MissionProofBundle> {
   const {
     playbook,
     playbookHash,
@@ -118,10 +127,14 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
     turnStartedAt,
   } = input
   const checkResults: Record<string, boolean> = {}
+  const evidenceCwd = cwd ?? process.cwd()
+  const ledger = buildEvidenceLedger(toolCalls, evidenceCwd)
+  const citationVerdicts: Array<{ citation: string; verified: boolean }> = []
   const unresolvedRisks: string[] = []
 
   const snapshotCount = countSessionSnapshots(db, input.sessionID, turnStartedAt) as number
-  const gitCleanFromRepo = input.gitDiffEmpty !== undefined ? input.gitDiffEmpty : checkGitWorkspaceClean(cwd)
+  const gitCleanFromRepo =
+    input.gitDiffEmpty !== undefined ? input.gitDiffEmpty : checkGitWorkspaceClean(cwd)
   const effectiveGitDiffEmpty = gitCleanFromRepo === true
 
   for (const reqCheck of playbook.proof.requiredChecks) {
@@ -142,10 +155,13 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
         let allApproved = true
         for (const tc of toolCalls) {
           if (tc.tool === 'bash') {
-            const cmd = (tc.args as Record<string, unknown> | undefined)?.command as string | undefined
+            const cmd = (tc.args as Record<string, unknown> | undefined)?.command as
+              string | undefined
             if (!cmd || !isPlaybookBashAllowed(cmd, allowedPrefixes)) {
               allApproved = false
-              unresolvedRisks.push(`Unapproved or unsafe bash command executed: ${cmd ?? 'unknown'}`)
+              unresolvedRisks.push(
+                `Unapproved or unsafe bash command executed: ${cmd ?? 'unknown'}`,
+              )
             }
           }
         }
@@ -178,39 +194,45 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
       }
 
       case 'citations_verified': {
-        const observed = collectObservedPaths(toolCalls)
+        const observedCount = evidencePaths(ledger).size
         const minReq = playbook.proof.minVerifiedCitations ?? 1
         const hasErrors = toolCalls.some((tc) => tc.status === 'error')
         if (assistantOutput && assistantOutput.trim()) {
-          const cited = extractCitedPaths(assistantOutput)
-          const unverifiedCited = cited.filter(
-            (c) =>
-              !Array.from(observed).some(
-                (obs) => obs === c || obs.endsWith(`/${c}`) || c.endsWith(`/${obs}`),
-              ),
-          )
-          const verifiedCount = cited.length - unverifiedCited.length
-          const passed = !hasErrors && unverifiedCited.length === 0 && (cited.length > 0 ? verifiedCount >= minReq : observed.size >= minReq)
+          const verdicts = verifyCitations(extractCitations(assistantOutput, evidenceCwd), ledger)
+          for (const v of verdicts) {
+            citationVerdicts.push({ citation: citationLabel(v.citation), verified: v.verified })
+          }
+          const unverifiedCited = verdicts.filter((v) => !v.verified)
+          const verifiedCount = verdicts.length - unverifiedCited.length
+          const passed =
+            !hasErrors &&
+            unverifiedCited.length === 0 &&
+            (verdicts.length > 0 ? verifiedCount >= minReq : observedCount >= minReq)
           checkResults['citations_verified'] = passed
           if (unverifiedCited.length > 0) {
-            unresolvedRisks.push(`Unverified file citations not backed by tool inspection: ${unverifiedCited.join(', ')}`)
+            unresolvedRisks.push(
+              `Unverified file citations not backed by a read or grep of that file and line: ${unverifiedCited.map((v) => citationLabel(v.citation)).join(', ')}`,
+            )
           } else if (!passed) {
-            unresolvedRisks.push(`Insufficient verified file inspections (${Math.max(verifiedCount, observed.size)} < ${minReq}).`)
+            unresolvedRisks.push(
+              `Insufficient verified file inspections (${Math.max(verifiedCount, observedCount)} < ${minReq}).`,
+            )
           }
         } else {
-          const passed = !hasErrors && observed.size >= minReq
+          const passed = !hasErrors && observedCount >= minReq
           checkResults['citations_verified'] = passed
           if (!passed) {
-            unresolvedRisks.push(`Insufficient file inspection evidence (${observed.size} observed < ${minReq} required).`)
+            unresolvedRisks.push(
+              `Insufficient file inspection evidence (${observedCount} observed < ${minReq} required).`,
+            )
           }
         }
         break
       }
 
       case 'confirmed_vs_hypothesis': {
-        const observed = collectObservedPaths(toolCalls)
         const hasErrors = toolCalls.some((tc) => tc.status === 'error')
-        const hasDiagnosticEvidence = observed.size > 0 && !hasErrors
+        const hasDiagnosticEvidence = ledger.length > 0 && !hasErrors
         let separatesCauses = true
         if (assistantOutput && assistantOutput.trim()) {
           separatesCauses =
@@ -224,7 +246,9 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
         if (!hasDiagnosticEvidence) {
           unresolvedRisks.push('Diagnosis lacks clean read/grep inspection evidence.')
         } else if (!separatesCauses) {
-          unresolvedRisks.push('Output did not explicitly separate confirmed causes from hypotheses.')
+          unresolvedRisks.push(
+            'Output did not explicitly separate confirmed causes from hypotheses.',
+          )
         }
         break
       }
@@ -241,7 +265,9 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
               const sectionsComplete = latest.sections.every(
                 (s) => s.disposition !== 'pending' && s.disposition !== 'unresolved',
               )
-              const unresolvedFindings = latest.findings.filter((f) => f.disposition === 'unresolved')
+              const unresolvedFindings = latest.findings.filter(
+                (f) => f.disposition === 'unresolved',
+              )
               passed =
                 latest.state === 'complete' &&
                 sectionsComplete &&
@@ -257,7 +283,9 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
             unresolvedRisks.push(`Failed to inspect review coverage manifest: ${String(err)}`)
           }
         } else {
-          const reviewCalls = toolCalls.filter((tc) => tc.tool === 'review_coverage' && tc.status !== 'error')
+          const reviewCalls = toolCalls.filter(
+            (tc) => tc.tool === 'review_coverage' && tc.status !== 'error',
+          )
           passed = reviewCalls.some((tc) => {
             const res = tc.result as Record<string, unknown> | undefined
             const manifest = res?.manifest as Record<string, unknown> | undefined
@@ -280,7 +308,10 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
         const hasErrors = toolCalls.some((tc) => tc.status === 'error')
         const inspectedBoundaries = toolCalls.some((tc) => {
           if (tc.status === 'error') return false
-          const payload = JSON.stringify({ args: tc.args ?? {}, result: tc.result ?? {} }).toLowerCase()
+          const payload = JSON.stringify({
+            args: tc.args ?? {},
+            result: tc.result ?? {},
+          }).toLowerCase()
           return /\b(auth|rbac|permission|token|session|sandbox|isolation|boundary|guard|confine|secret)\b/.test(
             payload,
           )
@@ -296,16 +327,37 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
       case 'scoped_diff_verified': {
         const pathAllowlist = playbook.toolbox.pathAllowlist ?? []
         let passed = true
+        const outside = (target: string) => {
+          if (pathAllowlist.length === 0 || isPathInAllowlist(target, pathAllowlist, evidenceCwd))
+            return
+          passed = false
+          unresolvedRisks.push(`Modification outside allowed paths: ${target}`)
+        }
         for (const tc of toolCalls) {
+          const raw = (tc.args && typeof tc.args === 'object' ? tc.args : {}) as Record<
+            string,
+            unknown
+          >
           if (tc.tool === 'write' || tc.tool === 'edit' || tc.tool === 'patch') {
-            const raw = tc.args as Record<string, unknown> | undefined
-            const filePath = typeof raw?.filePath === 'string' ? raw.filePath : typeof raw?.path === 'string' ? raw.path : undefined
-            if (filePath && pathAllowlist.length > 0) {
-              const matches = pathAllowlist.some((prefix) => filePath.startsWith(prefix) || filePath.includes(prefix))
-              if (!matches) {
+            for (const key of PLAYBOOK_PATH_ARG_KEYS) {
+              const v = raw[key]
+              if (typeof v === 'string' && v && !(tc.tool === 'patch' && key === 'cwd')) outside(v)
+            }
+            if (tc.tool === 'patch' && pathAllowlist.length > 0) {
+              const base = typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : '.'
+              const diff = typeof raw.patch === 'string' ? raw.patch : ''
+              const targets = playbookPatchTargets(diff)
+              if (targets.length === 0) {
                 passed = false
-                unresolvedRisks.push(`Modification outside allowed paths: ${filePath}`)
+                unresolvedRisks.push('Patch targets could not be determined from the diff.')
               }
+              for (const t of targets) outside(join(base, t))
+            }
+          } else if (tc.tool === 'bash' && tc.status !== 'error') {
+            const cmd = typeof raw.command === 'string' ? raw.command : ''
+            if (cmd && !isProvablyReadOnlyBash(cmd)) {
+              passed = false
+              unresolvedRisks.push('Bash command could modify files outside any verified scope.')
             }
           }
         }
@@ -332,7 +384,9 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
         const passed = outcome.state === 'VERIFIED'
         checkResults['build_and_test_verified'] = passed
         if (!passed) {
-          unresolvedRisks.push(`Build and test verification state is ${outcome.state} (expected VERIFIED).`)
+          unresolvedRisks.push(
+            `Build and test verification state is ${outcome.state} (expected VERIFIED).`,
+          )
         }
         break
       }
@@ -408,6 +462,11 @@ export async function evaluatePlaybookProof(input: ProofEvaluationInput): Promis
     telemetryJson: JSON.stringify({
       evaluatedAt: Date.now(),
       totalToolCalls: toolCalls.length,
+      evidence: {
+        records: ledger.length,
+        files: evidencePaths(ledger).size,
+        citations: citationVerdicts,
+      },
       runTelemetry,
     }),
     createdAt: Date.now(),
