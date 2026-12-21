@@ -3106,7 +3106,7 @@ export class SessionPrompt {
             pb.instructions.trim(),
             `Steps:\n${pb.steps.map((st, idx) => `${idx + 1}. ${st.title}: ${st.instructions}`).join('\n')}`,
             `Required Proof Checks: ${pb.proof.requiredChecks.join(', ')}`,
-            proofFormatNotice(pb.proof.requiredChecks),
+            proofFormatNotice(pb.proof.requiredChecks, pb.steps),
           ]
             .filter(Boolean)
             .join('\n\n')
