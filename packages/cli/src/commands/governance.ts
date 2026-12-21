@@ -109,6 +109,49 @@ export async function cmdEvolutionDecide(
   console.log(JSON.stringify(await res.json(), null, 2))
 }
 
+export async function cmdEvolutionExport(
+  opts: Record<string, string | boolean>,
+  deps: GovernanceCommandDeps,
+): Promise<void> {
+  const id = String(opts.id ?? getSubcommandPositional(Bun.argv, 'export')).trim()
+  if (!id) {
+    console.error('evolution export requires <id> — e.g. mira evolution export <id> [--json]')
+    process.exit(1)
+  }
+  const res = await deps.apiFetch(
+    `/evolution/proposals/${encodeURIComponent(id)}/github-markdown`,
+  )
+  if (!res.ok) {
+    const pRes = await deps.apiFetch('/evolution/proposals')
+    if (pRes.ok) {
+      const data = (await pRes.json()) as {
+        proposals?: Array<{
+          id: string
+          state?: string
+          targetFile?: string | null
+          change?: string
+          [k: string]: unknown
+        }>
+      }
+      const match = data.proposals?.find((p) => p.id === id)
+      if (match) {
+        if (opts.json) {
+          console.log(JSON.stringify(match, null, 2))
+          return
+        }
+        console.log(
+          `# Mira Evolution Proposal: ${match.id}\n\nState: ${match.state}\nTarget: ${match.targetFile ?? 'none'}\n\n\`\`\`diff\n${match.change ?? ''}\n\`\`\``,
+        )
+        return
+      }
+    }
+    console.error(`evolution export failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const text = await res.text()
+  console.log(text)
+}
+
 export async function cmdEvolutionRollback(
   opts: Record<string, string | boolean>,
   deps: GovernanceCommandDeps,

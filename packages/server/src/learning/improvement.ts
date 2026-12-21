@@ -32,6 +32,7 @@ import type { JsonValue } from '../types/index.js'
 import { resolveMiraRepoRoot, resolveRepoTargetFile } from '../util/repo-root.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { protectedWriteReason } from '../evolution/apply-guard.js'
+import type { EvolutionCoordinator } from '../evolution/coordinator.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -83,6 +84,7 @@ export interface ImprovementEngineDeps {
   db?: MiraDB
   knowledge?: KnowledgeBase
   gateway?: Gateway
+  coordinator?: EvolutionCoordinator
 }
 
 // ── ImprovementEngine ────────────────────────────────────────────────
@@ -423,6 +425,20 @@ export class ImprovementEngine {
       },
       timestamp: Date.now(),
     })
+
+    if (this.deps.coordinator) {
+      await this.deps.coordinator
+        .runCycle({
+          failure: imp.reason,
+          patch: imp.proposedChange,
+          changedFiles: imp.targetFile ? [imp.targetFile] : undefined,
+          repoRoot: this.config.rootDir,
+        })
+        .catch((err) => {
+          console.warn(`[learning:improvement] coordinator runCycle failed for ${imp.id}:`, String(err))
+        })
+    }
+
     return true
   }
 

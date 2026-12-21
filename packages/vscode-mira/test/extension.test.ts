@@ -15,6 +15,7 @@ let nextQuickPickResult: unknown = undefined
 let nextInputBoxResult: string | undefined = undefined
 let nextWarningAction: string | undefined = undefined
 let nextInfoAction: string | undefined = undefined
+let clipboardText = ''
 const configStore: Record<string, unknown> = {
   apiUrl: 'http://127.0.0.1:4096',
   webUrl: '',
@@ -70,6 +71,12 @@ mock.module('vscode', () => ({
     openExternal: async (uri: { toString(): string }) => {
       openedExternalUrls.push(uri.toString())
       return true
+    },
+    clipboard: {
+      writeText: async (text: string) => {
+        clipboardText = text
+      },
+      readText: async () => clipboardText,
     },
   },
   commands: {
@@ -241,6 +248,7 @@ beforeEach(() => {
   nextInputBoxResult = undefined
   nextWarningAction = undefined
   nextInfoAction = undefined
+  clipboardText = ''
   configStore.apiUrl = 'http://127.0.0.1:4096'
   configStore.webUrl = ''
   FakeWebSocket.instances = []
@@ -337,6 +345,13 @@ describe('vscode-mira extension commands', () => {
       url: 'http://127.0.0.1:4096/evolution/deny/prop-99',
       body: { reason: 'unsafe change' },
     })
+
+    // Copy PR Markdown path
+    nextQuickPickResult = (items: Array<{ item: unknown }>) => items[0]
+    nextInfoAction = 'Copy PR Markdown'
+    await registeredCommands.get('mira.evolutionApprovals')!()
+    expect(clipboardText).toContain('Tighten sandbox check')
+    expect(infoMessages.at(-1)).toContain('copied proposal prop-99 markdown to clipboard')
   })
 
   test('mira.l5Leases lists active leases and revokes selected lease', async () => {

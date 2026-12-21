@@ -259,6 +259,11 @@ describe('mira CLI basics', () => {
           if (url.pathname === '/workspaces/mira-dev/ws-l5/revoke') {
             return Response.json({ ok: true, revoked: true })
           }
+          if (url.pathname === '/evolution/proposals/prop-42/github-markdown') {
+            return new Response('# Mira Evolution Proposal: prop-42\n\n```diff\n+ test\n```', {
+              headers: { 'Content-Type': 'text/markdown' },
+            })
+          }
           return new Response('not found', { status: 404 })
         },
       })
@@ -338,6 +343,15 @@ describe('mira CLI basics', () => {
         expect(revokeRes.code).toBe(0)
         const revokeCall = seen.find((s) => s.path === '/workspaces/mira-dev/ws-l5/revoke')
         expect(JSON.parse(revokeCall?.body ?? '{}')).toEqual({ reason: 'done' })
+
+        const exportRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'export',
+          'prop-42',
+        )
+        expect(exportRes.code).toBe(0)
+        expect(exportRes.out).toContain('# Mira Evolution Proposal: prop-42')
       } finally {
         server.stop(true)
       }

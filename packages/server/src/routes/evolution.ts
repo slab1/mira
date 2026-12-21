@@ -2605,4 +2605,36 @@ export function mountEvolutionProposalRoutes(
     }
     return c.json({ ok: true })
   })
+
+  // ── GET /evolution/proposals/:id/github-markdown ──────────────────
+  app.get('/evolution/proposals/:id/github-markdown', async (c) => {
+    const authErr = enforceProposalAuth(c, false)
+    if (authErr) return authErr
+    const id = c.req.param('id')
+    const proposal = await governance.get(id)
+    if (!proposal) return c.json({ error: 'not found', id }, 404)
+
+    const md = [
+      `# Mira Evolution Proposal: ${proposal.id}`,
+      ``,
+      `**State:** \`${proposal.state}\``,
+      `**Target File:** \`${proposal.targetFile ?? 'none'}\``,
+      `**Artifact Hash:** \`${proposal.metadata?.artifactHash ?? 'n/a'}\``,
+      ``,
+      `## Summary of Change`,
+      '```diff',
+      proposal.change ?? '// no patch diff recorded',
+      '```',
+      ``,
+      `## Verification & Governance`,
+      `- **Verified:** ${proposal.metadata?.verifyResult?.verified ? 'Yes' : 'No'}`,
+      `- **Reason:** ${proposal.metadata?.verifyResult?.reason ?? 'none'}`,
+      `- **Severity:** ${proposal.severity ?? 'standard'}`,
+      ``,
+      `> Generated autonomously by Mira Evolution Coordinator under strict governance.`,
+    ].join('\n')
+
+    return c.text(md, 200, { 'Content-Type': 'text/markdown; charset=utf-8' })
+  })
 }
+

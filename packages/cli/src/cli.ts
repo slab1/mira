@@ -28,6 +28,7 @@ import { cmdDoctor, collectOfflineSandboxDiagnostics } from './commands/doctor.j
 import {
   cmdEvolutionApprovals,
   cmdEvolutionDecide,
+  cmdEvolutionExport,
   cmdEvolutionRollback,
   cmdL5List,
   cmdL5Revoke,
@@ -292,7 +293,7 @@ Usage:
   mira project init [--template ts] [--path <dir>]        Init mira.json in project
   mira sandbox status | doctor                            Inspect container & sandbox isolation
   mira sandbox dispose <workspaceId>                      Dispose warm sandbox session & proxy
-  mira evolution approvals | approve <id> [--hash <sha>] | deny <id> | rollback <id> [--idempotency-key <key>]  Govern evolution
+  mira evolution approvals | approve <id> [--hash <sha>] | deny <id> | export <id> [--json] | rollback <id> [--idempotency-key <key>]  Govern evolution
   mira l5 list [--all] [--json] | revoke <workspaceId> [--reason "..."]  Inspect or revoke L5 leases
   mira doctor [--json] [--strict] [--offline]             Adaptive machine & server readiness check
   mira manager                                            Active jobs + recent sessions
@@ -1743,11 +1744,13 @@ async function main(): Promise<void> {
         await cmdEvolutionDecide('approve', opts, { apiFetch })
       } else if (sub === 'deny') {
         await cmdEvolutionDecide('deny', opts, { apiFetch })
+      } else if (sub === 'export' || sub === 'pr' || sub === 'github') {
+        await cmdEvolutionExport(opts, { apiFetch })
       } else if (sub === 'rollback') {
         await cmdEvolutionRollback(opts, { apiFetch })
       } else {
         console.error(
-          `unknown evolution subcommand: ${sub} — try: approvals, approve, deny, rollback`,
+          `unknown evolution subcommand: ${sub} — try: approvals, approve, deny, export, rollback`,
         )
         process.exit(1)
       }

@@ -305,12 +305,14 @@ describe('runSuite', () => {
       ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
       GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      NVIDIA_API_KEY: process.env.NVIDIA_API_KEY,
     }
     delete process.env.OPENROUTER_API_KEY
     delete process.env.OPENAI_API_KEY
     delete process.env.ANTHROPIC_API_KEY
     delete process.env.GOOGLE_API_KEY
     delete process.env.GEMINI_API_KEY
+    delete process.env.NVIDIA_API_KEY
 
     try {
       expect(() => resolveBenchmarkExecutionMode({ mode: 'live' })).toThrow(

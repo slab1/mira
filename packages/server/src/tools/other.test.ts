@@ -69,7 +69,7 @@ describe("diagnose validation dispositions", () => {
 })
 
 // ── Live vision roundtrip (skips without NVIDIA key) ─────────────────
-const hasVision = !!process.env.NVIDIA_API_KEY
+const hasVision = Boolean(process.env.NVIDIA_API_KEY && process.env.NVIDIA_API_KEY.trim())
 
 describe.skipIf(!hasVision)("analyze_image LIVE", () => {
   test("describes a real PNG through the provider", async () => {

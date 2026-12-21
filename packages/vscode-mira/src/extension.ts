@@ -779,8 +779,21 @@ export function activate(context: vscode.ExtensionContext) {
         { modal: false },
         'Approve',
         'Deny',
+        'Copy PR Markdown',
       )
-      if (action === 'Approve') {
+      if (action === 'Copy PR Markdown') {
+        let content = ''
+        try {
+          const mdRes = await miraFetch(
+            context,
+            `/evolution/proposals/${encodeURIComponent(selected.id)}/github-markdown`,
+          )
+          if (mdRes.ok) content = await mdRes.text()
+        } catch {}
+        if (!content) content = previewLines.join('\n')
+        await vscode.env.clipboard.writeText(content)
+        vscode.window.showInformationMessage(`Mira: copied proposal ${selected.id} markdown to clipboard`)
+      } else if (action === 'Approve') {
         const approveRes = await miraFetch(
           context,
           `/evolution/approve/${encodeURIComponent(selected.id)}`,

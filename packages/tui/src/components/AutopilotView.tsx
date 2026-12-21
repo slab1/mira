@@ -9,6 +9,7 @@
 
 import { createEffect, onMount, Show, For } from 'solid-js'
 import { createAutopilotController, formatAutopilotTime } from '../stores/autopilot'
+import { toast } from './Toast'
 
 export default function AutopilotView(props: { open: boolean; onClose: () => void }) {
   const ctrl = createAutopilotController()
@@ -476,6 +477,34 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                             }}
                           >
                             {denying() === p.id ? 'Denying…' : 'Deny'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const text = `# Proposal: ${p.painPointId}\nTarget: ${p.targetFile ?? 'none'}\nHash: ${p.expectedHash ?? 'n/a'}\n\n${p.reason}\n\n\`\`\`diff\n${p.change}\n\`\`\``
+                              try {
+                                if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                                  await navigator.clipboard.writeText(text)
+                                  toast.success(`Copied proposal ${p.id} to clipboard`)
+                                } else {
+                                  toast.info(text.slice(0, 80))
+                                }
+                              } catch {
+                                toast.info(text.slice(0, 80))
+                              }
+                            }}
+                            style={{
+                              padding: '6px 10px',
+                              'border-radius': '6px',
+                              border: '1px solid rgba(255,255,255,0.15)',
+                              background: 'rgba(255,255,255,0.06)',
+                              color: '#e5e7eb',
+                              cursor: 'pointer',
+                              'font-size': '11px',
+                              'font-weight': '600',
+                            }}
+                          >
+                            Copy PR
                           </button>
                         </div>
                       </div>

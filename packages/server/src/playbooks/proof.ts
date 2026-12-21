@@ -152,16 +152,16 @@ export async function evaluatePlaybookProof(
   for (const reqCheck of playbook.proof.requiredChecks) {
     switch (reqCheck) {
       case 'zero_mutations': {
-        const evidenceUnavailable = snapshotCount < 0 || gitCleanFromRepo === null
-        const passed = mutatingToolCallCount === 0 && snapshotCount === 0 && effectiveGitDiffEmpty
+        const evidenceUnavailable = snapshotCount < 0 || gitCleanFromRepo === null || !db
+        const passed = !evidenceUnavailable && mutatingToolCallCount === 0 && snapshotCount === 0 && effectiveGitDiffEmpty
         checkResults['zero_mutations'] = passed
         if (!passed) {
           const prefix =
-            evidenceUnavailable && mutatingToolCallCount === 0 && snapshotCount <= 0
-              ? 'Zero-mutation proof evidence unavailable during non-mutating playbook'
+            evidenceUnavailable
+              ? 'Zero-mutation proof evidence unavailable (missing snapshot or database evidence)'
               : 'Workspace mutation detected during non-mutating playbook'
           unresolvedRisks.push(
-            `${prefix} (mutatingCalls=${mutatingToolCallCount}, snapshots=${snapshotCount}, gitClean=${gitCleanFromRepo === null ? 'unknown' : String(gitCleanFromRepo)}).`,
+            `${prefix} (mutatingCalls=${mutatingToolCallCount}, snapshots=${snapshotCount}, db=${db ? 'present' : 'missing'}, gitClean=${gitCleanFromRepo === null ? 'unknown' : String(gitCleanFromRepo)}).`,
           )
         }
         break

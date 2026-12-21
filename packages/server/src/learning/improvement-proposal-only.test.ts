@@ -64,4 +64,31 @@ describe('ImprovementEngine is proposal-only', () => {
     expect(await eng.propose({ ...imp(), targetFile: null })).toBe(false)
     expect(await eng.propose({ ...imp(), targetFile: '../../etc/passwd' })).toBe(false)
   })
+
+  test('propose() routes verified improvement through EvolutionCoordinator', async () => {
+    const d = repo()
+    const called: any[] = []
+    const coordinator = {
+      runCycle: async (input: any) => {
+        called.push(input)
+        return {
+          cycleId: 'cyc-1',
+          proposalId: 'prop-1',
+          state: 'CANDIDATE_CREATED',
+          verdict: 'pending',
+          loopBlocked: false,
+          synthesized: true,
+          completedAt: Date.now(),
+        }
+      },
+    } as unknown as import('../evolution/coordinator.js').EvolutionCoordinator
+
+    const eng = new ImprovementEngine({ coordinator }, { rootDir: d })
+    const res = await eng.propose(imp(), { verified: true, reason: 'ok' })
+    expect(res).toBe(true)
+    expect(called).toHaveLength(1)
+    expect(called[0].failure).toBe(imp().reason)
+    expect(called[0].patch).toBe(imp().proposedChange)
+    expect(called[0].changedFiles).toEqual([TARGET])
+  })
 })

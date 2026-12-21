@@ -55,6 +55,7 @@ import { ResourceLimits } from '../evolution/resources.js'
 import { ImprovementLedger } from '../evolution/ledger.js'
 import { authorizePromotion, raiseApprovalForArtifact } from '../evolution/approval.js'
 import type { ImprovementProposal } from '../evolution/proposal.js'
+import type { EvolutionCoordinator } from '../evolution/coordinator.js'
 import { createAgentMetrics } from '../agents/metrics.js'
 import { createMemoryQualityTracker } from './quality.js'
 import {
@@ -97,6 +98,8 @@ export interface LearningSystemDeps {
    * constructed yet / no attribution), measure() returns null and the stage
    * BLOCKS — fail-closed unchanged.
    */
+  /** Optional EvolutionCoordinator for consolidating online learning source-modification proposals */
+  coordinator?: EvolutionCoordinator
   measurementTracker?: () => LatencyTracker | undefined
 }
 
@@ -132,7 +135,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
   const usage = new UsageLearner({ bus: deps.bus, db: deps.db })
 
   const improvement = new ImprovementEngine(
-    { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway },
+    { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway, coordinator: deps.coordinator },
     { rootDir: repoRoot },
   )
 
