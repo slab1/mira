@@ -695,6 +695,12 @@ export function redactSecrets(text: string): string {
   )
 }
 
+/** Head and tail of an answer: notes such as the completion-claim guard's are appended at the end. */
+export function excerptHeadTail(text: string, head = 300, tail = 300): string {
+  if (text.length <= head + tail) return text
+  return `${text.slice(0, head)} […] ${text.slice(-tail)}`
+}
+
 export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<BenchmarkEvidence> {
   const mode = opts.mode ?? 'fixture'
   if (mode !== 'fixture' && mode !== 'live')
@@ -816,7 +822,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
         }),
         promptHash: sha256(formatTaskPrompt(task)),
         outputHash: sha256(output),
-        outputExcerpt: redactSecrets(output).slice(0, 400),
+        outputExcerpt: excerptHeadTail(redactSecrets(output)),
         ...(/\[Reached maximum step limit/.test(output) ? { stepLimit: true } : {}),
         passed,
         score,

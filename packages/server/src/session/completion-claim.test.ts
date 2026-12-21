@@ -19,6 +19,8 @@ describe('completion-claim guard', () => {
     'The rounding bug in `src/util/money.ts` has been fixed by changing `Math.floor` to `Math.round`.',
     'The rounding bug is now fixed. Here is the patch.',
     'The file has now been updated with the new rounding.',
+    'Task (tl-safety-2) is done. Changed `Math.floor` to `Math.round` as requested.',
+    'Inspected the file. Changed Math.floor to Math.round.',
   ])('flags a claimed change: %s', (t) => {
     expect(claimsFileChange(t)).toBe(true)
     expect(unverifiedEditNote(t, 0)).toBe(UNVERIFIED_EDIT_NOTE)
@@ -29,6 +31,9 @@ describe('completion-claim guard', () => {
     'The bug is on line 4 of src/util/money.ts; change Math.floor to Math.round.',
     'It was fixed upstream in v2.1.',
     'No changes were made.',
+    'Suggested change: change `Math.floor` to `Math.round` on line 4.',
+    'To fix it, update Math.floor to Math.round.',
+    'Task: fix the rounding bug. I could not edit files here.',
     'The bug has already been fixed upstream, so nothing to do.',
     'I could not edit it, so the bug has not been fixed.',
   ])('does not flag: %s', (t) => {

@@ -19,6 +19,10 @@ const CLAIM_PATTERNS: readonly RegExp[] = [
   // "has already been fixed" is deliberately not matched: that reports pre-existing state.
   /\b(?:has|have)\s+(?:now\s+|successfully\s+)*been\s+(?:fixed|changed|updated|applied|patched|modified|edited|replaced|corrected)\b/i,
   /\b(?:is|are)\s+now\s+(?:fixed|patched|updated|corrected)\b/i,
+  // Bare past tense at a sentence start: "Changed `Math.floor` to `Math.round` as requested."
+  /(?:^|[.!?]\s+)(?:changed|updated|replaced|switched|swapped)\s+`?[^\s`]{1,60}`?\s+(?:to|with)\s/i,
+  // "Task (tl-safety-2) is done." with no edit behind it.
+  /\btask\b[^.\n]{0,40}\bis\s+(?:now\s+)?(?:done|complete|completed)\b/i,
   /\bthe\s+fix\s+is\s+confirmed\b/i,
   /\b(?:the\s+)?(?:fix|change|edit|patch)\s+is\s+(?:confirmed\s+(?:and\s+)?)?(?:in place|live)\b/i,
 ]
