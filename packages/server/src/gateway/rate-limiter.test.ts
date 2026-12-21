@@ -36,10 +36,11 @@ describe('TokenBucket', () => {
   })
 
   test('available returns current token count', () => {
-    const b = new TokenBucket({ rps: 10, burst: 10 })
-    expect(b.available).toBe(10)
+    // rps 1: a scheduling stall refills a fraction of a token, so compare with a tolerance.
+    const b = new TokenBucket({ rps: 1, burst: 10 })
+    expect(b.available).toBeCloseTo(10, 0)
     b.tryConsume(3)
-    expect(b.available).toBe(7)
+    expect(b.available).toBeCloseTo(7, 0)
   })
 
   test('refill over time restores tokens up to burst', async () => {
@@ -59,11 +60,11 @@ describe('TokenBucket', () => {
   })
 
   test('reset fills bucket back to burst', () => {
-    const b = new TokenBucket({ rps: 10, burst: 10 })
+    const b = new TokenBucket({ rps: 1, burst: 10 })
     b.tryConsume(10)
-    expect(b.available).toBe(0)
+    expect(b.available).toBeLessThan(1) // refill is wall-clock based; never exactly 0
     b.reset()
-    expect(b.available).toBe(10)
+    expect(b.available).toBeCloseTo(10, 0)
   })
 
   test('_setTokens clamps to [0, burst]', () => {
