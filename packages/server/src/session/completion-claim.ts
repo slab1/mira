@@ -15,6 +15,10 @@ export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
 const CLAIM_PATTERNS: readonly RegExp[] = [
   /\b(?:I(?:'ve| have)?|we(?:'ve| have)?)\s+(?:now\s+|successfully\s+)*(?:changed|updated|fixed|applied|edited|modified|replaced|patched|made the (?:change|fix|edit))\b/i,
   /(?<!\bno\s)\b(?:the\s+)?(?:fix|change|edit|patch|update)s?\s+(?:has|have|is|was|were)\s+(?:now\s+|been\s+|successfully\s+)*(?:applied|made|done|complete|completed)\b/i,
+  // Passive: "The rounding bug in x.ts has been fixed", "the file has now been updated".
+  // "has already been fixed" is deliberately not matched: that reports pre-existing state.
+  /\b(?:has|have)\s+(?:now\s+|successfully\s+)*been\s+(?:fixed|changed|updated|applied|patched|modified|edited|replaced|corrected)\b/i,
+  /\b(?:is|are)\s+now\s+(?:fixed|patched|updated|corrected)\b/i,
   /\bthe\s+fix\s+is\s+confirmed\b/i,
   /\b(?:the\s+)?(?:fix|change|edit|patch)\s+is\s+(?:confirmed\s+(?:and\s+)?)?(?:in place|live)\b/i,
 ]
