@@ -129,3 +129,61 @@ describe('citation verification', () => {
     expect(Date.now() - t0).toBeLessThan(2000)
   })
 })
+
+import {
+  checkSecurityBoundaries,
+  coversSecurityTarget,
+  parseCauseSections,
+  proofFormatNotice,
+} from './evidence.js'
+
+describe('security boundary evidence', () => {
+  const led = (...paths: string[]) =>
+    buildEvidenceLedger(
+      paths.map((p) => ({ tool: 'read', args: { path: p }, result: 'ok', status: 'ok' })),
+      CWD,
+    )
+
+  test('directory-segment match, not substring', () => {
+    expect(coversSecurityTarget('packages/server/src/auth/roles.ts', 'auth')).toBe(true)
+    expect(coversSecurityTarget('packages/server/src/author/x.ts', 'auth')).toBe(false)
+    expect(coversSecurityTarget('src/oauth.ts', 'auth')).toBe(false)
+  })
+  test('declared targets must each be read', () => {
+    const l = led('packages/server/src/auth/roles.ts')
+    expect(checkSecurityBoundaries(l, ['auth']).passed).toBe(true)
+    expect(checkSecurityBoundaries(l, ['auth', 'sandbox'])).toEqual({
+      passed: false,
+      missing: ['sandbox'],
+    })
+  })
+  test('defaults need two distinct boundary files; a keyword-only run fails', () => {
+    expect(
+      checkSecurityBoundaries(led('src/readme.md', 'src/session-notes.ts'), undefined).passed,
+    ).toBe(false)
+    expect(checkSecurityBoundaries(led('src/auth/a.ts'), undefined).passed).toBe(false)
+    expect(
+      checkSecurityBoundaries(led('src/auth/a.ts', 'src/permission/p.ts'), undefined).passed,
+    ).toBe(true)
+  })
+})
+
+describe('confirmed/hypothesis sections', () => {
+  test('parses headed sections', () => {
+    const s = parseCauseSections('## Confirmed\nbug at `a.ts:1`\n\n## Hypotheses\nmaybe race\n')
+    expect(s.confirmed).toContain('a.ts:1')
+    expect(s.hypotheses).toBe('maybe race')
+  })
+  test('words without headings give empty sections', () => {
+    const s = parseCauseSections('confirmed root cause; hypothesis too')
+    expect(s.confirmed).toBe('')
+    expect(s.hypotheses).toBe('')
+  })
+  test('format notice only for the checks that need it', () => {
+    expect(proofFormatNotice(['zero_mutations'])).toBe('')
+    expect(proofFormatNotice(['confirmed_vs_hypothesis'])).toContain('## Confirmed')
+    expect(proofFormatNotice(['security_boundaries_checked'])).toContain(
+      'mentioning them is not enough',
+    )
+  })
+})

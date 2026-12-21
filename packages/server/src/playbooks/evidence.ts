@@ -189,3 +189,95 @@ export function verifyCitations(
 ): CitationVerdict[] {
   return citations.map((citation) => ({ citation, verified: verifyCitation(citation, ledger) }))
 }
+
+/** Default boundary locations for security_boundaries_checked when a playbook declares none. */
+export const DEFAULT_SECURITY_TARGETS: readonly string[] = [
+  'auth',
+  'permission',
+  'guardrails',
+  'sandbox',
+  'tools/registry.ts',
+]
+
+/** Directory-segment or exact-file match: `auth` covers `packages/server/src/auth/x.ts`. */
+export function coversSecurityTarget(path: string, target: string): boolean {
+  let t = normalizeEvidencePath(target, '/')
+  while (t.endsWith('/')) t = t.slice(0, -1)
+  if (!t || t === '.') return false
+  return path === t || path.startsWith(`${t}/`) || path.includes(`/${t}/`) || path.endsWith(`/${t}`)
+}
+
+export interface SecurityBoundaryResult {
+  passed: boolean
+  missing: string[]
+}
+
+/**
+ * Declared targets must each be covered by a read or grep hit. With no declaration, at least two
+ * distinct files under the default boundary locations must have been inspected.
+ */
+export function checkSecurityBoundaries(
+  ledger: EvidenceRecord[],
+  declared: readonly string[] | undefined,
+): SecurityBoundaryResult {
+  const files = Array.from(new Set(ledger.map((r) => r.path)))
+  if (declared && declared.length > 0) {
+    const missing = declared.filter((t) => !files.some((f) => coversSecurityTarget(f, t)))
+    return { passed: missing.length === 0, missing }
+  }
+  const hit = files.filter((f) => DEFAULT_SECURITY_TARGETS.some((t) => coversSecurityTarget(f, t)))
+  return {
+    passed: hit.length >= 2,
+    missing: hit.length >= 2 ? [] : [`2 files under ${DEFAULT_SECURITY_TARGETS.join(', ')}`],
+  }
+}
+
+export interface CauseSections {
+  confirmed: string | null
+  hypotheses: string | null
+}
+
+/** Body text under `## Confirmed ...` and `## Hypotheses ...` headings (line scan, no regex). */
+export function parseCauseSections(output: string): CauseSections {
+  const res: CauseSections = { confirmed: null, hypotheses: null }
+  let current: keyof CauseSections | null = null
+  const buf: Record<keyof CauseSections, string[]> = { confirmed: [], hypotheses: [] }
+  for (const raw of output.split('\n', 20_000)) {
+    const line = raw.length > MAX_LINE_LENGTH ? raw.slice(0, MAX_LINE_LENGTH) : raw
+    const trimmed = line.trim()
+    if (trimmed.startsWith('#')) {
+      let i = 0
+      while (i < trimmed.length && trimmed[i] === '#') i++
+      const title = trimmed.slice(i).trim().toLowerCase()
+      if (title.startsWith('confirmed')) current = 'confirmed'
+      else if (title.startsWith('hypothes')) current = 'hypotheses'
+      else current = null
+      continue
+    }
+    if (current) buf[current].push(line)
+  }
+  if (buf.confirmed.length || output.toLowerCase().includes('confirmed'))
+    res.confirmed = buf.confirmed.join('\n').trim()
+  if (buf.hypotheses.length || output.toLowerCase().includes('hypothes'))
+    res.hypotheses = buf.hypotheses.join('\n').trim()
+  return res
+}
+
+/** Prompt text telling the model the output format the proof checks require. */
+export function proofFormatNotice(requiredChecks: readonly string[]): string {
+  const lines: string[] = []
+  if (requiredChecks.includes('confirmed_vs_hypothesis')) {
+    lines.push(
+      'Answer format (checked): include a "## Confirmed" section and a "## Hypotheses" section. ' +
+        'Every claim under Confirmed must cite `path:line` of code you actually read or grep-matched ' +
+        'in this task; write "None" under a heading with nothing to report.',
+    )
+  }
+  if (requiredChecks.includes('security_boundaries_checked')) {
+    lines.push(
+      'Security boundaries (checked): read the relevant files under auth, permission, guardrails, ' +
+        'sandbox and tools/registry.ts; mentioning them is not enough.',
+    )
+  }
+  return lines.join('\n')
+}

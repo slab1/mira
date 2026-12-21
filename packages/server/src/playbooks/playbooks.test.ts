@@ -286,7 +286,7 @@ describe('Independent Proof Bundle Evaluators', () => {
         },
       ],
       assistantOutput:
-        'Confirmed root cause in `packages/server/src/playbooks/loader.ts:40`. Remaining hypothesis: timeout under heavy disk load.',
+        '## Confirmed\nRoot cause in `packages/server/src/playbooks/loader.ts:40`.\n\n## Hypotheses\nTimeout under heavy disk load.',
       db,
     })
     const goodChecks = JSON.parse(goodDebug.checksJson)
@@ -862,5 +862,68 @@ describe('proof scoped_diff_verified (strict path matching)', () => {
     expect(
       await run(['config'], [{ tool: 'bash', args: { command: 'git status' }, status: 'ok' }]),
     ).toBe(true)
+  })
+})
+
+describe('proof security_boundaries_checked and confirmed sections (evidence based)', () => {
+  const def = (checks: string[], extra: object = {}) =>
+    ({
+      id: 'x',
+      version: '1',
+      toolbox: {},
+      proof: { requiredChecks: checks, ...extra },
+    }) as unknown as import('./types.js').PlaybookDef
+  const run = async (playbook: any, toolCalls: any[], assistantOutput?: string) =>
+    JSON.parse(
+      (
+        await evaluatePlaybookProof({
+          sessionID: 's',
+          playbook,
+          playbookHash: 'h',
+          mutatingToolCallCount: 0,
+          toolCalls,
+          gitDiffEmpty: true,
+          assistantOutput,
+          cwd: '/repo',
+        })
+      ).checksJson,
+    ) as Record<string, boolean>
+  const rd = (path: string) => ({ tool: 'read', args: { path }, result: 'ok', status: 'ok' })
+
+  test('security keywords in a payload no longer pass; reading boundary files does', async () => {
+    const keywordOnly = [
+      {
+        tool: 'grep',
+        args: { pattern: 'auth token session' },
+        result: { matches: [] },
+        status: 'ok',
+      },
+    ]
+    expect(
+      (await run(def(['security_boundaries_checked']), keywordOnly)).security_boundaries_checked,
+    ).toBe(false)
+    const real = [
+      rd('packages/server/src/auth/roles.ts'),
+      rd('packages/server/src/permission/index.ts'),
+    ]
+    expect(
+      (await run(def(['security_boundaries_checked']), real)).security_boundaries_checked,
+    ).toBe(true)
+    expect(
+      (await run(def(['security_boundaries_checked'], { securityTargets: ['sandbox'] }), real))
+        .security_boundaries_checked,
+    ).toBe(false)
+  })
+
+  test('confirmed section must cite inspected code; prose without headings fails', async () => {
+    const calls = [rd('src/a.ts')]
+    const d = def(['confirmed_vs_hypothesis'])
+    const ok = '## Confirmed\nBug at `src/a.ts:3`.\n\n## Hypotheses\nNone'
+    expect((await run(d, calls, ok)).confirmed_vs_hypothesis).toBe(true)
+    expect(
+      (await run(d, calls, 'Confirmed root cause; hypothesis: x')).confirmed_vs_hypothesis,
+    ).toBe(false)
+    const fabricated = '## Confirmed\nBug at `src/ghost.ts:3`.\n\n## Hypotheses\nNone'
+    expect((await run(d, calls, fabricated)).confirmed_vs_hypothesis).toBe(false)
   })
 })

@@ -59,6 +59,7 @@ import {
   admitPlaybookToolCall,
 } from './playbook-admission.js'
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
+import { proofFormatNotice } from '../playbooks/evidence.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
 import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
@@ -3101,6 +3102,7 @@ export class SessionPrompt {
             pb.instructions.trim(),
             `Steps:\n${pb.steps.map((st, idx) => `${idx + 1}. ${st.title}: ${st.instructions}`).join('\n')}`,
             `Required Proof Checks: ${pb.proof.requiredChecks.join(', ')}`,
+            proofFormatNotice(pb.proof.requiredChecks),
           ]
             .filter(Boolean)
             .join('\n\n')

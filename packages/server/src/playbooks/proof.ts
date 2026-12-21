@@ -18,6 +18,8 @@ import { isProvablyReadOnlyBash } from './readonly-bash.js'
 import { PLAYBOOK_PATH_ARG_KEYS } from '../tools/registry.js'
 import {
   buildEvidenceLedger,
+  checkSecurityBoundaries,
+  parseCauseSections,
   evidencePaths,
   parseCitation,
   verifyCitations,
@@ -235,20 +237,37 @@ export async function evaluatePlaybookProof(
         const hasDiagnosticEvidence = ledger.length > 0 && !hasErrors
         let separatesCauses = true
         if (assistantOutput && assistantOutput.trim()) {
-          separatesCauses =
-            /\b(confirmed|verified|observed cause|root cause)\b/i.test(assistantOutput) &&
-            /\b(hypothes(?:is|es|ed|ing)|unconfirmed|speculat(?:ive|ion|e)|possible|remaining risk)/i.test(
-              assistantOutput,
+          // Structured sections: Confirmed claims must cite code that was actually inspected.
+          const sections = parseCauseSections(assistantOutput)
+          const none = (t: string) => {
+            const x = t.trim().toLowerCase()
+            return x === 'none' || x === 'none.'
+          }
+          const hypOk = sections.hypotheses !== null && sections.hypotheses.length > 0
+          let confOk = sections.confirmed !== null && sections.confirmed.length > 0
+          if (confOk && sections.confirmed && !none(sections.confirmed)) {
+            const verdicts = verifyCitations(
+              extractCitations(sections.confirmed, evidenceCwd),
+              ledger,
             )
+            confOk = verdicts.length > 0 && verdicts.every((v) => v.verified)
+            if (!confOk) {
+              unresolvedRisks.push(
+                'Confirmed section must cite only code that was read or grep-matched, with at least one citation.',
+              )
+            }
+          }
+          separatesCauses = confOk && hypOk
+          if (!hypOk || sections.confirmed === null || sections.confirmed.length === 0) {
+            unresolvedRisks.push(
+              'Output must contain non-empty "## Confirmed" and "## Hypotheses" sections (write None if empty).',
+            )
+          }
         }
         const passed = hasDiagnosticEvidence && separatesCauses
         checkResults['confirmed_vs_hypothesis'] = passed
         if (!hasDiagnosticEvidence) {
           unresolvedRisks.push('Diagnosis lacks clean read/grep inspection evidence.')
-        } else if (!separatesCauses) {
-          unresolvedRisks.push(
-            'Output did not explicitly separate confirmed causes from hypotheses.',
-          )
         }
         break
       }
@@ -306,20 +325,13 @@ export async function evaluatePlaybookProof(
 
       case 'security_boundaries_checked': {
         const hasErrors = toolCalls.some((tc) => tc.status === 'error')
-        const inspectedBoundaries = toolCalls.some((tc) => {
-          if (tc.status === 'error') return false
-          const payload = JSON.stringify({
-            args: tc.args ?? {},
-            result: tc.result ?? {},
-          }).toLowerCase()
-          return /\b(auth|rbac|permission|token|session|sandbox|isolation|boundary|guard|confine|secret)\b/.test(
-            payload,
-          )
-        })
-        const passed = !hasErrors && inspectedBoundaries
+        const res = checkSecurityBoundaries(ledger, playbook.proof.securityTargets)
+        const passed = !hasErrors && res.passed
         checkResults['security_boundaries_checked'] = passed
-        if (!passed) {
-          unresolvedRisks.push('Security boundary inspection incomplete or tool errors occurred.')
+        if (!res.passed) {
+          unresolvedRisks.push(`Security boundary files not inspected: ${res.missing.join(', ')}`)
+        } else if (hasErrors) {
+          unresolvedRisks.push('Tool errors occurred during security boundary inspection.')
         }
         break
       }
