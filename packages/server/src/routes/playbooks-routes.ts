@@ -75,7 +75,7 @@ export function mountPlaybookRoutes(
       if (!owner) {
         return c.json({ ok: false, error: `${reason} requires an authenticated caller` }, 401)
       }
-      const role = deps.resolveRole?.(bearerTok) ?? 'operator'
+      const role = deps.resolveRole?.(bearerTok) ?? 'viewer'
       if (mutating && role === 'viewer') {
         return c.json({ ok: false, error: `forbidden: viewer role cannot ${reason}` }, 403)
       }

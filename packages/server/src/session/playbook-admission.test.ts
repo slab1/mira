@@ -33,6 +33,13 @@ describe('playbook per-call admission', () => {
     const full = admitPlaybookToolCall(caps, { toolCalls: 0, agents: 2, retries: 0 }, 'task')
     expect(full.ok).toBe(false)
     expect(!full.ok && full.reason).toContain('agent budget')
+    const orchFull = admitPlaybookToolCall(
+      caps,
+      { toolCalls: 0, agents: 2, retries: 0 },
+      'orchestrate',
+    )
+    expect(orchFull.ok).toBe(false)
+    expect(!orchFull.ok && orchFull.reason).toContain('agent budget')
     // non-spawning tools are not limited by maxAgents
     expect(admitPlaybookToolCall(caps, { toolCalls: 0, agents: 2, retries: 0 }, 'read').ok).toBe(
       true,

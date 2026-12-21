@@ -488,6 +488,9 @@ export class ToolRegistry {
       this.callCounts.delete(event.sessionID)
       this.readPaths.delete(event.sessionID)
       this.touchPaths.delete(event.sessionID)
+      void import('./browser.js')
+        .then((m) => m.closeBrowserForSession(event.sessionID!))
+        .catch(() => {})
     })
   }
 

@@ -1,5 +1,11 @@
 import { describe, test, expect, afterEach, beforeAll } from 'bun:test'
-import { browserTool, closeBrowser } from './browser.js'
+import {
+  browserTool,
+  closeBrowser,
+  closeBrowserForSession,
+  listBrowserSessions,
+  resolveBrowserPartitionKey,
+} from './browser.js'
 
 const ctx = { sessionID: 'test-browser', messageID: 'msg-1' }
 
@@ -450,5 +456,42 @@ describe('browser edge cases', () => {
       ctx,
     )) as Record<string, unknown>
     expect(sc.success).toBe(true)
+  })
+
+  test('snapshot schema validates and partition keys isolate sessions & workspaces', async () => {
+    const snapParsed = await browserTool.schema.safeParseAsync({ action: 'snapshot' })
+    expect(snapParsed.success).toBe(true)
+    const closeParsed = await browserTool.schema.safeParseAsync({ action: 'close' })
+    expect(closeParsed.success).toBe(true)
+
+    expect(resolveBrowserPartitionKey({ sessionID: 's1' })).toBe('s1')
+    expect(resolveBrowserPartitionKey({ sessionID: 's2', workspaceId: 'ws1' })).toBe('ws1:s2')
+    expect(resolveBrowserPartitionKey({ sessionID: 's1', workspaceId: 'ws1' }, 'admin')).toBe(
+      'ws1:s1:admin',
+    )
+    expect(resolveBrowserPartitionKey({ sessionID: 's1' })).not.toBe(
+      resolveBrowserPartitionKey({ sessionID: 's2' }),
+    )
+  })
+
+  test('isolates active pages across distinct sessions and cleans up per session', async () => {
+    if (!hasBrowser) return
+    const ctxA = { sessionID: 'sess-alpha', messageID: 'm-a' }
+    const ctxB = { sessionID: 'sess-beta', messageID: 'm-b' }
+    await browserTool.execute({ action: 'navigate', url: 'https://example.com' }, ctxA)
+    await browserTool.execute({ action: 'navigate', url: 'https://www.iana.org/domains/reserved' }, ctxB)
+
+    const sessions = listBrowserSessions()
+    expect(sessions).toContain('sess-alpha')
+    expect(sessions).toContain('sess-beta')
+
+    const snapA = (await browserTool.execute({ action: 'snapshot' }, ctxA)) as Record<string, unknown>
+    expect(snapA.success).toBe(true)
+    expect(String(snapA.url)).toContain('example.com')
+
+    const closed = await closeBrowserForSession('sess-alpha')
+    expect(closed).toBe(1)
+    expect(listBrowserSessions()).not.toContain('sess-alpha')
+    expect(listBrowserSessions()).toContain('sess-beta')
   })
 })

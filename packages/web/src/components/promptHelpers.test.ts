@@ -11,6 +11,7 @@ import {
   extractMessageDisplayText,
   extractMessageTextOnly,
   normalizeMessages,
+  deriveScopedPermissionPattern,
 } from './promptHelpers'
 
 mock.module('../components/Toast', () => ({
@@ -180,4 +181,34 @@ describe('AppStore attachment sending & queueing', () => {
       dispose()
     })
   })
+
+  test('deriveScopedPermissionPattern scopes bash, file, and URL rules without returning wildcard *', () => {
+    expect(deriveScopedPermissionPattern('bash', { command: 'bun test packages/server/src/tools/browser.test.ts' })).toBe('bun test *')
+    expect(deriveScopedPermissionPattern('bash', { command: 'git status' })).toBe('git status')
+    expect(deriveScopedPermissionPattern('bash', { command: 'ls -la' })).toBe('ls *')
+    expect(deriveScopedPermissionPattern('bash', { command: 'ls && rm -rf /tmp/foo' })).toBe('ls && rm -rf /tmp/foo')
+    expect(deriveScopedPermissionPattern('edit', { path: 'packages/web/src/App.tsx' })).toBe('packages/web/src/*')
+    expect(deriveScopedPermissionPattern('write', { file: 'package.json' })).toBe('package.json')
+    expect(deriveScopedPermissionPattern('browser', { url: 'https://example.com/docs/intro?q=1' })).toBe('https://example.com/*')
+    expect(deriveScopedPermissionPattern('custom_tool', {})).toBe('custom_tool')
+  })
+
+  test('answerPermission persists scoped pattern rather than wildcard *', async () => {
+    const patchSpy = spyOn(api, 'patchConfig').mockResolvedValue({} as never)
+    const replySpy = spyOn(api, 'replyPermission').mockResolvedValue({ ok: true } as never)
+    spies.push(patchSpy, replySpy)
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await store.answerPermission('tc-1', 'nonce-1', 'allow', {
+        alwaysAllowTool: 'bash',
+        pattern: 'bun test *',
+      })
+      expect(patchSpy).toHaveBeenCalledWith({
+        permission: { bash: { 'bun test *': 'allow' } },
+      })
+      dispose()
+    })
+  })
 })
+

@@ -2178,12 +2178,13 @@ export function mountEvolutionRoutes(
       artifact,
     )
     const expectedArtifactDigest = expectedHash ? artifactHash(artifact) : undefined
+    const devUnauth = !deps.resolveOwner && !strictAuth && approver === 'operator'
     const gateDecision = approvalGate.approve(
       promoProp.id,
       {
         owner: approver,
         authenticated: Boolean(deps.resolveOwner || strictAuth || approver !== 'operator'),
-        role: auth.role ?? 'operator',
+        role: auth.role ?? (devUnauth ? 'operator' : undefined),
       },
       expectedArtifactDigest ? { expectedHash: expectedArtifactDigest } : undefined,
     )

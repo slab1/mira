@@ -377,7 +377,18 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     bearerOf,
   })
 
-  mountMcpRoutes(app, mcp)
+  mountMcpRoutes(app, mcp, {
+    db,
+    bus,
+    prompt,
+    authorizedSession,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+    orgOfOwner,
+    OWNERSHIP_ENABLED: () => apiKeys.size > 0,
+    workspaceManager,
+  })
   mountConfigRoutes(app, { bus, gateway })
   mountToolsRoutes(app, {
     tools,

@@ -259,4 +259,47 @@ describe("orchestrate execute", () => {
     expect(events.some(e => e.type === "message.updated" && JSON.stringify(e.payload).includes("orchestrateComplete"))).toBe(true)
     expect(events.filter(e => e.type === "job.updated").length).toBe(2)
   }, 10_000)
+
+  test("forwards structured OrchestrateHandoffEnvelope along contextFrom edges and emits handoff metadata", async () => {
+    const prompts: string[] = []
+    const runner: Runner = async (opts) => {
+      prompts.push(opts.prompt)
+      const m = opts.prompt.match(/:: ([a-z0-9_-]+)\]/i)
+      const id = m?.[1] ?? "unknown"
+      return { sessionID: `child-${id}`, text: `output-${id}` }
+    }
+    const events: CapturedEvent[] = []
+    const raw = (await orchestrateTool.execute(
+      {
+        goal: "handoff goal",
+        tasks: [
+          { id: "impl", prompt: "implement feature", agent: "coder", budgetSteps: 10 },
+          { id: "qa", prompt: "verify feature", agent: "reviewer", budgetSteps: 10, dependsOn: ["impl"], contextFrom: ["impl"] },
+        ],
+        mergeStrategy: "lead-synthesis",
+      },
+      baseCtx({ subagentRunner: runner, bus: makeBus(events) }),
+    )) as {
+      results?: Array<{ id: string; handoff?: { taskId: string; agent: string; sessionID?: string; changedFiles: string[] } }>
+    }
+
+    const implRes = raw.results?.find((r) => r.id === "impl")
+    expect(implRes?.handoff).toBeDefined()
+    expect(implRes?.handoff?.taskId).toBe("impl")
+    expect(implRes?.handoff?.agent).toBe("coder")
+    expect(implRes?.handoff?.sessionID).toBe("child-impl")
+    expect(Array.isArray(implRes?.handoff?.changedFiles)).toBe(true)
+
+    const qaPrompt = prompts.find((p) => p.includes(":: qa]")) ?? ""
+    expect(qaPrompt).toContain("[Upstream Handoff impl]")
+    expect(qaPrompt).toContain("agent=coder")
+    expect(qaPrompt).toContain("session=child-impl")
+    expect(qaPrompt).toContain("output-impl")
+
+    const busHandoffEvent = events.find(
+      (e) => e.type === "job.updated" && (e.payload as { handoff?: unknown } | undefined)?.handoff,
+    )
+    expect(busHandoffEvent).toBeDefined()
+  }, 10_000)
 })
+

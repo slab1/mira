@@ -43,3 +43,105 @@ describe('header variants', () => {
     expect(playbookPatchTargets('----x\n+++++y\n')).toEqual([])
   })
 })
+
+describe('proof regression checks', () => {
+  test('scoped_diff_verified rejects absolute patch targets even when cwd is inside allowlist', async () => {
+    const { evaluatePlaybookProof } = await import('./proof.js')
+    const bundle = await evaluatePlaybookProof({
+      sessionID: 's-abs',
+      playbook: {
+        id: 'pb-abs',
+        version: '1.0.0',
+        title: 't',
+        category: 'development',
+        state: 'approved',
+        preflight: {
+          dimensions: [],
+          requiredFields: [],
+          riskTier: 'low',
+          explainStopTemplate: '',
+        },
+        toolbox: {
+          permissionsCap: 'standard',
+          leanProfile: false,
+          allowedTools: [],
+          deniedTools: [],
+          bashAllowlist: [],
+          pathAllowlist: ['src'],
+        },
+        steps: [],
+        proof: {
+          requiredChecks: ['scoped_diff_verified'],
+          failMissionOnUnverified: true,
+        },
+        metadata: { triggers: [], negativeTriggers: [] },
+        instructions: '',
+      },
+      playbookHash: 'h',
+      mutatingToolCallCount: 1,
+      toolCalls: [
+        {
+          tool: 'patch',
+          args: {
+            cwd: 'src',
+            patch: '--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n',
+          },
+          status: 'ok',
+        },
+      ],
+      cwd: '/repo',
+    })
+    const checks = JSON.parse(bundle.checksJson) as Record<string, boolean>
+    expect(checks['scoped_diff_verified']).toBe(false)
+  })
+
+  test('zero_mutations preserves null gitDiffEmpty and distinguishes unavailable evidence', async () => {
+    const { evaluatePlaybookProof } = await import('./proof.js')
+    const bundle = await evaluatePlaybookProof({
+      sessionID: 's-unk',
+      playbook: {
+        id: 'pb-unk',
+        version: '1.0.0',
+        title: 't',
+        category: 'audit',
+        state: 'approved',
+        preflight: {
+          dimensions: [],
+          requiredFields: [],
+          riskTier: 'low',
+          explainStopTemplate: '',
+        },
+        toolbox: {
+          permissionsCap: 'readonly',
+          leanProfile: true,
+          allowedTools: [],
+          deniedTools: [],
+          bashAllowlist: [],
+          pathAllowlist: [],
+        },
+        steps: [],
+        proof: {
+          requiredChecks: ['zero_mutations'],
+          failMissionOnUnverified: true,
+        },
+        metadata: { triggers: [], negativeTriggers: [] },
+        instructions: '',
+      },
+      playbookHash: 'h',
+      mutatingToolCallCount: 0,
+      toolCalls: [],
+      cwd: '/nonexistent-no-git-dir-for-test',
+    })
+    const checks = JSON.parse(bundle.checksJson) as Record<string, boolean>
+    const compliance = JSON.parse(bundle.toolComplianceJson) as {
+      snapshotCount: number
+      gitDiffEmpty: boolean | null
+    }
+    const risks = JSON.parse(bundle.unresolvedRisksJson) as string[]
+    expect(checks['zero_mutations']).toBe(false)
+    expect(compliance.snapshotCount).toBe(-1)
+    expect(compliance.gitDiffEmpty).toBe(null)
+    expect(risks[0]).toContain('unavailable')
+  })
+})
+

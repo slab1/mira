@@ -4,6 +4,7 @@ import { saveConfig, removeMcpFromConfig, getConfig } from '../config/index.js'
 import { sanitizePath } from '../guardrails/index.js'
 import { searchMarketplace, getMarketplaceEntry } from '../mcp/marketplace.js'
 import type { MCPManager } from '../mcp/index.js'
+import { handleInboundMcpRequest, INBOUND_MCP_TOOLS, type InboundMcpDeps } from '../mcp/inbound.js'
 import type { MiraConfig } from '../types/index.js'
 import type { JsonValue } from '../types/index.js'
 
@@ -33,8 +34,30 @@ const mcpCreateSchema = z
   })
 const mcpToggleSchema = z.object({ enabled: z.boolean() })
 
-export function mountMcpRoutes(app: Hono<{ Variables: { requestId: string } }>, mcp: MCPManager) {
+export function mountMcpRoutes(
+  app: Hono<{ Variables: { requestId: string } }>,
+  mcp: MCPManager,
+  inboundDeps?: InboundMcpDeps,
+) {
   app.get('/mcp', (c: Context) => c.json(mcp.listServers()))
+  app.get('/mcp/rpc/tools', (c: Context) =>
+    c.json({ ok: Boolean(inboundDeps), tools: INBOUND_MCP_TOOLS }),
+  )
+  app.post('/mcp/rpc', async (c: Context) => {
+    if (!inboundDeps) {
+      return c.json(
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32001, message: 'Inbound MCP server is not configured' },
+        },
+        503,
+      )
+    }
+    const raw = await c.req.json().catch(() => null)
+    const res = await handleInboundMcpRequest(c, raw, inboundDeps)
+    return c.json(res.body, res.status)
+  })
   // ── MCP Marketplace discovery (P1-3) — static routes before /mcp/:name ──
   app.get('/mcp/marketplace', (c: Context) => {
     const rawQ = c.req.query('q') ?? ''

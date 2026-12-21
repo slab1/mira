@@ -101,3 +101,24 @@ describe('autopilot PR provenance text states only what is true', () => {
     expect(t.toLowerCase()).not.toContain('approved through')
   })
 })
+
+describe('PatchingEngine default applier is fail-closed', () => {
+  test('patching.applier refuses direct writes unless allowDirectApply is enabled', async () => {
+    const { PatchingEngine } = await import('./index.js')
+    const d = repo()
+    const f = join(d, 'packages/server/src/tools/x.ts')
+    const before = readFileSync(f, 'utf8')
+    const prevEnv = process.env.MIRA_ALLOW_DIRECT_PATCH_APPLY
+    delete process.env.MIRA_ALLOW_DIRECT_PATCH_APPLY
+    try {
+      const eng = new PatchingEngine({}, { rootDir: d })
+      const r = await eng.applier.apply(patch(), { verified: true, reason: 'ok' })
+      expect(r.applied).toBe(false)
+      expect(r.reason).toContain('allowWrite=false')
+      expect(readFileSync(f, 'utf8')).toBe(before)
+    } finally {
+      if (prevEnv !== undefined) process.env.MIRA_ALLOW_DIRECT_PATCH_APPLY = prevEnv
+    }
+  })
+})
+

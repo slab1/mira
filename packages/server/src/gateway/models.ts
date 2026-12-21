@@ -13,6 +13,35 @@ export interface ModelInfo {
   context: number
 }
 
+export interface DiscoveredLocalProvider {
+  id: string
+  name: string
+  baseURL: string
+  status: 'local'
+  reachable: boolean
+  models: ModelInfo[]
+}
+
+const LOCAL_PROVIDER_IDS = new Set(['ollama', 'lmstudio', 'local', 'omlx', 'vllm'])
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+export function isLocalProviderId(providerKey: string): boolean {
+  return LOCAL_PROVIDER_IDS.has(providerKey.trim().toLowerCase())
+}
+
+/** True only when baseURL is an explicit HTTP(S) loopback URL (prevents SSRF to non-loopback hosts). */
+export function isLocalBaseUrl(baseURL?: string | null): boolean {
+  const raw = (baseURL ?? '').trim()
+  if (!raw) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
 interface CacheEntry {
   models: ModelInfo[]
   expiresAt: number
@@ -80,15 +109,6 @@ export async function listModels(opts: {
   const cached = cache.get(cacheKey)
   if (!opts.bypassCache && cached && Date.now() < cached.expiresAt) return cached.models
 
-  const aqBypass = Boolean(opts.allowAq && opts.apiKey.trim().startsWith('AQ.'))
-  if (!aqBypass && !isValidApiKey(opts.apiKey)) {
-    throw new ProviderError({
-      message: `No valid API key configured for provider "${opts.providerKey}"`,
-      code: 'NO_API_KEY',
-      provider: opts.providerKey,
-    })
-  }
-
   const key = opts.providerKey.toLowerCase()
   const defaultBaseByProvider: Record<string, string> = {
     google: 'https://generativelanguage.googleapis.com/v1beta',
@@ -97,8 +117,24 @@ export async function listModels(opts: {
     deepseek: 'https://api.deepseek.com',
     nvidia: 'https://integrate.api.nvidia.com/v1',
     openai: 'https://api.openai.com/v1',
+    ollama: 'http://127.0.0.1:11434/v1',
+    lmstudio: 'http://127.0.0.1:1234/v1',
+    vllm: 'http://127.0.0.1:8000/v1',
+    omlx: 'http://127.0.0.1:1234/v1',
+    local: 'http://127.0.0.1:11434/v1',
   }
   const base = (opts.baseURL || defaultBaseByProvider[key] || 'https://api.openai.com/v1').replace(/\/$/, '')
+  const isLocal =
+    isLocalBaseUrl(base) || (isLocalProviderId(key) && (!opts.baseURL || isLocalBaseUrl(opts.baseURL)))
+
+  const aqBypass = Boolean(opts.allowAq && opts.apiKey.trim().startsWith('AQ.'))
+  if (!isLocal && !aqBypass && !isValidApiKey(opts.apiKey)) {
+    throw new ProviderError({
+      message: `No valid API key configured for provider "${opts.providerKey}"`,
+      code: 'NO_API_KEY',
+      provider: opts.providerKey,
+    })
+  }
 
   // 1. Anthropic: test or return known models if 200/models
   if (key === 'anthropic' || base.includes('anthropic.com')) {
@@ -202,12 +238,15 @@ export async function listModels(opts: {
   }
 
   // 3. OpenRouter & Standard OpenAI-Compatible Endpoints (/v1/models or /models)
+  const authHeaders: Record<string, string> = opts.apiKey.trim()
+    ? { Authorization: `Bearer ${opts.apiKey}`, ...opts.headers }
+    : { ...opts.headers }
   const endpoints = [`${base}/models`, base.endsWith('/v1') ? `${base.slice(0, -3)}/v1/models` : `${base}/v1/models`]
   for (const url of endpoints) {
     try {
       const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${opts.apiKey}`, ...opts.headers },
-        signal: AbortSignal.timeout(10_000),
+        headers: authHeaders,
+        signal: AbortSignal.timeout(isLocal ? 2_500 : 10_000),
       })
       if (res.ok) {
         const data = (await res.json()) as {
@@ -252,6 +291,42 @@ export async function listModels(opts: {
     }
   }
 
+  // 4. Ollama native /api/tags fallback for local runtimes
+  if (isLocal && (key === 'ollama' || key === 'local' || base.includes(':11434'))) {
+    const rootBase = base.replace(/\/v1$/i, '')
+    try {
+      const res = await fetch(`${rootBase}/api/tags`, {
+        headers: opts.headers,
+        signal: AbortSignal.timeout(2_000),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as {
+          models?: Array<{ name?: string; model?: string; details?: { parameter_size?: string } }>
+        }
+        const models = (data.models ?? [])
+          .map((m) => {
+            const rawId = (m.name ?? m.model ?? '').trim()
+            if (!rawId) return null
+            const id = rawId.startsWith(`${opts.providerKey}/`) ? rawId : `${opts.providerKey}/${rawId}`
+            const suffix = m.details?.parameter_size ? ` (${m.details.parameter_size})` : ''
+            return {
+              id,
+              name: `${rawId}${suffix}`,
+              context: 128_000,
+            }
+          })
+          .filter((m): m is ModelInfo => Boolean(m))
+          .slice(0, 100)
+        if (models.length) {
+          cache.set(cacheKey, { models, expiresAt: Date.now() + TTL_MS })
+          return models
+        }
+      }
+    } catch {
+      // ignore local probe failure
+    }
+  }
+
   // If cache had stale data, return it
   if (cached) return cached.models
 
@@ -260,4 +335,97 @@ export async function listModels(opts: {
     code: 'PROVIDER_ERROR',
     provider: opts.providerKey,
   })
+}
+
+const DEFAULT_LOCAL_RUNTIMES: Array<{ id: string; name: string; baseURL: string; tagsURL?: string }> = [
+  {
+    id: 'ollama',
+    name: 'Ollama (Local)',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    tagsURL: 'http://127.0.0.1:11434/api/tags',
+  },
+  {
+    id: 'lmstudio',
+    name: 'LM Studio (Local)',
+    baseURL: 'http://127.0.0.1:1234/v1',
+  },
+]
+
+/**
+ * Probe loopback local model runtimes (Ollama, LM Studio) without requiring dummy API keys.
+ * Strictly restricted to hardcoded loopback addresses to prevent SSRF.
+ */
+export async function discoverLocalProviders(opts?: {
+  timeoutMs?: number
+}): Promise<DiscoveredLocalProvider[]> {
+  const timeoutMs = Math.max(250, Math.min(opts?.timeoutMs ?? 1200, 5000))
+  const results = await Promise.all(
+    DEFAULT_LOCAL_RUNTIMES.map(async (rt): Promise<DiscoveredLocalProvider> => {
+      try {
+        if (rt.tagsURL) {
+          const res = await fetch(rt.tagsURL, { signal: AbortSignal.timeout(timeoutMs) })
+          if (res.ok) {
+            const data = (await res.json()) as {
+              models?: Array<{ name?: string; model?: string; details?: { parameter_size?: string } }>
+            }
+            const models: ModelInfo[] = (data.models ?? [])
+              .map((m) => {
+                const raw = (m.name ?? m.model ?? '').trim()
+                if (!raw) return null
+                return {
+                  id: `${rt.id}/${raw}`,
+                  name: m.details?.parameter_size ? `${raw} (${m.details.parameter_size})` : raw,
+                  context: 128_000,
+                }
+              })
+              .filter((m): m is ModelInfo => Boolean(m))
+            return {
+              id: rt.id,
+              name: rt.name,
+              baseURL: rt.baseURL,
+              status: 'local',
+              reachable: true,
+              models,
+            }
+          }
+        }
+        const res = await fetch(`${rt.baseURL}/models`, { signal: AbortSignal.timeout(timeoutMs) })
+        if (res.ok) {
+          const data = (await res.json()) as {
+            data?: Array<{ id?: string; name?: string; context_length?: number; contextLength?: number }>
+          }
+          const models: ModelInfo[] = (data.data ?? [])
+            .map((m) => {
+              const raw = (m.id ?? '').trim()
+              if (!raw) return null
+              return {
+                id: raw.startsWith(`${rt.id}/`) ? raw : `${rt.id}/${raw}`,
+                name: m.name ?? raw,
+                context: m.context_length ?? m.contextLength ?? 128_000,
+              }
+            })
+            .filter((m): m is ModelInfo => Boolean(m))
+          return {
+            id: rt.id,
+            name: rt.name,
+            baseURL: rt.baseURL,
+            status: 'local',
+            reachable: true,
+            models,
+          }
+        }
+      } catch {
+        // runtime not listening on loopback
+      }
+      return {
+        id: rt.id,
+        name: rt.name,
+        baseURL: rt.baseURL,
+        status: 'local',
+        reachable: false,
+        models: [],
+      }
+    }),
+  )
+  return results
 }

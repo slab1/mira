@@ -17,7 +17,7 @@ export interface PlaybookAdmissionState {
 export type Admission = { ok: true } | { ok: false; reason: string }
 
 /** Tool names that spawn another agent. */
-export const AGENT_SPAWNING_TOOLS: ReadonlySet<string> = new Set(['task'])
+export const AGENT_SPAWNING_TOOLS: ReadonlySet<string> = new Set(['task', 'orchestrate'])
 
 export function admitPlaybookToolCall(
   caps: Pick<MissionBudgetCaps, 'maxToolCalls' | 'maxAgents'>,

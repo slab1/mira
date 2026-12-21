@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   isPathInAllowlist,
@@ -146,11 +146,16 @@ export async function evaluatePlaybookProof(
   for (const reqCheck of playbook.proof.requiredChecks) {
     switch (reqCheck) {
       case 'zero_mutations': {
+        const evidenceUnavailable = snapshotCount < 0 || gitCleanFromRepo === null
         const passed = mutatingToolCallCount === 0 && snapshotCount === 0 && effectiveGitDiffEmpty
         checkResults['zero_mutations'] = passed
         if (!passed) {
+          const prefix =
+            evidenceUnavailable && mutatingToolCallCount === 0 && snapshotCount <= 0
+              ? 'Zero-mutation proof evidence unavailable during non-mutating playbook'
+              : 'Workspace mutation detected during non-mutating playbook'
           unresolvedRisks.push(
-            `Workspace mutation detected during non-mutating playbook (mutatingCalls=${mutatingToolCallCount}, snapshots=${snapshotCount}, gitClean=${effectiveGitDiffEmpty}).`,
+            `${prefix} (mutatingCalls=${mutatingToolCallCount}, snapshots=${snapshotCount}, gitClean=${gitCleanFromRepo === null ? 'unknown' : String(gitCleanFromRepo)}).`,
           )
         }
         break
@@ -388,7 +393,7 @@ export async function evaluatePlaybookProof(
                 passed = false
                 unresolvedRisks.push('Patch targets could not be determined from the diff.')
               }
-              for (const t of targets) outside(join(base, t))
+              for (const t of targets) outside(isAbsolute(t) ? t : join(base, t))
             }
           } else if (tc.tool === 'bash' && tc.status !== 'error') {
             const cmd = typeof raw.command === 'string' ? raw.command : ''
@@ -491,7 +496,7 @@ export async function evaluatePlaybookProof(
     toolComplianceJson: JSON.stringify({
       mutatingCount: mutatingToolCallCount,
       snapshotCount,
-      gitDiffEmpty: effectiveGitDiffEmpty,
+      gitDiffEmpty: gitCleanFromRepo,
     }),
     checksJson: JSON.stringify(checkResults),
     verdict,

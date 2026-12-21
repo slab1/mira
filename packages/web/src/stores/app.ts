@@ -26,7 +26,7 @@ import {
 } from '../api/client'
 import { isStale } from '../state/reconciliation'
 import { toast } from '../components/Toast'
-import { normalizeMessages } from '../components/promptHelpers'
+import { normalizeMessages, reconcileLiveToolParts } from '../components/promptHelpers'
 import { assignClientKeys, keyed } from './message-keys'
 
 type AppState = {
@@ -257,6 +257,19 @@ export function createAppStore(
   // Guard against concurrent session creates (race: user clicks "+" while
   // loadSessions auto-creates the first session, leading to two entries).
   let creating = false
+  // Bounded per-session message cache (max 10) to avoid blank-frame flashing when
+  // switching back and forth between sessions while background refresh runs.
+  const MAX_CACHED_SESSIONS = 10
+  const sessionMessagesCache = new Map<string, Message[]>()
+  const cacheSessionMessages = (sid: string, msgs: Message[]) => {
+    if (!sid) return
+    if (sessionMessagesCache.has(sid)) sessionMessagesCache.delete(sid)
+    sessionMessagesCache.set(sid, msgs.map((m) => ({ ...m })))
+    if (sessionMessagesCache.size > MAX_CACHED_SESSIONS) {
+      const oldest = sessionMessagesCache.keys().next().value
+      if (oldest) sessionMessagesCache.delete(oldest)
+    }
+  }
   // Monotonic sequence counter for selectSession so stale async fetches
   // from a previously clicked session never overwrite a newer selection.
   let selectSeq = 0
@@ -742,6 +755,7 @@ export function createAppStore(
       }
       case 'session.deleted': {
         const { id } = e.payload as { id: string }
+        sessionMessagesCache.delete(id)
         const remaining = state.sessions.filter((s) => s.id !== id)
         setState('sessions', remaining)
         if (state.currentId === id) {
@@ -1019,12 +1033,17 @@ export function createAppStore(
   async function selectSession(id: string) {
     if (!id) return
     draftExplicit = false
+    if (state.currentId && state.currentId !== id && state.messages.length > 0 && !state.loadingMessages) {
+      cacheSessionMessages(state.currentId, state.messages)
+    }
     const seq = ++selectSeq
     persistCurrentId(id)
     const active = streams.get(id)
+    const cachedMsgs = sessionMessagesCache.get(id)
+    const hasCached = Boolean(cachedMsgs && cachedMsgs.length > 0)
     setState({
       currentId: id,
-      messages: [],
+      messages: hasCached ? cachedMsgs! : [],
       todos: [],
       queued: [],
       pendingQuestion: null,
@@ -1035,8 +1054,8 @@ export function createAppStore(
       errorCode: null,
       hasEarlierMessages: false,
       loadingEarlierMessages: false,
-      loadingMessages: true,
-      totalMessageCount: 0,
+      loadingMessages: !hasCached,
+      totalMessageCount: hasCached ? cachedMsgs!.length : 0,
       doomLoop: null,
       budgetWarning: null,
       liveJobs: {},
@@ -1083,6 +1102,7 @@ export function createAppStore(
 
   async function deleteSession(id: string) {
     clearStoredStreamCursor(id)
+    sessionMessagesCache.delete(id)
     await apiClient.deleteSession(id)
     const remaining = state.sessions.filter((s) => s.id !== id)
     setState('sessions', remaining)
@@ -1150,9 +1170,9 @@ export function createAppStore(
           setState('hasEarlierMessages', pageMeta.hasMore)
           setState('totalMessageCount', pageMeta.totalCount)
         }
-        if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0)) {
+        const active = streams.get(id)
+        if (Array.isArray(msgs) && (msgs.length > 0 || state.messages.length === 0 || !active)) {
           let next = assignClientKeys(state.messages, normalizeMessages(msgs))
-          const active = streams.get(id)
           if (active) {
             const lastIdx = next.length - 1
             const last = next[lastIdx]
@@ -1185,6 +1205,9 @@ export function createAppStore(
           }
           if (next.length > 0 || state.messages.length > 0) {
             setState('messages', reconcile(next, { key: 'clientKey' }))
+          }
+          if (!active) {
+            cacheSessionMessages(id, next)
           }
         }
         // Reconcile queue with server truth (queued items drain as chained turns)
@@ -1423,6 +1446,33 @@ export function createAppStore(
         const payload = (
           event.payload && typeof event.payload === 'object' ? event.payload : {}
         ) as Record<string, unknown>
+        const canonicalMsgId =
+          typeof payload.message_id === 'string' && payload.message_id.trim()
+            ? payload.message_id.trim()
+            : ''
+        if (
+          canonicalMsgId &&
+          stream.assistantId.startsWith('asst-') &&
+          canonicalMsgId !== stream.assistantId
+        ) {
+          const prevAsstId = stream.assistantId
+          stream.assistantId = canonicalMsgId
+          if (stream.streamId) {
+            saveStoredStreamCursor(sessionId, {
+              streamId: stream.streamId,
+              lastEventId: stream.lastEventId,
+              messageId: canonicalMsgId,
+              updatedAt: Date.now(),
+            })
+          }
+          if (state.currentId === sessionId) {
+            const idx = state.messages.findIndex((m) => m.id === prevAsstId)
+            if (idx >= 0) {
+              // Update message id in-place while preserving clientKey so Solid <For> does not remount
+              setState('messages', idx, 'id', canonicalMsgId)
+            }
+          }
+        }
         const streamEvent = {
           type: event.type,
           payload,
@@ -1659,8 +1709,28 @@ export function createAppStore(
     }
     if (streams.get(sessionId) === stream) {
       streams.delete(sessionId)
-      if (state.currentId === sessionId)
-        setState({ streaming: false, streamText: '', liveStreamEvents: [] })
+      if (state.currentId === sessionId) {
+        batch(() => {
+          if (stream.events.length > 0 && state.messages.length > 0) {
+            const lastIdx = state.messages.findIndex((m) => m.id === stream.assistantId)
+            const targetIdx =
+              lastIdx >= 0
+                ? lastIdx
+                : state.messages[state.messages.length - 1]?.role === 'assistant'
+                  ? state.messages.length - 1
+                  : -1
+            if (targetIdx >= 0) {
+              const target = state.messages[targetIdx]!
+              const mergedParts = reconcileLiveToolParts(target.parts ?? [], stream.events)
+              if (mergedParts.length > (target.parts?.length ?? 0)) {
+                setState('messages', targetIdx, 'parts', mergedParts)
+              }
+            }
+          }
+          cacheSessionMessages(sessionId, state.messages)
+          setState({ streaming: false, streamText: '', liveStreamEvents: [] })
+        })
+      }
     }
     void opts?.userMsgId
   }
@@ -2000,7 +2070,7 @@ export function createAppStore(
     toolCallID: string,
     nonce: string,
     decision: 'allow' | 'deny',
-    opts?: { alwaysAllowTool?: string },
+    opts?: { alwaysAllowTool?: string; pattern?: string },
   ) {
     removePendingPermission(toolCallID)
     socket.send({
@@ -2014,9 +2084,10 @@ export function createAppStore(
       // WS reply may have already resolved and cleared the waiter
     }
     if (decision === 'allow' && opts?.alwaysAllowTool) {
+      const pattern = opts.pattern?.trim() || opts.alwaysAllowTool
       try {
-        await addPermissionRule(opts.alwaysAllowTool, '*', 'allow')
-        toast.success(`Always allowing "${opts.alwaysAllowTool}"`)
+        await addPermissionRule(opts.alwaysAllowTool, pattern, 'allow')
+        toast.success(`Always allowing "${opts.alwaysAllowTool}" (${pattern})`)
       } catch (e) {
         toast.warn(`Allowed once, but failed to persist rule: ${(e as Error).message}`)
       }

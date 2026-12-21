@@ -27,7 +27,7 @@ import type { ToolDef } from './registry.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import { isKnownAgent } from '../agents/templates.js'
-import { jobs, findings } from '../storage/schema.js'
+import { jobs, findings, fileSnapshots } from '../storage/schema.js'
 import type { JsonValue } from '../types/index.js'
 import { mergeStrategySchema, type MergeStrategy } from './orchestrate-planner.js'
 import { cancelJob as cancelTaskJob, getJob as getTaskJob, jobAborts, settleJob } from './task.js'
@@ -278,6 +278,20 @@ async function runWithLimit<T, R>(
   return out
 }
 
+export interface OrchestrateHandoffEnvelope {
+  taskId: string
+  agent: string
+  status: 'completed' | 'failed' | 'skipped' | 'cancelled'
+  summary: string
+  sessionID?: string
+  jobID?: string
+  workspaceId?: string
+  changedFiles: string[]
+  verification?: { state: string; at?: number }
+  error?: string
+  timestamp: number
+}
+
 type NodeResult = {
   id: string
   agent?: string
@@ -286,6 +300,7 @@ type NodeResult = {
   sessionID?: string
   text?: string
   error?: string
+  handoff?: OrchestrateHandoffEnvelope
 }
 
 function mergeResults(goal: string, strategy: MergeStrategy, results: NodeResult[]): string {
@@ -779,6 +794,7 @@ export const orchestrateTool = {
       const runWaves = async (): Promise<NodeResult[]> => {
         const results: NodeResult[] = []
         const priorResults = new Map<string, string>() // id → full text (summaries forwarded, full kept in job rows)
+        const priorHandoffs = new Map<string, OrchestrateHandoffEnvelope>()
         const failedIDs = new Set<string>()
         const skipTask = async (t: OrchestrateTask, error: string): Promise<void> => {
           const jobID = jobIDs.get(t.id)
@@ -870,15 +886,31 @@ export const orchestrateTool = {
               const agent = normalizeAgent(t.agent)
               const title = t.title ?? `${t.id}: ${t.prompt.slice(0, 40)}`
               const jobID = jobIDs.get(t.id)
-              // Forward upstream summaries along contextFrom (⊆ dependsOn), else dependsOn edges.
-              const edgeIDs = (t.contextFrom ?? t.dependsOn ?? []).filter((id) =>
-                priorResults.has(id),
+              // Forward structured upstream handoff envelopes along contextFrom (⊆ dependsOn), else dependsOn edges.
+              const edgeIDs = (t.contextFrom ?? t.dependsOn ?? []).filter(
+                (id) => priorResults.has(id) || priorHandoffs.has(id),
               )
               const depContext = edgeIDs
-                .map((id) => `[${id} summary]: ${(priorResults.get(id) ?? '').slice(0, 1200)}`)
-                .join('\n')
+                .map((id) => {
+                  const h = priorHandoffs.get(id)
+                  if (!h) {
+                    return `[${id} summary]: ${(priorResults.get(id) ?? '').slice(0, 1200)}`
+                  }
+                  const meta = [
+                    `agent=${h.agent}`,
+                    `status=${h.status}`,
+                    h.workspaceId ? `workspace=${h.workspaceId}` : null,
+                    h.sessionID ? `session=${h.sessionID}` : null,
+                    h.verification ? `verification=${h.verification.state}` : null,
+                    h.changedFiles.length > 0 ? `files=[${h.changedFiles.join(', ')}]` : 'files=[]',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                  return `[Upstream Handoff ${id}] (${meta})\n[${id} summary]: ${h.summary}`
+                })
+                .join('\n\n')
               const fullPrompt = depContext
-                ? `[${goal} :: ${t.id}] ${t.prompt}\n\nUpstream context (summaries only):\n${depContext}`
+                ? `[${goal} :: ${t.id}] ${t.prompt}\n\nUpstream handoffs (structured):\n${depContext}`
                 : `[${goal} :: ${t.id}] ${t.prompt}`
               const ac = new AbortController()
               if (jobID) orchestrateJobAborts.set(jobID, ac)
@@ -1083,6 +1115,31 @@ export const orchestrateTool = {
                   }
                 } catch {}
               }
+              // Collect verified changed files from file_snapshots for this child session
+              let changedFiles: string[] = []
+              if (db && res.sessionID) {
+                try {
+                  const snapRows = await db
+                    .select({ path: fileSnapshots.path })
+                    .from(fileSnapshots)
+                    .where(eq(fileSnapshots.sessionID, res.sessionID))
+                  changedFiles = [...new Set(snapRows.map((s) => s.path).filter(Boolean))].slice(0, 25)
+                } catch {}
+              }
+              const handoff: OrchestrateHandoffEnvelope = {
+                taskId: t.id,
+                agent: agent ?? 'general',
+                status: res.status,
+                summary: (res.text ?? res.error ?? '').slice(0, 1200),
+                ...(res.sessionID ? { sessionID: res.sessionID } : {}),
+                ...(jobID ? { jobID } : {}),
+                ...(nodeWs?.workspaceId ? { workspaceId: nodeWs.workspaceId } : {}),
+                changedFiles,
+                ...(verification ? { verification } : {}),
+                ...(res.error ? { error: res.error.slice(0, 400) } : {}),
+                timestamp: Date.now(),
+              }
+              res.handoff = handoff
               // Charge tool calls (approximate: 1 per completed node)
               if (res.status === 'completed') {
                 mission.chargeToolCalls(1)
@@ -1098,6 +1155,7 @@ export const orchestrateTool = {
                     childSessionID: res.sessionID,
                     preview: (res.text ?? res.error ?? '').slice(0, 600),
                     verification,
+                    handoff: handoff as unknown as JsonValue,
                   } as JsonValue,
                   timestamp: Date.now(),
                 })
@@ -1107,8 +1165,12 @@ export const orchestrateTool = {
           )
           results.push(...waveResults)
           for (const r of waveResults) {
-            if (r.status === 'completed') priorResults.set(r.id, r.text ?? '')
-            else failedIDs.add(r.id)
+            if (r.status === 'completed') {
+              priorResults.set(r.id, r.text ?? '')
+              if (r.handoff) priorHandoffs.set(r.id, r.handoff)
+            } else {
+              failedIDs.add(r.id)
+            }
           }
           // E3: skill-synthesis lane on wave failure (hook only, fail-closed)
           const waveFailed = waveResults.filter((r) => r.status === 'failed')
@@ -1167,6 +1229,7 @@ export const orchestrateTool = {
             status: r.status,
             sessionID: r.sessionID,
             preview: (r.text ?? r.error ?? '').slice(0, 600),
+            ...(r.handoff ? { handoff: r.handoff as unknown as JsonValue } : {}),
           })),
           missionBudget: budgetSnapshot as unknown as JsonValue,
         } as unknown as JsonValue

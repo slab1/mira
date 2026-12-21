@@ -501,4 +501,99 @@ export function reconcileLiveToolParts(
   return out
 }
 
+const MULTI_SUBCOMMAND_BINARIES = new Set([
+  'git',
+  'bun',
+  'npm',
+  'pnpm',
+  'yarn',
+  'cargo',
+  'docker',
+  'kubectl',
+  'npx',
+  'uv',
+  'pip',
+  'pytest',
+  'python',
+  'python3',
+])
 
+/**
+ * Derive a narrow permission pattern from a tool call's arguments so "Always allow"
+ * scopes future approvals to a command prefix, parent directory, or URL origin
+ * instead of persisting a global `'*'` wildcard.
+ */
+export function deriveScopedPermissionPattern(tool: string, args: unknown): string {
+  const toolName = tool.trim() || 'tool'
+  if (!args || typeof args !== 'object') return toolName
+  const rec = args as Record<string, unknown>
+
+  if (toolName === 'bash' || toolName === 'shell' || toolName === 'exec') {
+    const rawCmd = typeof rec.command === 'string' ? rec.command.trim() : ''
+    if (!rawCmd) return toolName
+    // Never widen compound commands, pipes, subshells, or newlines into prefix globs.
+    if (/(&&|\|\||[;|`\n]|\$\()/.test(rawCmd)) {
+      return rawCmd
+    }
+    const tokens = rawCmd.split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) return toolName
+    const bin = tokens[0]!
+    if (tokens.length === 1) return bin
+    const second = tokens[1]!
+    if (
+      MULTI_SUBCOMMAND_BINARIES.has(bin) &&
+      !second.startsWith('-') &&
+      !/[*?$`]/.test(second)
+    ) {
+      return tokens.length === 2 ? `${bin} ${second}` : `${bin} ${second} *`
+    }
+    return `${bin} *`
+  }
+
+  if (
+    toolName === 'read' ||
+    toolName === 'write' ||
+    toolName === 'edit' ||
+    toolName === 'patch' ||
+    toolName === 'revert' ||
+    toolName === 'glob' ||
+    toolName === 'grep' ||
+    toolName === 'list'
+  ) {
+    const rawPath =
+      typeof rec.path === 'string'
+        ? rec.path
+        : typeof rec.file === 'string'
+          ? rec.file
+          : typeof rec.cwd === 'string'
+            ? rec.cwd
+            : ''
+    const cleaned = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+    if (!cleaned) return toolName
+    const normalized = cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned
+    const idx = normalized.lastIndexOf('/')
+    if (idx > 0) {
+      return `${normalized.slice(0, idx)}/*`
+    }
+    if (idx === 0) {
+      return '/*'
+    }
+    return normalized
+  }
+
+  if (toolName === 'browser' || toolName === 'webfetch' || toolName === 'fetch') {
+    const rawUrl = typeof rec.url === 'string' ? rec.url.trim() : ''
+    if (!rawUrl) return toolName
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}/*`
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return rawUrl
+  }
+
+  return toolName
+}

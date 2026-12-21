@@ -1001,7 +1001,18 @@ async function main() {
     bearerOf,
   })
 
-  mountMcpRoutes(app, mcp)
+  mountMcpRoutes(app, mcp, {
+    db,
+    bus,
+    prompt,
+    authorizedSession,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+    orgOfOwner,
+    OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
+    workspaceManager,
+  })
   mountConfigRoutes(app, { bus, gateway })
   mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus, workspaceManager })
   mountVoiceRoutes(app)

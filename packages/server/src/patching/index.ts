@@ -151,9 +151,11 @@ export class PatchingEngine {
     })
     this.patcher = new Patcher({ rootDir, ...(config.patcher ?? {}) })
     this.verifier = new Verifier({ rootDir, ...(config.verifier ?? {}) })
+    const allowDirectWrite =
+      config.allowDirectApply === true || process.env.MIRA_ALLOW_DIRECT_PATCH_APPLY === '1'
     this.applier = new Applier(
       { bus: deps.bus, knowledge: deps.knowledge, db: deps.db },
-      { rootDir, dryRun: config.dryRun ?? false, allowWrite: true, ...(config.applier ?? {}) },
+      { rootDir, dryRun: config.dryRun ?? false, allowWrite: allowDirectWrite, ...(config.applier ?? {}) },
     )
     this.latency = new LatencyTracker(config.latencyBudget)
     this.security = new SecurityScanner(config.security)

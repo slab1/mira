@@ -392,9 +392,13 @@ function resolveForTool(
       const command = argStr(args, 'command')
       if (command !== undefined) return command
     }
-    if ((tool === 'read' || tool === 'write' || tool === 'edit') && args) {
-      const path = argStr(args, 'path')
+    if ((tool === 'read' || tool === 'write' || tool === 'edit' || tool === 'patch' || tool === 'revert') && args) {
+      const path = argStr(args, 'path') ?? argStr(args, 'file')
       if (path !== undefined) return path
+    }
+    if ((tool === 'browser' || tool === 'webfetch' || tool === 'fetch') && args) {
+      const url = argStr(args, 'url')
+      if (url !== undefined) return url
     }
     return tool
   })()

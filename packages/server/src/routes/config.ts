@@ -17,6 +17,7 @@ import {
   isPlaceholderApiKey,
 } from '../providers/auth.js'
 import { describeModelPricing } from '../gateway/pricing.js'
+import { isLocalBaseUrl, isLocalProviderId } from '../gateway/models.js'
 
 function expandEnv(value: string | undefined | null): string {
   if (typeof value !== 'string' || !value) return value ?? ''
@@ -403,6 +404,9 @@ export function mountConfigRoutes(
           const rawApiKey = (prov as { options?: { apiKey?: string | string[] } }).options?.apiKey
           const apiKey = expandApiKeyFirst(rawApiKey, id)
           const rawBase = (prov as { options?: { baseURL?: string } }).options?.baseURL ?? ''
+          const baseURL = expandEnv(rawBase)
+          const isLocal =
+            isLocalBaseUrl(baseURL) || (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
           const masked = apiKey ? maskApiKey(apiKey) : ''
           const modelEntries = buildProviderModelEntries(id, prov)
           const health =
@@ -411,11 +415,12 @@ export function mountConfigRoutes(
           return {
             id,
             name: (prov as { name?: string }).name ?? id,
-            hasKey: !!apiKey,
+            hasKey: !!apiKey || isLocal,
+            isLocal,
             masked,
             maskedKey: masked,
-            status: apiKey ? 'configured' : 'missing-key',
-            baseURL: expandEnv(rawBase),
+            status: apiKey ? 'configured' : isLocal ? 'local' : 'missing-key',
+            baseURL,
             rawBaseURL: rawBase,
             modelCount: modelEntries.length,
             models: modelEntries,
@@ -445,6 +450,17 @@ export function mountConfigRoutes(
     } catch (e) {
       console.error('[providers] fatal:', e)
       return c.json({ error: String(e), stack: (e as Error).stack?.slice(0, 500) }, 500)
+    }
+  })
+
+  // Discover loopback local LLM runtimes (Ollama, LM Studio) without requiring API keys.
+  app.get('/providers/local', async (c: Context) => {
+    try {
+      const { discoverLocalProviders } = await import('../gateway/models.js')
+      const providers = await discoverLocalProviders()
+      return c.json({ ok: true, providers })
+    } catch (e) {
+      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e), providers: [] }, 200)
     }
   })
 
@@ -673,7 +689,10 @@ export function mountConfigRoutes(
       (prov as { options?: { apiKey?: string | string[] } }).options?.apiKey,
       id,
     )
-    if (!apiKey)
+    const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
+    const isLocal =
+      isLocalBaseUrl(baseURL) || (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
+    if (!apiKey && !isLocal)
       return c.json(
         {
           ok: false,
@@ -682,7 +701,6 @@ export function mountConfigRoutes(
         },
         200,
       )
-    const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
     const headers = expandHeaders(
       (prov as { options?: { headers?: Record<string, string> } }).options?.headers,
     )
@@ -822,7 +840,10 @@ export function mountConfigRoutes(
       // as a string threw "value.replace is not a function" and broke discovery.
       const rawKey = (prov as { options?: { apiKey?: string | string[] } }).options?.apiKey
       const apiKey = expandApiKeyFirst(rawKey, id)
-      if (!apiKey) {
+      const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
+      const isLocal =
+        isLocalBaseUrl(baseURL) || (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
+      if (!apiKey && !isLocal) {
         const staticModels = Object.entries(
           ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<string, JsonValue>,
         )
@@ -839,7 +860,6 @@ export function mountConfigRoutes(
         }
         return c.json({ ok: false, error: 'missing apiKey (check {env:VAR} + mira.env)' }, 400)
       }
-      const baseURL = expandEnv((prov as { options?: { baseURL?: string } }).options?.baseURL ?? '')
       const headers = expandHeaders(
         (prov as { options?: { headers?: Record<string, string> } }).options?.headers,
       )

@@ -24,21 +24,6 @@ type LiveModel = {
 }
 
 const AUTO_ID = 'auto'
-// NVIDIA auto-pick lane — per task spec: nvidia primary with healthiest cheapest
-const NVIDIA_AUTO_MODELS: Record<string, string> = {
-  default: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
-  cheap: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
-  compaction: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
-  'agent:ask': 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
-  reasoning: 'nvidia/nvidia/nemotron-3-ultra-550b-a55b',
-  vision: 'openai/gpt-4o', // keep openai for vision unless nvidia vision present
-}
-const FALLBACK_CHAIN = [
-  'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
-  'nvidia/nvidia/nemotron-3.5-bolt-e4b',
-  'nvidia/nvidia/nemotron-3-ultra-550b-a55b',
-  'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
-]
 
 function providerDisplayName(raw: string): string {
   const m: Record<string, string> = {
@@ -48,6 +33,11 @@ function providerDisplayName(raw: string): string {
     google: 'Google',
     deepseek: 'DeepSeek',
     nvidia: 'NVIDIA',
+    ollama: 'Ollama',
+    lmstudio: 'LM Studio',
+    local: 'Local',
+    vllm: 'vLLM',
+    omlx: 'oMLX',
   }
   return m[raw.toLowerCase()] ?? raw.charAt(0).toUpperCase() + raw.slice(1)
 }
@@ -101,10 +91,40 @@ function inferContext(id: string): string {
 // ── Health types (mirrors GET /provider/health snapshot) ───────────
 type HealthSnapshot = {
   ok: boolean
+  resolvedAutoModel?: string | null
+  routing?: {
+    model?: string
+    defaultProvider?: string | null
+    defaultModel?: string | null
+    lanes?: Record<string, string>
+    subgateways?: Record<string, { model?: string | null; enabled?: boolean }>
+  }
   lanes: Record<string, { lane: string; circuit: string; state: string; failureCount: number; latencyMs: number; cooldownUntil: number | null; stats: { avgLatencyMs: number; costUSD: number } }>
   providers: Record<string, { providerKey: string; state: string; status: string; latencyMs: number; failureCount: number; consecutiveFailures: number; cooldownUntil: number | null }>
   laneStats: Record<string, { avgLatencyMs: number; costUSD: number }>
   timestamp: number
+}
+
+function formatLaneBindings(health: HealthSnapshot | null, config?: Record<string, unknown> | null): string[] {
+  const routingCfg = (health?.routing ?? (config?.routing as HealthSnapshot['routing'] | undefined)) ?? {}
+  const subgateways = routingCfg.subgateways ?? (config?.subgateways as Record<string, { model?: string | null; enabled?: boolean }> | undefined) ?? {}
+  const laneOverrides = routingCfg.lanes ?? {}
+  const lines: string[] = []
+  for (const [task, lane] of Object.entries(laneOverrides)) {
+    if (lane) lines.push(`${task} → ${lane}`)
+  }
+  for (const [lane, cfg] of Object.entries(subgateways)) {
+    if (cfg?.enabled === false) continue
+    if (cfg?.model) lines.push(`${lane} → ${cfg.model}`)
+  }
+  if (lines.length === 0) {
+    const activeLanes = Object.keys(health?.lanes ?? {})
+    if (activeLanes.length > 0) {
+      return activeLanes.slice(0, 6).map((l) => `${l} (${health?.lanes?.[l]?.circuit || 'ready'})`)
+    }
+    return ['default · cheap · compaction · vision · local (health-aware router)']
+  }
+  return lines.slice(0, 6)
 }
 
 function healthPillVariant(circuit: string, status: string): 'ok' | 'warn' | 'danger' | 'unknown' {
@@ -123,23 +143,21 @@ function pillClass(v: ReturnType<typeof healthPillVariant>): string {
 }
 
 // ── Lane Tooltip ────────────────────────────────────────────────────
-function LaneTooltip() {
+function LaneTooltip(props: {
+  health: HealthSnapshot | null
+  config?: Record<string, unknown> | null
+  resolvedAuto: string
+}) {
   const [open, setOpen] = createSignal(false)
-  const mapText = [
-    'default → flash',
-    'cheap → flash',
-    'compaction → flash',
-    'vision → openai/gpt-4o (or nvidia vision)',
-    'agent:ask → flash',
-    'reasoning → pro',
-  ].join('  ·  ')
+  const bindings = createMemo(() => formatLaneBindings(props.health, props.config))
+  const mapText = createMemo(() => bindings().join('  ·  '))
   return (
     <span style={{ position: 'relative', display: 'inline-flex' }}>
       <button
         type="button"
         class="mira-lane-tip"
         aria-label="Auto routing explain"
-        title={mapText}
+        title={mapText()}
         onMouseEnter={() => setOpen(true)}
         onMouseLeave={() => setOpen(false)}
         onFocus={() => setOpen(true)}
@@ -168,10 +186,12 @@ function LaneTooltip() {
             'white-space': 'normal',
           }}
         >
-          <span style={{ 'font-weight': '700', color: 'var(--fg)', display: 'block', 'margin-bottom': '4px' }}>Auto logic</span>
-          default → flash · cheap → flash · compaction → flash · vision → openai/gpt-4o · agent:ask → flash · reasoning → pro
+          <span style={{ 'font-weight': '700', color: 'var(--fg)', display: 'block', 'margin-bottom': '4px' }}>
+            Gateway routing (live)
+          </span>
+          {bindings().join(' · ')}
           <span style={{ display: 'block', 'margin-top': '6px', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-2xs)' }}>
-            fallback: {FALLBACK_CHAIN.map((m) => m.split('/').pop()).join(' → ')}
+            auto target: {props.resolvedAuto || 'auto'}
           </span>
         </span>
       </Show>
@@ -236,14 +256,16 @@ export function HeaderModelSelector(props: {
 
   const resolvedAuto = createMemo(() => {
     const h = health()
-    // Prefer lane default model if server exposes it (routing.defaultProvider=nvidia path)
-    // Fallback to static NVIDIA mapping
-    if (h?.lanes?.default) {
-      // lane health doesn't carry model id directly; infer from laneStats key or static mapping
-      // Use static mapping as source of truth for display
-      return NVIDIA_AUTO_MODELS.default
+    if (h?.resolvedAutoModel) return h.resolvedAutoModel
+    const cfg = props.settings.state.config as {
+      routing?: { defaultModel?: string; defaultProvider?: string }
+    } | null
+    if (cfg?.routing?.defaultModel) return cfg.routing.defaultModel
+    const configured = providers().find((p) => isProviderConfigured(p) && (p.models?.length ?? 0) > 0)
+    if (configured?.models?.[0]) {
+      return providerModelId(configured.models[0])
     }
-    return NVIDIA_AUTO_MODELS.default
+    return 'auto'
   })
 
   const healthForPill = createMemo(() => {
@@ -335,7 +357,20 @@ export function HeaderModelSelector(props: {
       if (!map.has(g)) map.set(g, [])
       map.get(g)!.push(m)
     }
-    const order = ['NVIDIA', 'OpenRouter', 'Anthropic', 'OpenAI', 'Google', 'DeepSeek', 'Custom']
+    const order = [
+      'NVIDIA',
+      'OpenRouter',
+      'Anthropic',
+      'OpenAI',
+      'Google',
+      'DeepSeek',
+      'Ollama',
+      'LM Studio',
+      'Local',
+      'vLLM',
+      'oMLX',
+      'Custom',
+    ]
     // Sort keyed provider groups first, then fallback to canonical display order
     const entries = [...map.entries()]
     entries.sort((a, b) => {
@@ -358,9 +393,13 @@ export function HeaderModelSelector(props: {
 
   const flatList = createMemo(() => {
     // flat includes auto as first entry
+    const resolved = resolvedAuto()
+    const autoProvider = resolved.includes('/')
+      ? providerDisplayName(resolved.split('/')[0] ?? 'Router')
+      : 'Router'
     const autoEntry: LiveModel = {
       id: AUTO_ID,
-      provider: 'NVIDIA',
+      provider: autoProvider,
       label: 'auto (healthiest cheapest)',
       context: 'auto',
       pricing: 'auto',
@@ -451,8 +490,9 @@ export function HeaderModelSelector(props: {
     if (!cur) return 'model'
     if (cur.trim().toLowerCase() === AUTO_ID) {
       const resolved = resolvedAuto()
+      if (!resolved || resolved === AUTO_ID) return 'auto'
       const short = shortModelId(resolved)
-      const prov = resolved.split('/')[0] ?? 'nvidia'
+      const prov = resolved.split('/')[0] ?? 'auto'
       return `${prov} • ${short} (auto)`
     }
     const short = cur.split('/').pop() ?? cur
@@ -617,7 +657,11 @@ export function HeaderModelSelector(props: {
         )}
       </Show>
 
-      <LaneTooltip />
+      <LaneTooltip
+        health={health()}
+        config={props.settings.state.config as unknown as Record<string, unknown> | null}
+        resolvedAuto={resolvedAuto()}
+      />
 
       <Show when={currentModel() && currentModel().trim().toLowerCase() !== AUTO_ID}>
         <EvalBadge model={currentModel()} />
@@ -633,7 +677,7 @@ export function HeaderModelSelector(props: {
             color: 'var(--accent)',
             padding: '2px 7px',
           }}
-          title={`Auto picks healthiest cheapest — fallback chain: ${FALLBACK_CHAIN.join(' → ')}`}
+          title={`Auto target: ${resolvedAuto()} · ${formatLaneBindings(health(), props.settings.state.config as unknown as Record<string, unknown> | null).join(' · ')}`}
         >
           auto
         </span>
@@ -767,13 +811,14 @@ export function HeaderModelSelector(props: {
                 </Show>
               </span>
               <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'line-height': '1.4' }}>
-                nvidia • {shortModelId(resolvedAuto())} <span style={{ color: 'var(--fg-faint)' }}>(GatewayRouter picks per lane)</span>
+                {resolvedAuto() !== AUTO_ID ? `${resolvedAuto().split('/')[0] ?? 'router'} • ${shortModelId(resolvedAuto())}` : 'router default'}{' '}
+                <span style={{ color: 'var(--fg-faint)' }}>(GatewayRouter picks per lane)</span>
               </span>
               <span class="mira-auto-chain">
-                default→flash · cheap→flash · compaction→flash · vision→openai/gpt-4o · agent:ask→flash · reasoning→pro
+                {formatLaneBindings(health(), props.settings.state.config as unknown as Record<string, unknown> | null).join(' · ')}
               </span>
               <span class="mira-auto-chain" style={{ opacity: '0.9' }}>
-                fallback: {FALLBACK_CHAIN.slice(0, 3).map((m) => m.split('/').pop()).join(' → ')} · cost/latency + circuit
+                health-aware circuit & latency fallback
               </span>
             </button>
           </div>

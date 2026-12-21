@@ -335,4 +335,117 @@ describe('AppStore session selection integrity', () => {
       dispose()
     })
   })
+
+  test('adopts canonical assistant message_id early while preserving clientKey across stream completion', async () => {
+    let clientKeyBeforeFinalize = ''
+    let streamStarted = false
+    const streamGate = deferred<void>()
+    spies.push(
+      spyOn(api, 'getMessages').mockImplementation(async () => {
+        if (!streamStarted) return []
+        return [
+          {
+            id: 'usr-real-1',
+            sessionId: 'sess-reconcile',
+            role: 'user',
+            content: 'hello',
+            createdAt: '2026-12-20T00:00:00Z',
+          },
+          {
+            id: 'msg-real-asst-99',
+            sessionId: 'sess-reconcile',
+            role: 'assistant',
+            content: 'done',
+            createdAt: '2026-12-20T00:00:01Z',
+          },
+        ]
+      }),
+      spyOn(api, 'getTodos').mockResolvedValue([]),
+      spyOn(api, 'streamPrompt').mockImplementation(async (_id, _prompt, opts) => {
+        streamStarted = true
+        opts.onEvent?.({
+          type: 'stream_status',
+          payload: { status: 'running', stream_id: 'str-1', message_id: 'msg-real-asst-99' },
+        })
+        opts.onChunk?.('done')
+        await streamGate.promise
+      }),
+    )
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await store.selectSession('sess-reconcile')
+      const p = store.sendPrompt('hello')
+      await Promise.resolve()
+      const asstDuringStream = store.state.messages.find((m) => m.id === 'msg-real-asst-99')
+      expect(asstDuringStream).toBeDefined()
+      clientKeyBeforeFinalize = asstDuringStream!.clientKey ?? ''
+      expect(clientKeyBeforeFinalize).toMatch(/^asst-/)
+      streamGate.resolve()
+      await p
+      const asstAfterFinalize = store.state.messages.find((m) => m.id === 'msg-real-asst-99')
+      expect(asstAfterFinalize?.clientKey).toBe(clientKeyBeforeFinalize)
+      dispose()
+    })
+  })
+
+  test('caches visited session messages to avoid blank flash when switching back', async () => {
+    const slowSecondLoad = deferred<Message[]>()
+    let aCalls = 0
+    spies.push(
+      spyOn(api, 'getMessages').mockImplementation(async (id: string) => {
+        if (id === 'sess-cache-a') {
+          aCalls++
+          if (aCalls === 1) {
+            return [
+              {
+                id: 'm-a1',
+                sessionId: 'sess-cache-a',
+                role: 'assistant',
+                content: 'Cached reply A',
+                createdAt: '2026-12-20T00:00:00Z',
+              },
+            ]
+          }
+          return slowSecondLoad.promise
+        }
+        return [
+          {
+            id: 'm-b1',
+            sessionId: 'sess-cache-b',
+            role: 'assistant',
+            content: 'Reply B',
+            createdAt: '2026-12-20T00:00:00Z',
+          },
+        ]
+      }),
+      spyOn(api, 'getTodos').mockResolvedValue([]),
+    )
+
+    await createRoot(async (dispose) => {
+      const store = createAppStore()
+      await store.selectSession('sess-cache-a')
+      expect(store.state.messages.map((m) => m.content)).toEqual(['Cached reply A'])
+      await store.selectSession('sess-cache-b')
+      expect(store.state.messages.map((m) => m.content)).toEqual(['Reply B'])
+
+      const switchBackPromise = store.selectSession('sess-cache-a')
+      // Immediately shows cached message before slow network refresh resolves
+      expect(store.state.messages.map((m) => m.content)).toEqual(['Cached reply A'])
+      expect(store.state.loadingMessages).toBe(false)
+
+      slowSecondLoad.resolve([
+        {
+          id: 'm-a1',
+          sessionId: 'sess-cache-a',
+          role: 'assistant',
+          content: 'Cached reply A',
+          createdAt: '2026-12-20T00:00:00Z',
+        },
+      ])
+      await switchBackPromise
+      dispose()
+    })
+  })
 })
+

@@ -42,8 +42,20 @@ export interface SessionGovernanceSnapshot {
 }
 
 /**
+ * Human-interaction and control-plane tools that `autonomous` mode may NEVER
+ * auto-approve or bypass (questions, preflight gates, L5 leases, evolution approvals).
+ */
+export const NON_BYPASSABLE_AUTONOMOUS_TOOLS = new Set([
+  'question',
+  'playbook_preflight',
+  'approval_gate',
+  'l5_lease',
+  'evolution_promote',
+])
+
+/**
  * Narrow-only autonomy enforcement applied inside ToolRegistry.authorizeToolCall.
- * Never widens an existing `deny` or `ask`.
+ * Never widens an existing `deny` or `ask`, and never bypasses human/control-plane boundaries.
  */
 export function applyAutonomyPolicy(
   mode: SessionAutonomyMode,
@@ -51,6 +63,16 @@ export function applyAutonomyPolicy(
   isMutatingToolCall: boolean,
   decision: PermissionDecision,
 ): PermissionDecision {
+  if (NON_BYPASSABLE_AUTONOMOUS_TOOLS.has(toolName.toLowerCase())) {
+    if (decision.action === 'deny') return decision
+    return decision.action === 'ask'
+      ? decision
+      : {
+          ...decision,
+          action: 'ask',
+          reason: `Human/control-plane boundary "${toolName}" cannot be bypassed in ${mode} mode`,
+        }
+  }
   if (!isMutatingToolCall) return decision
   if (decision.action === 'deny') return decision
 
@@ -117,6 +139,7 @@ export function buildSessionGovernanceSnapshot(opts: {
 
   const cannot: string[] = [
     'Bypass explicit deny rules or control-plane protections',
+    'Auto-answer human questions, preflight gates, L5 leases, or evolution approvals',
     'Access credentials or other users’ sessions',
   ]
   if (isViewer) {

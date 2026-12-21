@@ -185,11 +185,40 @@ export function mountHealthRoutes(
     const snap = gatewayHealthSnapshot()
     const stats = deps.gateway.stats()
     const costCap = (deps.config as unknown as { costCap?: unknown }).costCap
+    const cfg = deps.config as MiraConfig & {
+      model?: string
+      routing?: { defaultProvider?: string; defaultModel?: string; lanes?: Record<string, string> }
+      subgateways?: Record<string, { model?: string; enabled?: boolean }>
+    }
+    const resolvedAutoModel = (() => {
+      try {
+        const gwAny = deps.gateway as unknown as {
+          router?: { resolveModel?: (ctx: { model?: string; task?: 'stream' }) => string }
+        }
+        return gwAny.router?.resolveModel?.({ model: 'auto', task: 'stream' }) ?? null
+      } catch {
+        return null
+      }
+    })()
+    const routing = {
+      model: cfg.model ?? 'auto',
+      defaultProvider: cfg.routing?.defaultProvider ?? null,
+      defaultModel: cfg.routing?.defaultModel ?? null,
+      lanes: cfg.routing?.lanes ?? {},
+      subgateways: Object.fromEntries(
+        Object.entries(cfg.subgateways ?? {}).map(([k, v]) => [
+          k,
+          { model: v?.model ?? null, enabled: v?.enabled !== false },
+        ]),
+      ),
+    }
     if (!snap) {
       return {
         ok: true,
         gateway: stats,
         costCap,
+        routing,
+        resolvedAutoModel,
         lanes: {} as Record<string, unknown>,
         providers: {} as Record<string, unknown>,
         timestamp: Date.now(),
@@ -199,6 +228,8 @@ export function mountHealthRoutes(
       ok: true,
       gateway: stats,
       costCap: snap.costCap ?? costCap,
+      routing,
+      resolvedAutoModel,
       lanes: snap.lanes,
       providers: snap.providers,
       laneStats: snap.stats,

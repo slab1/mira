@@ -499,9 +499,10 @@ export type ProviderEntry = {
   id: string
   name: string
   hasKey?: boolean
+  isLocal?: boolean
   maskedKey?: string
   baseURL?: string
-  status?: 'ok' | 'error' | 'unknown' | 'configured' | 'missing-key'
+  status?: 'ok' | 'error' | 'unknown' | 'configured' | 'missing-key' | 'local'
   models?: Array<string | ProviderModel>
 }
 
@@ -2074,6 +2075,18 @@ export const api = {
     }),
 
   listProviders: () => req<ProviderEntry[] | Record<string, ProviderConfig>>('/providers'),
+  listLocalProviders: () =>
+    req<{
+      ok: boolean
+      providers: Array<{
+        id: string
+        name: string
+        baseURL: string
+        status: 'local'
+        reachable: boolean
+        models: Array<{ id: string; name: string; context: number }>
+      }>
+    }>('/providers/local'),
   /** Lane + provider health: GET /gateway/health (canonical) + aliases /provider/health, /providers/health */
   getGatewayHealth: () =>
     req<{

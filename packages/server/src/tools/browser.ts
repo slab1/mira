@@ -1,29 +1,43 @@
 /**
- * Tool: browser — Playwright-based browser automation with fetch fallback
+ * Tool: browser — Playwright-based browser automation with isolated per-session contexts
  *
- * Provides: navigate / fetch / click / type / screenshot / scroll
- * - Uses Playwright chromium for real browser automation (required for click/type/screenshot/scroll)
- * - Lazy-initialized shared browser instance (not per-call)
- * - Falls back to native fetch for simple navigate/fetch when Playwright unavailable
- * - URL validation via guardrails (SSRF protection) + optional allowlist/blocklist via MIRA_BROWSER_URL_ALLOWLIST/BLOCKLIST
+ * Provides: navigate / fetch / click / type / screenshot / scroll / snapshot / close
+ * - Isolated Playwright BrowserContext per session/workspace partition (no shared cookie jar or active page)
+ * - Accessibility/ARIA snapshot action for reliable semantic inspection alongside CSS selectors
+ * - Route-level SSRF & workspace network-policy enforcement on every browser request
+ * - Lazy-initialized shared Chromium process; falls back to native fetch for navigate/fetch
  * All actions return JsonValue, never any/unknown.
  */
 import { z } from 'zod'
-import type { ToolDef } from './registry.js'
+import type { ToolContext, ToolDef } from './registry.js'
 import type { JsonValue } from '../types/index.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
 
-// ── Playwright lazy singleton ──────────────────────────────────────
+// ── Playwright lazy singleton & per-session isolated contexts ──────
 
 type PW = any
 type Browser = any
+type BrowserContext = any
 type Page = any
+
+interface BrowserSessionEntry {
+  key: string
+  sessionID?: string
+  workspaceId?: string
+  context: BrowserContext
+  page: Page
+  lastUsedAt: number
+}
+
+const MAX_BROWSER_SESSIONS = 16
+const BROWSER_SESSION_IDLE_MS = 15 * 60_000
 
 let _pw: PW | null = null
 let _browser: Browser | null = null
 let _launching: Promise<Browser | null> | null = null
+const _sessions = new Map<string, BrowserSessionEntry>()
 
 async function getPlaywright(): Promise<PW | null> {
   if (_pw) return _pw
@@ -53,9 +67,9 @@ async function getBrowser(): Promise<Browser | null> {
     .then((b: any) => {
       _browser = b
       _launching = null
-      // Handle browser disconnect (process crash, etc.)
       b.on('disconnected', () => {
         _browser = null
+        _sessions.clear()
       })
       return b
     })
@@ -68,20 +82,136 @@ async function getBrowser(): Promise<Browser | null> {
   return _launching
 }
 
-async function getPage(): Promise<Page | null> {
-  const browser = await getBrowser()
-  if (!browser) return null
-  const page = await browser.newPage()
+export function resolveBrowserPartitionKey(ctx?: Partial<ToolContext>, partition?: string): string {
+  const custom = partition?.trim()
+  const base = ctx?.sessionID
+    ? ctx.workspaceId
+      ? `${ctx.workspaceId}:${ctx.sessionID}`
+      : ctx.sessionID
+    : (ctx?.workspaceId ?? 'default')
+  return custom ? `${base}:${custom}` : base
+}
+
+function checkOutboundUrlForCtx(
+  reqUrl: string,
+  ctx?: Partial<ToolContext>,
+): { ok: boolean; error?: string } {
+  if (reqUrl === 'about:blank' || reqUrl.startsWith('data:text/')) {
+    return { ok: true }
+  }
+  if (ctx?.workspaceContext) {
+    const ws = ctx.workspaceContext
+    const isoPolicy = evaluateIsolationPolicy({
+      executionProfile: ws.executionProfile,
+      repositoryPath: ws.repositoryPath,
+      trustClass: ws.trustClass,
+      isMiraCoreDev: ws.isMiraCoreDev,
+    })
+    const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+    const netCheck = validateOutboundAccess(reqUrl, netSpec)
+    if (!netCheck.allowed) {
+      return {
+        ok: false,
+        error: netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
+      }
+    }
+  }
+  return validateBrowserUrl(reqUrl)
+}
+
+async function attachRouteGuards(page: Page, ctx?: Partial<ToolContext>): Promise<void> {
   try {
     await page.route('**/*', (route: any) => {
       const reqUrl = String(route.request?.()?.url?.() ?? '')
-      if (reqUrl === 'about:blank' || validateBrowserUrl(reqUrl).ok) {
+      if (checkOutboundUrlForCtx(reqUrl, ctx).ok) {
         return route.continue()
       }
       return route.abort('blockedbyclient')
     })
   } catch {}
-  return page
+}
+
+async function evictStaleSessions(now = Date.now()): Promise<void> {
+  for (const [key, entry] of _sessions.entries()) {
+    if (now - entry.lastUsedAt > BROWSER_SESSION_IDLE_MS || entry.page?.isClosed?.()) {
+      _sessions.delete(key)
+      await entry.context?.close?.().catch(() => {})
+    }
+  }
+  while (_sessions.size >= MAX_BROWSER_SESSIONS) {
+    let oldestKey: string | null = null
+    let oldestTs = Infinity
+    for (const [k, entry] of _sessions.entries()) {
+      if (entry.lastUsedAt < oldestTs) {
+        oldestTs = entry.lastUsedAt
+        oldestKey = k
+      }
+    }
+    if (!oldestKey) break
+    const evicted = _sessions.get(oldestKey)
+    _sessions.delete(oldestKey)
+    await evicted?.context?.close?.().catch(() => {})
+  }
+}
+
+async function createIsolatedContextAndPage(
+  ctx?: Partial<ToolContext>,
+): Promise<{ context: BrowserContext; page: Page } | null> {
+  const browser = await getBrowser()
+  if (!browser) return null
+  const context =
+    typeof browser.newContext === 'function'
+      ? await browser.newContext()
+      : browser
+  const page = await context.newPage()
+  await attachRouteGuards(page, ctx)
+  return { context, page }
+}
+
+async function getOrCreateSessionPage(
+  partitionKey: string,
+  ctx?: Partial<ToolContext>,
+): Promise<Page | null> {
+  const existing = _sessions.get(partitionKey)
+  if (existing && existing.page && !existing.page.isClosed()) {
+    existing.lastUsedAt = Date.now()
+    return existing.page
+  }
+  if (existing) {
+    _sessions.delete(partitionKey)
+    await existing.context?.close?.().catch(() => {})
+  }
+  await evictStaleSessions()
+  const created = await createIsolatedContextAndPage(ctx)
+  if (!created) return null
+  _sessions.set(partitionKey, {
+    key: partitionKey,
+    sessionID: ctx?.sessionID,
+    workspaceId: ctx?.workspaceId,
+    context: created.context,
+    page: created.page,
+    lastUsedAt: Date.now(),
+  })
+  return created.page
+}
+
+/** Visible for tests & diagnostics: active isolated browser session partition keys. */
+export function listBrowserSessions(): string[] {
+  return [..._sessions.keys()]
+}
+
+/** Close all browser contexts for a given Mira sessionID (called on session.deleted). */
+export async function closeBrowserForSession(sessionID: string): Promise<number> {
+  if (!sessionID) return 0
+  let closed = 0
+  for (const [key, entry] of _sessions.entries()) {
+    if (entry.sessionID === sessionID || key === sessionID || key.endsWith(`:${sessionID}`)) {
+      _sessions.delete(key)
+      await entry.context?.close?.().catch(() => {})
+      closed++
+    }
+  }
+  return closed
 }
 
 // ── Schema ─────────────────────────────────────────────────────────
@@ -89,10 +219,10 @@ async function getPage(): Promise<Page | null> {
 const browserSchema = z
   .object({
     action: z
-      .enum(['navigate', 'fetch', 'click', 'type', 'screenshot', 'scroll'])
+      .enum(['navigate', 'fetch', 'click', 'type', 'screenshot', 'scroll', 'snapshot', 'close'])
       .describe('Browser action'),
-    url: z.string().url().optional().describe('URL for navigate/fetch'),
-    selector: z.string().max(500).optional().describe('CSS selector for click/type/scroll'),
+    url: z.string().url().optional().describe('URL for navigate/fetch/snapshot'),
+    selector: z.string().max(500).optional().describe('CSS selector for click/type/scroll/screenshot'),
     text: z.string().max(5000).optional().describe('Text to type (for type action)'),
     direction: z
       .enum(['up', 'down', 'left', 'right'])
@@ -111,7 +241,12 @@ const browserSchema = z
       .min(100)
       .max(100000)
       .optional()
-      .describe('Max chars for fetch (default 15000)'),
+      .describe('Max chars for fetch/snapshot (default 15000)'),
+    partition: z
+      .string()
+      .max(80)
+      .optional()
+      .describe('Optional isolated context partition within the current session'),
   })
   .superRefine((v, ctx) => {
     if ((v.action === 'navigate' || v.action === 'fetch') && !v.url) {
@@ -180,8 +315,13 @@ function formatError(err: unknown): { error: string; code?: string } {
 
 // ── Playwright action handlers ─────────────────────────────────────
 
-async function pwNavigate(url: string, maxChars: number): Promise<JsonValue> {
-  const page = await getPage()
+async function pwNavigate(
+  partitionKey: string,
+  url: string,
+  maxChars: number,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
   if (!page) return { error: 'Playwright chromium not available', via: 'navigate', url }
 
   try {
@@ -192,23 +332,26 @@ async function pwNavigate(url: string, maxChars: number): Promise<JsonValue> {
       url,
       content: text,
       via: 'playwright',
+      partition: partitionKey,
       truncated,
       status: response?.status() ?? 0,
     } as JsonValue
   } catch (err) {
     return { ...formatError(err), via: 'navigate', url }
-  } finally {
-    await page.close().catch(() => {})
   }
 }
 
-async function pwFetch(url: string, maxChars: number): Promise<JsonValue> {
-  const page = await getPage()
-  if (!page) {
-    // Fallback to native fetch
-    return nativeFetch(url, maxChars)
+async function pwFetch(
+  url: string,
+  maxChars: number,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const created = await createIsolatedContextAndPage(ctx)
+  if (!created) {
+    return nativeFetch(url, maxChars, ctx)
   }
 
+  const { context, page } = created
   try {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 })
     const html = await page.content()
@@ -221,19 +364,22 @@ async function pwFetch(url: string, maxChars: number): Promise<JsonValue> {
       status: response?.status() ?? 0,
     } as JsonValue
   } catch {
-    // Fallback to native fetch on Playwright failure
-    return nativeFetch(url, maxChars)
+    return nativeFetch(url, maxChars, ctx)
   } finally {
-    await page.close().catch(() => {})
+    await context?.close?.().catch(() => {})
   }
 }
 
-async function nativeFetch(url: string, maxChars: number): Promise<JsonValue> {
+async function nativeFetch(
+  url: string,
+  maxChars: number,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
   const MAX_REDIRECTS = 5
   let currentUrl = url
   let res: Response | null = null
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const check = validateBrowserUrl(currentUrl)
+    const check = checkOutboundUrlForCtx(currentUrl, ctx)
     if (!check.ok) {
       throw new Error(check.error ?? `Blocked URL: ${currentUrl}`)
     }
@@ -258,35 +404,40 @@ async function nativeFetch(url: string, maxChars: number): Promise<JsonValue> {
   return { url, content: text, truncated, via: 'fetch' } as JsonValue
 }
 
-// ── Persistent page for multi-step interactions ────────────────────
-
-let _activePage: Page | null = null
-
-async function getOrCreatePage(): Promise<Page | null> {
-  if (_activePage && !_activePage.isClosed()) return _activePage
-  const page = await getPage()
-  if (!page) return null
-  _activePage = page
-  return page
+async function ensurePageAtUrl(page: Page, url?: string): Promise<void> {
+  if (!url) return
+  const currentUrl = page.url()
+  if (currentUrl === 'about:blank') {
+    await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
+    return
+  }
+  try {
+    if (!url.startsWith(new URL(currentUrl).origin)) {
+      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
+    }
+  } catch {
+    await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
+  }
 }
 
-async function pwClickWithUrl(url: string, selector: string): Promise<JsonValue> {
-  const page = await getOrCreatePage()
+async function pwClickWithUrl(
+  partitionKey: string,
+  url: string,
+  selector: string,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
   if (!page) return { error: 'Playwright chromium not available', via: 'click', selector }
 
   try {
-    // Navigate if not on the right page
-    const currentUrl = page.url()
-    if (currentUrl === 'about:blank' || !url.startsWith(new URL(currentUrl).origin)) {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
-    }
-
+    await ensurePageAtUrl(page, url)
     await page.click(selector, { timeout: 10_000 })
     return {
       success: true,
       action: 'click',
       selector,
       url: page.url(),
+      partition: partitionKey,
       via: 'playwright',
     } as JsonValue
   } catch (err) {
@@ -294,22 +445,25 @@ async function pwClickWithUrl(url: string, selector: string): Promise<JsonValue>
   }
 }
 
-async function pwTypeWithUrl(url: string, selector: string, text: string): Promise<JsonValue> {
-  const page = await getOrCreatePage()
+async function pwTypeWithUrl(
+  partitionKey: string,
+  url: string,
+  selector: string,
+  text: string,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
   if (!page) return { error: 'Playwright chromium not available', via: 'type', selector }
 
   try {
-    const currentUrl = page.url()
-    if (currentUrl === 'about:blank' || !url.startsWith(new URL(currentUrl).origin)) {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
-    }
-
+    await ensurePageAtUrl(page, url)
     await page.fill(selector, text, { timeout: 10_000 })
     return {
       success: true,
       action: 'type',
       selector,
       url: page.url(),
+      partition: partitionKey,
       via: 'playwright',
       textLength: text.length,
     } as JsonValue
@@ -318,15 +472,17 @@ async function pwTypeWithUrl(url: string, selector: string, text: string): Promi
   }
 }
 
-async function pwScreenshotWithUrl(url: string, selector?: string): Promise<JsonValue> {
-  const page = await getOrCreatePage()
+async function pwScreenshotWithUrl(
+  partitionKey: string,
+  url: string,
+  selector?: string,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
   if (!page) return { error: 'Playwright chromium not available', via: 'screenshot' }
 
   try {
-    const currentUrl = page.url()
-    if (currentUrl === 'about:blank' || (url && !url.startsWith(new URL(currentUrl).origin))) {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
-    }
+    await ensurePageAtUrl(page, url)
 
     const opts = { type: 'png' as const, encoding: 'base64' as const }
     if (selector) {
@@ -344,6 +500,7 @@ async function pwScreenshotWithUrl(url: string, selector?: string): Promise<Json
         action: 'screenshot',
         selector,
         url: page.url(),
+        partition: partitionKey,
         base64: Buffer.from(buf).toString('base64'),
         via: 'playwright',
       } as JsonValue
@@ -354,6 +511,7 @@ async function pwScreenshotWithUrl(url: string, selector?: string): Promise<Json
       success: true,
       action: 'screenshot',
       url: page.url(),
+      partition: partitionKey,
       base64: Buffer.from(buf).toString('base64'),
       via: 'playwright',
     } as JsonValue
@@ -363,22 +521,20 @@ async function pwScreenshotWithUrl(url: string, selector?: string): Promise<Json
 }
 
 async function pwScrollWithUrl(
+  partitionKey: string,
   url: string,
   selector: string | undefined,
   direction: string,
   amount: number,
+  ctx?: Partial<ToolContext>,
 ): Promise<JsonValue> {
-  const page = await getOrCreatePage()
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
   if (!page) return { error: 'Playwright chromium not available', via: 'scroll' }
 
   try {
-    const currentUrl = page.url()
-    if (currentUrl === 'about:blank' || (url && !url.startsWith(new URL(currentUrl).origin))) {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
-    }
+    await ensurePageAtUrl(page, url)
 
     if (selector) {
-      // Scroll a specific element
       await page.evaluate(
         ({ sel, dir, amt }: { sel: string; dir: string; amt: number }) => {
           const el = document.querySelector(sel)
@@ -401,11 +557,11 @@ async function pwScrollWithUrl(
         direction,
         amount,
         url: page.url(),
+        partition: partitionKey,
         via: 'playwright',
       } as JsonValue
     }
 
-    // Scroll the page
     const scrollMap: Record<string, [number, number]> = {
       down: [0, amount],
       up: [0, -amount],
@@ -418,7 +574,6 @@ async function pwScrollWithUrl(
       { px: x, py: y },
     )
 
-    // Wait briefly for smooth scroll to settle
     await new Promise((r) => setTimeout(r, 300))
 
     const scrollY = await page.evaluate(() => window.scrollY)
@@ -436,10 +591,80 @@ async function pwScrollWithUrl(
       atBottom: scrollY + viewHeight >= docHeight - 10,
       atTop: scrollY <= 10,
       url: page.url(),
+      partition: partitionKey,
       via: 'playwright',
     } as JsonValue
   } catch (err) {
     return { ...formatError(err), via: 'scroll' }
+  }
+}
+
+async function pwSnapshot(
+  partitionKey: string,
+  url: string | undefined,
+  maxChars: number,
+  ctx?: Partial<ToolContext>,
+): Promise<JsonValue> {
+  const page = await getOrCreateSessionPage(partitionKey, ctx)
+  if (!page) return { error: 'Playwright chromium not available', via: 'snapshot' }
+
+  try {
+    await ensurePageAtUrl(page, url)
+    const title = await page.title().catch(() => '')
+    let ariaTree = ''
+    try {
+      const locator = page.locator('body')
+      if (typeof locator?.ariaSnapshot === 'function') {
+        ariaTree = String(await locator.ariaSnapshot())
+      }
+    } catch {}
+
+    const interactiveElements = (await page
+      .evaluate(() => {
+        const nodes = Array.from(
+          document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="link"], [role="textbox"]'),
+        ).slice(0, 60)
+        return nodes.map((el, idx) => {
+          const tag = el.tagName.toLowerCase()
+          const role = el.getAttribute('role') || tag
+          const label =
+            el.getAttribute('aria-label') ||
+            (el as HTMLInputElement).placeholder ||
+            el.textContent?.trim() ||
+            el.getAttribute('name') ||
+            el.id ||
+            ''
+          const selector = el.id
+            ? `#${el.id}`
+            : el.getAttribute('name')
+              ? `${tag}[name="${el.getAttribute('name')}"]`
+              : `${tag}:nth-of-type(${idx + 1})`
+          return {
+            ref: `e${idx + 1}`,
+            role,
+            label: label.slice(0, 80),
+            selector,
+          }
+        })
+      })
+      .catch(() => [])) as Array<{ ref: string; role: string; label: string; selector: string }>
+
+    const snapshotText = ariaTree || interactiveElements.map((e) => `[${e.ref}] ${e.role} "${e.label}" (${e.selector})`).join('\n')
+    const truncated = snapshotText.length > maxChars
+
+    return {
+      success: true,
+      action: 'snapshot',
+      url: page.url(),
+      title,
+      partition: partitionKey,
+      snapshot: snapshotText.slice(0, maxChars),
+      truncated,
+      interactiveElements: interactiveElements as unknown as JsonValue,
+      via: 'playwright',
+    } as JsonValue
+  } catch (err) {
+    return { ...formatError(err), via: 'snapshot' }
   }
 }
 
@@ -469,7 +694,6 @@ function getBrowserUrlBlocklist(): Set<string> {
 
 function validateBrowserUrl(url?: string): { ok: boolean; error?: string } {
   if (!url) return { ok: true }
-  // SSRF / scheme validation via guardrails
   const blocked = isBlockedFetchUrl(url)
   if (blocked) {
     return { ok: false, error: `URL blocked by guardrails: ${blocked}` }
@@ -502,7 +726,7 @@ function validateBrowserUrl(url?: string): { ok: boolean; error?: string } {
 export const browserTool = {
   name: 'browser',
   description:
-    'Browser automation: navigate/fetch a URL, click/type selectors, screenshot, or scroll. Requires Playwright chromium for interactive actions (click/type/screenshot/scroll). Navigate/fetch fall back to native fetch if Playwright unavailable. URL validation via guardrails (SSRF protection) and optional allowlist/blocklist via MIRA_BROWSER_URL_ALLOWLIST/BLOCKLIST env vars. Use for end-to-end testing, form filling, or dashboard automation.',
+    'Isolated per-session browser automation: navigate/fetch a URL, snapshot ARIA tree & interactive selectors, click/type selectors, screenshot, scroll, or close the session context. Enforces SSRF guardrails and workspace network policy.',
   category: 'web',
   needsPermission: true,
   metadata: {
@@ -522,6 +746,7 @@ export const browserTool = {
       direction = 'down',
       amount = 500,
       maxChars = 15000,
+      partition,
     } = args as {
       action: string
       url?: string
@@ -530,71 +755,62 @@ export const browserTool = {
       direction?: string
       amount?: number
       maxChars?: number
+      partition?: string
     }
 
-    // Validate action early (before Playwright check)
-    const validActions = ['navigate', 'fetch', 'click', 'type', 'screenshot', 'scroll']
+    const validActions = ['navigate', 'fetch', 'click', 'type', 'screenshot', 'scroll', 'snapshot', 'close']
     if (!validActions.includes(action)) {
       return { error: `unknown browser action: ${action}` } as JsonValue
     }
 
-    // Guardrails URL validation (SSRF + allowlist/blocklist)
+    const partitionKey = resolveBrowserPartitionKey(_ctx, partition)
+
+    if (action === 'close') {
+      const closed = await closeBrowser(partitionKey)
+      return { success: true, action: 'close', partition: partitionKey, closed } as JsonValue
+    }
+
     if (url) {
-      if (_ctx?.workspaceContext) {
-        const ws = _ctx.workspaceContext
-        const isoPolicy = evaluateIsolationPolicy({
-          executionProfile: ws.executionProfile,
-          repositoryPath: ws.repositoryPath,
-          trustClass: ws.trustClass,
-          isMiraCoreDev: ws.isMiraCoreDev,
-        })
-        const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
-        const netCheck = validateOutboundAccess(url, netSpec)
-        if (!netCheck.allowed) {
-          return {
-            error: netCheck.reason ?? 'Outbound network access blocked by workspace network policy',
-            action,
-            url,
-            via: 'network-policy',
-          } as JsonValue
-        }
-      }
-      const v = validateBrowserUrl(url)
-      if (!v.ok) {
-        return { error: v.error, action, url, via: 'guardrails' } as JsonValue
+      const urlCheck = checkOutboundUrlForCtx(url, _ctx)
+      if (!urlCheck.ok) {
+        return {
+          error: urlCheck.error ?? 'URL blocked by policy',
+          action,
+          url,
+          via: urlCheck.error?.includes('network policy') ? 'network-policy' : 'guardrails',
+        } as JsonValue
       }
     }
 
-    // Check if Playwright is available
     const pw = await getPlaywright()
     if (!pw) {
-      // Pure fallback path for fetch-based actions
       if (action === 'navigate' || action === 'fetch') {
-        return nativeFetch(String(url ?? ''), maxChars)
+        return nativeFetch(String(url ?? ''), maxChars, _ctx)
       }
       return {
         error:
-          'Playwright is required for browser automation actions (click/type/screenshot/scroll). Install with: bun add playwright. Navigate/fetch can use native fetch fallback.',
+          'Playwright is required for browser automation actions (click/type/screenshot/scroll/snapshot). Install with: bun add playwright. Navigate/fetch can use native fetch fallback.',
         action,
         via: 'missing-dependency',
         required: 'playwright',
       } as JsonValue
     }
 
-    // Playwright-powered actions
     switch (action) {
       case 'navigate':
-        return pwNavigate(String(url!), maxChars)
+        return pwNavigate(partitionKey, String(url!), maxChars, _ctx)
       case 'fetch':
-        return pwFetch(String(url!), maxChars)
+        return pwFetch(String(url!), maxChars, _ctx)
       case 'click':
-        return pwClickWithUrl(String(url!), String(selector!))
+        return pwClickWithUrl(partitionKey, String(url ?? ''), String(selector!), _ctx)
       case 'type':
-        return pwTypeWithUrl(String(url!), String(selector!), String(text!))
+        return pwTypeWithUrl(partitionKey, String(url ?? ''), String(selector!), String(text!), _ctx)
       case 'screenshot':
-        return pwScreenshotWithUrl(String(url ?? ''), selector)
+        return pwScreenshotWithUrl(partitionKey, String(url ?? ''), selector, _ctx)
       case 'scroll':
-        return pwScrollWithUrl(String(url ?? ''), selector, direction, amount)
+        return pwScrollWithUrl(partitionKey, String(url ?? ''), selector, direction, amount, _ctx)
+      case 'snapshot':
+        return pwSnapshot(partitionKey, url, maxChars, _ctx)
       default:
         return { error: `unknown browser action: ${action}` } as JsonValue
     }
@@ -605,14 +821,23 @@ export default browserTool
 export const tools = [browserTool]
 export const tool = browserTool
 
-/** Shutdown the shared browser instance (call on process exit) */
-export async function closeBrowser(): Promise<void> {
-  if (_activePage) {
-    await _activePage.close().catch(() => {})
-    _activePage = null
+/** Shutdown either a single isolated browser partition or all browser contexts/browser process. */
+export async function closeBrowser(partitionKey?: string): Promise<boolean> {
+  if (partitionKey) {
+    const entry = _sessions.get(partitionKey)
+    if (!entry) return false
+    _sessions.delete(partitionKey)
+    await entry.context?.close?.().catch(() => {})
+    return true
+  }
+  const entries = [..._sessions.values()]
+  _sessions.clear()
+  for (const entry of entries) {
+    await entry.context?.close?.().catch(() => {})
   }
   if (_browser) {
     await _browser.close().catch(() => {})
     _browser = null
   }
+  return entries.length > 0
 }

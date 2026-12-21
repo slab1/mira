@@ -61,7 +61,12 @@ import {
 import { evaluateAndPersistProof, type ProofToolCallRecord } from '../playbooks/proof.js'
 import { proofFormatNotice } from '../playbooks/evidence.js'
 import type { PlaybookToolboxEnvelope } from '../playbooks/types.js'
-import { clampMissionCaps, DEFAULT_MISSION_CAPS } from '../orchestration/mission-budget.js'
+import {
+  clampMissionCaps,
+  DEFAULT_MISSION_CAPS,
+  MissionBudget,
+  withAmbientMission,
+} from '../orchestration/mission-budget.js'
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
@@ -2988,6 +2993,17 @@ export class SessionPrompt {
       const clampedPlaybookCaps = activePlaybookEntry
         ? clampMissionCaps(DEFAULT_MISSION_CAPS, activePlaybookEntry.def.toolbox.budgetCaps)
         : null
+      const playbookMissionBudget = clampedPlaybookCaps
+        ? new MissionBudget({
+            missionID: `pb_${sessionID.slice(0, 8)}_${Date.now().toString(36)}`,
+            caps: clampedPlaybookCaps,
+            now: () => Date.now(),
+          })
+        : null
+      if (playbookMissionBudget) {
+        playbookMissionBudget.admit(1, 1)
+      }
+      let lastPlaybookChargedCost = 0
 
       if (activePlaybookEntry && !preflightBlocked) {
         const pb = activePlaybookEntry.def
@@ -3220,8 +3236,15 @@ export class SessionPrompt {
         if (activePlaybookEntry && clampedPlaybookCaps) {
           const elapsedMs = Date.now() - t0
           const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
-          if (toolCallCount >= clampedPlaybookCaps.maxToolCalls) {
-            const msg = `Playbook "${activePlaybookEntry.def.id}" tool-call budget reached (${toolCallCount}/${clampedPlaybookCaps.maxToolCalls}). Stopping execution cleanly.`
+          if (playbookMissionBudget && curCost > lastPlaybookChargedCost) {
+            playbookMissionBudget.chargeSpend(curCost - lastPlaybookChargedCost)
+            lastPlaybookChargedCost = curCost
+          }
+          const effectiveToolCalls = playbookMissionBudget
+            ? Math.max(toolCallCount, playbookMissionBudget.getUsage().toolCalls)
+            : toolCallCount
+          if (effectiveToolCalls >= clampedPlaybookCaps.maxToolCalls) {
+            const msg = `Playbook "${activePlaybookEntry.def.id}" tool-call budget reached (${effectiveToolCalls}/${clampedPlaybookCaps.maxToolCalls}). Stopping execution cleanly.`
             accumulatedText += `\n\n[System: ${msg}]\n`
             send('text_delta', { delta: `\n\n[System: ${msg}]\n`, step })
             break loop
@@ -3579,13 +3602,19 @@ export class SessionPrompt {
               toolCalls.length === 0 &&
               isTransientStreamErr(streamErr)
             if (canRetry && clampedPlaybookCaps) {
+              const usage = playbookMissionBudget?.getUsage()
               const adm = admitPlaybookRetry(clampedPlaybookCaps, {
-                toolCalls: toolCallCount,
-                agents: playbookAgentCount,
-                retries: playbookRetryCount,
+                toolCalls: usage ? Math.max(toolCallCount, usage.toolCalls) : toolCallCount,
+                agents: usage ? Math.max(playbookAgentCount, usage.agents) : playbookAgentCount,
+                retries: usage ? Math.max(playbookRetryCount, usage.retries) : playbookRetryCount,
               })
-              if (adm.ok) playbookRetryCount++
-              else canRetry = false
+              if (adm.ok) {
+                const retryAdm = playbookMissionBudget
+                  ? playbookMissionBudget.admitRetries(1)
+                  : { allowed: true }
+                if (retryAdm.allowed) playbookRetryCount++
+                else canRetry = false
+              } else canRetry = false
             }
             if (canRetry) {
               const backoffMs = attempt * 900
@@ -3743,15 +3772,35 @@ export class SessionPrompt {
           }
 
           // Playbook per-call admission (reserve-before-run): a single response with several tool
-          // calls must not overshoot maxToolCalls, and maxAgents is enforced on spawning tools.
+          // calls must not overshoot maxToolCalls, and maxAgents/maxWallClockMs/maxCostUSD are
+          // enforced before every call (shared with nested orchestrate/run_workflow via ambient MissionBudget).
           if (activePlaybookEntry && clampedPlaybookCaps) {
-            const adm = admitPlaybookToolCall(
-              clampedPlaybookCaps,
-              { toolCalls: toolCallCount, agents: playbookAgentCount, retries: playbookRetryCount },
-              tc.name,
-            )
-            if (!adm.ok) {
-              const refused = `Playbook budget: ${adm.reason}`
+            const elapsedMs = Date.now() - t0
+            const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+            if (playbookMissionBudget && curCost > lastPlaybookChargedCost) {
+              playbookMissionBudget.chargeSpend(curCost - lastPlaybookChargedCost)
+              lastPlaybookChargedCost = curCost
+            }
+            const usage = playbookMissionBudget?.getUsage()
+            let refusedReason: string | null = null
+            if (elapsedMs >= clampedPlaybookCaps.maxWallClockMs) {
+              refusedReason = `playbook wall-clock budget exhausted (${Math.round(elapsedMs / 1000)}s/${Math.round(clampedPlaybookCaps.maxWallClockMs / 1000)}s); "${tc.name}" not run`
+            } else if (curCost > clampedPlaybookCaps.maxCostUSD) {
+              refusedReason = `playbook cost budget exceeded ($${curCost.toFixed(4)} > $${clampedPlaybookCaps.maxCostUSD.toFixed(2)}); "${tc.name}" not run`
+            } else {
+              const adm = admitPlaybookToolCall(
+                clampedPlaybookCaps,
+                {
+                  toolCalls: usage ? Math.max(toolCallCount, usage.toolCalls) : toolCallCount,
+                  agents: usage ? Math.max(playbookAgentCount, usage.agents) : playbookAgentCount,
+                  retries: usage ? Math.max(playbookRetryCount, usage.retries) : playbookRetryCount,
+                },
+                tc.name,
+              )
+              if (!adm.ok) refusedReason = adm.reason
+            }
+            if (refusedReason) {
+              const refused = `Playbook budget: ${refusedReason}`
               playbookBudgetStop = true
               send('tool_result', {
                 toolCallID: tc.id,
@@ -3774,7 +3823,36 @@ export class SessionPrompt {
               })
               continue
             }
-            if (AGENT_SPAWNING_TOOLS.has(tc.name)) playbookAgentCount++
+            if (AGENT_SPAWNING_TOOLS.has(tc.name) && tc.name !== 'orchestrate') {
+              if (playbookMissionBudget) {
+                const taskAdm = playbookMissionBudget.admit(1, 2)
+                if (!taskAdm.allowed) {
+                  const refused = `Playbook budget: ${taskAdm.detail ?? taskAdm.reason ?? 'agent budget exhausted'}; "${tc.name}" not run`
+                  playbookBudgetStop = true
+                  send('tool_result', {
+                    toolCallID: tc.id,
+                    name: tc.name,
+                    result: { error: refused },
+                    isError: true,
+                  })
+                  await this.persistToolResult(
+                    assistantMessageID,
+                    sessionID,
+                    tc,
+                    { error: refused },
+                    true,
+                  )
+                  toolResults.push({
+                    toolCallID: tc.id,
+                    name: tc.name,
+                    result: { error: refused },
+                    isError: true,
+                  })
+                  continue
+                }
+              }
+              playbookAgentCount++
+            }
           }
 
           // Doom-loop detection — per-session (two-stage: warn & adjust first, hard-break if repeated)
@@ -4103,19 +4181,26 @@ export class SessionPrompt {
                 sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
               }
             }
-            result = await this.deps.tools.execute(tc.name, tc.args, {
-              sessionID,
-              messageID: assistantMessageID,
-              signal: loopSignal,
-              cwd: sessionCwd ?? process.cwd(),
-              agent: opts.agent ?? null,
-              projectId: sessionProjectContext?.projectId ?? s?.projectId ?? undefined,
-              projectContext: sessionProjectContext,
-              workspaceId: sessionWorkspaceId,
-              workspaceContext: sessionWorkspaceContext,
-              workspaceManager: this.deps.workspaceManager,
-              playbookBox: activePlaybookBox,
-            })
+            const runTool = () =>
+              this.deps.tools.execute(tc.name, tc.args, {
+                sessionID,
+                messageID: assistantMessageID,
+                signal: loopSignal,
+                cwd: sessionCwd ?? process.cwd(),
+                agent: opts.agent ?? null,
+                projectId: sessionProjectContext?.projectId ?? s?.projectId ?? undefined,
+                projectContext: sessionProjectContext,
+                workspaceId: sessionWorkspaceId,
+                workspaceContext: sessionWorkspaceContext,
+                workspaceManager: this.deps.workspaceManager,
+                playbookBox: activePlaybookBox,
+              })
+            if (playbookMissionBudget) {
+              playbookMissionBudget.chargeToolCalls(1)
+              result = await withAmbientMission(playbookMissionBudget, runTool)
+            } else {
+              result = await runTool()
+            }
             send('tool_result', { toolCallID: tc.id, name: tc.name, result })
           } catch (err) {
             if (loopSignal.aborted) {

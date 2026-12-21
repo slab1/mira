@@ -1,5 +1,5 @@
 import { describe, test, expect, mock, beforeEach, afterAll } from 'bun:test'
-import { listModels, clearModelsCache } from './models.js'
+import { listModels, clearModelsCache, isLocalBaseUrl, discoverLocalProviders } from './models.js'
 
 // Mock fetch to avoid network calls
 const originalFetch = globalThis.fetch
@@ -258,5 +258,65 @@ describe('listModels', () => {
       'google/gemini-2.5-pro',
     ])
   })
-})
 
+  test('isLocalBaseUrl allows only loopback http(s) URLs', () => {
+    expect(isLocalBaseUrl('http://127.0.0.1:11434/v1')).toBe(true)
+    expect(isLocalBaseUrl('http://localhost:1234/v1')).toBe(true)
+    expect(isLocalBaseUrl('http://[::1]:8000/v1')).toBe(true)
+    expect(isLocalBaseUrl('http://169.254.169.254/latest')).toBe(false)
+    expect(isLocalBaseUrl('https://api.openai.com/v1')).toBe(false)
+  })
+
+  test('lists Ollama models via /api/tags without an API key', async () => {
+    globalThis.fetch = mock((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/tags')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              models: [
+                { name: 'qwen2.5-coder:14b', details: { parameter_size: '14B' } },
+                { name: 'llama3.3:70b' },
+              ],
+            }),
+        } as Response)
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) } as Response)
+    }) as unknown as typeof fetch
+
+    const models = await listModels({
+      baseURL: 'http://127.0.0.1:11434/v1',
+      apiKey: '',
+      headers: {},
+      providerKey: 'ollama',
+    })
+    expect(models.map((m) => m.id)).toEqual([
+      'ollama/qwen2.5-coder:14b',
+      'ollama/llama3.3:70b',
+    ])
+    expect(models[0].name).toBe('qwen2.5-coder:14b (14B)')
+  })
+
+  test('discoverLocalProviders probes loopback runtimes cleanly', async () => {
+    globalThis.fetch = mock((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('11434/api/tags')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ models: [{ name: 'mistral:latest' }] }),
+        } as Response)
+      }
+      return Promise.reject(new Error('ECONNREFUSED'))
+    }) as unknown as typeof fetch
+
+    const discovered = await discoverLocalProviders({ timeoutMs: 300 })
+    const ollama = discovered.find((d) => d.id === 'ollama')
+    const lmstudio = discovered.find((d) => d.id === 'lmstudio')
+    expect(ollama?.reachable).toBe(true)
+    expect(ollama?.models[0]?.id).toBe('ollama/mistral:latest')
+    expect(lmstudio?.reachable).toBe(false)
+  })
+})

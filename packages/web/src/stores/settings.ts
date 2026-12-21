@@ -73,6 +73,7 @@ type RawProviderEntry = {
   id?: unknown
   name?: unknown
   hasKey?: unknown
+  isLocal?: unknown
   masked?: unknown
   maskedKey?: unknown
   status?: unknown
@@ -96,14 +97,17 @@ function normalizeModel(
 function normalizeProviderEntry(p: RawProviderEntry | null | undefined): ProviderEntry {
   const r = (p && typeof p === 'object' ? p : {}) as RawProviderEntry
   const id = typeof r.id === 'string' ? r.id : ''
-  const hasKey = r.hasKey === true
+  const isLocal = r.isLocal === true || r.status === 'local'
+  const hasKey = r.hasKey === true || isLocal
   const rawStatus = typeof r.status === 'string' ? r.status : ''
   const status: ProviderEntry['status'] =
     rawStatus === 'error'
       ? 'error'
-      : rawStatus === 'ok' || rawStatus === 'configured' || hasKey
-        ? 'ok'
-        : 'unknown'
+      : rawStatus === 'local'
+        ? 'local'
+        : rawStatus === 'ok' || rawStatus === 'configured' || hasKey
+          ? 'ok'
+          : 'unknown'
   const maskedKey =
     typeof r.maskedKey === 'string' && r.maskedKey
       ? r.maskedKey
@@ -116,6 +120,8 @@ function normalizeProviderEntry(p: RawProviderEntry | null | undefined): Provide
   return {
     id,
     name: typeof r.name === 'string' && r.name ? r.name : id,
+    hasKey,
+    ...(isLocal ? { isLocal: true } : {}),
     ...(maskedKey !== undefined ? { maskedKey } : {}),
     ...(typeof r.baseURL === 'string' ? { baseURL: r.baseURL } : {}),
     status,

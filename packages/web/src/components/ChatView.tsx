@@ -13,6 +13,7 @@ import { PromptInput, type FilePill } from './PromptInput'
 import { PreviewModal, type PreviewResource } from './PreviewModal'
 import { uxMode } from '../stores/uxMode'
 import {
+  deriveScopedPermissionPattern,
   extractMessageDisplayText,
   extractSlashTokenQuery,
   findMissingKeyProvider,
@@ -311,6 +312,9 @@ function PermissionGateCard(props: {
     })
   })
   const summary = createMemo(() => describePermissionAction(props.perm.tool, props.perm.args))
+  const scopedPattern = createMemo(() =>
+    deriveScopedPermissionPattern(props.perm.tool, props.perm.args),
+  )
   const remainingSec = () =>
     props.perm.expiresAt ? Math.max(0, Math.ceil((props.perm.expiresAt - nowMs()) / 1000)) : null
   const riskLabel = () => {
@@ -455,9 +459,12 @@ function PermissionGateCard(props: {
           type="button"
           class="btn btn-outline"
           onClick={props.onAlwaysAllow}
+          title={`Persist allow rule: ${props.perm.tool} → ${scopedPattern()}`}
           style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '32px' }}
         >
-          Always allow {props.perm.tool}
+          {scopedPattern() === props.perm.tool
+            ? `Always allow ${props.perm.tool}`
+            : `Always allow ${props.perm.tool} (${scopedPattern()})`}
         </button>
         <button
           type="button"
@@ -3140,6 +3147,7 @@ export function ChatView(props: {
                   onAlwaysAllow={() =>
                     void props.store.answerPermission(perm.toolCallID, perm.nonce, 'allow', {
                       alwaysAllowTool: perm.tool,
+                      pattern: deriveScopedPermissionPattern(perm.tool, perm.args),
                     })
                   }
                   onDeny={() =>

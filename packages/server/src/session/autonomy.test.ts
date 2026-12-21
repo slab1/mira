@@ -49,6 +49,16 @@ describe('SessionAutonomyStore & applyAutonomyPolicy', () => {
     expect(applyAutonomyPolicy('watch', 'write', true, allow).action).toBe('deny')
     expect(applyAutonomyPolicy('assist', 'edit', true, allow).action).toBe('ask')
     expect(applyAutonomyPolicy('autonomous', 'edit', true, allow).action).toBe('allow')
+
+    // Autonomous mode NEVER converts an existing ask into allow (e.g. L2/L3 bash, write escalation)
+    const ask = { action: 'ask' as const, reason: 'L2 git op requires confirmation' }
+    expect(applyAutonomyPolicy('autonomous', 'bash', true, ask).action).toBe('ask')
+
+    // Autonomous mode NEVER bypasses human/control-plane boundary tools even if base rule was allow
+    expect(applyAutonomyPolicy('autonomous', 'question', false, allow).action).toBe('ask')
+    expect(applyAutonomyPolicy('autonomous', 'l5_lease', false, allow).action).toBe('ask')
+    expect(applyAutonomyPolicy('autonomous', 'approval_gate', false, allow).action).toBe('ask')
+    expect(applyAutonomyPolicy('autonomous', 'question', false, deny).action).toBe('deny')
   })
 
   it('builds live governance snapshots reflecting role, mode, and guardrails', () => {
