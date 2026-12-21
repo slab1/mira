@@ -22,10 +22,11 @@
  * | 10 | Known limitations | Implemented | local SQLite only; no vector similarity; LastVerified = createdAt until promote |
  */
 
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
+import { roleAtLeast, type Role } from '../auth/roles.js'
 import { EvolutionMemory, type EvolutionMemoryType } from '../memory-evolution/evolution-memory.js'
 import { MemoryProvenance } from '../memory-evolution/provenance.js'
 import { EvolutionRetrieval } from '../memory-evolution/retrieval-evolution.js'
@@ -36,6 +37,14 @@ export interface MemoryEvolutionRouteDeps {
   memory?: EvolutionMemory
   provenance?: MemoryProvenance
   retrieval?: EvolutionRetrieval
+  /**
+   * Credential resolution. When a caller presents a credential that resolves to an owner, the
+   * evolution-memory writes that steer self-improvement (positive evidence, promote, forget)
+   * require the admin role. Without them (local dev, no keys) the routes behave as before.
+   */
+  resolveOwner?: (token: string) => string | undefined
+  resolveRole?: (token: string) => Role
+  bearerOf?: (header?: string) => string
 }
 
 const ALLOWED_TYPES = new Set<EvolutionMemoryType>([
@@ -57,6 +66,15 @@ export function mountMemoryEvolutionRoutes(
   const provenance = deps.provenance ?? new MemoryProvenance(db, bus, memory)
   const retrieval = deps.retrieval ?? new EvolutionRetrieval({ db })
 
+  /** 403 response when an authenticated, non-admin caller attempts a governed memory write. */
+  const adminRequired = (c: Context, what: string): Response | null => {
+    if (!deps.resolveOwner || !deps.resolveRole || !deps.bearerOf) return null
+    const token = deps.bearerOf(c.req.header('Authorization'))
+    if (!token || !deps.resolveOwner(token)) return null
+    if (roleAtLeast(deps.resolveRole(token), 'admin')) return null
+    return c.json({ error: `forbidden: ${what} requires the admin role` }, 403)
+  }
+
   // ── POST /memory/evolution/remember {type, proposal, result?, reason?, cause?} ──
   app.post('/memory/evolution/remember', async (c) => {
     let body: Record<string, unknown> | null = null
@@ -77,6 +95,11 @@ export function mountMemoryEvolutionRoutes(
     const type = String(body['type']).toLowerCase().trim() as EvolutionMemoryType
     if (!ALLOWED_TYPES.has(type)) {
       return c.json({ error: `type must be one of ${[...ALLOWED_TYPES].join('|')}` }, 400)
+    }
+    // Positive evidence steers future proposals; only admins may record it by hand.
+    if (type === 'successful') {
+      const denied = adminRequired(c, 'recording successful evolution memory')
+      if (denied) return denied
     }
     // proposal required except regression/rollback can use cause/ledgerId
     const rawProposal =
@@ -193,6 +216,8 @@ export function mountMemoryEvolutionRoutes(
 
   // ── POST /memory/evolution/:id/forget ────────────────────────────────────
   app.post('/memory/evolution/:id/forget', async (c) => {
+    const denied = adminRequired(c, 'forgetting evolution memory')
+    if (denied) return denied
     const id = c.req.param('id')
     const ok = provenance.forget(id)
     if (!ok) return c.json({ error: 'not found', id }, 404)
@@ -201,6 +226,8 @@ export function mountMemoryEvolutionRoutes(
 
   // ── POST /memory/evolution/:id/promote ───────────────────────────────────
   app.post('/memory/evolution/:id/promote', async (c) => {
+    const denied = adminRequired(c, 'promoting evolution memory')
+    if (denied) return denied
     const id = c.req.param('id')
     const ok = provenance.promote(id)
     if (!ok) return c.json({ error: 'not found', id }, 404)

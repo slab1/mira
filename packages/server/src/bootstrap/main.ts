@@ -1531,6 +1531,9 @@ async function main() {
       db: db as unknown as import('../storage/db.js').MiraDB,
       bus,
       memory: evolutionMemory,
+      resolveOwner,
+      resolveRole,
+      bearerOf,
     })
     ;(globalThis as unknown as Record<string, unknown>).__miraEvolutionMemory = evolutionMemory
     log(`memory-evolution ready — failure memory active`)
@@ -2121,7 +2124,9 @@ async function main() {
               })
             }
             const allowQueryToken = process.env.MIRA_ALLOW_WS_QUERY_TOKEN === '1'
-            const queryToken = allowQueryToken ? (url.searchParams.get('token') ?? undefined) : undefined
+            const queryToken = allowQueryToken
+              ? (url.searchParams.get('token') ?? undefined)
+              : undefined
             const cwdQuery = url.searchParams.get('cwd') ?? undefined
             const projectIdQuery = url.searchParams.get('projectId') ?? undefined
             const authHeader =

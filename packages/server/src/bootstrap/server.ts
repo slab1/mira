@@ -464,8 +464,8 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     requireAuth,
     getRoutingInfo: () => ({
       primary:
-        (config as unknown as { routing?: { defaultProvider?: string } }).routing?.defaultProvider ||
-        'openrouter',
+        (config as unknown as { routing?: { defaultProvider?: string } }).routing
+          ?.defaultProvider || 'openrouter',
       fallback: 'colibri',
     }),
   })
@@ -484,7 +484,14 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   })
 
   mountCanaryRoutes(app, { manager: canary })
-  mountMemoryEvolutionRoutes(app, { db, bus, memory: evolutionMemory })
+  mountMemoryEvolutionRoutes(app, {
+    db,
+    bus,
+    memory: evolutionMemory,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+  })
 
   // Must remain last so GET /* SPA fallback never shadows API routes
   mountStaticRoutes(app, { tools })
