@@ -95,6 +95,19 @@ export function mountPlaybookRoutes(
     return { owner: 'operator', role: 'operator' }
   }
 
+  /** Strict-auth session visibility, read from the sessions table (fail closed). */
+  const sessionVisible = (sessionID: string, owner: string): boolean => {
+    const row = deps.db.sqlite
+      .prepare('SELECT owner_id, org_id FROM sessions WHERE id = ?')
+      .get(sessionID) as { owner_id?: string | null; org_id?: string | null } | undefined
+    if (!row?.owner_id) return false
+    return sessionVisibleTo(
+      { ownerID: row.owner_id, orgID: row.org_id ?? null },
+      owner,
+      deps.orgOfOwner ?? (() => undefined),
+    )
+  }
+
   const playbookDir = deps.playbooksDir ?? PLAYBOOKS_DIR
 
   app.get('/playbooks', async (c) => {
@@ -163,7 +176,11 @@ export function mountPlaybookRoutes(
     try {
       const limitRaw = Number(c.req.query('limit') ?? 50)
       const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50
-      const history = listPlaybookExecutionHistory(deps.db, limit)
+      const history = strictAuth
+        ? listPlaybookExecutionHistory(deps.db, 200)
+            .filter((h) => sessionVisible(h.sessionID, auth.owner))
+            .slice(0, limit)
+        : listPlaybookExecutionHistory(deps.db, limit)
       return c.json({ ok: true, history, count: history.length })
     } catch (err) {
       return c.json({ ok: false, error: String(err) }, 500)
@@ -276,6 +293,19 @@ export function mountPlaybookRoutes(
         sessionID?: string
         submitForReview?: boolean
         limit?: number
+      }
+      const requestedSession =
+        typeof body.sessionID === 'string' && body.sessionID.trim()
+          ? body.sessionID.trim()
+          : undefined
+      if (strictAuth) {
+        // Evidence is read from proof bundles: one session must be visible to the caller, and
+        // aggregating across every session is an admin-only action.
+        if (
+          requestedSession ? !sessionVisible(requestedSession, auth.owner) : auth.role !== 'admin'
+        ) {
+          return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
+        }
       }
       const synthesizeInput = {
         playbookId: id,
@@ -445,23 +475,8 @@ export function mountPlaybookRoutes(
       const sessionID = c.req.param('id')
       // Fail closed under strict auth: ownership is read from the sessions table itself, so it
       // no longer depends on optional deps that the mounts never passed.
-      if (strictAuth) {
-        const row = deps.db.sqlite
-          .prepare('SELECT owner_id, org_id FROM sessions WHERE id = ?')
-          .get(sessionID) as { owner_id?: string | null; org_id?: string | null } | undefined
-        if (!row) {
-          return c.json({ ok: false, error: 'Session not found' }, 404)
-        }
-        const visible = row.owner_id
-          ? sessionVisibleTo(
-              { ownerID: row.owner_id, orgID: row.org_id ?? null },
-              auth.owner,
-              deps.orgOfOwner ?? (() => undefined),
-            )
-          : false
-        if (!visible) {
-          return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
-        }
+      if (strictAuth && !sessionVisible(sessionID, auth.owner)) {
+        return c.json({ ok: false, error: 'Session not found or forbidden' }, 404)
       }
       const proof = getMissionProofBundle(deps.db, sessionID)
       const preflight = getMissionPreflightRecord(deps.db, sessionID)
