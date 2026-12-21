@@ -99,22 +99,24 @@ export function mountMiddleware(
         }
       : {
           // Dev default (empty list): reflect localhost + vscode via normalized origin.
+          // Tunnel wildcards require explicit opt-in (MIRA_ALLOW_TUNNEL_ORIGINS=1).
           // Preserve header-smuggling protection by returning u.origin.
           origin: (origin: string | undefined) => {
             if (!origin) return ''
             if (isVscodeOrigin(origin)) return origin
+            const allowTunnels = process.env.MIRA_ALLOW_TUNNEL_ORIGINS === '1'
             try {
               const u = new URL(origin)
               const h = u.hostname.toLowerCase()
+              if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1') {
+                return u.origin
+              }
               if (
-                h === 'localhost' ||
-                h === '127.0.0.1' ||
-                h === '[::1]' ||
-                h === '::1' ||
-                h.endsWith('.run.app') ||
-                h.endsWith('.trycloudflare.com') ||
-                h.endsWith('.github.dev') ||
-                h.endsWith('.app.github.dev')
+                allowTunnels &&
+                (h.endsWith('.run.app') ||
+                  h.endsWith('.trycloudflare.com') ||
+                  h.endsWith('.github.dev') ||
+                  h.endsWith('.app.github.dev'))
               ) {
                 return u.origin
               }

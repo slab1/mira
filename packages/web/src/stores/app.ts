@@ -583,6 +583,8 @@ export function createAppStore(
     return run
   }
 
+  let wsAuthRefreshAttempted = false
+
   const rawSocket = socketFactory({
     open: () => {
       setState('connected', true)
@@ -597,9 +599,16 @@ export function createAppStore(
       }, 5000)
       if (state.currentId) void loadPendingPermissions(state.currentId)
     },
-    close: () => {
+    close: (info) => {
       clearReconnectStabilityTimer()
       setState('connected', false)
+      if (info?.code === 1008) {
+        if (wsAuthRefreshAttempted) {
+          socketIntentionallyClosed = true
+          return
+        }
+        wsAuthRefreshAttempted = true
+      }
       scheduleReconnect()
     },
     error: () => {
@@ -616,7 +625,8 @@ export function createAppStore(
       void reconcileCurrentSession(info)
     },
     event: (e: BusEvent) => {
-      // Server proved healthy by delivering a live frame — reset backoff
+      // Server proved healthy by delivering a live frame — reset backoff & auth retry flag
+      if (e.type !== 'server.heartbeat') wsAuthRefreshAttempted = false
       clearReconnectStabilityTimer()
       reconnectAttempts = 0
       handleBusEvent(e)

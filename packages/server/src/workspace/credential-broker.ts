@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { recordIsolationAudit } from './isolation-audit.js'
 import { WorkspaceAuthorizationError } from './errors.js'
+import type { MiraDB } from '../storage/db.js'
 
 export const AGENT_ENV_ALLOWLIST = [
   'PATH',
@@ -86,17 +87,190 @@ export function buildAgentExecutionEnv(opts: {
 export interface L5MaintainerLease {
   leaseId: string
   actorId: string
+  grantingAuthority?: string
   branch: string
+  sessionId?: string | null
+  capabilities?: string[]
   optInConfirmed: boolean
   issuedAt: number
   expiresAt: number
   revoked: boolean
   revokedAt?: number
+  revokedBy?: string
   revokedReason?: string
 }
 
+export interface L5LeaseAuditEntry {
+  id: number
+  leaseId: string
+  eventType: 'issued' | 'verified' | 'expired' | 'revoked' | 'denied'
+  actorId: string
+  branch: string | null
+  sessionId: string | null
+  reason: string | null
+  metadata: Record<string, unknown>
+  createdAt: number
+}
+
+interface SqliteLike {
+  exec(sql: string): unknown
+  prepare(sql: string): {
+    run(...params: unknown[]): unknown
+    get(...params: unknown[]): unknown
+    all(...params: unknown[]): unknown[]
+  }
+}
+
+interface L5LeaseRow {
+  lease_id: string
+  actor_id: string
+  granting_authority: string
+  branch: string
+  session_id: string | null
+  capabilities_json: string
+  opt_in_confirmed: number
+  issued_at: number
+  expires_at: number
+  revoked: number
+  revoked_at: number | null
+  revoked_by: string | null
+  revoked_reason: string | null
+}
+
 const DEFAULT_L5_LEASE_TTL_MS = 60 * 60 * 1000 // 1 hour max default
+const DEFAULT_L5_CAPABILITIES = ['mira-core-dev', 'worktree-write', 'sandbox-exec'] as const
 const l5Leases = new Map<string, L5MaintainerLease>()
+let attachedLeaseSqlite: SqliteLike | null = null
+
+function rowToLease(row: L5LeaseRow): L5MaintainerLease {
+  let capabilities: string[] = []
+  try {
+    const parsed = JSON.parse(row.capabilities_json)
+    if (Array.isArray(parsed)) {
+      capabilities = parsed.filter((c): c is string => typeof c === 'string')
+    }
+  } catch {
+    throw new WorkspaceAuthorizationError(
+      `Corrupted L5 maintainer lease record for ${row.lease_id} (fail closed)`,
+    )
+  }
+  return {
+    leaseId: row.lease_id,
+    actorId: row.actor_id,
+    grantingAuthority: row.granting_authority,
+    branch: row.branch,
+    sessionId: row.session_id ?? null,
+    capabilities,
+    optInConfirmed: row.opt_in_confirmed === 1,
+    issuedAt: row.issued_at,
+    expiresAt: row.expires_at,
+    revoked: row.revoked === 1,
+    ...(row.revoked_at !== null ? { revokedAt: row.revoked_at } : {}),
+    ...(row.revoked_by !== null ? { revokedBy: row.revoked_by } : {}),
+    ...(row.revoked_reason !== null ? { revokedReason: row.revoked_reason } : {}),
+  }
+}
+
+function ensureL5LeaseSchema(sqlite: SqliteLike): void {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS l5_maintainer_leases (
+      lease_id TEXT PRIMARY KEY,
+      actor_id TEXT NOT NULL,
+      granting_authority TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      session_id TEXT,
+      capabilities_json TEXT NOT NULL,
+      opt_in_confirmed INTEGER NOT NULL CHECK(opt_in_confirmed = 1),
+      issued_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1)),
+      revoked_at INTEGER,
+      revoked_by TEXT,
+      revoked_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_l5_leases_branch ON l5_maintainer_leases(branch);
+    CREATE INDEX IF NOT EXISTS idx_l5_leases_session ON l5_maintainer_leases(session_id);
+    CREATE TABLE IF NOT EXISTS l5_lease_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lease_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      branch TEXT,
+      session_id TEXT,
+      reason TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_l5_lease_audit_lease ON l5_lease_audit(lease_id);
+  `)
+}
+
+function recordLeaseAuditRow(
+  sqlite: SqliteLike,
+  entry: {
+    leaseId: string
+    eventType: L5LeaseAuditEntry['eventType']
+    actorId: string
+    branch?: string | null
+    sessionId?: string | null
+    reason?: string | null
+    metadata?: Record<string, unknown>
+    createdAt?: number
+  },
+): void {
+  sqlite
+    .prepare(
+      `INSERT INTO l5_lease_audit
+        (lease_id, event_type, actor_id, branch, session_id, reason, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      entry.leaseId,
+      entry.eventType,
+      entry.actorId,
+      entry.branch ?? null,
+      entry.sessionId ?? null,
+      entry.reason ?? null,
+      JSON.stringify(entry.metadata ?? {}),
+      entry.createdAt ?? Date.now(),
+    )
+}
+
+function withImmediateTx<T>(sqlite: SqliteLike, fn: () => T): T {
+  sqlite.exec('BEGIN IMMEDIATE')
+  try {
+    const out = fn()
+    sqlite.exec('COMMIT')
+    return out
+  } catch (err) {
+    try {
+      sqlite.exec('ROLLBACK')
+    } catch {}
+    throw err
+  }
+}
+
+/**
+ * Attach a durable SQLite database for L5 maintainer leases and audit logs.
+ * Once attached, all L5 lease operations fail closed if the DB is unavailable
+ * or inconsistent (never falling back to in-memory state).
+ */
+export function attachL5LeaseStore(db: MiraDB | { sqlite?: SqliteLike } | null | undefined): void {
+  const sqlite = (db as { sqlite?: SqliteLike } | null | undefined)?.sqlite
+  if (!sqlite || typeof sqlite.exec !== 'function' || typeof sqlite.prepare !== 'function') {
+    throw new WorkspaceAuthorizationError('Invalid SQLite handle for L5 maintainer lease store')
+  }
+  ensureL5LeaseSchema(sqlite)
+  attachedLeaseSqlite = sqlite
+}
+
+/** Test seam: detach SQLite lease store and clear in-memory map (simulating restart). */
+export function resetL5LeaseStoreForTests(opts?: { clearMemory?: boolean }): void {
+  attachedLeaseSqlite = null
+  if (opts?.clearMemory !== false) {
+    l5Leases.clear()
+  }
+}
 
 function safeTokenEquals(a: string, b: string): boolean {
   const ha = createHash('sha256').update(a).digest()
@@ -168,6 +342,8 @@ export function authorizeAndIssueL5Lease(input: {
   actorId?: string | null
   actorRole?: string | null
   branch?: string
+  sessionId?: string | null
+  capabilities?: string[]
   optIn?: boolean
   ttlMs?: number
 }): L5MaintainerLease {
@@ -196,6 +372,7 @@ export function authorizeAndIssueL5Lease(input: {
       ? safeTokenEquals(input.maintainerToken, configuredToken)
       : false
 
+  let grantingAuthority = 'token'
   if (configuredToken) {
     if (!tokenValid) {
       recordIsolationAudit({
@@ -208,6 +385,7 @@ export function authorizeAndIssueL5Lease(input: {
       })
       throw new WorkspaceAuthorizationError('Valid authenticated maintainer credentials required for L5 access')
     }
+    grantingAuthority = 'maintainer-token'
   } else if (!isAdminRole || !input.actorId) {
     recordIsolationAudit({
       category: 'l5-maintainer',
@@ -220,6 +398,8 @@ export function authorizeAndIssueL5Lease(input: {
     throw new WorkspaceAuthorizationError(
       'Authenticated maintainer role or MIRA_MAINTAINER_TOKEN required for L5 access',
     )
+  } else {
+    grantingAuthority = `role:${input.actorRole}`
   }
 
   const branch = input.branch?.trim() || `mira/dev-${Date.now().toString(36)}`
@@ -230,16 +410,62 @@ export function authorizeAndIssueL5Lease(input: {
   }
 
   const now = Date.now()
+  const capabilities =
+    input.capabilities && input.capabilities.length > 0
+      ? [...new Set(input.capabilities)]
+      : [...DEFAULT_L5_CAPABILITIES]
   const lease: L5MaintainerLease = {
     leaseId: `l5_${randomUUID()}`,
     actorId: input.actorId ?? 'maintainer',
+    grantingAuthority,
     branch,
+    sessionId: input.sessionId ?? null,
+    capabilities,
     optInConfirmed: true,
     issuedAt: now,
     expiresAt: now + Math.max(1000, Math.min(input.ttlMs ?? DEFAULT_L5_LEASE_TTL_MS, 24 * 60 * 60 * 1000)),
     revoked: false,
   }
-  l5Leases.set(lease.leaseId, lease)
+
+  if (attachedLeaseSqlite) {
+    try {
+      withImmediateTx(attachedLeaseSqlite, () => {
+        attachedLeaseSqlite!
+          .prepare(
+            `INSERT INTO l5_maintainer_leases
+              (lease_id, actor_id, granting_authority, branch, session_id, capabilities_json,
+               opt_in_confirmed, issued_at, expires_at, revoked, revoked_at, revoked_by, revoked_reason)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 0, NULL, NULL, NULL)`,
+          )
+          .run(
+            lease.leaseId,
+            lease.actorId,
+            grantingAuthority,
+            lease.branch,
+            lease.sessionId ?? null,
+            JSON.stringify(capabilities),
+            lease.issuedAt,
+            lease.expiresAt,
+          )
+        recordLeaseAuditRow(attachedLeaseSqlite!, {
+          leaseId: lease.leaseId,
+          eventType: 'issued',
+          actorId: lease.actorId,
+          branch: lease.branch,
+          sessionId: lease.sessionId ?? null,
+          metadata: { grantingAuthority, capabilities, expiresAt: lease.expiresAt },
+          createdAt: now,
+        })
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `Failed to persist L5 maintainer lease (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  } else {
+    l5Leases.set(lease.leaseId, lease)
+  }
 
   recordIsolationAudit({
     category: 'l5-maintainer',
@@ -247,61 +473,238 @@ export function authorizeAndIssueL5Lease(input: {
     allowed: true,
     agentId: lease.actorId,
     autonomyLevel: 'L5',
-    metadata: { leaseId: lease.leaseId, branch: lease.branch, expiresAt: lease.expiresAt },
+    metadata: {
+      leaseId: lease.leaseId,
+      branch: lease.branch,
+      sessionId: lease.sessionId ?? null,
+      grantingAuthority,
+      capabilities,
+      expiresAt: lease.expiresAt,
+    },
   })
 
   return lease
 }
 
-export function verifyL5LeaseActive(leaseId?: string | null): L5MaintainerLease {
+export function verifyL5LeaseActive(
+  leaseId?: string | null,
+  scope?: { branch?: string | null; sessionId?: string | null },
+): L5MaintainerLease {
   if (!leaseId) {
     throw new WorkspaceAuthorizationError('Missing L5 maintainer authorization lease')
   }
-  const lease = l5Leases.get(leaseId)
+
+  let lease: L5MaintainerLease | undefined
+  if (attachedLeaseSqlite) {
+    try {
+      lease = withImmediateTx(attachedLeaseSqlite, () => {
+        const row = attachedLeaseSqlite!
+          .prepare(`SELECT * FROM l5_maintainer_leases WHERE lease_id = ?`)
+          .get(leaseId) as L5LeaseRow | undefined
+        if (!row) return undefined
+        const parsed = rowToLease(row)
+        if (!parsed.revoked && Date.now() > parsed.expiresAt) {
+          const now = Date.now()
+          attachedLeaseSqlite!
+            .prepare(
+              `UPDATE l5_maintainer_leases
+               SET revoked = 1, revoked_at = ?, revoked_by = ?, revoked_reason = ?
+               WHERE lease_id = ? AND revoked = 0`,
+            )
+            .run(now, 'system:expiry', 'lease expired', leaseId)
+          recordLeaseAuditRow(attachedLeaseSqlite!, {
+            leaseId,
+            eventType: 'expired',
+            actorId: parsed.actorId,
+            branch: parsed.branch,
+            sessionId: parsed.sessionId ?? null,
+            reason: 'lease expired',
+            createdAt: now,
+          })
+          parsed.revoked = true
+          parsed.revokedAt = now
+          parsed.revokedBy = 'system:expiry'
+          parsed.revokedReason = 'lease expired'
+        }
+        return parsed
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `L5 maintainer lease store unavailable (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  } else {
+    lease = l5Leases.get(leaseId)
+    if (lease && !lease.revoked && Date.now() > lease.expiresAt) {
+      lease.revoked = true
+      lease.revokedAt = Date.now()
+      lease.revokedBy = 'system:expiry'
+      lease.revokedReason = 'lease expired'
+    }
+  }
+
   if (!lease) {
     throw new WorkspaceAuthorizationError(`L5 maintainer lease not found: ${leaseId}`)
   }
   if (lease.revoked) {
+    const isExpiry = lease.revokedReason === 'lease expired'
+    if (isExpiry) {
+      recordIsolationAudit({
+        category: 'l5-maintainer',
+        action: 'l5_lease_expired',
+        allowed: false,
+        agentId: lease.actorId,
+        autonomyLevel: 'L5',
+        reason: 'L5 lease expired; privileged actions halted',
+        metadata: { leaseId },
+      })
+      throw new WorkspaceAuthorizationError(`L5 maintainer lease ${leaseId} has expired`)
+    }
     throw new WorkspaceAuthorizationError(
       `L5 maintainer lease ${leaseId} was revoked: ${lease.revokedReason ?? 'operator revoked'}`,
     )
   }
-  if (Date.now() > lease.expiresAt) {
-    lease.revoked = true
-    lease.revokedAt = Date.now()
-    lease.revokedReason = 'lease expired'
-    recordIsolationAudit({
-      category: 'l5-maintainer',
-      action: 'l5_lease_expired',
-      allowed: false,
-      agentId: lease.actorId,
-      autonomyLevel: 'L5',
-      reason: 'L5 lease expired; privileged actions halted',
-      metadata: { leaseId },
-    })
-    throw new WorkspaceAuthorizationError(`L5 maintainer lease ${leaseId} has expired`)
+
+  // Enforce scope bindings to prevent replaying a lease against a different branch or session.
+  if (scope?.branch && lease.branch && scope.branch !== lease.branch) {
+    throw new WorkspaceAuthorizationError(
+      `L5 maintainer lease ${leaseId} branch mismatch (bound to "${lease.branch}", got "${scope.branch}")`,
+    )
   }
+  if (scope?.sessionId && lease.sessionId && scope.sessionId !== lease.sessionId) {
+    throw new WorkspaceAuthorizationError(
+      `L5 maintainer lease ${leaseId} session mismatch (bound to "${lease.sessionId}", got "${scope.sessionId}")`,
+    )
+  }
+
   return lease
 }
 
-export function revokeL5Lease(leaseId: string, reason = 'revoked by maintainer'): boolean {
-  const lease = l5Leases.get(leaseId)
+export function revokeL5Lease(
+  leaseId: string,
+  reason = 'revoked by maintainer',
+  revokedBy = 'maintainer',
+): boolean {
+  const now = Date.now()
+  let lease: L5MaintainerLease | undefined
+  if (attachedLeaseSqlite) {
+    try {
+      lease = withImmediateTx(attachedLeaseSqlite, () => {
+        const row = attachedLeaseSqlite!
+          .prepare(`SELECT * FROM l5_maintainer_leases WHERE lease_id = ?`)
+          .get(leaseId) as L5LeaseRow | undefined
+        if (!row) return undefined
+        const parsed = rowToLease(row)
+        if (!parsed.revoked) {
+          attachedLeaseSqlite!
+            .prepare(
+              `UPDATE l5_maintainer_leases
+               SET revoked = 1, revoked_at = ?, revoked_by = ?, revoked_reason = ?
+               WHERE lease_id = ?`,
+            )
+            .run(now, revokedBy, reason, leaseId)
+          recordLeaseAuditRow(attachedLeaseSqlite!, {
+            leaseId,
+            eventType: 'revoked',
+            actorId: revokedBy,
+            branch: parsed.branch,
+            sessionId: parsed.sessionId ?? null,
+            reason,
+            createdAt: now,
+          })
+          parsed.revoked = true
+          parsed.revokedAt = now
+          parsed.revokedBy = revokedBy
+          parsed.revokedReason = reason
+        }
+        return parsed
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `Failed to revoke L5 maintainer lease in durable store (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  } else {
+    lease = l5Leases.get(leaseId)
+    if (!lease) return false
+    lease.revoked = true
+    lease.revokedAt = now
+    lease.revokedBy = revokedBy
+    lease.revokedReason = reason
+  }
+
   if (!lease) return false
-  lease.revoked = true
-  lease.revokedAt = Date.now()
-  lease.revokedReason = reason
   recordIsolationAudit({
     category: 'l5-maintainer',
     action: 'l5_lease_revoked',
     allowed: false,
-    agentId: lease.actorId,
+    agentId: revokedBy,
     autonomyLevel: 'L5',
     reason,
-    metadata: { leaseId },
+    metadata: { leaseId, leaseActorId: lease.actorId },
   })
   return true
 }
 
 export function getL5Lease(leaseId: string): L5MaintainerLease | undefined {
+  if (attachedLeaseSqlite) {
+    try {
+      const row = attachedLeaseSqlite
+        .prepare(`SELECT * FROM l5_maintainer_leases WHERE lease_id = ?`)
+        .get(leaseId) as L5LeaseRow | undefined
+      return row ? rowToLease(row) : undefined
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `Failed to read L5 maintainer lease store (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
   return l5Leases.get(leaseId)
+}
+
+export function listL5LeaseAudit(leaseId?: string): L5LeaseAuditEntry[] {
+  if (!attachedLeaseSqlite) return []
+  try {
+    const rows = (
+      leaseId
+        ? attachedLeaseSqlite
+            .prepare(`SELECT * FROM l5_lease_audit WHERE lease_id = ? ORDER BY id ASC`)
+            .all(leaseId)
+        : attachedLeaseSqlite.prepare(`SELECT * FROM l5_lease_audit ORDER BY id ASC`).all()
+    ) as Array<{
+      id: number
+      lease_id: string
+      event_type: L5LeaseAuditEntry['eventType']
+      actor_id: string
+      branch: string | null
+      session_id: string | null
+      reason: string | null
+      metadata_json: string
+      created_at: number
+    }>
+    return rows.map((r) => ({
+      id: r.id,
+      leaseId: r.lease_id,
+      eventType: r.event_type,
+      actorId: r.actor_id,
+      branch: r.branch,
+      sessionId: r.session_id,
+      reason: r.reason,
+      metadata: (() => {
+        try {
+          return JSON.parse(r.metadata_json) as Record<string, unknown>
+        } catch {
+          return {}
+        }
+      })(),
+      createdAt: r.created_at,
+    }))
+  } catch (err) {
+    throw new WorkspaceAuthorizationError(
+      `Failed to read L5 lease audit trail (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+    )
+  }
 }

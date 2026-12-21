@@ -92,7 +92,7 @@ export function resolveBrowserPartitionKey(ctx?: Partial<ToolContext>, partition
   return custom ? `${base}:${custom}` : base
 }
 
-function checkOutboundUrlForCtx(
+export function checkOutboundUrlForCtx(
   reqUrl: string,
   ctx?: Partial<ToolContext>,
 ): { ok: boolean; error?: string } {
@@ -107,7 +107,13 @@ function checkOutboundUrlForCtx(
       trustClass: ws.trustClass,
       isMiraCoreDev: ws.isMiraCoreDev,
     })
-    const netSpec = resolveNetworkPolicy({ mode: isoPolicy.networkMode })
+    const wsAllowedHosts = Array.isArray(ws.metadata?.allowedHosts)
+      ? (ws.metadata.allowedHosts as unknown[]).filter((h): h is string => typeof h === 'string')
+      : undefined
+    const netSpec = resolveNetworkPolicy({
+      mode: isoPolicy.networkMode,
+      allowedHosts: wsAllowedHosts,
+    })
     const netCheck = validateOutboundAccess(reqUrl, netSpec)
     if (!netCheck.allowed) {
       return {
@@ -599,6 +605,32 @@ async function pwScrollWithUrl(
   }
 }
 
+export interface AriaInteractiveElement {
+  ref: string
+  role: string
+  label: string
+  selector: string
+}
+
+/**
+ * Pure ARIA snapshot formatter and size limiter used by `pwSnapshot` and EV-1 evals.
+ * Prefers Playwright's structured ARIA tree and falls back to labeled interactive elements.
+ */
+export function formatAriaSnapshotOutput(
+  ariaTree: string,
+  interactiveElements: readonly AriaInteractiveElement[],
+  maxChars: number,
+): { snapshot: string; truncated: boolean } {
+  const safeMax = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0
+  const snapshotText =
+    ariaTree ||
+    interactiveElements.map((e) => `[${e.ref}] ${e.role} "${e.label}" (${e.selector})`).join('\n')
+  return {
+    snapshot: snapshotText.slice(0, safeMax),
+    truncated: snapshotText.length > safeMax,
+  }
+}
+
 async function pwSnapshot(
   partitionKey: string,
   url: string | undefined,
@@ -649,8 +681,7 @@ async function pwSnapshot(
       })
       .catch(() => [])) as Array<{ ref: string; role: string; label: string; selector: string }>
 
-    const snapshotText = ariaTree || interactiveElements.map((e) => `[${e.ref}] ${e.role} "${e.label}" (${e.selector})`).join('\n')
-    const truncated = snapshotText.length > maxChars
+    const formatted = formatAriaSnapshotOutput(ariaTree, interactiveElements, maxChars)
 
     return {
       success: true,
@@ -658,8 +689,8 @@ async function pwSnapshot(
       url: page.url(),
       title,
       partition: partitionKey,
-      snapshot: snapshotText.slice(0, maxChars),
-      truncated,
+      snapshot: formatted.snapshot,
+      truncated: formatted.truncated,
       interactiveElements: interactiveElements as unknown as JsonValue,
       via: 'playwright',
     } as JsonValue

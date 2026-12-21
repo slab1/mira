@@ -1316,14 +1316,12 @@ export function SettingsPanel(props: {
       let wsUrl = ''
       try {
         const base = getApiUrl()
-        const token = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
-        const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
         if (base) {
           const u = new URL(base, location.origin)
-          wsUrl = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/terminal${tokenQuery}`
+          wsUrl = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/terminal`
         } else {
           const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-          wsUrl = `${proto}//${location.host}/terminal${tokenQuery}`
+          wsUrl = `${proto}//${location.host}/terminal`
         }
       } catch {}
       if (!wsUrl) {
@@ -1343,15 +1341,12 @@ export function SettingsPanel(props: {
       }, 6000)
       ws.onopen = async () => {
         let t = getToken()
-        if (!t || t === 'dev-local-token-not-secret') {
+        if (!t) {
           const fetched = await ensureToken().catch(() => '')
           if (fetched) t = fetched
         }
         if (!t) {
           t = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
-        }
-        if (!t) {
-          t = 'dev-local-token-not-secret'
         }
         if (t && ws.readyState === WebSocket.OPEN) {
           try {

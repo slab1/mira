@@ -27,6 +27,8 @@
  *   WS     /                   → BusEvent stream
  */
 
+import { safeParseWsServerEvent } from '../realtime/ws-contract'
+
 export type Session = {
   id: string
   title?: string
@@ -3531,7 +3533,7 @@ export type WSEvents = {
   open: () => void
   event: (e: BusEvent) => void
   gap: (info: WSGapInfo) => void
-  close: () => void
+  close: (info?: { code?: number; reason?: string }) => void
   error: (err: Event) => void
 }
 
@@ -3728,7 +3730,7 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
       // Servers with auth enabled close unauthenticated sockets after 5s —
       // browsers cannot set WS headers, so authenticate via first message.
       let t = getToken()
-      if (!t || t === 'dev-local-token-not-secret') {
+      if (!t) {
         t = await ensureToken().catch(() => '')
       }
       if (ws !== sock) return
@@ -3742,44 +3744,43 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
     }
     sock.onmessage = (ev) => {
       if (ws !== sock) return
-      try {
-        const data = JSON.parse(String(ev.data)) as BusEvent
-        const seq =
-          typeof data.sequence === 'number' && Number.isFinite(data.sequence)
-            ? data.sequence
-            : undefined
-        if (seq !== undefined) {
-          if (seq > 0 && lastSequence > 0) {
-            if (seq < lastSequence) {
-              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
-            } else if (
-              (data.type === 'server.heartbeat' && seq > lastSequence) ||
-              (data.type !== 'server.heartbeat' &&
-                data.type !== 'server.sync' &&
-                seq > lastSequence + 1)
-            ) {
-              handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
-            }
-          }
-          if (seq > lastSequence || seq < lastSequence) {
-            lastSequence = seq
+      const parsed = safeParseWsServerEvent(ev.data)
+      if (!parsed.ok) return
+      const data = parsed.data as unknown as BusEvent
+      const seq =
+        typeof data.sequence === 'number' && Number.isFinite(data.sequence)
+          ? data.sequence
+          : undefined
+      if (seq !== undefined) {
+        if (seq > 0 && lastSequence > 0) {
+          if (seq < lastSequence) {
+            handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: true })
+          } else if (
+            (data.type === 'server.heartbeat' && seq > lastSequence) ||
+            (data.type !== 'server.heartbeat' &&
+              data.type !== 'server.sync' &&
+              seq > lastSequence + 1)
+          ) {
+            handlers.gap?.({ expected: lastSequence + 1, received: seq, reset: false })
           }
         }
-        handlers.event?.(data)
-      } catch {
-        // ignore non-JSON heartbeat
+        if (seq > lastSequence || seq < lastSequence) {
+          lastSequence = seq
+        }
       }
+      handlers.event?.(data)
     }
-    sock.onclose = () => {
+    sock.onclose = (ev?: CloseEvent) => {
+      const info = ev ? { code: ev.code, reason: ev.reason } : undefined
       if (closingIntentionally === sock) {
         closingIntentionally = null
-        handlers.close?.()
+        handlers.close?.(info)
         return
       }
       if (ws !== sock) return
       ws = null
       lastSentToken = ''
-      handlers.close?.()
+      handlers.close?.(info)
     }
     sock.onerror = (e) => {
       if (ws !== sock) return

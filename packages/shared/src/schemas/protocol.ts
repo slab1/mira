@@ -296,3 +296,62 @@ export const extendedBusEventTypeSchema = z.enum([
   'codegraph.built',
 ])
 export type ExtendedBusEventType = z.infer<typeof extendedBusEventTypeSchema>
+
+// ── WebSocket Wire Contracts (RT-1 / AUTH-1) ─────────────────────────
+
+/** RFC 6455 policy-violation close code used for every WebSocket auth rejection. */
+export const WS_CLOSE_UNAUTHORIZED = 1008
+
+/** Maximum allowed inbound WebSocket message size (characters). */
+export const MAX_WS_EVENT_BYTES = 1_000_000
+
+/** Upper bound on individually enumerated missed sequence numbers per gap event. */
+export const MAX_REPORTED_WS_GAPS = 1_000
+
+export const wsServerEventSchema = z
+  .object({
+    type: z.string().min(1),
+    payload: jsonValueSchema.optional(),
+    sequence: z.number().int().nonnegative().finite().optional(),
+    timestamp: z.number().finite().optional(),
+    sessionID: z.string().optional(),
+    id: z.string().optional(),
+  })
+  .passthrough()
+export type WsServerEvent = z.infer<typeof wsServerEventSchema>
+
+export const wsClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('auth'), token: z.string().min(1) }),
+  z.object({ type: z.literal('sync'), sinceSequence: z.number().int().nonnegative().finite() }),
+  z.object({ type: z.literal('ping'), timestamp: z.number().finite() }),
+  z.object({
+    type: z.literal('terminal.resize'),
+    cols: z.number().int().positive(),
+    rows: z.number().int().positive(),
+  }),
+  z.object({ type: z.literal('terminal.signal') }),
+])
+export type WsClientMessage = z.infer<typeof wsClientMessageSchema>
+
+export function safeParseWsServerEvent(
+  raw: unknown,
+): { ok: true; data: WsServerEvent } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'non-string frame' }
+  }
+  if (raw.length > MAX_WS_EVENT_BYTES) {
+    return { ok: false, error: 'frame exceeds size limit' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { ok: false, error: 'invalid JSON' }
+  }
+  const result = wsServerEventSchema.safeParse(parsed)
+  if (!result.success) {
+    return { ok: false, error: result.error.issues[0]?.message ?? 'invalid event shape' }
+  }
+  return { ok: true, data: result.data }
+}
+

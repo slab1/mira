@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * State Reconciliation — deterministic ordering for REST/WebSocket/polling.
  *
@@ -37,6 +36,9 @@ export const DEFAULT_RECONCILIATION: ReconciliationConfig = {
   sourcePriority: ['websocket', 'rest', 'polling'],
 }
 
+/** Upper bound on individually enumerated missed sequence numbers. */
+export const DEFAULT_MAX_GAPS = 1_000
+
 /**
  * Reconcile multiple event streams into a single authoritative state.
  * Last-write-wins by (sequence, timestamp), with source priority as tiebreaker.
@@ -48,7 +50,12 @@ export function reconcile<T>(
   if (events.length === 0) return null
 
   const now = Date.now()
-  const valid = events.filter((e) => now - e.timestamp < config.staleThresholdMs)
+  const valid = events.filter(
+    (e) =>
+      Number.isFinite(e.sequence) &&
+      Number.isFinite(e.timestamp) &&
+      now - e.timestamp < config.staleThresholdMs,
+  )
 
   if (valid.length === 0) return null
 
@@ -64,11 +71,12 @@ export function reconcile<T>(
 
 /**
  * Deduplicate events by sequence number.
- * Returns the highest-sequence event for each unique sequence.
+ * Returns the highest-timestamp event for each unique finite sequence.
  */
 export function deduplicate<T>(events: ReconciledEvent<T>[]): ReconciledEvent<T>[] {
   const bySeq = new Map<number, ReconciledEvent<T>>()
   for (const e of events) {
+    if (!Number.isFinite(e.sequence) || !Number.isFinite(e.timestamp)) continue
     const existing = bySeq.get(e.sequence)
     if (!existing || e.timestamp > existing.timestamp) {
       bySeq.set(e.sequence, e)
@@ -79,17 +87,24 @@ export function deduplicate<T>(events: ReconciledEvent<T>[]): ReconciledEvent<T>
 
 /**
  * Detect gaps in event sequences (missed events).
- * Returns the missing sequence numbers.
+ * Returns up to `maxGaps` missing sequence numbers to prevent unbounded allocation
+ * on large sequence jumps.
  */
-export function detectGaps(events: ReconciledEvent<unknown>[]): number[] {
-  if (events.length < 2) return []
-  const sorted = [...events].sort((a, b) => a.sequence - b.sequence)
+export function detectGaps(
+  events: ReconciledEvent<unknown>[],
+  maxGaps: number = DEFAULT_MAX_GAPS,
+): number[] {
+  if (events.length < 2 || maxGaps <= 0) return []
+  const sorted = events
+    .filter((e) => Number.isFinite(e.sequence))
+    .sort((a, b) => a.sequence - b.sequence)
   const gaps: number[] = []
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1].sequence
     const curr = sorted[i].sequence
     for (let seq = prev + 1; seq < curr; seq++) {
       gaps.push(seq)
+      if (gaps.length >= maxGaps) return gaps
     }
   }
   return gaps
@@ -98,12 +113,16 @@ export function detectGaps(events: ReconciledEvent<unknown>[]): number[] {
 /**
  * Check if data is stale based on timestamp.
  */
-export function isStale(timestamp: number, thresholdMs: number = DEFAULT_RECONCILIATION.staleThresholdMs): boolean {
+export function isStale(
+  timestamp: number,
+  thresholdMs: number = DEFAULT_RECONCILIATION.staleThresholdMs,
+): boolean {
+  if (!Number.isFinite(timestamp)) return true
   return Date.now() - timestamp > thresholdMs
 }
 
 /**
- * Create a reconciled event with auto-incrementing sequence.
+ * Create a reconciled event with explicit sequence number.
  */
 export function createEvent<T>(
   source: StateSource,

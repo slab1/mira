@@ -2915,6 +2915,7 @@ export class SessionPrompt {
       let playbookSystemNotice: string | null = null
       let preflightBlocked = false
       const observedPlaybookToolCalls: ProofToolCallRecord[] = []
+      const observedPlaybookStepOutputs: Record<string, string | undefined> = {}
       let playbookMutatingCallCount = 0
       let successfulMutationCount = 0
       let playbookAgentCount = 1
@@ -3038,9 +3039,20 @@ export class SessionPrompt {
           bashAllowlist: pb.toolbox.bashAllowlist,
           pathAllowlist: effectivePathAllowlist,
           budgetCaps: pb.toolbox.budgetCaps,
-          // Step order / stop-on-failure is enforced only for playbooks that require it.
+          // Step order / stop-on-failure / mid-step output schema is enforced only for playbooks that require it.
           ...(pb.proof.requiredChecks.includes('steps_completed')
-            ? { stepGate: { steps: pb.steps, getCalls: () => observedPlaybookToolCalls } }
+            ? {
+                stepGate: {
+                  steps: pb.steps,
+                  getCalls: () => observedPlaybookToolCalls,
+                  ...(pb.steps.some((st) => st.expectedOutputSchema || st.requireCitations)
+                    ? {
+                        getStepOutputs: () => observedPlaybookStepOutputs,
+                        cwd: sessionCwd ?? process.cwd(),
+                      }
+                    : {}),
+                },
+              }
             : {}),
         }
 
@@ -4453,6 +4465,19 @@ export class SessionPrompt {
           }
         }
 
+        // Capture per-step assistant output for playbooks declaring output/citation contracts.
+        if (activePlaybookEntry && stepText.trim().length > 0) {
+          const steps = activePlaybookEntry.def.steps ?? []
+          const nextContractStep = steps.find(
+            (st) =>
+              (st.expectedOutputSchema || st.requireCitations) &&
+              !observedPlaybookStepOutputs[st.id],
+          )
+          if (nextContractStep && stepText.includes('```json')) {
+            observedPlaybookStepOutputs[nextContractStep.id] = stepText
+          }
+        }
+
         // ── finish-step: append tool results to context for next iteration ──
         messages.push({ role: 'assistant', content: stepText, toolCalls })
         for (const tr of toolResults) {
@@ -4562,6 +4587,9 @@ export class SessionPrompt {
             mutatingToolCallCount: playbookMutatingCallCount,
             toolCalls: observedPlaybookToolCalls,
             assistantOutput: accumulatedText,
+            ...(Object.keys(observedPlaybookStepOutputs).length > 0
+              ? { stepOutputs: observedPlaybookStepOutputs }
+              : {}),
             cwd: sessionCwd ?? process.cwd(),
             turnStartedAt: t0,
             durationMs: Date.now() - t0,

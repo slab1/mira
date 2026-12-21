@@ -46,7 +46,12 @@ import {
   type WorkloadTrustClass,
 } from './isolation-policy.js'
 import { buildIsolatedMounts } from './mount-manager.js'
-import { dockerNetworkFlags, resolveNetworkPolicy, sandboxProxyEnv } from './network-policy.js'
+import {
+  dockerNetworkFlags,
+  resolveNetworkPolicy,
+  sandboxProxyEnv,
+  wrapCommandWithProxyBridge,
+} from './network-policy.js'
 import type { WorkspaceContext } from './context.js'
 import { containerInstallHint } from '../workflow/container.js'
 
@@ -260,7 +265,13 @@ export class ExecutionBoundary {
       profile,
     })
 
-    const netPolicy = resolveNetworkPolicy({ mode: policy.networkMode })
+    const wsAllowedHosts = Array.isArray(ws?.metadata?.allowedHosts)
+      ? (ws.metadata.allowedHosts as unknown[]).filter((h): h is string => typeof h === 'string')
+      : undefined
+    const netPolicy = resolveNetworkPolicy({
+      mode: policy.networkMode,
+      allowedHosts: wsAllowedHosts,
+    })
     let egressSocketPath: string | undefined
     if (policy.networkMode !== 'none' && !probeOverride) {
       try {
@@ -269,8 +280,13 @@ export class ExecutionBoundary {
           sessionId: ws?.sessionId ?? null,
           policy: netPolicy,
         })
-      } catch {
-        // If proxy socket bind fails, fall back cleanly to no network socket
+      } catch (err) {
+        if (process.env.MIRA_EGRESS_PROXY_REQUIRED === '1') {
+          throw new SandboxIsolationError(
+            `Required egress proxy failed to start (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+        // If proxy socket bind fails, stay strictly network-isolated (never direct network)
         egressSocketPath = undefined
       }
     }
@@ -396,7 +412,7 @@ export class ExecutionBoundary {
           resolvedPreset.image,
           'sh',
           '-c',
-          req.command,
+          wrapCommandWithProxyBridge(req.command, Boolean(egressSocketPath)),
         ]
         const res = await spawnAndCollect(argv, req.cwd, env, timeoutMs, req.signal)
         recordIsolationAudit({
@@ -447,7 +463,8 @@ export class ExecutionBoundary {
         useEmbeddedRootfs && !existsSync(`${rootfsStatus!.rootfsDir}/bin/bash`) ? 'sh' : 'bash'
       const argv = [
         bwrapBin,
-        ...(policy.networkMode === 'none' || egressSocketPath ? ['--unshare-net'] : []),
+        // Always unshare the network namespace for isolated modes (never fall back to host network).
+        '--unshare-net',
         ...mounts.bwrapMountFlags,
         '--setenv',
         'HOME',
@@ -455,7 +472,7 @@ export class ExecutionBoundary {
         ...proxyEnvFlags,
         shellBin,
         '-c',
-        req.command,
+        wrapCommandWithProxyBridge(req.command, Boolean(egressSocketPath)),
       ]
       const res = await spawnAndCollect(argv, req.cwd, env, timeoutMs, req.signal)
       const providerKind: IsolationProviderKind = useEmbeddedRootfs ? 'embedded-rootfs' : 'bwrap'

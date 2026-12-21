@@ -12,6 +12,7 @@ import {
   authRequired,
   bearerOf,
   credentialStillValid,
+  enforceActiveSocketAuth,
   ownerFromAuthMessage,
   shouldActivateOnOpen,
   type WSAuthContext,
@@ -205,14 +206,68 @@ describe('ws-auth: credentialStillValid (live revocation)', () => {
     expect(credentialStillValid(ctx, ALICE_KEY, 'mallory')).toBe(false)
   })
 
-  test('sockets with no recorded token are not killed', () => {
-    expect(credentialStillValid(makeCtx(), undefined, 'alice')).toBe(true)
+  test('AUTH1-01: sockets with no recorded token fail closed once auth is required', () => {
+    expect(credentialStillValid(makeCtx(), undefined, 'alice')).toBe(false)
+    expect(credentialStillValid(makeCtx({ requiredToken: '', known: {} }), undefined, undefined)).toBe(true)
   })
 
   test('auth-disabled deployments never revalidate', () => {
     const ctx = makeCtx({ requiredToken: '', known: {} })
     ctx.revoked.add(ALICE_KEY)
     expect(credentialStillValid(ctx, ALICE_KEY, 'alice')).toBe(true)
+  })
+
+  test('AUTH1-02: enforceActiveSocketAuth unsubscribes and closes passive socket with 1008 after revocation', () => {
+    const ctx = makeCtx()
+    let unsubbed = false
+    let killed = false
+    const closed: Array<{ code: number; reason?: string }> = []
+    const ws = {
+      __active: true,
+      __token: ALICE_KEY,
+      __owner: 'alice',
+      __unsub: () => {
+        unsubbed = true
+      },
+      __proc: {
+        kill: () => {
+          killed = true
+        },
+      },
+      close: (code: number, reason?: string) => {
+        closed.push({ code, reason })
+      },
+    }
+    expect(enforceActiveSocketAuth(ws, ctx)).toBe(true)
+    expect(closed).toHaveLength(0)
+
+    ctx.revoked.add(ALICE_KEY)
+    expect(enforceActiveSocketAuth(ws, ctx)).toBe(false)
+    expect(ws.__active).toBe(false)
+    expect(unsubbed).toBe(true)
+    expect(killed).toBe(true)
+    expect(closed).toEqual([
+      {
+        code: WS_CLOSE_UNAUTHORIZED,
+        reason: 'unauthorized: credential revoked or expired',
+      },
+    ])
+  })
+
+  test('AUTH1-03: enforceActiveSocketAuth closes terminal socket when role check fails', () => {
+    const ctx = makeCtx()
+    let closedCode: number | undefined
+    const ws = {
+      __active: true,
+      __token: ALICE_KEY,
+      __owner: 'alice',
+      close: (code: number) => {
+        closedCode = code
+      },
+    }
+    expect(enforceActiveSocketAuth(ws, ctx, { extraInvalid: true })).toBe(false)
+    expect(ws.__active).toBe(false)
+    expect(closedCode).toBe(WS_CLOSE_UNAUTHORIZED)
   })
 })
 

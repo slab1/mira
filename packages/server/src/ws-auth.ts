@@ -86,10 +86,8 @@ export function ownerFromAuthMessage(
  *
  * Revoking a key must not leave existing sockets live: a revoked owner could
  * otherwise keep streaming events indefinitely. Returns false when the credential
- * no longer resolves to the same owner, in which case the caller must close the
- * socket with {@link WS_CLOSE_UNAUTHORIZED}.
- *
- * Sockets activated while auth was disabled carry no token and are always valid.
+ * no longer resolves to the same owner, or when auth became required dynamically
+ * for a socket that connected without a recorded token.
  */
 export function credentialStillValid(
   ctx: WSAuthContext,
@@ -97,11 +95,45 @@ export function credentialStillValid(
   owner: string | null | undefined,
 ): boolean {
   if (!authRequired(ctx)) return true
-  // No token recorded: the socket was activated through the "auth disabled" path,
-  // which only happens when `authRequired` is false, or before the credential was
-  // tracked. Treat as valid rather than killing traffic we cannot attribute.
-  if (!token) return true
+  if (!token) return false
   const current = ctx.resolveOwner(token)
   if (current === undefined) return false
   return owner == null || current === owner
+}
+
+export interface RevocableSocket {
+  __active?: boolean
+  __token?: string
+  __owner?: string | null
+  __unsub?: () => void
+  __proc?: { kill: () => void }
+  close: (code: number, reason?: string) => void
+}
+
+/**
+ * Shared revocation guard for both inbound messages and outbound event pushes.
+ * Returns `true` if the socket remains authorized, or `false` after tearing it
+ * down and closing it with {@link WS_CLOSE_UNAUTHORIZED} (1008).
+ */
+export function enforceActiveSocketAuth(
+  ws: RevocableSocket,
+  ctx: WSAuthContext,
+  opts: { extraInvalid?: boolean; reason?: string } = {},
+): boolean {
+  if (!opts.extraInvalid && credentialStillValid(ctx, ws.__token, ws.__owner)) {
+    return true
+  }
+  try {
+    ws.__unsub?.()
+  } catch {}
+  try {
+    ws.__active = false
+  } catch {}
+  try {
+    ws.__proc?.kill()
+  } catch {}
+  try {
+    ws.close(WS_CLOSE_UNAUTHORIZED, opts.reason ?? 'unauthorized: credential revoked or expired')
+  } catch {}
+  return false
 }

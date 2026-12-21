@@ -14,6 +14,25 @@ export interface NetworkPolicySpec {
   allowedHosts: readonly string[]
 }
 
+export function normalizeHostname(raw: string): string {
+  const lowered = raw.trim().toLowerCase().replace(/\.+$/, '')
+  return lowered.startsWith('[') && lowered.endsWith(']') ? lowered.slice(1, -1) : lowered
+}
+
+export function isHostInAllowlist(host: string, allowedHosts: readonly string[]): boolean {
+  const normalizedHost = normalizeHostname(host)
+  if (!normalizedHost) return false
+  return allowedHosts.some((rawAllowed) => {
+    const allowed = normalizeHostname(rawAllowed)
+    if (!allowed) return false
+    if (allowed.startsWith('*.')) {
+      const base = allowed.slice(2)
+      return Boolean(base) && normalizedHost.endsWith(`.${base}`)
+    }
+    return normalizedHost === allowed
+  })
+}
+
 export function resolveNetworkPolicy(input: {
   mode?: NetworkMode
   allowedHosts?: string[]
@@ -21,9 +40,11 @@ export function resolveNetworkPolicy(input: {
   const mode = input.mode ?? 'none'
   const envHosts = (process.env.MIRA_ALLOWED_EGRESS_HOSTS ?? '')
     .split(',')
-    .map((h) => h.trim().toLowerCase())
+    .map((h) => normalizeHostname(h))
     .filter(Boolean)
-  const hosts = [...new Set([...(input.allowedHosts ?? []).map((h) => h.trim().toLowerCase()), ...envHosts])]
+  const hosts = [
+    ...new Set([...(input.allowedHosts ?? []).map((h) => normalizeHostname(h)).filter(Boolean), ...envHosts]),
+  ]
   return { mode, allowedHosts: hosts }
 }
 
@@ -47,12 +68,11 @@ export function validateOutboundAccess(
     return { allowed: false, reason: 'Invalid URL' }
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
-  if (policy.mode === 'allowlist') {
-    const matched = policy.allowedHosts.some(
-      (allowed) => host === allowed || (allowed.startsWith('*.') && host.endsWith(allowed.slice(1))),
-    )
-    if (!matched) {
+  const host = normalizeHostname(parsed.hostname)
+  // Enforce allowedHosts in `allowlist` mode always, and in `local-proxy` mode whenever
+  // an allowlist is configured — ensuring proxy, browser, and backend agree on host policy.
+  if (policy.mode === 'allowlist' || (policy.mode === 'local-proxy' && policy.allowedHosts.length > 0)) {
+    if (!isHostInAllowlist(host, policy.allowedHosts)) {
       return {
         allowed: false,
         reason: `Host "${parsed.hostname}" is not in the workspace egress allowlist`,
@@ -93,4 +113,30 @@ export function sandboxProxyEnv(
     NO_PROXY: 'localhost,127.0.0.1',
     no_proxy: 'localhost,127.0.0.1',
   }
+}
+
+/**
+ * Wrap a command executed inside an isolated container/bwrap namespace so the
+ * loopback proxy bridge (127.0.0.1:3128 -> /run/mira-proxy.sock) is started when
+ * the socket is mounted. Never falls back to direct network access; exits non-zero
+ * if `requireBridge` is true and socat or the socket is missing.
+ */
+export function wrapCommandWithProxyBridge(
+  command: string,
+  hasProxySocket: boolean,
+  opts?: { requireBridge?: boolean },
+): string {
+  if (!hasProxySocket) return command
+  const requireBridge = opts?.requireBridge ?? process.env.MIRA_EGRESS_PROXY_REQUIRED === '1'
+  const missingAction = requireBridge
+    ? 'echo "[mira] egress proxy bridge required but socat or /run/mira-proxy.sock is missing" >&2; exit 125;'
+    : 'echo "[mira] warning: egress proxy bridge unavailable (socat or socket missing); network remains isolated" >&2;'
+  return [
+    `if command -v socat >/dev/null 2>&1 && [ -S ${CONTAINER_EGRESS_SOCKET_PATH} ]; then`,
+    `socat TCP-LISTEN:${SANDBOX_LOOPBACK_PROXY_PORT},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:${CONTAINER_EGRESS_SOCKET_PATH} >/dev/null 2>&1 &`,
+    '_MIRA_BRIDGE_PID=$!;',
+    'trap "kill $_MIRA_BRIDGE_PID >/dev/null 2>&1 || true" EXIT INT TERM;',
+    `else ${missingAction} fi;`,
+    command,
+  ].join(' ')
 }

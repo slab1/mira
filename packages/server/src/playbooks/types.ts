@@ -53,6 +53,7 @@ export const PlaybookStepSchema = z.object({
   instructions: z.string(),
   requiredTools: z.array(z.string()).optional(),
   expectedOutputSchema: z.record(z.string(), z.any()).optional(),
+  requireCitations: z.boolean().optional(),
   stopOnFailure: z.boolean().default(true),
 })
 

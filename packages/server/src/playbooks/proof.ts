@@ -45,6 +45,8 @@ export interface ProofEvaluationInput {
   toolCalls: ProofToolCallRecord[]
   gitDiffEmpty?: boolean
   assistantOutput?: string
+  /** Optional per-step captured outputs for distinct multi-step schema validation. */
+  stepOutputs?: Record<string, string | undefined>
   cwd?: string
   db?: MiraDB
   turnStartedAt?: number
@@ -134,7 +136,11 @@ export async function evaluatePlaybookProof(
   const evidenceCwd = cwd ?? process.cwd()
   const ledger = buildEvidenceLedger(toolCalls, evidenceCwd)
   const outputValidations: Array<{ id: string; valid: boolean; errors: string[] }> = []
-  const stepRecords = replayStepState(playbook.steps ?? [], toolCalls)
+  const stepRecords = replayStepState(
+    playbook.steps ?? [],
+    toolCalls,
+    input.stepOutputs ? { stepOutputs: input.stepOutputs, cwd: evidenceCwd } : undefined,
+  )
   const citationVerdicts: Array<{ citation: string; verified: boolean }> = []
   const unresolvedRisks: string[] = []
 
@@ -350,7 +356,8 @@ export async function evaluatePlaybookProof(
         let schemasOk = true
         for (const st of playbook.steps ?? []) {
           if (!st.expectedOutputSchema) continue
-          const v = validateStepOutput(assistantOutput, st.expectedOutputSchema)
+          const targetOutput = input.stepOutputs ? input.stepOutputs[st.id] : assistantOutput
+          const v = validateStepOutput(targetOutput, st.expectedOutputSchema)
           outputValidations.push({ id: st.id, valid: v.valid, errors: v.errors })
           if (!v.valid) {
             schemasOk = false

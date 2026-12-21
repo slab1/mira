@@ -16,11 +16,16 @@ import { recordIsolationAudit } from './isolation-audit.js'
 import { validateOutboundAccess, type NetworkPolicySpec } from './network-policy.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 
+export type DnsLookupFn = (
+  hostname: string,
+) => Promise<Array<{ address: string; family: number }>>
+
 export interface EgressProxyOptions {
   workspaceId: string
   sessionId?: string | null
   policy: NetworkPolicySpec
   socketPath?: string
+  lookupFn?: DnsLookupFn
 }
 
 export class WorkspaceEgressProxy {
@@ -28,6 +33,7 @@ export class WorkspaceEgressProxy {
   public readonly socketPath: string
   public readonly policy: NetworkPolicySpec
   private readonly sessionId?: string | null
+  private readonly lookupFn: DnsLookupFn
   private server: net.Server | null = null
   private started = false
   private readonly sockets = new Set<net.Socket>()
@@ -37,6 +43,7 @@ export class WorkspaceEgressProxy {
     this.sessionId = opts.sessionId
     this.policy = opts.policy
     this.socketPath = opts.socketPath ?? getWorkspaceSocketPath(opts.workspaceId)
+    this.lookupFn = opts.lookupFn ?? ((hostname) => lookup(hostname, { all: true }))
   }
 
   get isRunning(): boolean {
@@ -164,7 +171,7 @@ export class WorkspaceEgressProxy {
     if (net.isIP(connectHost) === 0) {
       let resolved: Array<{ address: string; family: number }>
       try {
-        resolved = await lookup(connectHost, { all: true })
+        resolved = await this.lookupFn(connectHost)
       } catch {
         if (!client.destroyed) {
           client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')

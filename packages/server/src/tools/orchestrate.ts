@@ -28,6 +28,12 @@ import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import { isKnownAgent } from '../agents/templates.js'
 import { jobs, findings, fileSnapshots } from '../storage/schema.js'
+import {
+  buildHandoffEnvelope,
+  formatHandoffContext,
+  type OrchestrateHandoffEnvelope,
+} from './orchestrate-handoff.js'
+import { mergeResults, type NodeResult } from './orchestrate-merge.js'
 import type { JsonValue } from '../types/index.js'
 import { mergeStrategySchema, type MergeStrategy } from './orchestrate-planner.js'
 import { cancelJob as cancelTaskJob, getJob as getTaskJob, jobAborts, settleJob } from './task.js'
@@ -278,47 +284,7 @@ async function runWithLimit<T, R>(
   return out
 }
 
-export interface OrchestrateHandoffEnvelope {
-  taskId: string
-  agent: string
-  status: 'completed' | 'failed' | 'skipped' | 'cancelled'
-  summary: string
-  sessionID?: string
-  jobID?: string
-  workspaceId?: string
-  changedFiles: string[]
-  verification?: { state: string; at?: number }
-  error?: string
-  timestamp: number
-}
-
-type NodeResult = {
-  id: string
-  agent?: string
-  jobID?: string
-  status: 'completed' | 'failed' | 'skipped' | 'cancelled'
-  sessionID?: string
-  text?: string
-  error?: string
-  handoff?: OrchestrateHandoffEnvelope
-}
-
-function mergeResults(goal: string, strategy: MergeStrategy, results: NodeResult[]): string {
-  const done = results.filter((r) => r.status === 'completed')
-  const previews = done.map((r) => `[${r.id}]: ${(r.text ?? '').slice(0, 600)}`)
-  if (strategy === 'best-of-n') {
-    // Keep the longest completed output as the winner (deterministic, cheap).
-    const best = [...done].sort((a, b) => (b.text?.length ?? 0) - (a.text?.length ?? 0))[0]
-    return best
-      ? `Best of ${done.length} for "${goal}": [${best.id}] ${(best.text ?? '').slice(0, 1200)}`
-      : `No completed nodes for "${goal}"`
-  }
-  if (strategy === 'independent-review') {
-    return `Independent review for "${goal}" (${done.length}/${results.length} completed):\n${previews.join('\n')}`
-  }
-  // lead-synthesis (default): single combined summary from node summaries
-  return `Synthesis for "${goal}" (${done.length}/${results.length} completed):\n${previews.join('\n')}`
-}
+export type { OrchestrateHandoffEnvelope, NodeResult }
 
 /** Full skill-synthesis lane result (hook only — never auto-applies). */
 export interface SkillLaneResult {
@@ -887,28 +853,11 @@ export const orchestrateTool = {
               const title = t.title ?? `${t.id}: ${t.prompt.slice(0, 40)}`
               const jobID = jobIDs.get(t.id)
               // Forward structured upstream handoff envelopes along contextFrom (⊆ dependsOn), else dependsOn edges.
-              const edgeIDs = (t.contextFrom ?? t.dependsOn ?? []).filter(
-                (id) => priorResults.has(id) || priorHandoffs.has(id),
+              const depContext = formatHandoffContext(
+                t.contextFrom ?? t.dependsOn ?? [],
+                priorResults,
+                priorHandoffs,
               )
-              const depContext = edgeIDs
-                .map((id) => {
-                  const h = priorHandoffs.get(id)
-                  if (!h) {
-                    return `[${id} summary]: ${(priorResults.get(id) ?? '').slice(0, 1200)}`
-                  }
-                  const meta = [
-                    `agent=${h.agent}`,
-                    `status=${h.status}`,
-                    h.workspaceId ? `workspace=${h.workspaceId}` : null,
-                    h.sessionID ? `session=${h.sessionID}` : null,
-                    h.verification ? `verification=${h.verification.state}` : null,
-                    h.changedFiles.length > 0 ? `files=[${h.changedFiles.join(', ')}]` : 'files=[]',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')
-                  return `[Upstream Handoff ${id}] (${meta})\n[${id} summary]: ${h.summary}`
-                })
-                .join('\n\n')
               const fullPrompt = depContext
                 ? `[${goal} :: ${t.id}] ${t.prompt}\n\nUpstream handoffs (structured):\n${depContext}`
                 : `[${goal} :: ${t.id}] ${t.prompt}`
@@ -1126,19 +1075,18 @@ export const orchestrateTool = {
                   changedFiles = [...new Set(snapRows.map((s) => s.path).filter(Boolean))].slice(0, 25)
                 } catch {}
               }
-              const handoff: OrchestrateHandoffEnvelope = {
+              const handoff = buildHandoffEnvelope({
                 taskId: t.id,
-                agent: agent ?? 'general',
+                agent,
                 status: res.status,
-                summary: (res.text ?? res.error ?? '').slice(0, 1200),
-                ...(res.sessionID ? { sessionID: res.sessionID } : {}),
-                ...(jobID ? { jobID } : {}),
-                ...(nodeWs?.workspaceId ? { workspaceId: nodeWs.workspaceId } : {}),
+                text: res.text,
+                error: res.error,
+                sessionID: res.sessionID,
+                jobID,
+                workspaceId: nodeWs?.workspaceId,
                 changedFiles,
-                ...(verification ? { verification } : {}),
-                ...(res.error ? { error: res.error.slice(0, 400) } : {}),
-                timestamp: Date.now(),
-              }
+                verification,
+              })
               res.handoff = handoff
               // Charge tool calls (approximate: 1 per completed node)
               if (res.status === 'completed') {

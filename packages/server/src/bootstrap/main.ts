@@ -93,7 +93,7 @@ import {
   WS_CLOSE_UNAUTHORIZED,
   authenticateUpgrade,
   bearerOf,
-  credentialStillValid,
+  enforceActiveSocketAuth,
   ownerFromAuthMessage,
   shouldActivateOnOpen,
   type WSAuthContext,
@@ -867,6 +867,7 @@ async function main() {
     REQUIRED_TOKEN,
     API_KEY_OWNERS,
     CORS_ORIGIN_LIST,
+    getBunServer: () => bunServer,
   })
 
   // Shared per-session access gate (P3.3 org-aware) — one predicate for REST
@@ -1614,6 +1615,13 @@ async function main() {
     if (!boundSend(ws, data)) evictSlowSocket(ws)
   }
 
+  function revalidateSocketOrClose(ws: MiraWS): boolean {
+    const isTerminal = (ws.data as MiraWSData | undefined)?.isTerminal === true
+    const roleDenied =
+      isTerminal && ws.__token !== undefined && !terminalRoleAllowed(resolveRole(ws.__token))
+    return enforceActiveSocketAuth(ws, wsAuthCtx(), { extraInvalid: roleDenied })
+  }
+
   function activateSocket(ws: MiraWS, owner?: string, token?: string) {
     if (ws.__active) return
     ws.__active = true
@@ -1623,6 +1631,7 @@ async function main() {
     const tenancyEnabled = API_KEY_OWNERS.size > 0
     ws.__unsub = bus.subscribeAll((event) => {
       try {
+        if (!ws.__active || !revalidateSocketOrClose(ws)) return
         const mode = deliveryModeFor(
           { type: event.type, sessionID: event.sessionID, payload: event.payload },
           tenancyEnabled,
@@ -1648,7 +1657,7 @@ async function main() {
             return sessionVisibleTo({ ownerID: o, orgID: g }, ws.__owner, orgOfOwner)
           }),
         ).then((results) => {
-          if (!ws.__active) return
+          if (!ws.__active || !revalidateSocketOrClose(ws)) return
           if (results.some(Boolean)) sendToSocket(ws, JSON.stringify(event))
         })
       } catch {}
@@ -1685,7 +1694,7 @@ async function main() {
     let sandboxCwd = workspaceRoot
     const decoder = new TextDecoder()
     const sendChunk = (streamName: string, text: string) => {
-      if (!text || !ws.__active) return
+      if (!text || !ws.__active || !revalidateSocketOrClose(ws)) return
       if (
         !boundSend(
           ws,
@@ -2111,7 +2120,8 @@ async function main() {
                 headers: { 'content-type': 'application/json' },
               })
             }
-            const queryToken = url.searchParams.get('token') ?? undefined
+            const allowQueryToken = process.env.MIRA_ALLOW_WS_QUERY_TOKEN === '1'
+            const queryToken = allowQueryToken ? (url.searchParams.get('token') ?? undefined) : undefined
             const cwdQuery = url.searchParams.get('cwd') ?? undefined
             const projectIdQuery = url.searchParams.get('projectId') ?? undefined
             const authHeader =
@@ -2223,24 +2233,7 @@ async function main() {
             }
             // Revocation revalidation: an activated socket whose credential has
             // since been revoked or expired must be closed, not left streaming.
-            if (
-              !credentialStillValid(wsAuthCtx(), w.__token, w.__owner) ||
-              ((w.data as MiraWSData | undefined)?.isTerminal === true &&
-                w.__token !== undefined &&
-                !terminalRoleAllowed(resolveRole(w.__token)))
-            ) {
-              try {
-                w.__unsub?.()
-              } catch {}
-              try {
-                w.__active = false
-              } catch {}
-              try {
-                w.__proc?.kill()
-              } catch {}
-              try {
-                w.close(WS_CLOSE_UNAUTHORIZED, 'unauthorized: credential revoked or expired')
-              } catch {}
+            if (!revalidateSocketOrClose(w)) {
               return
             }
             if ((w.data as MiraWSData | undefined)?.isTerminal) {

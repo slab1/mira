@@ -113,4 +113,218 @@ describe('step gate at the registry boundary', () => {
     calls.push(ok('read'), ok('grep'))
     expect((await decide('review_coverage', box)).action).not.toBe('deny')
   })
+
+  test('PB1-08: registry boundary denies step 2 until step 1 output schema passes', async () => {
+    const schemaSteps = [
+      {
+        id: 'inspect',
+        requiredTools: ['read'],
+        expectedOutputSchema: {
+          type: 'object',
+          required: ['summary'],
+          properties: { summary: { type: 'string', minLength: 3 } },
+          additionalProperties: false,
+        },
+      },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const calls: Call[] = [{ tool: 'read', args: { path: 'src/a.ts' }, result: { totalLines: 40 }, status: 'ok' }]
+    const outputs: Record<string, string | undefined> = {}
+    const box: PlaybookToolboxEnvelope = {
+      ...base,
+      stepGate: { steps: schemaSteps, getCalls: () => calls, getStepOutputs: () => outputs, cwd: '/repo' },
+    }
+    const denied = await decide('review_coverage', box)
+    expect(denied.action).toBe('deny')
+    expect((denied as { reason?: string }).reason).toContain('output is invalid')
+
+    outputs.inspect = '```json\n{"summary":"checked"}\n```'
+    expect((await decide('review_coverage', box)).action).not.toBe('deny')
+  })
+})
+
+describe('PB-1: mid-step output-schema and evidence gating', () => {
+  const summarySchema = {
+    type: 'object',
+    required: ['summary'],
+    properties: { summary: { type: 'string', minLength: 3 } },
+    additionalProperties: false,
+  }
+  const readCall = (path: string, totalLines = 50): Call => ({
+    tool: 'read',
+    args: { path },
+    result: { totalLines },
+    status: 'ok',
+  })
+
+  test('PB1-01/02: allows step 2 only when step 1 output passes schema and evidence checks', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: summarySchema, requireCitations: true },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const calls = [readCall('src/auth.ts', 40)]
+
+    // Missing output block
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => calls,
+        getStepOutputs: () => ({}),
+        cwd: '/repo',
+      })?.code,
+    ).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+
+    // Valid output with verified citation
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => calls,
+        getStepOutputs: () => ({
+          inspect: 'Reviewed src/auth.ts:10-20\n```json\n{"summary":"ok!"}\n```',
+        }),
+        cwd: '/repo',
+      }),
+    ).toBeNull()
+  })
+
+  test('PB1-03: unsupported schema keyword fails closed and blocks step 2', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: { type: 'object', pattern: '^a' } },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const res = checkStepGate('review_coverage', {
+      steps: pbSteps,
+      getCalls: () => [readCall('src/a.ts')],
+      getStepOutputs: () => ({ inspect: '```json\n{}\n```' }),
+      cwd: '/repo',
+    })
+    expect(res?.code).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+  })
+
+  test('PB1-04: unverified citation blocks step 2 with PLAYBOOK_STEP_EVIDENCE_MISSING', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: summarySchema, requireCitations: true },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const res = checkStepGate('review_coverage', {
+      steps: pbSteps,
+      getCalls: () => [readCall('src/other.ts', 40)],
+      getStepOutputs: () => ({
+        inspect: 'Found bug in src/auth.ts:10-20\n```json\n{"summary":"found"}\n```',
+      }),
+      cwd: '/repo',
+    })
+    expect(res?.code).toBe('PLAYBOOK_STEP_EVIDENCE_MISSING')
+    expect(res?.message).toContain('src/auth.ts:10-20')
+  })
+
+  test('PB1-05: output-only step with no requiredTools is verifiable and blocks step 2', () => {
+    const pbSteps = [
+      { id: 'plan', expectedOutputSchema: summarySchema },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => [],
+        getStepOutputs: () => ({}),
+        cwd: '/repo',
+      })?.code,
+    ).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => [],
+        getStepOutputs: () => ({ plan: '```json\n{"summary":"plan ready"}\n```' }),
+        cwd: '/repo',
+      }),
+    ).toBeNull()
+  })
+
+  test('PB1-06: retry with valid output lifts block', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: summarySchema },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const outputs: Record<string, string | undefined> = { inspect: '```json\n{"wrong":1}\n```' }
+    const gate = { steps: pbSteps, getCalls: () => [readCall('src/a.ts')], getStepOutputs: () => outputs, cwd: '/repo' }
+    expect(checkStepGate('review_coverage', gate)?.code).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+    outputs.inspect = '```json\n{"summary":"fixed"}\n```'
+    expect(checkStepGate('review_coverage', gate)).toBeNull()
+  })
+
+  test('PB1-09: oversized or deeply nested step output is rejected safely', () => {
+    const pbSteps = [
+      { id: 'inspect', requiredTools: ['read'], expectedOutputSchema: { type: 'array', items: { type: 'array' } } },
+      { id: 'review', requiredTools: ['review_coverage'] },
+    ]
+    const huge = `\`\`\`json\n${'x'.repeat(270_000)}\n\`\`\``
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => [readCall('src/a.ts')],
+        getStepOutputs: () => ({ inspect: huge }),
+        cwd: '/repo',
+      })?.code,
+    ).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+
+    const deep = `\`\`\`json\n${'['.repeat(40)}1${']'.repeat(40)}\n\`\`\``
+    expect(
+      checkStepGate('review_coverage', {
+        steps: pbSteps,
+        getCalls: () => [readCall('src/a.ts')],
+        getStepOutputs: () => ({ inspect: deep }),
+        cwd: '/repo',
+      })?.code,
+    ).toBe('PLAYBOOK_STEP_OUTPUT_INVALID')
+  })
+
+  test('PB1-07: evaluatePlaybookProof validates distinct per-step outputs separately', async () => {
+    const { evaluatePlaybookProof } = await import('../playbooks/proof.js')
+    const playbook = {
+      id: 'pb-multi',
+      version: '1.0.0',
+      name: 'Multi',
+      description: 'Multi step schema',
+      mode: 'review',
+      toolbox: { allowedTools: ['read', 'review_coverage'], deniedTools: [], bashAllowlist: [], pathAllowlist: [] },
+      steps: [
+        { id: 's1', requiredTools: ['read'], expectedOutputSchema: { type: 'object', required: ['a'], additionalProperties: false, properties: { a: { type: 'string' } } } },
+        { id: 's2', requiredTools: ['review_coverage'], expectedOutputSchema: { type: 'object', required: ['b'], additionalProperties: false, properties: { b: { type: 'number' } } } },
+      ],
+      proof: { requiredChecks: ['steps_completed'] },
+    } as never
+    const res = await evaluatePlaybookProof({
+      sessionID: 's-pb1',
+      playbook,
+      playbookHash: 'h1',
+      mutatingToolCallCount: 0,
+      toolCalls: [readCall('src/a.ts'), ok('review_coverage')],
+      assistantOutput: '```json\n{"b":42}\n```',
+      stepOutputs: {
+        s1: '```json\n{"a":"ok"}\n```',
+        s2: '```json\n{"b":42}\n```',
+      },
+      gitDiffEmpty: true,
+      cwd: '/repo',
+    })
+    expect(JSON.parse(res.checksJson).steps_completed).toBe(true)
+
+    const mismatch = await evaluatePlaybookProof({
+      sessionID: 's-pb1-bad',
+      playbook,
+      playbookHash: 'h1',
+      mutatingToolCallCount: 0,
+      toolCalls: [readCall('src/a.ts'), ok('review_coverage')],
+      assistantOutput: '```json\n{"b":42}\n```',
+      stepOutputs: {
+        s1: '```json\n{"b":42}\n```',
+        s2: '```json\n{"b":42}\n```',
+      },
+      gitDiffEmpty: true,
+      cwd: '/repo',
+    })
+    expect(JSON.parse(mismatch.checksJson).steps_completed).toBe(false)
+  })
 })

@@ -128,6 +128,24 @@ function validateNode(
   }
 }
 
+function exceedsJsonDepth(root: unknown, maxDepth: number): boolean {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }]
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    if (cur.depth > maxDepth) return true
+    if (Array.isArray(cur.value)) {
+      for (const item of cur.value) {
+        if (item && typeof item === 'object') stack.push({ value: item, depth: cur.depth + 1 })
+      }
+    } else if (cur.value && typeof cur.value === 'object') {
+      for (const v of Object.values(cur.value as Record<string, unknown>)) {
+        if (v && typeof v === 'object') stack.push({ value: v, depth: cur.depth + 1 })
+      }
+    }
+  }
+  return false
+}
+
 export function validateStepOutput(
   output: string | undefined,
   schema: Record<string, unknown>,
@@ -142,6 +160,9 @@ export function validateStepOutput(
     parsed = JSON.parse(block)
   } catch {
     return { valid: false, errors: ['the ```json block is not valid JSON'] }
+  }
+  if (exceedsJsonDepth(parsed, MAX_DEPTH)) {
+    return { valid: false, errors: [`$: JSON nesting exceeds ${MAX_DEPTH} levels`] }
   }
   const errors: string[] = []
   validateNode(parsed, schema, '$', 0, errors)

@@ -191,6 +191,74 @@ export function verifyCitations(
   return citations.map((citation) => ({ citation, verified: verifyCitation(citation, ledger) }))
 }
 
+const CITATION_EXTENSIONS = new Set([
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'json',
+  'md',
+  'py',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'sql',
+  'yaml',
+  'yml',
+  'toml',
+  'css',
+  'html',
+  'sh',
+])
+
+function isPathChar(ch: number): boolean {
+  return (
+    (ch >= 48 && ch <= 57) || // 0-9
+    (ch >= 65 && ch <= 90) || // A-Z
+    (ch >= 97 && ch <= 122) || // a-z
+    ch === 46 || // .
+    ch === 47 || // /
+    ch === 95 || // _
+    ch === 45 || // -
+    ch === 58 // :
+  )
+}
+
+/**
+ * Extract `path`, `path:line`, or `path:start-end` citations from model-controlled text using
+ * plain character scanning (bounded length, no backtracking regexes).
+ */
+export function extractCitationsFromText(text: string, cwd: string): Citation[] {
+  const src = text.length > 262_144 ? text.slice(0, 262_144) : text
+  const seen = new Map<string, Citation>()
+  let i = 0
+  while (i < src.length && seen.size < 200) {
+    if (!isPathChar(src.charCodeAt(i))) {
+      i++
+      continue
+    }
+    const start = i
+    while (i < src.length && isPathChar(src.charCodeAt(i))) i++
+    let token = src.slice(start, i)
+    while (token.endsWith('.') || token.endsWith(':') || token.endsWith('-')) {
+      token = token.slice(0, -1)
+    }
+    if (!token.includes('/')) continue
+    const base = token.split(':')[0]
+    const dot = base.lastIndexOf('.')
+    if (dot <= 0 || dot === base.length - 1) continue
+    const ext = base.slice(dot + 1).toLowerCase()
+    if (!CITATION_EXTENSIONS.has(ext)) continue
+    const parsed = parseCitation(token, cwd)
+    const key = `${parsed.path}:${parsed.start ?? ''}-${parsed.end ?? ''}`
+    if (!seen.has(key)) seen.set(key, parsed)
+  }
+  return Array.from(seen.values())
+}
+
 /** Default boundary locations for security_boundaries_checked when a playbook declares none. */
 export const DEFAULT_SECURITY_TARGETS: readonly string[] = [
   'auth',

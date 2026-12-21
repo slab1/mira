@@ -222,7 +222,6 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
       .filter(Boolean)
 
   const app = new Hono<{ Variables: { requestId: string } }>()
-  const bunServer: ReturnType<typeof Bun.serve> | null = null
 
   const { metrics } = mountMiddleware(app, {
     CORS_ORIGIN_LIST: corsOriginList,
@@ -231,7 +230,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     resolveOwner,
     resolveRole,
     bearerOf,
-    getBunServer: () => bunServer,
+    getBunServer: () => activeBunServer,
   })
 
   app.use(
@@ -259,6 +258,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     REQUIRED_TOKEN: requiredToken,
     API_KEY_OWNERS: apiKeys,
     CORS_ORIGIN_LIST: corsOriginList,
+    getBunServer: () => activeBunServer,
   })
 
   // Mounted before mountSessionRoutes so /session/compare resolves ahead of /session/:id
@@ -494,6 +494,8 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   return app
 }
 
+let activeBunServer: ReturnType<typeof Bun.serve> | null = null
+
 /**
  * Start the server
  */
@@ -511,11 +513,13 @@ export function startServer(
     fetch: app.fetch,
     idleTimeout: 180,
   })
+  activeBunServer = server
 
   log(`server started on ${host}:${port}`)
 
   const cleanup = async () => {
     server.stop()
+    if (activeBunServer === server) activeBunServer = null
     log(`server stopped`)
   }
 

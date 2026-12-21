@@ -248,6 +248,27 @@ export const prChecks: TierCheck[] = [
       }
     },
   },
+  {
+    id: 'security-behavior-eval',
+    label: 'security & behavior evals (EV-1)',
+    budgetMs: 10_000,
+    run: async () => {
+      const t0 = Date.now()
+      const { runSecurityBehaviorSuites } = await import('./security-behavior-suite.js')
+      const res = await runSecurityBehaviorSuites()
+      const failed = res.suites.flatMap((s) =>
+        s.cases.filter((c) => !c.passed).map((c) => `${s.suite}:${c.id} (${c.detail})`),
+      )
+      return {
+        checkId: 'security-behavior-eval',
+        passed: res.passed,
+        latencyMs: Date.now() - t0,
+        message: res.passed
+          ? `${res.suites.length} security/behavior suites passed`
+          : `failed: ${failed.join('; ')}`,
+      }
+    },
+  },
 ]
 
 export const nightlyChecks: TierCheck[] = [

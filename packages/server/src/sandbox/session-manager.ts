@@ -241,9 +241,14 @@ export class OciWarmSandboxSession implements SandboxSession {
       envFlags.push('-e', `${k}=${v}`)
     }
 
-    // If a proxy socket is mounted and socat is available in image, launch loopback bridge inside warm container.
+    // If a proxy socket is mounted, launch loopback bridge inside warm container.
+    // Never silently ignore a missing bridge; exit non-zero when MIRA_EGRESS_PROXY_REQUIRED=1.
+    const missingBridgeCmd =
+      process.env.MIRA_EGRESS_PROXY_REQUIRED === '1'
+        ? 'echo "[mira] egress proxy bridge required but socat or /run/mira-proxy.sock missing" >&2; exit 125'
+        : 'echo "[mira] warning: egress proxy bridge unavailable (socat or socket missing); network remains isolated" >&2'
     const entrypointCmd = this.spec.egressSocketPath
-      ? 'trap "exit 0" TERM INT; if command -v socat >/dev/null 2>&1 && [ -S /run/mira-proxy.sock ]; then socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/mira-proxy.sock >/dev/null 2>&1 & fi; while :; do sleep 3600; done'
+      ? `trap "exit 0" TERM INT; if command -v socat >/dev/null 2>&1 && [ -S /run/mira-proxy.sock ]; then socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/mira-proxy.sock >/dev/null 2>&1 & else ${missingBridgeCmd}; fi; while :; do sleep 3600; done`
       : 'trap "exit 0" TERM INT; while :; do sleep 3600; done'
 
     const userFlags = resolveContainerUserFlags(

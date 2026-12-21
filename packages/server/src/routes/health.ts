@@ -4,24 +4,107 @@ import type { Bus } from '../bus/index.js'
 import { DURATION_BUCKETS_SECONDS } from '../metrics.js'
 import type { GatewayStats } from '../gateway/types.js'
 import { isProduction } from '../auth/dev-mode.js'
+import { choosePeerIP } from '../rate-limit.js'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', ''])
 
-function isLoopbackTokenRequest(c: Context): boolean {
+function normalizePeerIp(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim().toLowerCase()
+  if (!trimmed) return ''
+  const unbracketed =
+    trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
+  // Strip IPv4-mapped IPv6 prefix (::ffff:127.0.0.1 -> 127.0.0.1)
+  return unbracketed.startsWith('::ffff:') ? unbracketed.slice(7) : unbracketed
+}
+
+function isLoopbackIp(raw: string | null | undefined): boolean {
+  const ip = normalizePeerIp(raw)
+  if (!ip) return false
+  if (ip === '::1') return true
+  if (ip === '127.0.0.1') return true
+  const v4 = ip.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!v4) return false
+  return v4.slice(1).every((oct) => {
+    const n = Number(oct)
+    return n >= 0 && n <= 255
+  })
+}
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    const host = u.hostname.toLowerCase()
+    return host === 'localhost' || isLoopbackIp(host)
+  } catch {
+    return false
+  }
+}
+
+export function isLoopbackTokenRequest(
+  c: Context,
+  getBunServer?: () => ReturnType<typeof Bun.serve> | null,
+): boolean {
   if (isProduction()) return false
   if (process.env.MIRA_STRICT_AUTH === '1') return false
   const bindHost = (process.env.HOST ?? '').trim().toLowerCase()
   if (bindHost && !LOOPBACK_HOSTS.has(bindHost)) return false
-  // Refuse proxied/forwarded requests from external hosts
-  if (c.req.header('x-forwarded-for') || c.req.header('forwarded')) return false
+
+  // Reject cross-site browser requests and untrusted Origin headers.
+  const fetchSite = (c.req.header('sec-fetch-site') ?? '').trim().toLowerCase()
+  if (fetchSite === 'cross-site') return false
+  const origin = (c.req.header('origin') ?? '').trim()
+  if (origin && !isLoopbackOrigin(origin)) return false
+
+  // Determine peer strictly from the real TCP socket address (never Host / forwarding headers alone).
+  let socketPeer: string | null = null
+  try {
+    socketPeer = getBunServer?.()?.requestIP?.(c.req.raw as Request)?.address ?? null
+  } catch {
+    socketPeer = null
+  }
+  if (!socketPeer) return false
+
+  const trustProxy = process.env.MIRA_TRUST_PROXY === '1'
+  const forwardedFor = c.req.header('x-forwarded-for')
+  const forwarded = c.req.header('forwarded')
   const forwardedHost = (c.req.header('x-forwarded-host') ?? '').trim()
-  if (forwardedHost) return false
+
+  if (!trustProxy) {
+    // Reject any forwarded/proxied headers and require socket peer to be loopback.
+    if (forwardedFor || forwarded || forwardedHost) return false
+    if (!isLoopbackIp(socketPeer)) return false
+  } else {
+    // Even with a trusted reverse proxy, socket peer itself AND every proxy hop
+    // must be loopback — a client-injected left-most `127.0.0.1` in
+    // `X-Forwarded-For: 127.0.0.1, 203.0.113.9` must never pass.
+    if (!isLoopbackIp(socketPeer)) return false
+    if (forwarded) return false
+    if (forwardedFor) {
+      const hops = forwardedFor
+        .split(',')
+        .map((h) => h.trim())
+        .filter(Boolean)
+      if (hops.length === 0 || hops.some((hop) => !isLoopbackIp(hop))) return false
+    }
+    const realIp = (c.req.header('x-real-ip') ?? '').trim()
+    if (realIp && !isLoopbackIp(realIp)) return false
+    const clientIp = choosePeerIP({
+      trustProxy: true,
+      xForwardedFor: forwardedFor,
+      xRealIp: realIp || undefined,
+      socketPeer,
+    })
+    if (clientIp === 'unknown' || !isLoopbackIp(clientIp)) return false
+  }
+
+  // Defense-in-depth against DNS rebinding: Host (when sent) must also be loopback.
   const rawHost = (c.req.header('host') ?? '').split(',')[0].trim().toLowerCase()
   if (rawHost) {
     const bare = rawHost.startsWith('[')
       ? rawHost.replace(/\]:\d+$/, '').replace(/^\[|\]$/g, '')
       : rawHost.replace(/:\d+$/, '')
-    if (!LOOPBACK_HOSTS.has(bare)) return false
+    if (!LOOPBACK_HOSTS.has(bare) && !isLoopbackIp(bare)) return false
   }
   return true
 }
@@ -50,6 +133,7 @@ export function mountHealthRoutes(
     REQUIRED_TOKEN: string
     API_KEY_OWNERS: Map<string, string>
     CORS_ORIGIN_LIST: string[]
+    getBunServer?: () => ReturnType<typeof Bun.serve> | null
   },
 ) {
   const { GIT_SHA, STARTED_AT } = deps
@@ -63,7 +147,7 @@ export function mountHealthRoutes(
     }),
   )
   const handleDevTokenRequest = (c: Context) => {
-    if (!isLoopbackTokenRequest(c)) {
+    if (!isLoopbackTokenRequest(c, deps.getBunServer)) {
       return c.json({ ok: false, error: 'token endpoint is restricted to local development' }, 403)
     }
     c.header('Cache-Control', 'no-store')

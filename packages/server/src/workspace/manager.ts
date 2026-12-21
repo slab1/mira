@@ -37,6 +37,7 @@ import {
   type WorkspaceRolePolicy,
 } from './context.js'
 import {
+  attachL5LeaseStore,
   authorizeAndIssueL5Lease,
   revokeL5Lease,
   type L5MaintainerLease,
@@ -106,6 +107,7 @@ export class WorkspaceManager {
     )
     if (opts.db) {
       isolationAudit.attach({ db: opts.db })
+      attachL5LeaseStore(opts.db)
     }
   }
 
@@ -402,6 +404,7 @@ export class WorkspaceManager {
       actorId: opts.actorId,
       actorRole: opts.actorRole,
       branch: opts.branch,
+      sessionId: opts.sessionId ?? null,
       optIn: opts.optIn,
       ttlMs: opts.ttlMs,
     })
