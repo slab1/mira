@@ -263,6 +263,12 @@ describe('EvolutionCoordinator playbook proposal end-to-end lifecycle', () => {
     const baseline = (await loadPlaybookById('repository-audit', playbooksDir, db))!
     const baseVersion = baseline.def.version
 
+    db.sqlite
+      .prepare(
+        'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id) VALUES (?,?,?,?,?,?,?)',
+      )
+      .run('sess-evo-http-1', 't', 'm', 'p', Date.now(), Date.now(), 'operator-author')
+
     saveMissionProofBundle(db, {
       id: 'proof-fail-http-1',
       sessionID: 'sess-evo-http-1',
@@ -330,9 +336,7 @@ describe('EvolutionCoordinator playbook proposal end-to-end lifecycle', () => {
     expect(synthCycle!.state).toBe('APPROVAL_PENDING')
     expect(synthCycle!.artifactHash).toBe(synthJson.revision.artifactHash)
     expect(ledger.history(synthJson.revision.id).length).toBeGreaterThanOrEqual(1)
-    expect(
-      publishedEvents.some((e) => e.type === 'evolution.playbook_proposal_created'),
-    ).toBe(true)
+    expect(publishedEvents.some((e) => e.type === 'evolution.playbook_proposal_created')).toBe(true)
 
     // 2. Self-approval rejected and cycle stays APPROVAL_PENDING
     const selfRes = await app.request(
@@ -369,7 +373,10 @@ describe('EvolutionCoordinator playbook proposal end-to-end lifecycle', () => {
       {
         method: 'POST',
         headers: { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'restore', rationale: 'Rollback via HTTP governance route' }),
+        body: JSON.stringify({
+          action: 'restore',
+          rationale: 'Rollback via HTTP governance route',
+        }),
       },
     )
     expect(restoreRes.status).toBe(200)

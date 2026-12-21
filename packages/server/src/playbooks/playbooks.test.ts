@@ -729,6 +729,11 @@ describe('Governance Lifecycle, RBAC & HTTP Routes', () => {
     expect(emptyRes.status).toBe(404)
 
     // Persist a real failed proof bundle (fabricated citation + missing hypothesis separation)
+    db.sqlite
+      .prepare(
+        'INSERT INTO sessions (id, title, model, provider, created_at, updated_at, owner_id) VALUES (?,?,?,?,?,?,?)',
+      )
+      .run('sess-fail-debug-1', 't', 'm', 'p', Date.now(), Date.now(), 'alice')
     const loadedDebug = (await loadPlaybooks(tempDir, db)).get('debugging')!
     await evaluateAndPersistProof(db, {
       sessionID: 'sess-fail-debug-1',
