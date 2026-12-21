@@ -69,6 +69,7 @@ export const PlaybookProofCriteriaSchema = z.object({
         'test_exit_codes',
         'scoped_diff_verified',
         'build_and_test_verified',
+        'steps_completed',
       ]),
     )
     .default(['zero_mutations']),

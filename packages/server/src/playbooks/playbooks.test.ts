@@ -927,3 +927,43 @@ describe('proof security_boundaries_checked and confirmed sections (evidence bas
     expect((await run(d, calls, fabricated)).confirmed_vs_hypothesis).toBe(false)
   })
 })
+
+describe('proof steps_completed (observe-only ledger)', () => {
+  const pb = (checks: string[]) =>
+    ({
+      id: 'x',
+      version: '1',
+      toolbox: {},
+      steps: [
+        { id: 's1', requiredTools: ['read'] },
+        { id: 's2', requiredTools: ['grep'] },
+      ],
+      proof: { requiredChecks: checks },
+    }) as unknown as import('./types.js').PlaybookDef
+  const run = (checks: string[], toolCalls: any[]) =>
+    evaluatePlaybookProof({
+      sessionID: 's',
+      playbook: pb(checks),
+      playbookHash: 'h',
+      mutatingToolCallCount: 0,
+      toolCalls,
+      gitDiffEmpty: true,
+      cwd: '/repo',
+    })
+  const call = (tool: string) => ({ tool, args: {}, result: 'ok', status: 'ok' })
+
+  test('records step states always; fails the check only when the playbook requires it', async () => {
+    const partial = await run(['zero_mutations'], [call('read')])
+    const steps = JSON.parse(partial.telemetryJson).steps as Array<{ id: string; state: string }>
+    expect(steps.map((s) => s.state)).toEqual(['completed', 'incomplete'])
+    expect(JSON.parse(partial.checksJson).steps_completed).toBeUndefined()
+
+    const enforced = await run(['steps_completed'], [call('read')])
+    expect(JSON.parse(enforced.checksJson).steps_completed).toBe(false)
+    expect(JSON.parse(enforced.unresolvedRisksJson).join(' ')).toContain('s2')
+    expect(
+      JSON.parse((await run(['steps_completed'], [call('read'), call('grep')])).checksJson)
+        .steps_completed,
+    ).toBe(true)
+  })
+})

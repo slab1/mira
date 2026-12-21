@@ -92,7 +92,8 @@ function parseGrepHit(line: string): { path: string; line: number } | null {
   return null
 }
 
-function failed(tc: EvidenceToolCall): boolean {
+/** A call counts as evidence only when it neither errored nor returned `{ok:false}`. */
+export function toolCallFailed(tc: EvidenceToolCall): boolean {
   if (tc.status === 'error') return true
   const r = asObject(tc.result)
   return r?.ok === false || r?.isError === true
@@ -101,7 +102,7 @@ function failed(tc: EvidenceToolCall): boolean {
 export function buildEvidenceLedger(toolCalls: EvidenceToolCall[], cwd: string): EvidenceRecord[] {
   const out: EvidenceRecord[] = []
   for (const tc of toolCalls) {
-    if (failed(tc)) continue
+    if (toolCallFailed(tc)) continue
     const args = asObject(tc.args) ?? {}
     const result = asObject(tc.result)
     if (tc.tool === 'read') {

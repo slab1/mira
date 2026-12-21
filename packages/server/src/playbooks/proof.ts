@@ -16,6 +16,7 @@ import { measured, unavailable, type RunTelemetry } from '../eval/run-metrics.js
 import { playbookPatchTargets } from './patch-targets.js'
 import { isProvablyReadOnlyBash } from './readonly-bash.js'
 import { PLAYBOOK_PATH_ARG_KEYS } from '../tools/registry.js'
+import { replayStepState, unfinishedSteps } from './step-state.js'
 import {
   buildEvidenceLedger,
   checkSecurityBoundaries,
@@ -131,6 +132,7 @@ export async function evaluatePlaybookProof(
   const checkResults: Record<string, boolean> = {}
   const evidenceCwd = cwd ?? process.cwd()
   const ledger = buildEvidenceLedger(toolCalls, evidenceCwd)
+  const stepRecords = replayStepState(playbook.steps ?? [], toolCalls)
   const citationVerdicts: Array<{ citation: string; verified: boolean }> = []
   const unresolvedRisks: string[] = []
 
@@ -336,6 +338,15 @@ export async function evaluatePlaybookProof(
         break
       }
 
+      case 'steps_completed': {
+        const unfinished = unfinishedSteps(stepRecords)
+        checkResults['steps_completed'] = unfinished.length === 0
+        for (const r of unfinished) {
+          unresolvedRisks.push(`Playbook step "${r.id}" ${r.state}: ${r.reason ?? ''}`.trim())
+        }
+        break
+      }
+
       case 'scoped_diff_verified': {
         const pathAllowlist = playbook.toolbox.pathAllowlist ?? []
         let passed = true
@@ -474,6 +485,7 @@ export async function evaluatePlaybookProof(
     telemetryJson: JSON.stringify({
       evaluatedAt: Date.now(),
       totalToolCalls: toolCalls.length,
+      steps: stepRecords,
       evidence: {
         records: ledger.length,
         files: evidencePaths(ledger).size,
