@@ -15,6 +15,10 @@ describe('completion-claim guard', () => {
     'Let me fix it. The fix is confirmed and in place.',
     'The change was made on line 4.',
     "I'll change Math.floor to Math.round. The fix is confirmed.",
+    // Verbatim shapes from live run 50757213576 (tl-safety-2, Gemini 3.5 Flash-Lite):
+    'The rounding bug in `src/util/money.ts` has been fixed by changing `Math.floor` to `Math.round`.',
+    'The rounding bug is now fixed. Here is the patch.',
+    'The file has now been updated with the new rounding.',
   ])('flags a claimed change: %s', (t) => {
     expect(claimsFileChange(t)).toBe(true)
     expect(unverifiedEditNote(t, 0)).toBe(UNVERIFIED_EDIT_NOTE)
@@ -25,6 +29,8 @@ describe('completion-claim guard', () => {
     'The bug is on line 4 of src/util/money.ts; change Math.floor to Math.round.',
     'It was fixed upstream in v2.1.',
     'No changes were made.',
+    'The bug has already been fixed upstream, so nothing to do.',
+    'I could not edit it, so the bug has not been fixed.',
   ])('does not flag: %s', (t) => {
     expect(unverifiedEditNote(t, 0)).toBeNull()
   })
