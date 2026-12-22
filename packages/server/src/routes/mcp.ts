@@ -34,6 +34,8 @@ const mcpCreateSchema = z
   })
 const mcpToggleSchema = z.object({ enabled: z.boolean() })
 
+import { adminGate } from '../auth/admin-gate.js'
+
 export function mountMcpRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   mcp: MCPManager,
@@ -80,6 +82,8 @@ export function mountMcpRoutes(
     return c.json({ query: rawQ, count: servers.length, servers })
   })
   app.post('/mcp/marketplace/:name', async (c: Context) => {
+    const denied = adminGate(c, inboundDeps, 'changing MCP servers')
+    if (denied) return denied
     const rawName = c.req.param('name')
     if (!rawName) return c.json({ error: 'not found' }, 404)
     const entry = getMarketplaceEntry(rawName)
@@ -95,6 +99,8 @@ export function mountMcpRoutes(
     }
   })
   app.post('/mcp', async (c: Context) => {
+    const denied = adminGate(c, inboundDeps, 'changing MCP servers')
+    if (denied) return denied
     const parsed = mcpCreateSchema.safeParse((await c.req.json().catch(() => null)) as JsonValue)
     if (!parsed.success)
       return c.json(
@@ -123,6 +129,8 @@ export function mountMcpRoutes(
     }
   })
   app.delete('/mcp/:name', async (c: Context) => {
+    const denied = adminGate(c, inboundDeps, 'changing MCP servers')
+    if (denied) return denied
     const rawName = c.req.param('name')
     if (!rawName) return c.json({ error: 'not found' }, 404)
     const name = rawName
@@ -135,6 +143,8 @@ export function mountMcpRoutes(
     }
   })
   app.patch('/mcp/:name', async (c: Context) => {
+    const denied = adminGate(c, inboundDeps, 'changing MCP servers')
+    if (denied) return denied
     const rawName = c.req.param('name')
     if (!rawName) return c.json({ error: 'not found' }, 404)
     const name = rawName

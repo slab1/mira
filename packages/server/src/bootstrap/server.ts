@@ -389,7 +389,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
     workspaceManager,
   })
-  mountConfigRoutes(app, { bus, gateway })
+  mountConfigRoutes(app, { bus, gateway, resolveOwner, resolveRole, bearerOf })
   mountToolsRoutes(app, {
     tools,
     permissions: services.permissions,
