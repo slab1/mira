@@ -476,7 +476,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   })
 
   if (shadow) {
-    mountShadowRoutes(app, { shadow })
+    mountShadowRoutes(app, { shadow, resolveOwner, resolveRole, bearerOf })
   }
 
   mountCoordinationRoutes(app, {

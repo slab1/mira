@@ -21,12 +21,13 @@
  */
 
 import type { Hono } from 'hono'
+import { adminGate, type AdminGateDeps } from '../auth/admin-gate.js'
 import type { ShadowMira } from '../shadow/shadow.js'
 import { VariantWorkspace } from '../patching/governance/variant.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 
-export interface ShadowRouteDeps {
+export interface ShadowRouteDeps extends AdminGateDeps {
   shadow: ShadowMira
   repoRoot?: string
   workspaceManager?: WorkspaceManager
@@ -37,6 +38,15 @@ export function mountShadowRoutes(
   deps: ShadowRouteDeps,
 ) {
   const { shadow } = deps
+
+  // /shadow/start can materialize a patched tree and execute checks inside it, and
+  // /shadow/:id/compare re-runs benchmarks: admin only when a credential resolves.
+  app.use('/shadow/*', async (c, next) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') return next()
+    const denied = adminGate(c, deps, 'running shadow benchmarks')
+    if (denied) return denied
+    return next()
+  })
 
   // ── GET /shadow/health ─────────────────────────────────────────────
   // Must be registered before /shadow/:id to avoid param capture
