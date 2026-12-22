@@ -26,15 +26,27 @@ export class ProposalStore {
         pr_url TEXT,
         reason TEXT,
         "change" TEXT,
-        canary_config TEXT
+        canary_config TEXT,
+        workspace_id TEXT,
+        project_id TEXT,
+        base_branch TEXT,
+        assigned_actor TEXT
       );
     `)
-    // Idempotent column adds for DBs created before reason/change/canary_config
+    // Idempotent column adds for DBs created before reason/change/canary_config/workspace_id/project_id/base_branch/assigned_actor
     // were persisted (same pattern as storage/db.ts addColumn — SQLite has no
     // ADD COLUMN IF NOT EXISTS). canary_config without this column meant a
     // reloaded proposal always had `canaryConfig === undefined`, so the canary
     // stage blocked forever on "no SLO thresholds configured".
-    for (const col of ['reason', 'change', 'canary_config']) {
+    for (const col of [
+      'reason',
+      'change',
+      'canary_config',
+      'workspace_id',
+      'project_id',
+      'base_branch',
+      'assigned_actor',
+    ]) {
       try {
         this.db.sqlite.exec(
           `ALTER TABLE patch_proposals ADD COLUMN ${col === 'change' ? '"change"' : col} TEXT;`,
@@ -53,8 +65,8 @@ export class ProposalStore {
     this.db.sqlite
       .prepare(
         `
-      INSERT INTO patch_proposals (id, patch_id, pain_point, target_file, kind, severity, score, state, metadata, created_at, updated_at, promoted_at, rolled_back_at, pr_url, reason, "change", canary_config)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO patch_proposals (id, patch_id, pain_point, target_file, kind, severity, score, state, metadata, created_at, updated_at, promoted_at, rolled_back_at, pr_url, reason, "change", canary_config, workspace_id, project_id, base_branch, assigned_actor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -75,6 +87,10 @@ export class ProposalStore {
         proposal.reason,
         proposal.change,
         proposal.canaryConfig ? JSON.stringify(proposal.canaryConfig) : null,
+        proposal.workspaceId ?? null,
+        proposal.projectId ?? null,
+        proposal.baseBranch ?? null,
+        proposal.assignedActor ? JSON.stringify(proposal.assignedActor) : null,
       )
   }
 
@@ -87,7 +103,7 @@ export class ProposalStore {
     this.db.sqlite
       .prepare(
         `
-      UPDATE patch_proposals SET state = ?, metadata = COALESCE(?, metadata), updated_at = ?, promoted_at = ?, rolled_back_at = ?, pr_url = ?, canary_config = COALESCE(?, canary_config) WHERE id = ?
+      UPDATE patch_proposals SET state = ?, metadata = COALESCE(?, metadata), updated_at = ?, promoted_at = ?, rolled_back_at = ?, pr_url = ?, canary_config = COALESCE(?, canary_config), workspace_id = COALESCE(?, workspace_id), project_id = COALESCE(?, project_id), base_branch = COALESCE(?, base_branch), assigned_actor = COALESCE(?, assigned_actor) WHERE id = ?
     `,
       )
       .run(
@@ -98,6 +114,10 @@ export class ProposalStore {
         patch.rolledBackAt ?? null,
         patch.prUrl ?? null,
         patch.canaryConfig ? JSON.stringify(patch.canaryConfig) : null,
+        patch.workspaceId ?? null,
+        patch.projectId ?? null,
+        patch.baseBranch ?? null,
+        patch.assignedActor ? JSON.stringify(patch.assignedActor) : null,
         id,
       )
   }
@@ -142,7 +162,19 @@ export class ProposalStore {
       ...(row.canary_config
         ? { canaryConfig: JSON.parse(row.canary_config) as PatchProposal['canaryConfig'] }
         : {}),
+      ...(row.workspace_id ? { workspaceId: row.workspace_id } : {}),
+      ...(row.project_id ? { projectId: row.project_id } : {}),
+      ...(row.base_branch ? { baseBranch: row.base_branch } : {}),
+      ...(row.assigned_actor ? { assignedActor: safeJsonParse(row.assigned_actor) } : {}),
     }
+  }
+}
+
+function safeJsonParse(raw: string): PatchProposal['assignedActor'] | undefined {
+  try {
+    return JSON.parse(raw) as PatchProposal['assignedActor']
+  } catch {
+    return undefined
   }
 }
 
@@ -165,4 +197,8 @@ interface ProposalRow {
   reason?: string
   change?: string
   canary_config?: string | null
+  workspace_id?: string | null
+  project_id?: string | null
+  base_branch?: string | null
+  assigned_actor?: string | null
 }

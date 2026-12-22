@@ -385,6 +385,27 @@ export type L5LeaseSummary = {
   expired: boolean
 }
 
+export type AutopilotWorkspaceSummary = {
+  workspaceId: string
+  projectId: string
+  projectName?: string
+  branch: string
+  isolationMode: string
+  rolePolicy: string
+  autonomyLevel?: string | null
+  status: string
+  isMiraCoreDev?: boolean
+  expiresAt?: number | null
+}
+
+export type AutopilotWorkspaceState = {
+  workspaceId: string | null
+  baseBranch?: string | null
+  valid: boolean
+  reason?: string
+  workspace: AutopilotWorkspaceSummary | null
+}
+
 export type PlaybookSummary = {
   id: string
   version: string
@@ -1287,6 +1308,55 @@ export const rpc = {
       `/workspaces/mira-dev/${encodeURIComponent(workspaceOrLeaseId)}/revoke`,
       { method: 'POST', body: JSON.stringify({ reason }) },
     ),
+
+  getAutopilotWorkspace: async (): Promise<AutopilotWorkspaceState> => {
+    const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace')
+    return {
+      workspaceId: res.workspaceId ?? null,
+      baseBranch: res.baseBranch ?? null,
+      valid: res.valid !== false,
+      reason: res.reason,
+      workspace: res.workspace ?? null,
+    }
+  },
+
+  assignAutopilotWorkspace: async (
+    workspaceId: string | null,
+    opts?: { baseBranch?: string | null },
+  ): Promise<AutopilotWorkspaceState> => {
+    if (workspaceId === null) {
+      const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace', {
+        method: 'DELETE',
+      })
+      return {
+        workspaceId: res.workspaceId ?? null,
+        baseBranch: res.baseBranch ?? null,
+        valid: true,
+        workspace: res.workspace ?? null,
+      }
+    }
+    const res = await req<AutopilotWorkspaceState & { ok?: boolean; error?: string }>(
+      '/autopilot/workspace',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workspaceId,
+          ...(opts?.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+        }),
+      },
+    )
+    return {
+      workspaceId: res.workspaceId ?? null,
+      baseBranch: res.baseBranch ?? null,
+      valid: true,
+      workspace: res.workspace ?? null,
+    }
+  },
+
+  listAgentWorkspaces: async (): Promise<AutopilotWorkspaceSummary[]> => {
+    const res = await req<{ workspaces?: AutopilotWorkspaceSummary[] }>('/workspaces/agents')
+    return res.workspaces ?? []
+  },
 
   listPlaybooks: async (): Promise<PlaybookSummary[]> => {
     const res = await req<{ playbooks?: PlaybookSummary[] }>('/playbooks')

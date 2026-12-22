@@ -3008,6 +3008,10 @@ export const api = {
       status?: string
       nextRunAt?: string | null
       lastRunAt?: string | null
+      assignedWorkspaceId?: string | null
+      assignedWorkspaceValid?: boolean
+      assignedWorkspaceReason?: string | null
+      assignedWorkspaceBaseBranch?: string | null
       scheduler?: {
         started?: boolean
         running?: string[]
@@ -3021,6 +3025,10 @@ export const api = {
         status: raw.status ?? 'idle',
         nextRunAt: raw.nextRunAt ?? undefined,
         lastRunAt: raw.lastRunAt ?? undefined,
+        assignedWorkspaceId: raw.assignedWorkspaceId ?? null,
+        assignedWorkspaceValid: raw.assignedWorkspaceValid,
+        assignedWorkspaceReason: raw.assignedWorkspaceReason ?? null,
+        assignedWorkspaceBaseBranch: raw.assignedWorkspaceBaseBranch ?? null,
       }
     }
     const status = s.started ? (s.running && s.running.length > 0 ? 'running' : 'idle') : 'stopped'
@@ -3038,7 +3046,54 @@ export const api = {
       running: s.running,
       lastRunAt: raw.lastRunAt ?? (lastMs ? new Date(lastMs).toISOString() : undefined),
       nextRunAt: raw.nextRunAt ?? (nextMs ? new Date(nextMs).toISOString() : undefined),
+      assignedWorkspaceId: raw.assignedWorkspaceId ?? null,
+      assignedWorkspaceValid: raw.assignedWorkspaceValid,
+      assignedWorkspaceReason: raw.assignedWorkspaceReason ?? null,
+      assignedWorkspaceBaseBranch: raw.assignedWorkspaceBaseBranch ?? null,
     }
+  },
+  getAutopilotWorkspace: async (): Promise<AutopilotWorkspaceState> => {
+    const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace')
+    return {
+      workspaceId: res.workspaceId ?? null,
+      baseBranch: res.baseBranch ?? null,
+      valid: res.valid !== false,
+      reason: res.reason,
+      workspace: res.workspace ?? null,
+    }
+  },
+  assignAutopilotWorkspace: async (
+    workspaceId: string | null,
+    opts?: { baseBranch?: string | null },
+  ): Promise<AutopilotWorkspaceState> => {
+    if (workspaceId === null) {
+      const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace', {
+        method: 'DELETE',
+      })
+      return {
+        workspaceId: res.workspaceId ?? null,
+        baseBranch: res.baseBranch ?? null,
+        valid: true,
+        workspace: res.workspace ?? null,
+      }
+    }
+    const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId,
+        ...(opts?.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
+      }),
+    })
+    return {
+      workspaceId: res.workspaceId ?? null,
+      baseBranch: res.baseBranch ?? null,
+      valid: true,
+      workspace: res.workspace ?? null,
+    }
+  },
+  listAgentWorkspaces: async (): Promise<AutopilotWorkspaceSummary[]> => {
+    const res = await req<{ workspaces?: AutopilotWorkspaceSummary[] }>('/workspaces/agents')
+    return res.workspaces ?? []
   },
   getLearningLastEvalDelta: async (): Promise<EvalDelta> => {
     const r = await req<{
@@ -3848,12 +3903,35 @@ export function createSocket(handlers: Partial<WSEvents> = {}): {
 }
 
 // ── Autopilot / eval types
+export type AutopilotWorkspaceSummary = {
+  workspaceId: string
+  projectId: string
+  projectName?: string
+  branch: string
+  isolationMode: string
+  rolePolicy: string
+  autonomyLevel?: string | null
+  status: string
+  isMiraCoreDev?: boolean
+  expiresAt?: number | null
+}
+export type AutopilotWorkspaceState = {
+  workspaceId: string | null
+  baseBranch?: string | null
+  valid: boolean
+  reason?: string
+  workspace: AutopilotWorkspaceSummary | null
+}
 export type SchedulerStatus = {
   status: string
   nextRunAt?: string
   lastRunAt?: string
   started?: boolean
   running?: string[]
+  assignedWorkspaceId?: string | null
+  assignedWorkspaceValid?: boolean
+  assignedWorkspaceReason?: string | null
+  assignedWorkspaceBaseBranch?: string | null
 }
 export type EvalDelta = {
   delta: number

@@ -1,8 +1,16 @@
 import type { PatchProposal } from './types.js'
 import { createPullRequestForPatch } from '../autopilot.js'
+import type { WorkspaceManager } from '../../workspace/manager.js'
 
 export class Promoter {
-  constructor(private rootDir: string) {}
+  private workspaceManager?: WorkspaceManager
+
+  constructor(
+    private rootDir: string,
+    opts?: { workspaceManager?: WorkspaceManager },
+  ) {
+    this.workspaceManager = opts?.workspaceManager
+  }
 
   /**
    * `applied: true` means the change was HANDED OFF as a pull request (`outcome: 'pr-opened'`). It does
@@ -15,9 +23,9 @@ export class Promoter {
     outcome?: 'pr-opened' | 'not-promoted'
     prUrl?: string
     reason?: string
+    workspaceId?: string
+    projectId?: string
   }> {
-    // Placeholder promotion: create PR via autopilot if enabled
-    // Real implementation would apply patch to production
     const result = await createPullRequestForPatch({
       repoRoot: this.rootDir,
       files: proposal.targetFile ? [proposal.targetFile] : [],
@@ -26,11 +34,17 @@ export class Promoter {
       change: proposal.change,
       patchId: proposal.patchId,
       provenance: 'governance',
+      workspaceId: proposal.workspaceId,
+      workspaceManager: this.workspaceManager,
+      actor: proposal.assignedActor,
+      baseBranch: proposal.baseBranch,
     })
     return {
       applied: result.created,
       outcome: result.created ? 'pr-opened' : 'not-promoted',
       prUrl: result.prUrl,
+      ...(result.workspaceId ? { workspaceId: result.workspaceId } : {}),
+      ...(result.projectId ? { projectId: result.projectId } : {}),
       // Never return a refusal without a cause — the gate reports this to the
       // operator, and an unexplained `applied:false` is unactionable.
       ...(result.created ? {} : { reason: result.reason ?? 'promotion not applied' }),

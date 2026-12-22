@@ -77,7 +77,9 @@ import { writeFinding } from '../tools/findings.js'
 import { createPolicyEngine } from '../policy/engine.js'
 import { mountEvolutionProposalRoutes } from '../routes/evolution.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import { isProduction } from '../auth/dev-mode.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
+import type { WorkspaceActor } from '../workspace/permissions.js'
 import type { Bus } from '../bus/index.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
@@ -117,6 +119,7 @@ export interface LearningSystem {
   goals: GoalStore
   policyEngine: ReturnType<typeof createPolicyEngine>
   rootDir: string
+  workspaceManager?: WorkspaceManager
   gateway?: Gateway
   db?: MiraDB
   bus?: Bus
@@ -134,9 +137,64 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
 
   const usage = new UsageLearner({ bus: deps.bus, db: deps.db })
 
+  let persistedBinding: {
+    workspaceId?: string
+    actor?: WorkspaceActor
+    baseBranch?: string
+  } = {}
+  if (deps.db?.sqlite) {
+    try {
+      deps.db.sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS autopilot_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      const bindingRow = deps.db.sqlite
+        .prepare(`SELECT value FROM autopilot_settings WHERE key = ?`)
+        .get('assigned_workspace_binding') as { value: string } | undefined
+      if (bindingRow?.value) {
+        try {
+          const parsed = JSON.parse(bindingRow.value) as {
+            workspaceId?: string
+            actor?: WorkspaceActor
+            baseBranch?: string
+          }
+          if (parsed?.workspaceId?.trim()) {
+            persistedBinding = {
+              workspaceId: parsed.workspaceId.trim(),
+              actor: parsed.actor,
+              baseBranch: parsed.baseBranch?.trim() || undefined,
+            }
+          }
+        } catch {}
+      }
+      if (!persistedBinding.workspaceId) {
+        const row = deps.db.sqlite
+          .prepare(`SELECT value FROM autopilot_settings WHERE key = ?`)
+          .get('assigned_workspace_id') as { value: string } | undefined
+        if (row?.value?.trim()) {
+          persistedBinding = { workspaceId: row.value.trim() }
+        }
+      }
+    } catch {}
+  }
+
   const improvement = new ImprovementEngine(
-    { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway, coordinator: deps.coordinator },
-    { rootDir: repoRoot },
+    {
+      bus: deps.bus,
+      db: deps.db,
+      knowledge,
+      gateway: deps.gateway,
+      coordinator: deps.coordinator,
+      workspaceManager: deps.workspaceManager,
+    },
+    {
+      rootDir: repoRoot,
+      workspaceId: persistedBinding.workspaceId,
+      workspaceActor: persistedBinding.actor,
+    },
   )
 
   const agentMetrics = createAgentMetrics({ db: deps.db })
@@ -160,6 +218,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
     db: deps.db,
     bus: deps.bus,
     rootDir: repoRoot,
+    workspaceManager: deps.workspaceManager,
     // Promotion applies a real change, so it requires an authoritative human
     // approval bound to the exact diff. Content-addressed: the artifact is
     // hashed here and matched against approvals recorded by the ApprovalGate.
@@ -304,8 +363,21 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
   })
 
   const patching = createPatchingSystem(
-    { bus: deps.bus, db: deps.db, knowledge, gateway: deps.gateway, governance },
-    { rootDir: repoRoot, autoPatch: true },
+    {
+      bus: deps.bus,
+      db: deps.db,
+      knowledge,
+      gateway: deps.gateway,
+      governance,
+      workspaceManager: deps.workspaceManager,
+    },
+    {
+      rootDir: repoRoot,
+      autoPatch: true,
+      workspaceId: persistedBinding.workspaceId,
+      workspaceActor: persistedBinding.actor,
+      workspaceBaseBranch: persistedBinding.baseBranch,
+    },
   )
 
   const scheduler = new LearningScheduler({
@@ -333,6 +405,7 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
     goals,
     policyEngine,
     rootDir: repoRoot,
+    workspaceManager: deps.workspaceManager,
     gateway: deps.gateway,
     db: deps.db,
     bus: deps.bus,
@@ -346,6 +419,7 @@ export function mountLearningRoutes(
   auth?: {
     resolveOwner?: (token: string) => string | undefined
     resolveRole?: (token: string) => import('../auth/roles.js').Role
+    orgOfOwner?: (owner: string | null | undefined) => string | undefined
     requireAuth?: boolean
   },
 ): void {
@@ -534,14 +608,233 @@ export function mountLearningRoutes(
 
   app.get('/learning/status', (c) => {
     const { top, bottom } = rankByUtility(system.knowledge)
+    const assigned = system.patching.getAssignedWorkspace()
     return c.json({
       scheduler: system.scheduler.status(),
       knowledge: { size: system.knowledge.size(), tiers: ['episodic', 'semantic', 'procedural'] },
       usage: system.usage.getStats(),
+      assignedWorkspaceId: assigned.workspaceId,
+      assignedWorkspaceValid: assigned.valid,
+      assignedWorkspaceReason: assigned.reason ?? null,
+      assignedWorkspaceBaseBranch: assigned.baseBranch ?? null,
       // Phase 4 surfacing: utility feedback made visible (top 3 / bottom 3)
       topPerforming: top,
       worstPerforming: bottom,
     })
+  })
+
+  // Autopilot assigned workspace — lets operators explicitly bind or clear the
+  // isolated workspace that Autopilot's patching/PR agent may operate inside.
+  const autopilotActor = (c: {
+    req: { header: (n: string) => string | undefined }
+    json: (body: Record<string, unknown>, status: 401) => Response
+  }): { err: Response | null; actor?: WorkspaceActor } => {
+    const enforce = Boolean(auth?.requireAuth || auth?.resolveOwner || isProduction())
+    const raw = c.req.header('Authorization') ?? ''
+    const token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim()
+    const owner = token ? auth?.resolveOwner?.(token) : undefined
+    const role = token ? auth?.resolveRole?.(token) : undefined
+    const orgId = owner ? auth?.orgOfOwner?.(owner) : undefined
+    if (enforce && !owner) {
+      return { err: c.json({ error: 'Authentication required' }, 401) }
+    }
+    if (!owner && !role && !enforce) return { err: null, actor: undefined }
+    return {
+      err: null,
+      actor: {
+        ownerId: owner ?? null,
+        orgId: orgId ?? null,
+        role: role ?? null,
+        ownershipEnabled: Boolean(auth?.resolveOwner),
+      },
+    }
+  }
+
+  const canActorAccessBinding = (
+    actor: WorkspaceActor | undefined,
+    binding: { workspaceId: string | null; actor?: WorkspaceActor },
+  ): boolean => {
+    if (!binding.workspaceId) return true
+    if (!actor?.ownershipEnabled || !actor.ownerId || actor.role === 'admin') return true
+    if (!binding.actor?.ownerId) return true
+    if (binding.actor.ownerId === actor.ownerId) return true
+    if (binding.actor.orgId && actor.orgId && binding.actor.orgId === actor.orgId) return true
+    return false
+  }
+
+  const persistAssignedWorkspace = (binding: {
+    workspaceId: string | null
+    actor?: WorkspaceActor
+    baseBranch?: string | null
+  }) => {
+    const sqlite = system.db?.sqlite
+    if (!sqlite) return
+    try {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS autopilot_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      if (binding.workspaceId === null) {
+        sqlite.prepare(`DELETE FROM autopilot_settings WHERE key = ?`).run('assigned_workspace_id')
+        sqlite
+          .prepare(`DELETE FROM autopilot_settings WHERE key = ?`)
+          .run('assigned_workspace_binding')
+      } else {
+        const now = Date.now()
+        sqlite
+          .prepare(
+            `INSERT INTO autopilot_settings (key, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+          .run('assigned_workspace_id', binding.workspaceId, now)
+        sqlite
+          .prepare(
+            `INSERT INTO autopilot_settings (key, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+          .run(
+            'assigned_workspace_binding',
+            JSON.stringify({
+              workspaceId: binding.workspaceId,
+              actor: binding.actor,
+              baseBranch: binding.baseBranch ?? undefined,
+              assignedAt: now,
+            }),
+            now,
+          )
+      }
+    } catch {}
+  }
+
+  app.get('/autopilot/workspace', (c) => {
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    const binding = system.patching.getAssignedBinding()
+    if (!canActorAccessBinding(actor, binding)) {
+      return c.json({
+        ok: true,
+        workspaceId: null,
+        baseBranch: null,
+        valid: true,
+        workspace: null,
+      })
+    }
+    const current = system.patching.getAssignedWorkspace(actor)
+    return c.json({
+      ok: true,
+      workspaceId: current.workspaceId,
+      baseBranch: current.baseBranch ?? null,
+      valid: current.valid,
+      ...(current.reason ? { reason: current.reason } : {}),
+      workspace: current.workspace
+        ? {
+            workspaceId: current.workspace.workspaceId,
+            projectId: current.workspace.projectId,
+            projectName: current.workspace.projectName,
+            branch: current.workspace.branch,
+            isolationMode: current.workspace.isolationMode,
+            rolePolicy: current.workspace.rolePolicy,
+            autonomyLevel: current.workspace.autonomyLevel ?? null,
+            status: current.workspace.status,
+            isMiraCoreDev: Boolean(current.workspace.isMiraCoreDev),
+            expiresAt: current.workspace.expiresAt ?? null,
+          }
+        : null,
+    })
+  })
+
+  app.post('/autopilot/workspace', async (c) => {
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    if (actor?.role === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    let body: { workspaceId?: string | null; baseBranch?: string | null } = {}
+    try {
+      body = (await c.req.json()) as { workspaceId?: string | null; baseBranch?: string | null }
+    } catch {
+      return c.json({ error: 'invalid JSON body' }, 400)
+    }
+    const raw = body.workspaceId
+    if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+      return c.json({ error: 'workspaceId must be a string or null' }, 400)
+    }
+    const rawBaseBranch = body.baseBranch
+    if (rawBaseBranch !== null && rawBaseBranch !== undefined && typeof rawBaseBranch !== 'string') {
+      return c.json({ error: 'baseBranch must be a string or null' }, 400)
+    }
+    const currentBinding = system.patching.getAssignedBinding()
+    if (currentBinding.workspaceId && !canActorAccessBinding(actor, currentBinding)) {
+      return c.json(
+        {
+          ok: false,
+          error: 'Access denied: Autopilot workspace is currently bound to another owner or organization',
+        },
+        403,
+      )
+    }
+    const targetId = raw === undefined || raw === null || raw.trim() === '' ? null : raw.trim()
+    const targetBaseBranch =
+      rawBaseBranch === undefined || rawBaseBranch === null || rawBaseBranch.trim() === ''
+        ? undefined
+        : rawBaseBranch.trim()
+    const result = system.patching.assignWorkspace(targetId, actor, {
+      baseBranch: targetBaseBranch,
+    })
+    if (!result.ok) {
+      const status = result.reason?.includes('Access denied')
+        ? 403
+        : result.reason?.includes('not found')
+          ? 404
+          : 400
+      return c.json({ ok: false, error: result.reason ?? 'failed to assign workspace' }, status)
+    }
+    system.improvement.setAssignedWorkspace(result.workspaceId, result.workspaceId ? actor : undefined)
+    persistAssignedWorkspace({
+      workspaceId: result.workspaceId,
+      actor: result.workspaceId ? actor : undefined,
+      baseBranch: result.baseBranch ?? null,
+    })
+    return c.json({
+      ok: true,
+      workspaceId: result.workspaceId,
+      baseBranch: result.baseBranch ?? null,
+      workspace: result.workspace
+        ? {
+            workspaceId: result.workspace.workspaceId,
+            projectId: result.workspace.projectId,
+            projectName: result.workspace.projectName,
+            branch: result.workspace.branch,
+            isolationMode: result.workspace.isolationMode,
+            rolePolicy: result.workspace.rolePolicy,
+            autonomyLevel: result.workspace.autonomyLevel ?? null,
+            status: result.workspace.status,
+            isMiraCoreDev: Boolean(result.workspace.isMiraCoreDev),
+            expiresAt: result.workspace.expiresAt ?? null,
+          }
+        : null,
+    })
+  })
+
+  app.delete('/autopilot/workspace', (c) => {
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    if (actor?.role === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    const result = system.patching.assignWorkspace(null, actor)
+    if (!result.ok) {
+      return c.json(
+        { ok: false, error: result.reason ?? 'Access denied' },
+        result.reason?.includes('Access denied') ? 403 : 400,
+      )
+    }
+    system.improvement.setAssignedWorkspace(null)
+    persistAssignedWorkspace({ workspaceId: null })
+    return c.json({ ok: true, workspaceId: null, baseBranch: null, workspace: null })
   })
 
   app.post('/learning/trigger', async (c) => {

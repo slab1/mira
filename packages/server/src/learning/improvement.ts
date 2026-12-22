@@ -33,6 +33,12 @@ import { resolveMiraRepoRoot, resolveRepoTargetFile } from '../util/repo-root.js
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { protectedWriteReason } from '../evolution/apply-guard.js'
 import type { EvolutionCoordinator } from '../evolution/coordinator.js'
+import type { WorkspaceContext } from '../workspace/context.js'
+import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
+import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import type { WorkspaceActor } from '../workspace/permissions.js'
+import { resolveAutopilotWorkspaceTarget } from '../patching/autopilot.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -77,6 +83,10 @@ export interface ImprovementEngineConfig {
    * says. Source changes must go through the Evolution approval and promotion boundary.
    */
   dryRun?: boolean
+  /** Optional assigned workspace ID for ImprovementEngine synthesis/verification. */
+  workspaceId?: string
+  /** Optional actor bound to the assigned workspace. */
+  workspaceActor?: WorkspaceActor
 }
 
 export interface ImprovementEngineDeps {
@@ -85,12 +95,17 @@ export interface ImprovementEngineDeps {
   knowledge?: KnowledgeBase
   gateway?: Gateway
   coordinator?: EvolutionCoordinator
+  workspaceManager?: WorkspaceManager
 }
 
 // ── ImprovementEngine ────────────────────────────────────────────────
 
 export class ImprovementEngine {
-  private config: Required<ImprovementEngineConfig>
+  private config: Required<
+    Omit<ImprovementEngineConfig, 'workspaceId' | 'workspaceActor'>
+  >
+  private assignedWorkspaceId: string | null = null
+  private assignedActor: WorkspaceActor | undefined
 
   constructor(
     private deps: ImprovementEngineDeps = {},
@@ -102,6 +117,8 @@ export class ImprovementEngine {
       failureRateThreshold: config.failureRateThreshold ?? 0.3,
       dryRun: true,
     }
+    this.assignedWorkspaceId = config.workspaceId?.trim() || null
+    this.assignedActor = config.workspaceActor
   }
 
   /**
@@ -111,19 +128,53 @@ export class ImprovementEngine {
     this.deps.coordinator = coordinator
   }
 
+  /** Sync the assigned Autopilot workspace with ImprovementEngine. */
+  setAssignedWorkspace(workspaceId: string | null, actor?: WorkspaceActor): void {
+    this.assignedWorkspaceId = workspaceId?.trim() || null
+    this.assignedActor = this.assignedWorkspaceId ? actor : undefined
+  }
+
+  private resolveEffectiveTarget():
+    | { ok: true; rootDir: string; workspace?: WorkspaceContext }
+    | { ok: false; reason: string } {
+    if (!this.assignedWorkspaceId) {
+      return { ok: true, rootDir: this.config.rootDir }
+    }
+    const resolved = resolveAutopilotWorkspaceTarget({
+      workspaceId: this.assignedWorkspaceId,
+      workspaceManager: this.deps.workspaceManager,
+      actor: this.assignedActor,
+    })
+    if (!resolved.ok) {
+      return { ok: false, reason: resolved.reason }
+    }
+    return {
+      ok: true,
+      rootDir: resolved.workspace.workingDirectory,
+      workspace: resolved.workspace,
+    }
+  }
+
   // ── Synthesize ─────────────────────────────────────────────────────
 
   /**
    * Turn online insights + usage failures into concrete Improvements.
    * Each improvement targets a real file and carries a verification command.
    */
-  synthesize(insights: Insight[], analysis: UsageAnalysis | null): Improvement[] {
+  synthesize(
+    insights: Insight[],
+    analysis: UsageAnalysis | null,
+    rootDirOverride?: string,
+  ): Improvement[] {
     const out: Improvement[] = []
+    const rootDir = rootDirOverride ?? this.config.rootDir
+    const isScopedWorkspace = Boolean(rootDirOverride && rootDirOverride !== this.config.rootDir)
 
     // From online insights (high-relevance only)
     for (const ins of insights) {
       if (ins.relevance < this.config.minInsightRelevance) continue
-      const target = targetForInsight(ins, this.config.rootDir)
+      const target = targetForInsight(ins, rootDir)
+      if (isScopedWorkspace && (!target.file || !existsSync(join(rootDir, target.file)))) continue
       out.push({
         id: `imp_on_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
         targetFile: target.file,
@@ -139,7 +190,8 @@ export class ImprovementEngine {
     // From usage failures
     if (analysis) {
       for (const f of analysis.failurePatterns) {
-        const target = targetForFailure(f, this.config.rootDir)
+        const target = targetForFailure(f, rootDir)
+        if (isScopedWorkspace && (!target.file || !existsSync(join(rootDir, target.file)))) continue
         // Skip if already covered by an online improvement for same file
         if (target.file && out.some((o) => o.targetFile === target.file)) continue
         out.push({
@@ -173,15 +225,20 @@ export class ImprovementEngine {
    * Shadow-test an improvement: apply to a temp copy, run verification.
    * NEVER returns true unconditionally (RCSI principle).
    */
-  async verify(imp: Improvement): Promise<VerifyResult> {
+  async verify(
+    imp: Improvement,
+    rootDirOverride?: string,
+    workspaceContext?: WorkspaceContext,
+  ): Promise<VerifyResult> {
     if (!imp.targetFile) {
       return { verified: false, reason: 'no targetFile — cannot verify file-less improvement' }
     }
-    const abs = safeWorkspacePath(resolve(this.config.rootDir, imp.targetFile), this.config.rootDir)
+    const effectiveRoot = rootDirOverride ?? this.config.rootDir
+    const abs = safeWorkspacePath(resolve(effectiveRoot, imp.targetFile), effectiveRoot)
     if (!abs) {
       return { verified: false, reason: `target outside repo root: ${imp.targetFile}` }
     }
-    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    const protectedReason = protectedWriteReason(abs, effectiveRoot)
     if (protectedReason) return { verified: false, reason: protectedReason }
     const file = Bun.file(abs)
     if (!(await file.exists())) {
@@ -203,7 +260,7 @@ export class ImprovementEngine {
       imp.kind === 'config' ||
       process.env.MIRA_EVAL_GATE === '1'
     if (runsTests || evalRequested) {
-      return this.verifyInWorktree(imp, patched)
+      return this.verifyInWorktree(imp, patched, effectiveRoot, workspaceContext)
     }
 
     // Prompt/markdown/other: lightweight shadow in OS temp dir (never clutter repo root)
@@ -215,7 +272,14 @@ export class ImprovementEngine {
       mkdirSync(tmpDir, { recursive: true })
       const shadowPath = join(tmpDir, `shadow_${imp.targetFile.replace(/\//g, '_')}`)
       writeFileSync(shadowPath, patched, 'utf-8')
-      return await this.runShadowChecks(shadowPath, imp, original, abs, this.config.rootDir)
+      return await this.runShadowChecks(
+        shadowPath,
+        imp,
+        original,
+        abs,
+        effectiveRoot,
+        workspaceContext,
+      )
     } catch (err) {
       return { verified: false, reason: `shadow error: ${String(err)}` }
     } finally {
@@ -225,8 +289,13 @@ export class ImprovementEngine {
     }
   }
 
-  private async verifyInWorktree(imp: Improvement, patched: string): Promise<VerifyResult> {
-    const root = this.config.rootDir
+  private async verifyInWorktree(
+    imp: Improvement,
+    patched: string,
+    effectiveRoot = this.config.rootDir,
+    workspaceContext?: WorkspaceContext,
+  ): Promise<VerifyResult> {
+    const root = effectiveRoot
     const wt = join(tmpdir(), `mira-imp-wt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
     let created = false
     try {
@@ -254,7 +323,7 @@ export class ImprovementEngine {
       const target = join(wt, imp.targetFile!)
       mkdirSync(join(target, '..'), { recursive: true })
       writeFileSync(target, patched, 'utf-8')
-      return await this.runShadowChecks(target, imp, '', target, wt)
+      return await this.runShadowChecks(target, imp, '', target, wt, workspaceContext)
     } catch (err) {
       return { verified: false, reason: `shadow error: ${String(err)}` }
     } finally {
@@ -284,28 +353,45 @@ export class ImprovementEngine {
     _original: string,
     _abs: string,
     checkRoot: string,
+    workspaceContext?: WorkspaceContext,
   ): Promise<VerifyResult> {
-    // 1. For TS files: tsc --noEmit on the shadow (syntax + types)
+    const requiresSandbox = workspaceContext
+      ? evaluateIsolationPolicy({
+          executionProfile: workspaceContext.executionProfile,
+          repositoryPath: workspaceContext.repositoryPath,
+          trustClass: workspaceContext.trustClass,
+          provenance: workspaceContext.provenance,
+          isMiraCoreDev: workspaceContext.isMiraCoreDev,
+          operation: 'shell',
+        }).requiresOsBoundary
+      : false
+
+    // 1. For TS files: tsc --noEmit on the shadow (syntax + types), or sandbox-safe transpiler
     if (imp.targetFile!.endsWith('.ts') || imp.targetFile!.endsWith('.js')) {
-      try {
-        const proc = Bun.spawn(['npx', 'tsc', '--noEmit', '--skipLibCheck', shadowPath], {
-          cwd: checkRoot,
-          stdout: 'pipe',
-          stderr: 'pipe',
-        })
-        const exit = await proc.exited
-        const stderr = await new Response(proc.stderr).text().catch(() => '')
-        if (exit !== 0) {
-          return {
-            verified: false,
-            reason: `tsc failed (exit ${exit}): ${stderr.slice(0, 600)}`,
-            shadowOutput: stderr,
-          }
-        }
-      } catch (err) {
-        // tsc not available → fall back to syntax check
+      if (requiresSandbox) {
         const ok = await syntaxCheck(shadowPath)
-        if (!ok) return { verified: false, reason: `syntax check failed: ${String(err)}` }
+        if (!ok) return { verified: false, reason: 'syntax check failed (sandbox-safe transpiler)' }
+      } else {
+        try {
+          const proc = Bun.spawn(['npx', 'tsc', '--noEmit', '--skipLibCheck', shadowPath], {
+            cwd: checkRoot,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          })
+          const exit = await proc.exited
+          const stderr = await new Response(proc.stderr).text().catch(() => '')
+          if (exit !== 0) {
+            return {
+              verified: false,
+              reason: `tsc failed (exit ${exit}): ${stderr.slice(0, 600)}`,
+              shadowOutput: stderr,
+            }
+          }
+        } catch (err) {
+          // tsc not available → fall back to syntax check
+          const ok = await syntaxCheck(shadowPath)
+          if (!ok) return { verified: false, reason: `syntax check failed: ${String(err)}` }
+        }
       }
     } else if (imp.targetFile!.endsWith('.md')) {
       // Markdown prompts: just ensure non-empty and not broken frontmatter
@@ -318,34 +404,57 @@ export class ImprovementEngine {
     // 2. Targeted test run — runs by default (disable with MIRA_SHADOW_RUN_TESTS=0)
     // For TS engine/tool patches we run the relevant test suite; MD patches skip
     if (process.env.MIRA_SHADOW_RUN_TESTS !== '0' && imp.targetFile?.endsWith('.ts')) {
-      try {
-        const { resolveBunBinary } = await import('../../../shared/src/utils/paths.js')
-        const proc = Bun.spawn([resolveBunBinary(), 'test', '--timeout', '15000'], {
-          cwd: checkRoot,
-          stdout: 'pipe',
-          stderr: 'pipe',
-        })
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const exit = (await Promise.race([
-          proc.exited,
-          new Promise<number>((_, rej) => {
-            timer = setTimeout(() => {
-              try {
-                proc.kill()
-              } catch {}
-              rej(new Error('test timeout'))
-            }, 30_000)
-          }),
-        ]).finally(() => clearTimeout(timer))) as number
-        if (exit !== 0) {
-          const stderr = await new Response(proc.stderr).text().catch(() => '')
+      if (workspaceContext && requiresSandbox) {
+        try {
+          const outcome = await ExecutionBoundary.runShell({
+            command: 'bun test --timeout 15000',
+            cwd: checkRoot,
+            workspaceContext,
+            writable: false,
+            timeoutMs: 30_000,
+          })
+          if (outcome.exitCode !== 0) {
+            return {
+              verified: false,
+              reason: `sandboxed bun test failed (exit ${outcome.exitCode}): ${outcome.stderr.slice(0, 600)}`,
+            }
+          }
+        } catch (err) {
           return {
             verified: false,
-            reason: `bun test failed (exit ${exit}): ${stderr.slice(0, 600)}`,
+            reason: `sandboxed test run blocked (fail closed): ${err instanceof Error ? err.message : String(err)}`,
           }
         }
-      } catch (err) {
-        return { verified: false, reason: `test run error: ${String(err)}` }
+      } else {
+        try {
+          const { resolveBunBinary } = await import('../../../shared/src/utils/paths.js')
+          const proc = Bun.spawn([resolveBunBinary(), 'test', '--timeout', '15000'], {
+            cwd: checkRoot,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          })
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const exit = (await Promise.race([
+            proc.exited,
+            new Promise<number>((_, rej) => {
+              timer = setTimeout(() => {
+                try {
+                  proc.kill()
+                } catch {}
+                rej(new Error('test timeout'))
+              }, 30_000)
+            }),
+          ]).finally(() => clearTimeout(timer))) as number
+          if (exit !== 0) {
+            const stderr = await new Response(proc.stderr).text().catch(() => '')
+            return {
+              verified: false,
+              reason: `bun test failed (exit ${exit}): ${stderr.slice(0, 600)}`,
+            }
+          }
+        } catch (err) {
+          return { verified: false, reason: `test run error: ${String(err)}` }
+        }
       }
     }
 
@@ -389,18 +498,23 @@ export class ImprovementEngine {
    * change is the job of the Evolution approval and promotion boundary, not this engine.
    * Returns true when a proposal was recorded (the same safety checks as before still apply).
    */
-  async propose(imp: Improvement, verifyResult?: VerifyResult): Promise<boolean> {
+  async propose(
+    imp: Improvement,
+    verifyResult?: VerifyResult,
+    rootDirOverride?: string,
+  ): Promise<boolean> {
     if (verifyResult && !verifyResult.verified) {
       console.log(`[learning:improvement] skip proposal — not verified: ${imp.id}`)
       return false
     }
     if (!imp.targetFile) return false
-    const abs = safeWorkspacePath(resolve(this.config.rootDir, imp.targetFile), this.config.rootDir)
+    const effectiveRoot = rootDirOverride ?? this.config.rootDir
+    const abs = safeWorkspacePath(resolve(effectiveRoot, imp.targetFile), effectiveRoot)
     if (!abs) {
       console.log(`[learning:improvement] target outside repo root, skip: ${imp.targetFile}`)
       return false
     }
-    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    const protectedReason = protectedWriteReason(abs, effectiveRoot)
     if (protectedReason) {
       console.log(`[learning:improvement] ${protectedReason} — skip ${imp.id}`)
       return false
@@ -439,7 +553,7 @@ export class ImprovementEngine {
           failure: imp.reason,
           patch: imp.proposedChange,
           changedFiles: imp.targetFile ? [imp.targetFile] : undefined,
-          repoRoot: this.config.rootDir,
+          repoRoot: effectiveRoot,
         })
         if (cycle) {
           this.deps.bus?.publish({
@@ -476,10 +590,35 @@ export class ImprovementEngine {
    * never promotes or mutates live source). Returns a CycleResult for observability.
    */
   async runCycle(insights: Insight[], analysis: UsageAnalysis | null): Promise<CycleResult> {
+    const effective = this.resolveEffectiveTarget()
+    if (!effective.ok) {
+      console.warn(
+        `[learning:improvement] assigned workspace ${this.assignedWorkspaceId} invalid — skipping cycle: ${effective.reason}`,
+      )
+      this.deps.bus?.publish({
+        type: 'learning.updated',
+        payload: {
+          kind: 'autopilot.workspace.invalid',
+          workspaceId: this.assignedWorkspaceId,
+          reason: effective.reason,
+        },
+        timestamp: Date.now(),
+      })
+      return {
+        status: 'stable',
+        analyzed: { insights: insights.length, failures: analysis?.failurePatterns.length ?? 0 },
+        synthesized: 0,
+        proposed: 0,
+        promoted: 0,
+        rejected: 0,
+        improvements: [],
+      }
+    }
+
     console.log(
       `[learning:improvement] cycle start — ${insights.length} insights, ${analysis?.failurePatterns.length ?? 0} failures`,
     )
-    const improvements = this.synthesize(insights, analysis)
+    const improvements = this.synthesize(insights, analysis, effective.rootDir)
     if (improvements.length === 0) {
       console.log('[learning:improvement] no improvements synthesized — stable')
       return {
@@ -498,10 +637,10 @@ export class ImprovementEngine {
     const results: CycleResult['improvements'] = []
     for (const imp of improvements) {
       console.log(`  → verifying ${imp.id} (${imp.kind} → ${imp.targetFile})`)
-      const vr = await this.verify(imp)
+      const vr = await this.verify(imp, effective.rootDir, effective.workspace)
       console.log(`    ${vr.verified ? 'VERIFIED' : 'REJECTED'}: ${vr.reason}`)
       if (vr.verified) {
-        const ok = await this.propose(imp, vr)
+        const ok = await this.propose(imp, vr, effective.rootDir)
         if (ok) proposed++
         results.push({ id: imp.id, targetFile: imp.targetFile, verified: true })
       } else {

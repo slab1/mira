@@ -16,6 +16,9 @@ import { protectedWriteReason } from '../evolution/apply-guard.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import type { WorkspaceActor } from '../workspace/permissions.js'
+import { resolveAutopilotWorkspaceTarget } from './autopilot.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -36,6 +39,10 @@ export interface ApplierConfig {
    * (variant workspaces) may pass true.
    */
   allowWrite?: boolean
+  /** Optional default assigned workspace ID for scoped patch application. */
+  workspaceId?: string
+  /** Optional WorkspaceManager used to validate and confine assigned workspace writes. */
+  workspaceManager?: WorkspaceManager
 }
 
 /**
@@ -49,12 +56,19 @@ export interface ApplierDeps {
   bus?: Bus
   knowledge?: KnowledgeBase
   db?: MiraDB
+  workspaceManager?: WorkspaceManager
 }
 
 // ── Applier ────────────────────────────────────────────────────────
 
 export class Applier {
-  private config: Required<ApplierConfig>
+  private config: {
+    rootDir: string
+    dryRun: boolean
+    allowWrite: boolean
+    workspaceId?: string
+    workspaceManager?: WorkspaceManager
+  }
 
   constructor(
     private deps: ApplierDeps = {},
@@ -64,6 +78,8 @@ export class Applier {
       rootDir: resolveMiraRepoRoot(config.rootDir),
       dryRun: config.dryRun ?? false,
       allowWrite: config.allowWrite ?? false,
+      workspaceId: config.workspaceId,
+      workspaceManager: config.workspaceManager ?? deps.workspaceManager,
     }
   }
 
@@ -71,7 +87,11 @@ export class Applier {
    * Apply a single verified patch.
    * Returns { applied:false } if not verified or dryRun.
    */
-  async apply(patch: Patch, verifyResult?: VerifyResult): Promise<ApplyResult> {
+  async apply(
+    patch: Patch,
+    verifyResult?: VerifyResult,
+    opts?: { workspaceId?: string; actor?: WorkspaceActor; baseBranch?: string },
+  ): Promise<ApplyResult> {
     if (verifyResult && !verifyResult.verified) {
       return {
         applied: false,
@@ -83,9 +103,32 @@ export class Applier {
     if (!patch.targetFile) {
       return { applied: false, reason: 'no targetFile', patchId: patch.id, targetFile: null }
     }
+
+    const effectiveWorkspaceId = opts?.workspaceId ?? this.config.workspaceId
+    let effectiveRootDir = this.config.rootDir
+    let confinedAbs: string | null = null
+    if (effectiveWorkspaceId) {
+      const resolvedWs = resolveAutopilotWorkspaceTarget({
+        workspaceId: effectiveWorkspaceId,
+        workspaceManager: this.config.workspaceManager,
+        targetFile: patch.targetFile,
+        actor: opts?.actor,
+      })
+      if (!resolvedWs.ok) {
+        return {
+          applied: false,
+          reason: resolvedWs.reason,
+          patchId: patch.id,
+          targetFile: patch.targetFile,
+        }
+      }
+      effectiveRootDir = resolvedWs.workspace.workingDirectory
+      confinedAbs = resolvedWs.confined?.resolvedPath ?? null
+    }
+
     const earlyProtected = protectedWriteReason(
-      resolve(this.config.rootDir, patch.targetFile),
-      this.config.rootDir,
+      resolve(effectiveRootDir, patch.targetFile),
+      effectiveRootDir,
     )
     if (earlyProtected) {
       return {
@@ -105,10 +148,9 @@ export class Applier {
       }
     }
 
-    const abs = safeWorkspacePath(
-      resolve(this.config.rootDir, patch.targetFile),
-      this.config.rootDir,
-    )
+    const abs =
+      confinedAbs ??
+      safeWorkspacePath(resolve(effectiveRootDir, patch.targetFile), effectiveRootDir)
     if (!abs) {
       return {
         applied: false,
@@ -117,7 +159,7 @@ export class Applier {
         targetFile: patch.targetFile,
       }
     }
-    const protectedReason = protectedWriteReason(abs, this.config.rootDir)
+    const protectedReason = protectedWriteReason(abs, effectiveRootDir)
     if (protectedReason) {
       return {
         applied: false,
@@ -164,7 +206,7 @@ export class Applier {
             'p',
             Date.now(),
             Date.now(),
-            this.config.rootDir,
+            effectiveRootDir,
           )
         const { snapshotFile } = await import('../storage/snapshots.js')
         snapshotFile(this.deps.db, {
@@ -209,13 +251,17 @@ export class Applier {
       try {
         const { createPullRequestForPatch } = await import('./autopilot.js')
         const pr = await createPullRequestForPatch({
-          repoRoot: this.config.rootDir,
+          repoRoot: effectiveRootDir,
           files: [patch.targetFile],
           painPointId: patch.painPointId,
           reason: patch.reason,
           change: patch.change,
           patchId: patch.id,
           provenance: 'direct-apply',
+          workspaceId: effectiveWorkspaceId,
+          workspaceManager: this.config.workspaceManager,
+          actor: opts?.actor,
+          baseBranch: opts?.baseBranch,
         })
         console.log(`[patching:applier] autopilot PR: ${pr.created ? pr.prUrl : pr.reason}`)
       } catch (e) {

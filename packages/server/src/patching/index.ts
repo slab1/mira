@@ -51,6 +51,11 @@ import type { Gateway } from '../gateway/index.js'
 import type { GovernanceGateLike } from './governance/index.js'
 import type { JsonValue } from '../types/index.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import type { WorkspaceContext } from '../workspace/context.js'
+import { recordIsolationAudit } from '../workspace/isolation-audit.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
+import { assertWorkspaceAccess, type WorkspaceActor } from '../workspace/permissions.js'
+import { resolveAutopilotWorkspaceTarget } from './autopilot.js'
 
 // Re-exports for ergonomic imports
 export * from './detector.js'
@@ -76,6 +81,12 @@ export interface PatchingEngineConfig {
   applier?: ApplierConfig
   latencyBudget?: Partial<LatencyBudget>
   security?: SecurityScannerConfig
+  /** Optional assigned workspace ID for Autopilot agent execution. */
+  workspaceId?: string
+  /** Optional actor bound to the assigned workspace for background cycle checks. */
+  workspaceActor?: WorkspaceActor
+  /** Optional PR base branch bound to the assigned workspace. */
+  workspaceBaseBranch?: string
 }
 
 export interface PatchingEngineDeps {
@@ -86,6 +97,8 @@ export interface PatchingEngineDeps {
   /** Governance gate — when set, verified patches become proposals instead
    *  of being applied directly (see patching/governance/index.ts). */
   governance?: GovernanceGateLike
+  /** Optional WorkspaceManager used to validate and confine assigned workspaces. */
+  workspaceManager?: WorkspaceManager
 }
 
 export interface CycleInput {
@@ -128,9 +141,22 @@ export class PatchingEngine {
   private config: Required<
     Omit<
       PatchingEngineConfig,
-      'detector' | 'patcher' | 'verifier' | 'applier' | 'latencyBudget' | 'security'
+      | 'detector'
+      | 'patcher'
+      | 'verifier'
+      | 'applier'
+      | 'latencyBudget'
+      | 'security'
+      | 'workspaceId'
+      | 'workspaceActor'
+      | 'workspaceBaseBranch'
     >
   >
+  private patcherConfig: PatcherConfig
+  private verifierConfig: VerifierConfig
+  private assignedWorkspaceId: string | null = null
+  private assignedActor: WorkspaceActor | undefined
+  private assignedBaseBranch: string | undefined
 
   constructor(
     private deps: PatchingEngineDeps = {},
@@ -144,21 +170,208 @@ export class PatchingEngine {
       allowDirectApply: config.allowDirectApply ?? false,
       minSeverity: config.minSeverity ?? 'high',
     }
+    this.patcherConfig = config.patcher ?? {}
+    this.verifierConfig = config.verifier ?? {}
+    this.assignedWorkspaceId = config.workspaceId?.trim() || null
+    this.assignedActor = config.workspaceActor
+    this.assignedBaseBranch = config.workspaceBaseBranch?.trim() || undefined
 
     this.detector = new Detector({
       ...(config.detector ?? {}),
       autoPatchMinSeverity: config.minSeverity ?? 'high',
     })
-    this.patcher = new Patcher({ rootDir, ...(config.patcher ?? {}) })
-    this.verifier = new Verifier({ rootDir, ...(config.verifier ?? {}) })
+    this.patcher = new Patcher({ rootDir, ...this.patcherConfig })
+    this.verifier = new Verifier({ rootDir, ...this.verifierConfig })
     const allowDirectWrite =
       config.allowDirectApply === true || process.env.MIRA_ALLOW_DIRECT_PATCH_APPLY === '1'
     this.applier = new Applier(
-      { bus: deps.bus, knowledge: deps.knowledge, db: deps.db },
-      { rootDir, dryRun: config.dryRun ?? false, allowWrite: allowDirectWrite, ...(config.applier ?? {}) },
+      {
+        bus: deps.bus,
+        knowledge: deps.knowledge,
+        db: deps.db,
+        workspaceManager: deps.workspaceManager,
+      },
+      {
+        rootDir,
+        dryRun: config.dryRun ?? false,
+        allowWrite: allowDirectWrite,
+        workspaceManager: deps.workspaceManager,
+        ...(config.applier ?? {}),
+      },
     )
     this.latency = new LatencyTracker(config.latencyBudget)
     this.security = new SecurityScanner(config.security)
+  }
+
+  /**
+   * Assign (or clear with `null`) the workspace that Autopilot's patching agent
+   * operates inside. Fails closed if the workspace is missing, unauthorized,
+   * expired, readonly/review-snapshot, L0, or lacks an active L5 lease for Mira core.
+   */
+  assignWorkspace(
+    workspaceId: string | null,
+    actor?: WorkspaceActor,
+    opts?: { baseBranch?: string },
+  ): {
+    ok: boolean
+    workspaceId: string | null
+    workspace: WorkspaceContext | null
+    baseBranch?: string | null
+    reason?: string
+  } {
+    if (workspaceId === null || workspaceId.trim() === '') {
+      const prev = this.assignedWorkspaceId
+      if (prev && actor && actor.role !== 'admin') {
+        const ws = this.deps.workspaceManager?.getWorkspace(prev)
+        if (ws) {
+          try {
+            assertWorkspaceAccess(ws, actor, 'workspace')
+          } catch (err) {
+            return {
+              ok: false,
+              workspaceId: prev,
+              workspace: null,
+              reason: err instanceof Error ? err.message : String(err),
+            }
+          }
+        } else if (
+          this.assignedActor?.ownerId &&
+          actor.ownerId &&
+          this.assignedActor.ownerId !== actor.ownerId &&
+          (!this.assignedActor.orgId || this.assignedActor.orgId !== actor.orgId)
+        ) {
+          return {
+            ok: false,
+            workspaceId: prev,
+            workspace: null,
+            reason: 'Access denied: assigned workspace belongs to another owner',
+          }
+        }
+      }
+      this.assignedWorkspaceId = null
+      this.assignedActor = undefined
+      this.assignedBaseBranch = undefined
+      recordIsolationAudit({
+        category: 'workspace-lifecycle',
+        action: 'autopilot_workspace_cleared',
+        allowed: true,
+        workspaceId: prev,
+        reason: 'Autopilot assigned workspace cleared',
+      })
+      this.deps.bus?.publish({
+        type: 'learning.updated',
+        payload: { kind: 'autopilot.workspace.updated', workspaceId: null },
+        timestamp: Date.now(),
+      })
+      return { ok: true, workspaceId: null, workspace: null, baseBranch: null }
+    }
+    const rawBranch = opts?.baseBranch?.trim()
+    if (
+      rawBranch !== undefined &&
+      rawBranch !== '' &&
+      (rawBranch.startsWith('-') ||
+        rawBranch.includes('..') ||
+        !/^[A-Za-z0-9._/-]+$/.test(rawBranch))
+    ) {
+      return {
+        ok: false,
+        workspaceId: workspaceId.trim(),
+        workspace: null,
+        reason: `invalid PR base branch: ${rawBranch}`,
+      }
+    }
+    const id = workspaceId.trim()
+    const resolved = resolveAutopilotWorkspaceTarget({
+      workspaceId: id,
+      workspaceManager: this.deps.workspaceManager,
+      actor,
+    })
+    if (!resolved.ok) {
+      recordIsolationAudit({
+        category: 'workspace-lifecycle',
+        action: 'autopilot_workspace_assign_denied',
+        allowed: false,
+        workspaceId: id,
+        reason: resolved.reason,
+      })
+      return { ok: false, workspaceId: id, workspace: null, reason: resolved.reason }
+    }
+    this.assignedWorkspaceId = resolved.workspace.workspaceId
+    this.assignedActor = actor
+    this.assignedBaseBranch = rawBranch || undefined
+    recordIsolationAudit({
+      category: 'workspace-lifecycle',
+      action: 'autopilot_workspace_assigned',
+      allowed: true,
+      workspaceId: resolved.workspace.workspaceId,
+      projectId: resolved.workspace.projectId,
+      sessionId: resolved.workspace.sessionId,
+      agentId: resolved.workspace.agentId,
+      autonomyLevel: resolved.workspace.autonomyLevel,
+      reason: `Autopilot assigned to workspace ${resolved.workspace.workspaceId}`,
+    })
+    this.deps.bus?.publish({
+      type: 'learning.updated',
+      payload: {
+        kind: 'autopilot.workspace.updated',
+        workspaceId: resolved.workspace.workspaceId,
+        projectId: resolved.workspace.projectId,
+        baseBranch: this.assignedBaseBranch ?? null,
+      },
+      timestamp: Date.now(),
+    })
+    return {
+      ok: true,
+      workspaceId: resolved.workspace.workspaceId,
+      workspace: resolved.workspace,
+      baseBranch: this.assignedBaseBranch ?? null,
+    }
+  }
+
+  /** Return the internal assigned actor/baseBranch metadata (for persistence/isolation checks). */
+  getAssignedBinding(): {
+    workspaceId: string | null
+    actor?: WorkspaceActor
+    baseBranch?: string
+  } {
+    return {
+      workspaceId: this.assignedWorkspaceId,
+      actor: this.assignedActor,
+      baseBranch: this.assignedBaseBranch,
+    }
+  }
+
+  /** Return the currently assigned Autopilot workspace and its live validity. */
+  getAssignedWorkspace(actor?: WorkspaceActor): {
+    workspaceId: string | null
+    workspace: WorkspaceContext | null
+    baseBranch?: string | null
+    valid: boolean
+    reason?: string
+  } {
+    if (!this.assignedWorkspaceId) {
+      return { workspaceId: null, workspace: null, baseBranch: null, valid: true }
+    }
+    const resolved = resolveAutopilotWorkspaceTarget({
+      workspaceId: this.assignedWorkspaceId,
+      workspaceManager: this.deps.workspaceManager,
+      actor: actor ?? this.assignedActor,
+    })
+    if (!resolved.ok) {
+      return {
+        workspaceId: this.assignedWorkspaceId,
+        workspace: null,
+        baseBranch: this.assignedBaseBranch ?? null,
+        valid: false,
+        reason: resolved.reason,
+      }
+    }
+    return {
+      workspaceId: resolved.workspace.workspaceId,
+      workspace: resolved.workspace,
+      baseBranch: this.assignedBaseBranch ?? null,
+      valid: true,
+    }
   }
 
   // ── Detect ───────────────────────────────────────────────────────
@@ -199,7 +412,68 @@ export class PatchingEngine {
   // ── Full cycle (RCSI loop for all 9 pain points) ─────────────────
 
   async runCycle(input: CycleInput = {}): Promise<CycleResult> {
-    console.log(`[patching] cycle start — root ${this.config.rootDir}`)
+    let activeWorkspace: WorkspaceContext | undefined
+    if (this.assignedWorkspaceId) {
+      const resolvedWs = resolveAutopilotWorkspaceTarget({
+        workspaceId: this.assignedWorkspaceId,
+        workspaceManager: this.deps.workspaceManager,
+        actor: this.assignedActor,
+      })
+      if (!resolvedWs.ok) {
+        console.warn(
+          `[patching] assigned workspace ${this.assignedWorkspaceId} invalid — refusing cycle: ${resolvedWs.reason}`,
+        )
+        recordIsolationAudit({
+          category: 'workspace-lifecycle',
+          action: 'autopilot_cycle_blocked_invalid_workspace',
+          allowed: false,
+          workspaceId: this.assignedWorkspaceId,
+          reason: resolvedWs.reason,
+        })
+        this.deps.bus?.publish({
+          type: 'learning.updated',
+          payload: {
+            kind: 'autopilot.workspace.invalid',
+            workspaceId: this.assignedWorkspaceId,
+            reason: resolvedWs.reason,
+          },
+          timestamp: Date.now(),
+        })
+        return {
+          status: 'stable',
+          detected: 0,
+          active: 0,
+          patches: 0,
+          verified: 0,
+          applied: 0,
+          rejected: 0,
+          painPoints: [],
+          patchesDetail: [],
+          latency: null,
+          security: null,
+          workspaceBlocked: {
+            workspaceId: this.assignedWorkspaceId,
+            reason: resolvedWs.reason,
+          },
+        }
+      }
+      activeWorkspace = resolvedWs.workspace
+    }
+    const effectiveRoot = activeWorkspace ? activeWorkspace.workingDirectory : this.config.rootDir
+    const cyclePatcher = activeWorkspace
+      ? new Patcher({ rootDir: effectiveRoot, ...this.patcherConfig })
+      : this.patcher
+    const cycleVerifier = activeWorkspace
+      ? new Verifier({
+          rootDir: effectiveRoot,
+          workspaceContext: activeWorkspace,
+          ...this.verifierConfig,
+        })
+      : this.verifier
+
+    console.log(
+      `[patching] cycle start — root ${effectiveRoot}${activeWorkspace ? ` (workspace=${activeWorkspace.workspaceId})` : ''}`,
+    )
 
     const { painPoints, latency, securityResult } = this.detect(input)
     const active = this.detector.active(painPoints)
@@ -240,7 +514,7 @@ export class PatchingEngine {
     }
 
     // Generate patches
-    const patches = this.patcher.generate(active)
+    const patches = cyclePatcher.generate(active)
     console.log(`[patching] generated ${patches.length} patches`)
     if (patches.length === 0) {
       return {
@@ -266,7 +540,7 @@ export class PatchingEngine {
 
     for (const patch of patches) {
       console.log(`  → verifying ${patch.id} (${patch.kind} → ${patch.targetFile})`)
-      const vr = await this.verifier.verify(patch)
+      const vr = await cycleVerifier.verify(patch)
       console.log(`    ${vr.verified ? 'VERIFIED' : 'REJECTED'}: ${vr.reason}`)
 
       if (!vr.verified) {
@@ -299,7 +573,19 @@ export class PatchingEngine {
 
       // Governance: create proposal instead of direct apply
       if (this.deps.governance) {
-        const proposal = await this.deps.governance.createProposal(patch, vr)
+        const proposal = await this.deps.governance.createProposal(
+          patch,
+          vr,
+          undefined,
+          activeWorkspace
+            ? {
+                workspaceId: activeWorkspace.workspaceId,
+                projectId: activeWorkspace.projectId,
+                ...(this.assignedBaseBranch ? { baseBranch: this.assignedBaseBranch } : {}),
+                ...(this.assignedActor ? { assignedActor: this.assignedActor } : {}),
+              }
+            : undefined,
+        )
         console.log(`    proposal created ${proposal.id} — governance gated`)
         details.push({ id: patch.id, targetFile: patch.targetFile, verified: true, applied: false })
         continue
@@ -317,7 +603,17 @@ export class PatchingEngine {
         continue
       }
 
-      const ar = await this.applier.apply(patch, vr)
+      const ar = await this.applier.apply(
+        patch,
+        vr,
+        activeWorkspace
+          ? {
+              workspaceId: activeWorkspace.workspaceId,
+              actor: this.assignedActor,
+              baseBranch: this.assignedBaseBranch,
+            }
+          : undefined,
+      )
       if (ar.applied) applied++
       details.push({
         id: patch.id,
@@ -387,6 +683,8 @@ export class PatchingEngine {
       JSON.parse(JSON.stringify(v)) as import('../types/index.js').JsonValue
     return {
       rootDir: this.config.rootDir,
+      assignedWorkspaceId: this.assignedWorkspaceId,
+      assignedBaseBranch: this.assignedBaseBranch ?? null,
       dryRun: this.config.dryRun,
       autoPatch: this.config.autoPatch,
       latency: this.latency.size() ? toJson(this.latency.stats()) : null,

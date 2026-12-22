@@ -1020,6 +1020,7 @@ async function main() {
   mountLearningRoutes(app, learning, {
     resolveOwner,
     resolveRole,
+    orgOfOwner,
     requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
   // Community distribution (P3.4) — install skills/agents/knowledge modules

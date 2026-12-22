@@ -1,12 +1,29 @@
 // @ts-nocheck
 import { createSignal, onMount, Show, For } from 'solid-js'
 import { api } from '../api/client'
-import type { SchedulerStatus, EvalDelta, Patch } from '../api/client'
+import type {
+  SchedulerStatus,
+  EvalDelta,
+  Patch,
+  AutopilotWorkspaceState,
+  AutopilotWorkspaceSummary,
+} from '../api/client'
+import { filterWritableAgentWorkspaces } from './autopilotHelpers'
 
 export function AutopilotPanel() {
   const [status, setStatus] = createSignal<SchedulerStatus | null>(null)
   const [delta, setDelta] = createSignal<EvalDelta | null>(null)
   const [patches, setPatches] = createSignal<Patch[]>([])
+  const [assignedWs, setAssignedWs] = createSignal<AutopilotWorkspaceState>({
+    workspaceId: null,
+    baseBranch: null,
+    valid: true,
+    workspace: null,
+  })
+  const [workspaces, setWorkspaces] = createSignal<AutopilotWorkspaceSummary[]>([])
+  const [selectedWsId, setSelectedWsId] = createSignal('')
+  const [baseBranch, setBaseBranch] = createSignal('')
+  const [savingWs, setSavingWs] = createSignal(false)
   const [loading, setLoading] = createSignal(true)
   const [error, setError] = createSignal<string | null>(null)
   const [approving, setApproving] = createSignal<string | null>(null)
@@ -15,14 +32,22 @@ export function AutopilotPanel() {
     setLoading(true)
     setError(null)
     try {
-      const [s, d, p] = await Promise.all([
+      const [s, d, p, aw, wlist] = await Promise.all([
         api.getLearningSchedulerStatus(),
         api.getLearningLastEvalDelta(),
         api.listPendingPatches(),
+        api
+          .getAutopilotWorkspace()
+          .catch(() => ({ workspaceId: null, baseBranch: null, valid: true, workspace: null })),
+        api.listAgentWorkspaces().catch(() => [] as AutopilotWorkspaceSummary[]),
       ])
       setStatus(s as SchedulerStatus)
       setDelta(d as EvalDelta)
       setPatches(p as Patch[])
+      setAssignedWs(aw)
+      setSelectedWsId(aw.workspaceId ?? '')
+      setBaseBranch(aw.baseBranch ?? '')
+      setWorkspaces(filterWritableAgentWorkspaces(wlist))
     } catch (e: any) {
       setError(e?.message ?? 'Failed to load autopilot')
     } finally {
@@ -33,6 +58,24 @@ export function AutopilotPanel() {
   onMount(() => {
     load()
   })
+
+  const assignWorkspace = async (targetId: string | null) => {
+    setSavingWs(true)
+    setError(null)
+    try {
+      const next = await api.assignAutopilotWorkspace(
+        targetId,
+        targetId ? { baseBranch: baseBranch().trim() || null } : undefined,
+      )
+      setAssignedWs(next)
+      setSelectedWsId(next.workspaceId ?? '')
+      setBaseBranch(next.baseBranch ?? '')
+    } catch (e: any) {
+      setError(e?.message ?? 'Failed to update assigned workspace')
+    } finally {
+      setSavingWs(false)
+    }
+  }
 
   const approve = async (patch: Patch) => {
     setApproving(patch.id)
@@ -102,6 +145,92 @@ export function AutopilotPanel() {
             <Show when={!delta()}>
               <div class="fg-muted">No eval data yet</div>
             </Show>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="card">
+            <header class="card-head">
+              <h3>Assigned workspace</h3>
+              <Show when={assignedWs().workspaceId}>
+                <span class={`pill ${assignedWs().valid ? 'pill-ok' : 'pill-muted'}`}>
+                  {assignedWs().valid ? 'active' : 'unavailable'}
+                </span>
+              </Show>
+            </header>
+            <Show when={assignedWs().workspaceId && !assignedWs().valid}>
+              <div class="alert alert-danger" role="alert">
+                {`Assigned workspace ${assignedWs().workspaceId} unavailable: ${assignedWs().reason ?? 'invalid'}`}
+              </div>
+            </Show>
+            <Show
+              when={assignedWs().workspace}
+              fallback={
+                <p class="fg-muted">Default repository root (no isolated workspace assigned)</p>
+              }
+            >
+              {(ws) => (
+                <dl>
+                  <div>
+                    <dt>Workspace</dt>
+                    <dd class="mono">
+                      {ws().projectName || ws().projectId} · {ws().workspaceId}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Policy</dt>
+                    <dd class="mono">
+                      {ws().branch} · {ws().autonomyLevel ?? 'L2'} ({ws().isolationMode})
+                    </dd>
+                  </div>
+                  <Show when={assignedWs().baseBranch}>
+                    <div>
+                      <dt>PR base branch</dt>
+                      <dd class="mono">{assignedWs().baseBranch}</dd>
+                    </div>
+                  </Show>
+                </dl>
+              )}
+            </Show>
+            <div class="row">
+              <select
+                aria-label="Select workspace for Autopilot"
+                value={selectedWsId()}
+                onChange={(e) => setSelectedWsId(e.currentTarget.value)}
+              >
+                <option value="">Choose writable workspace…</option>
+                <For each={workspaces()}>
+                  {(ws) => (
+                    <option value={ws.workspaceId}>
+                      {ws.projectName || ws.projectId} · {ws.branch} ({ws.autonomyLevel ?? 'L2'})
+                    </option>
+                  )}
+                </For>
+              </select>
+              <input
+                type="text"
+                aria-label="PR base branch"
+                placeholder="PR base branch (default main)"
+                value={baseBranch()}
+                onInput={(e) => setBaseBranch(e.currentTarget.value)}
+              />
+              <button
+                class="btn btn-primary"
+                disabled={savingWs() || !selectedWsId()}
+                onClick={() => assignWorkspace(selectedWsId() || null)}
+              >
+                {savingWs() ? 'Saving…' : 'Assign'}
+              </button>
+              <Show when={assignedWs().workspaceId}>
+                <button
+                  class="btn"
+                  disabled={savingWs()}
+                  onClick={() => assignWorkspace(null)}
+                >
+                  Clear
+                </button>
+              </Show>
+            </div>
           </div>
         </div>
 

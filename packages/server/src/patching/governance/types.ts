@@ -1,3 +1,5 @@
+import type { WorkspaceActor } from '../../workspace/permissions.js'
+
 /**
  * Governance pipeline state machine (FIXED granular contract — the web
  * client codes against exactly this union; do NOT collapse it to simplified
@@ -169,4 +171,8 @@ export interface PatchProposal {
   rolledBackAt?: number
   prUrl?: string
   canaryConfig?: CanaryConfig
+  workspaceId?: string
+  projectId?: string
+  baseBranch?: string
+  assignedActor?: WorkspaceActor
 }

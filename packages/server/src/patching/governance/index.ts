@@ -28,6 +28,8 @@ import {
 import type { SystemRollbackManager } from '../../evolution/system-rollback.js'
 import type { EvolutionCoordinator } from '../../evolution/coordinator.js'
 import type { CanaryConfig } from './types.js'
+import type { WorkspaceManager } from '../../workspace/manager.js'
+import type { WorkspaceActor } from '../../workspace/permissions.js'
 
 // ── Stage seams (structural — plain object stubs are assignable) ────
 
@@ -42,6 +44,8 @@ export interface GovernanceGateDeps {
   db?: MiraDB
   bus?: Bus
   rootDir: string
+  /** Optional WorkspaceManager forwarded to Promoter so assigned-workspace proposals promote cleanly. */
+  workspaceManager?: WorkspaceManager
   /** Stage overrides — production leaves these unset; tests inject fakes
    *  to force a stage to pass/fail deterministically. */
   benchmark?: BenchmarkStage
@@ -95,6 +99,12 @@ export interface GovernanceGateLike {
     patch: Patch,
     verifyResult: VerifyResult,
     canaryConfig?: CanaryConfig,
+    opts?: {
+      workspaceId?: string
+      projectId?: string
+      baseBranch?: string
+      assignedActor?: WorkspaceActor
+    },
   ): Promise<PatchProposal>
   /** Run the NEXT pipeline stage once; null if the proposal does not exist. */
   advance(proposalId: string): Promise<PatchProposal | null>
@@ -131,7 +141,8 @@ export class GovernanceGate implements GovernanceGateLike {
     // command injection) instead of passing unreviewed.
     this.security = deps.security ?? new SecurityReview(new SecurityScanner())
     this.canary = deps.canary ?? new CanaryRunner()
-    this.promoter = deps.promoter ?? new Promoter(deps.rootDir)
+    this.promoter =
+      deps.promoter ?? new Promoter(deps.rootDir, { workspaceManager: deps.workspaceManager })
     this.rollbackManager = deps.rollback ?? new RollbackManager({ bus: deps.bus })
     this.regression = new RegressionDetector()
     this.measurements = deps.measurements ?? new UnavailableMeasurementSource()
@@ -161,6 +172,12 @@ export class GovernanceGate implements GovernanceGateLike {
     patch: Patch,
     verifyResult: VerifyResult,
     canaryConfig?: CanaryConfig,
+    opts?: {
+      workspaceId?: string
+      projectId?: string
+      baseBranch?: string
+      assignedActor?: WorkspaceActor
+    },
   ): Promise<PatchProposal> {
     const id = `proposal_${patch.id}_${Date.now()}`
     const hash = artifactHash({ targetFile: patch.targetFile, change: patch.change })
@@ -178,6 +195,10 @@ export class GovernanceGate implements GovernanceGateLike {
       state: 'PROPOSED',
       metadata: { verifyResult, artifactHash: hash },
       ...(effectiveCanaryConfig ? { canaryConfig: { ...effectiveCanaryConfig } } : {}),
+      ...(opts?.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+      ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts?.baseBranch ? { baseBranch: opts.baseBranch } : {}),
+      ...(opts?.assignedActor ? { assignedActor: opts.assignedActor } : {}),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }

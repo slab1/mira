@@ -20,6 +20,9 @@ import { applyChange } from './apply-change.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { resolveBunBinary } from '../../../shared/src/utils/paths.js'
+import type { WorkspaceContext } from '../workspace/context.js'
+import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
+import { ExecutionBoundary } from '../workspace/execution-boundary.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -35,12 +38,19 @@ export interface VerifierConfig {
   runTests?: boolean
   runEval?: boolean
   timeoutMs?: number
+  workspaceContext?: WorkspaceContext
 }
 
 // ── Verifier ───────────────────────────────────────────────────────
 
 export class Verifier {
-  private config: Required<VerifierConfig>
+  private config: {
+    rootDir: string
+    runTests: boolean
+    runEval: boolean
+    timeoutMs: number
+    workspaceContext?: WorkspaceContext
+  }
 
   constructor(config: VerifierConfig = {}) {
     this.config = {
@@ -48,7 +58,22 @@ export class Verifier {
       runTests: config.runTests ?? process.env.MIRA_SHADOW_RUN_TESTS === '1',
       runEval: config.runEval ?? false,
       timeoutMs: config.timeoutMs ?? 30_000,
+      workspaceContext: config.workspaceContext,
     }
+  }
+
+  private requiresSandbox(): boolean {
+    const ws = this.config.workspaceContext
+    if (!ws) return false
+    const policy = evaluateIsolationPolicy({
+      executionProfile: ws.executionProfile,
+      repositoryPath: ws.repositoryPath,
+      trustClass: ws.trustClass,
+      provenance: ws.provenance,
+      isMiraCoreDev: ws.isMiraCoreDev,
+      operation: 'shell',
+    })
+    return policy.requiresOsBoundary
   }
 
   /**
@@ -132,6 +157,17 @@ export class Verifier {
 
     // TS/JS files: tsc --noEmit on shadow, fallback to syntax check if tsc unavailable
     if (target.endsWith('.ts') || target.endsWith('.js')) {
+      // Never spawn unsandboxed host tsc/npx in an untrusted or external workspace root
+      if (this.requiresSandbox()) {
+        const ok = await syntaxCheck(shadowPath)
+        if (!ok) {
+          return {
+            verified: false,
+            reason: 'syntax check failed (sandbox-safe transpiler)',
+          }
+        }
+        return { verified: true, reason: 'shadow syntax passed (sandbox-safe transpiler)' }
+      }
       try {
         const tscCmd = resolveTscCommand(this.config.rootDir ?? process.cwd())
         const proc = Bun.spawn([...tscCmd, '--noEmit', '--skipLibCheck', shadowPath], {
@@ -226,6 +262,29 @@ export class Verifier {
   }
 
   private async runTests(): Promise<VerifyResult> {
+    if (this.config.workspaceContext && this.requiresSandbox()) {
+      try {
+        const outcome = await ExecutionBoundary.runShell({
+          command: 'bun test --timeout 15000',
+          cwd: this.config.rootDir,
+          workspaceContext: this.config.workspaceContext,
+          writable: false,
+          timeoutMs: this.config.timeoutMs,
+        })
+        if (outcome.exitCode !== 0) {
+          return {
+            verified: false,
+            reason: `sandboxed bun test failed (exit ${outcome.exitCode}): ${outcome.stderr.slice(0, 600)}`,
+          }
+        }
+        return { verified: true, reason: `sandboxed bun test passed (${outcome.provider})` }
+      } catch (err) {
+        return {
+          verified: false,
+          reason: `sandboxed test run blocked (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+        }
+      }
+    }
     try {
       const proc = Bun.spawn([resolveBunBinary(), 'test', '--timeout', '15000'], {
         cwd: this.config.rootDir,

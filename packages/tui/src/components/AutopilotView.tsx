@@ -7,7 +7,7 @@
  * Exposed via /autopilot command and Settings → Autopilot tab.
  */
 
-import { createEffect, onMount, Show, For } from 'solid-js'
+import { createEffect, createSignal, onMount, Show, For } from 'solid-js'
 import { rpc } from '../rpc/client'
 import { createAutopilotController, formatAutopilotTime } from '../stores/autopilot'
 import { toast } from './Toast'
@@ -18,6 +18,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
     delta,
     patches,
     leases,
+    assignedWorkspace,
+    availableWorkspaces,
+    assigningWorkspace,
     loading,
     error,
     approving,
@@ -27,11 +30,13 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
     approve,
     deny,
     revokeLease,
+    assignWorkspace,
     statusLabel,
     isRunning,
     nextRun,
     lastRun,
   } = ctrl
+  const [selectedWs, setSelectedWs] = createSignal('')
 
   onMount(() => {
     if (props.open) void load()
@@ -311,6 +316,148 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                         Session {(delta()?.sessionID ?? '').slice(0, 8) || '—'}
                       </div>
                     </div>
+                  </Show>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '12px',
+                  'border-radius': '8px',
+                  background: 'rgba(255,255,255,0.03)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  gap: '8px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    'justify-content': 'space-between',
+                    'align-items': 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <div
+                    style={{
+                      'font-size': '11px',
+                      'font-weight': '700',
+                      color: '#9ca3af',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                    }}
+                  >
+                    Assigned workspace
+                  </div>
+                  <Show when={assignedWorkspace().workspaceId}>
+                    <span
+                      style={{
+                        'font-size': '10px',
+                        'font-family': 'ui-monospace, monospace',
+                        color: assignedWorkspace().valid ? '#6ee7b7' : '#fca5a5',
+                      }}
+                    >
+                      {assignedWorkspace().valid ? 'active' : 'unavailable'}
+                    </span>
+                  </Show>
+                </div>
+                <Show
+                  when={assignedWorkspace().workspace}
+                  fallback={
+                    <div style={{ 'font-size': '11px', color: '#9ca3af' }}>
+                      <Show
+                        when={assignedWorkspace().workspaceId && !assignedWorkspace().valid}
+                        fallback={'Default repository root (no isolated workspace assigned)'}
+                      >
+                        {`Assigned ${assignedWorkspace().workspaceId} unavailable: ${assignedWorkspace().reason ?? 'invalid'}`}
+                      </Show>
+                    </div>
+                  }
+                >
+                  {(ws) => (
+                    <div
+                      style={{
+                        'font-size': '11px',
+                        color: '#e5e7eb',
+                        'font-family': 'ui-monospace, monospace',
+                      }}
+                    >
+                      {ws().projectName || ws().projectId} · {ws().workspaceId} · {ws().branch} ·{' '}
+                      {ws().autonomyLevel ?? 'L2'} ({ws().isolationMode})
+                      {assignedWorkspace().baseBranch
+                        ? ` · base:${assignedWorkspace().baseBranch}`
+                        : ''}
+                    </div>
+                  )}
+                </Show>
+                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
+                  <select
+                    aria-label="Select workspace for Autopilot"
+                    value={selectedWs() || assignedWorkspace().workspaceId || ''}
+                    onChange={(e) => setSelectedWs(e.currentTarget.value)}
+                    style={{
+                      flex: '1',
+                      padding: '5px 8px',
+                      'border-radius': '6px',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: '#161922',
+                      color: '#e5e7eb',
+                      'font-size': '11px',
+                    }}
+                  >
+                    <option value="">Choose writable workspace…</option>
+                    <For each={availableWorkspaces()}>
+                      {(ws) => (
+                        <option value={ws.workspaceId}>
+                          {ws.projectName || ws.projectId} · {ws.branch} ({ws.autonomyLevel ?? 'L2'})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={
+                      assigningWorkspace() ||
+                      !(selectedWs() || assignedWorkspace().workspaceId)
+                    }
+                    onClick={() => {
+                      const target = selectedWs() || assignedWorkspace().workspaceId || null
+                      if (target) void assignWorkspace(target)
+                    }}
+                    style={{
+                      padding: '5px 10px',
+                      'border-radius': '6px',
+                      border: '1px solid rgba(99,102,241,0.5)',
+                      background: 'rgba(99,102,241,0.22)',
+                      color: '#c7d2fe',
+                      cursor: assigningWorkspace() ? 'not-allowed' : 'pointer',
+                      'font-size': '11px',
+                      'font-weight': '600',
+                    }}
+                  >
+                    {assigningWorkspace() ? 'Saving…' : 'Assign'}
+                  </button>
+                  <Show when={assignedWorkspace().workspaceId}>
+                    <button
+                      type="button"
+                      disabled={assigningWorkspace()}
+                      onClick={() => {
+                        setSelectedWs('')
+                        void assignWorkspace(null)
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        'border-radius': '6px',
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        background: 'rgba(255,255,255,0.06)',
+                        color: '#9ca3af',
+                        cursor: assigningWorkspace() ? 'not-allowed' : 'pointer',
+                        'font-size': '11px',
+                      }}
+                    >
+                      Clear
+                    </button>
                   </Show>
                 </div>
               </div>
