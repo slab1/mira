@@ -1440,7 +1440,14 @@ async function main() {
       shadowRef = shadowMira
       // Late-bind into evolution observe pipeline (see shadowMiraForEvolution above)
       shadowMiraForEvolution = shadowMira
-      mountShadowRoutes(app, { shadow: shadowMira, repoRoot: miraRepoRoot, workspaceManager })
+      mountShadowRoutes(app, {
+        shadow: shadowMira,
+        repoRoot: miraRepoRoot,
+        workspaceManager,
+        resolveOwner,
+        resolveRole,
+        bearerOf,
+      })
       // §12 Multi-Agent Coordination — task ownership, TTL file locks,
       // conflict detection, version-aware patches, transaction boundaries.
       // Durable store: claims/locks/writes survive a server restart so two
