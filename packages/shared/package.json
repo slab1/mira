@@ -1,6 +1,7 @@
 {
   "name": "@mira/shared",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Shared types, Zod schemas, AGENTS.md \u2014 Mira AI agent platform",
   "type": "module",
   "main": "src/index.ts",

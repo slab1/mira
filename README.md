@@ -5,7 +5,7 @@
 **A self-hostable AI coding agent with hierarchical memory, eval-gated changes, and a wrong-edit defense stack.**
 
 [![Tests](https://img.shields.io/badge/server%20tests-1868%20passing-brightgreen)](#status)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#license)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](#license)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A51.4.0-black)](https://bun.sh)
 [![Status: beta](https://img.shields.io/badge/status-beta-orange)](#status)
 
@@ -39,7 +39,7 @@ and inspect:
 - **Provider-agnostic.** A gateway over OpenRouter and NVIDIA NIM (25+
   providers) with cost tracking. Bring your own key, or run fully local.
 - **Self-hostable.** Bun + SQLite, no cloud dependency, `docker run` or
-  `bun run dev`. MIT licensed.
+  `bun run dev`. Apache-2.0 licensed.
 
 Mira is a solo-maintained project. See [Status](#status) before you depend on it.
 
@@ -205,7 +205,7 @@ mechanism, not the checkmark.
 | Auto-rollback on failed verification | Rare                      | **Default behavior**                               |
 | Self-hosted                          | No                        | **Yes** — Bun + SQLite                             |
 | Cost visibility                      | Vendor dashboard only     | **Live spend, per-task caps**                      |
-| License                              | Proprietary               | **MIT**                                            |
+| License                              | Proprietary               | **Apache-2.0**                                     |
 
 ---
 
@@ -313,7 +313,7 @@ and PR conventions.
 
 ## License
 
-MIT.
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). "Mira" and "Hoodx" are trademarks, see [TRADEMARKS.md](TRADEMARKS.md). Contributions need a DCO sign-off, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
