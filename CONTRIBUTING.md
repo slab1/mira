@@ -73,6 +73,14 @@ git commit --no-verify -m "chore: emergency fix"
 4. Get at least 1 approval
 5. Squash-merge (keeps main history clean)
 
+## Outside contributors
+
+Fork, branch, open a PR; a maintainer reviews and merges. You do not need a Mira admin key to
+contribute. Never include API keys or tokens in code, issues or PRs. Changes under `auth/`,
+`permission/`, `tools/`, `sandbox/`, `policy/`, `evolution/` and `routes/config|mcp|community`
+are security-sensitive and get closer review (see `.github/CODEOWNERS`). Roles and tenants:
+[docs/ROLES_AND_TENANTS.md](docs/ROLES_AND_TENANTS.md).
+
 ## Project Structure
 
 ```
