@@ -50,6 +50,7 @@
   "overrides": {
     "@fastify/busboy": "^3.2.3",
     "seroval": "^1.6.9",
-    "seroval-plugins": "^1.6.9"
+    "seroval-plugins": "^1.6.9",
+    "@ai-sdk/provider-utils>undici": "^6.29.1"
   }
 }

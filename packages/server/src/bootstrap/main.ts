@@ -1486,7 +1486,7 @@ async function main() {
         await canaryManager.recoverOnStartup().catch((e) => {
           warn('canary startup recovery failed:', String(e))
         })
-        mountCanaryRoutes(app, { manager: canaryManager })
+        mountCanaryRoutes(app, { manager: canaryManager, resolveOwner, resolveRole, bearerOf })
         ;(globalThis as unknown as Record<string, unknown>).__miraCanary = canaryManager
         // Auto-canary (opt-in, MIRA_CANARY_AUTO_START=1): a successful promote
         // starts a canary for the patched engine — with auto:true so the

@@ -22,11 +22,20 @@
 
 import type { Hono } from 'hono'
 import type { CanaryManager } from '../canary/canary.js'
+import { roleAtLeast, type Role } from '../auth/roles.js'
 
 export interface CanaryRouteDeps {
   manager: CanaryManager
   // alias for alternative wiring
   canary?: CanaryManager
+  /**
+   * Credential resolution. Canary start/promote/rollback control engine rollouts, which
+   * /engines/:id/upgrade|rollback already restrict to admins; when a credential resolves to an
+   * owner, these writes require the same role. Without these deps (local dev) nothing changes.
+   */
+  resolveOwner?: (token: string) => string | undefined
+  resolveRole?: (token: string) => Role
+  bearerOf?: (header?: string) => string
 }
 
 export function mountCanaryRoutes(
@@ -36,13 +45,27 @@ export function mountCanaryRoutes(
   const manager = deps.manager ?? deps.canary
   if (!manager) throw new Error('CanaryManager required for mountCanaryRoutes')
 
+  app.use('/canary/*', async (c, next) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') {
+      return await next()
+    }
+    if (!deps.resolveOwner || !deps.resolveRole || !deps.bearerOf) return await next()
+    const token = deps.bearerOf(c.req.header('Authorization'))
+    if (!token || !deps.resolveOwner(token)) return await next()
+    if (!roleAtLeast(deps.resolveRole(token), 'admin')) {
+      return c.json({ error: 'forbidden: canary rollout control requires the admin role' }, 403)
+    }
+    return await next()
+  })
+
   // ── GET /canary/health ─────────────────────────────────────────────
   // Must be registered before /canary/:id to avoid param capture
   app.get('/canary/health', (c) => {
     const h = manager.health()
     return c.json({
       ok: true,
-      status: 'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 5 + MIRA_SYSTEM_DOCUMENTATION.md:10 Reversibility',
+      status:
+        'Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 5 + MIRA_SYSTEM_DOCUMENTATION.md:10 Reversibility',
       phase: 'Phase 5 Canary',
       primary: 'nvidia',
       fallback: 'colibri',
@@ -70,15 +93,39 @@ export function mountCanaryRoutes(
   // ── POST /canary/start {candidateId, traffic, duration} ────────────
   app.post('/canary/start', async (c) => {
     let body: Record<string, unknown> | null = null
-    try { body = (await c.req.json() as unknown) as Record<string, unknown> } catch { body = null }
-    const candidateId = typeof body?.['candidateId'] === 'string' ? (body['candidateId'] as string).trim() : (typeof body?.['candidateEngineId'] === 'string' ? (body['candidateEngineId'] as string).trim() : (typeof body?.['candidate_id'] === 'string' ? (body['candidate_id'] as string).trim() : ''))
+    try {
+      body = (await c.req.json()) as unknown as Record<string, unknown>
+    } catch {
+      body = null
+    }
+    const candidateId =
+      typeof body?.['candidateId'] === 'string'
+        ? (body['candidateId'] as string).trim()
+        : typeof body?.['candidateEngineId'] === 'string'
+          ? (body['candidateEngineId'] as string).trim()
+          : typeof body?.['candidate_id'] === 'string'
+            ? (body['candidate_id'] as string).trim()
+            : ''
     if (!candidateId) {
-      return c.json({ error: 'body.candidateId string required (e.g., "tool" | "agent" | "memory")' }, 400)
+      return c.json(
+        { error: 'body.candidateId string required (e.g., "tool" | "agent" | "memory")' },
+        400,
+      )
     }
     const trafficRaw = body?.['traffic']
     const durationRaw = body?.['duration']
-    const traffic = typeof trafficRaw === 'number' && Number.isFinite(trafficRaw) ? Number(trafficRaw) : (typeof trafficRaw === 'string' && trafficRaw.trim() ? Number(trafficRaw) : 5)
-    const duration = typeof durationRaw === 'number' && Number.isFinite(durationRaw) ? Number(durationRaw) : (typeof durationRaw === 'string' && durationRaw.trim() ? Number(durationRaw) : 24 * 60 * 60 * 1000)
+    const traffic =
+      typeof trafficRaw === 'number' && Number.isFinite(trafficRaw)
+        ? Number(trafficRaw)
+        : typeof trafficRaw === 'string' && trafficRaw.trim()
+          ? Number(trafficRaw)
+          : 5
+    const duration =
+      typeof durationRaw === 'number' && Number.isFinite(durationRaw)
+        ? Number(durationRaw)
+        : typeof durationRaw === 'string' && durationRaw.trim()
+          ? Number(durationRaw)
+          : 24 * 60 * 60 * 1000
     if (!Number.isFinite(traffic) || traffic < 0 || traffic > 100) {
       return c.json({ error: 'traffic must be 0..100 percent' }, 400)
     }
@@ -157,7 +204,13 @@ export function mountCanaryRoutes(
     const metrics = manager.getMetrics(id)
     const health = manager.getMonitorStatus(id)
     const attribution = manager.getAttribution(id)
-    const evaluation = (() => { try { return manager.evaluate(id) } catch { return null } })()
+    const evaluation = (() => {
+      try {
+        return manager.evaluate(id)
+      } catch {
+        return null
+      }
+    })()
     return c.json({
       ok: true,
       canary: {
