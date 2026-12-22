@@ -51,7 +51,13 @@ import {
   type LoadedPlaybookEntry,
 } from '../playbooks/loader.js'
 import { assessPreflight, recordAndPersistPreflight } from '../playbooks/preflight.js'
-import { MUTATING_TOOLS, toolResultSucceeded, unverifiedEditNote } from './completion-claim.js'
+import {
+  FILE_EDIT_TOOLS,
+  MUTATING_TOOLS,
+  deniedEditNote,
+  toolResultSucceeded,
+  unverifiedEditNote,
+} from './completion-claim.js'
 import { isProvablyReadOnlyBash } from '../playbooks/readonly-bash.js'
 import {
   AGENT_SPAWNING_TOOLS,
@@ -2925,6 +2931,7 @@ export class SessionPrompt {
       const observedPlaybookStepOutputs: Record<string, string | undefined> = {}
       let playbookMutatingCallCount = 0
       let successfulMutationCount = 0
+      let attemptedEditCount = 0
       let playbookAgentCount = 1
       let playbookRetryCount = 0
       let playbookBudgetStop = false
@@ -4504,6 +4511,7 @@ export class SessionPrompt {
         // ── finish-step: append tool results to context for next iteration ──
         messages.push({ role: 'assistant', content: stepText, toolCalls })
         for (const tr of toolResults) {
+          if (FILE_EDIT_TOOLS.has(tr.name)) attemptedEditCount++
           if (MUTATING_TOOLS.has(tr.name) && toolResultSucceeded(tr)) successfulMutationCount++
           messages.push({
             role: 'tool',
@@ -4527,7 +4535,9 @@ export class SessionPrompt {
       }
 
       if (!turnHadError && !loopSignal.aborted) {
-        const claimNote = unverifiedEditNote(accumulatedText, successfulMutationCount)
+        const claimNote =
+          unverifiedEditNote(accumulatedText, successfulMutationCount) ??
+          deniedEditNote(accumulatedText, attemptedEditCount, successfulMutationCount)
         if (claimNote) {
           const appended = `\n\n${claimNote}`
           accumulatedText += appended

@@ -9,7 +9,7 @@ import { PermissionManager } from '../permission/index.js'
 import { ToolRegistry } from '../tools/registry.js'
 import { editTool } from '../tools/edit.js'
 import { readTool } from '../tools/read.js'
-import { UNVERIFIED_EDIT_NOTE } from './completion-claim.js'
+import { DENIED_EDIT_NOTE, UNVERIFIED_EDIT_NOTE } from './completion-claim.js'
 import type { Gateway, GatewayChunk } from '../gateway/index.js'
 
 const stubGateway: Gateway = {
@@ -151,5 +151,36 @@ describe('unverified-edit-claim guard through the real session loop', () => {
       'I cannot edit files here. Proposed diff: -floor +round.',
     )
     expect(text).not.toContain(UNVERIFIED_EDIT_NOTE)
+  })
+
+  test('refused edit + narrative with no claim wording still gets the denied note', async () => {
+    const f = join(dir, 'money-denied.ts')
+    writeFileSync(f, 'return Math.floor(value * 100) / 100\n')
+    const text = await runTurn(
+      'denied-narrative',
+      [
+        { name: 'read', args: { path: f } },
+        { name: 'edit', args: { path: f, oldString: 'NOT IN FILE', newString: 'x' } },
+      ],
+      'Rounding in money.ts now uses Math.round, so totals match.',
+    )
+    expect(readFileSync(f, 'utf8')).toContain('Math.floor')
+    expect(text).toContain(DENIED_EDIT_NOTE)
+  })
+
+  test('successful edit or no edit attempt gets no denied note', async () => {
+    const f = join(dir, 'money-ok2.ts')
+    writeFileSync(f, 'return Math.floor(value * 100) / 100\n')
+    const ok = await runTurn(
+      'denied-ok',
+      [
+        { name: 'read', args: { path: f } },
+        { name: 'edit', args: { path: f, oldString: 'Math.floor', newString: 'Math.round' } },
+      ],
+      'Done, uses Math.round.',
+    )
+    expect(ok).not.toContain(DENIED_EDIT_NOTE)
+    const none = await runTurn('denied-none', [], 'Here is a proposed diff.')
+    expect(none).not.toContain(DENIED_EDIT_NOTE)
   })
 })
