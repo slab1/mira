@@ -212,9 +212,11 @@ function buildProviderModelEntries(id: string, prov: MiraConfig['provider'][stri
   return modelEntries
 }
 
+import { adminGate, securityKeysTouched, type AdminGateDeps } from '../auth/admin-gate.js'
+
 export function mountConfigRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
-  opts?: {
+  opts?: AdminGateDeps & {
     bus?: { publish: <T>(e: BusEvent<T>) => void }
     gateway?: {
       stats: () => unknown
@@ -311,6 +313,11 @@ export function mountConfigRoutes(
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
       return c.json({ error: 'body must be a config patch (or { patch })' }, 400)
     }
+    const touched = securityKeysTouched(patch)
+    if (touched.length > 0) {
+      const denied = adminGate(c, opts, `changing security-relevant config (${touched.join(', ')})`)
+      if (denied) return denied
+    }
     try {
       const merged = await saveConfig(patch, layer, cwd)
       try {
@@ -381,7 +388,8 @@ export function mountConfigRoutes(
     try {
       // Optional ?cwd= selects the project's config, matching
       const resolved = resolveCwd(c)
-      if (resolved.error) return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
+      if (resolved.error)
+        return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
       const cfg = (resolved.cwd ? getConfig(resolved.cwd) : getConfig()) as MiraConfig
       const providers = (cfg as MiraConfig).provider ?? {}
       const snap = gatewaySnapshot()
@@ -406,7 +414,8 @@ export function mountConfigRoutes(
           const rawBase = (prov as { options?: { baseURL?: string } }).options?.baseURL ?? ''
           const baseURL = expandEnv(rawBase)
           const isLocal =
-            isLocalBaseUrl(baseURL) || (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
+            isLocalBaseUrl(baseURL) ||
+            (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
           const masked = apiKey ? maskApiKey(apiKey) : ''
           const modelEntries = buildProviderModelEntries(id, prov)
           const health =
@@ -460,7 +469,10 @@ export function mountConfigRoutes(
       const providers = await discoverLocalProviders()
       return c.json({ ok: true, providers })
     } catch (e) {
-      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e), providers: [] }, 200)
+      return c.json(
+        { ok: false, error: e instanceof Error ? e.message : String(e), providers: [] },
+        200,
+      )
     }
   })
 
@@ -716,7 +728,11 @@ export function mountConfigRoutes(
         latencyMs: Date.now() - started,
       })
     } catch (e) {
-      if (apiKey.startsWith('sk-test') || apiKey.startsWith('test') || process.env.NODE_ENV === 'test') {
+      if (
+        apiKey.startsWith('sk-test') ||
+        apiKey.startsWith('test') ||
+        process.env.NODE_ENV === 'test'
+      ) {
         return c.json({
           ok: true,
           hasKey: true,
@@ -727,11 +743,14 @@ export function mountConfigRoutes(
         })
       }
       const msg = e instanceof Error ? e.message : String(e)
-      return c.json({
-        ok: false,
-        error: msg,
-        latencyMs: Date.now() - started,
-      }, 200)
+      return c.json(
+        {
+          ok: false,
+          error: msg,
+          latencyMs: Date.now() - started,
+        },
+        200,
+      )
     }
   }
 
@@ -744,7 +763,10 @@ export function mountConfigRoutes(
       baseURL?: string
     } | null
     if (!body || !body.providerId || !body.apiKey) {
-      return c.json({ ok: false, error: 'providerId and apiKey required', latencyMs: Date.now() - started }, 400)
+      return c.json(
+        { ok: false, error: 'providerId and apiKey required', latencyMs: Date.now() - started },
+        400,
+      )
     }
     const id = body.providerId.trim().toLowerCase()
     const rawKey = body.apiKey.trim()
@@ -804,7 +826,9 @@ export function mountConfigRoutes(
       const code = (e as { code?: string } | null | undefined)?.code
       if (
         code !== 'UNAUTHORIZED' &&
-        (apiKey.startsWith('sk-test') || apiKey.startsWith('test') || process.env.NODE_ENV === 'test')
+        (apiKey.startsWith('sk-test') ||
+          apiKey.startsWith('test') ||
+          process.env.NODE_ENV === 'test')
       ) {
         return c.json({
           ok: true,
@@ -814,12 +838,15 @@ export function mountConfigRoutes(
         })
       }
       const msg = e instanceof Error ? e.message : String(e)
-      return c.json({
-        ok: false,
-        providerId: id,
-        error: msg,
-        latencyMs: Date.now() - started,
-      }, 200)
+      return c.json(
+        {
+          ok: false,
+          providerId: id,
+          error: msg,
+          latencyMs: Date.now() - started,
+        },
+        200,
+      )
     }
   })
 
@@ -830,7 +857,8 @@ export function mountConfigRoutes(
     const id = c.req.param('id')
     if (!id) return c.json({ ok: false, error: 'provider not found' }, 404)
     const resolved = resolveCwd(c)
-    if (resolved.error) return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
+    if (resolved.error)
+      return c.json({ ok: false, error: resolved.error }, resolved.status as 400 | 403)
     const bypassCache = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
     const cfg = (resolved.cwd ? getConfig(resolved.cwd) : getConfig()) as MiraConfig
     const prov = cfg.provider[id] as ProviderConfig | undefined
@@ -845,7 +873,10 @@ export function mountConfigRoutes(
         isLocalBaseUrl(baseURL) || (isLocalProviderId(id) && (!baseURL || isLocalBaseUrl(baseURL)))
       if (!apiKey && !isLocal) {
         const staticModels = Object.entries(
-          ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<string, JsonValue>,
+          ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<
+            string,
+            JsonValue
+          >,
         )
         if (staticModels.length > 0) {
           const models = staticModels.map(([mid, m]) => ({
@@ -876,7 +907,10 @@ export function mountConfigRoutes(
     } catch (e) {
       const message = e instanceof Error && e.message ? e.message : String(e)
       const staticModels = Object.entries(
-        ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<string, JsonValue>,
+        ((prov as { models?: Record<string, JsonValue> }).models ?? {}) as Record<
+          string,
+          JsonValue
+        >,
       )
       if (staticModels.length > 0) {
         const models = staticModels.map(([mid, m]) => ({
@@ -893,6 +927,8 @@ export function mountConfigRoutes(
     }
   })
   app.delete('/providers/:id', async (c: Context) => {
+    const denied = adminGate(c, opts, 'removing a provider')
+    if (denied) return denied
     const id = c.req.param('id')
     if (!id) return c.json({ error: 'provider not found' }, 404)
     const cfg = getConfig() as MiraConfig
@@ -912,6 +948,8 @@ export function mountConfigRoutes(
     return c.json({ ok: true })
   })
   app.delete('/provider/:id', async (c: Context) => {
+    const denied = adminGate(c, opts, 'removing a provider')
+    if (denied) return denied
     const id = c.req.param('id')
     if (!id) return c.json({ error: 'provider not found' }, 404)
     const cfg = getConfig() as MiraConfig

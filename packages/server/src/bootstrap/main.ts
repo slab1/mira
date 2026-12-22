@@ -1014,7 +1014,7 @@ async function main() {
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
     workspaceManager,
   })
-  mountConfigRoutes(app, { bus, gateway })
+  mountConfigRoutes(app, { bus, gateway, resolveOwner, resolveRole, bearerOf })
   mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus, workspaceManager })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
