@@ -85,10 +85,15 @@ are security-sensitive and get closer review (see `.github/CODEOWNERS`). Roles a
 
 Every commit must carry a `Signed-off-by` line (`git commit -s`), certifying the
 [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or
-have the right to submit it, and you agree it is licensed under Apache-2.0. Do not submit code
-copied from other projects unless its license allows it, and say where it came from in the PR.
-The maintainer may later offer Mira under additional commercial terms (open-core); by signing
-off you agree your contribution can be distributed under Apache-2.0 and under those terms.
+have the right to submit it under the project's open-source license (Apache-2.0). Do not submit
+code copied from other projects unless its license allows it, and say where it came from in the
+PR.
+
+The DCO is a certification of origin only. It does not transfer ownership and does not grant the
+maintainer any rights beyond Apache-2.0. If the maintainer ever wants to offer contributed code
+under additional (for example commercial) terms, that will need a separate, explicit Contributor
+License Agreement (CLA) that you can accept or decline. Until one exists, contributions are
+accepted under Apache-2.0 only.
 
 ## Project Structure
 
