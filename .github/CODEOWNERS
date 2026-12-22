@@ -12,6 +12,12 @@
 /packages/server/src/routes/me.ts @slab1
 /packages/server/src/routes/research.ts @slab1
 /packages/server/src/routes/coordination.ts @slab1
+/packages/server/src/routes/config.ts @slab1
+/packages/server/src/routes/mcp.ts @slab1
+/packages/server/src/routes/community.ts @slab1
+/packages/server/src/routes/canary.ts @slab1
+/packages/server/src/routes/memory-evolution.ts @slab1
+/packages/server/src/routes/playbooks-routes.ts @slab1
 
 # Policy, Guardrails & Sandbox Containment
 /packages/server/src/policy/ @slab1
@@ -19,6 +25,10 @@
 /packages/server/src/terminal-security.ts @slab1
 /packages/server/src/sandbox/ @slab1
 /packages/server/src/compliance/ @slab1
+/packages/server/src/permission/ @slab1
+/packages/server/src/tools/ @slab1
+/packages/server/src/playbooks/ @slab1
+/packages/server/src/mcp/ @slab1
 
 # Evolution Governance, Approval, Security, Rollback & Persistence
 /packages/server/src/evolution/ @slab1
