@@ -233,6 +233,7 @@ jobs:
           bun audit --prod --json > /tmp/bun-audit.json || true
           # Runtime allowlist (see SECURITY_EXCEPTIONS.md, each has a review date):
           # - GHSA-mrhx-c7xc-m3w5 (zod via @ai-sdk / jimp)
+          # - GHSA-wp8c-jm64-5g84 (parse5 7.x via babel JSX plugin, build-time only; see SECURITY_EXCEPTIONS.md)
           # - GHSA-vrm6-8vpv-qv8q, GHSA-v9p9-hfj2-hcw8, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm, GHSA-vxpw-j846-p89q (nested undici via @ai-sdk)
           BLOCKING=$(jq '[. as $root
             | keys[] as $pkg
@@ -240,7 +241,7 @@ jobs:
             | select($f.severity == "high" or $f.severity == "critical")
             | select(
               ($f.url // "") as $url
-              | ["GHSA-mrhx-c7xc-m3w5",
+              | ["GHSA-mrhx-c7xc-m3w5", "GHSA-wp8c-jm64-5g84",
                  "GHSA-vrm6-8vpv-qv8q", "GHSA-v9p9-hfj2-hcw8", "GHSA-2m5v-pch6-74hx", "GHSA-qrxm-fqhp-jwvm", "GHSA-vxpw-j846-p89q"]
               | any(. == ($url | split("/")[-1]))
               | not
