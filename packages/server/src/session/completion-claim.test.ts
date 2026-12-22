@@ -5,6 +5,8 @@ import {
   toolResultSucceeded,
   UNVERIFIED_EDIT_NOTE,
   unverifiedEditNote,
+  deniedEditNote,
+  DENIED_EDIT_NOTE,
 } from './completion-claim.js'
 
 describe('completion-claim guard', () => {
@@ -62,5 +64,17 @@ describe('completion-claim guard', () => {
     expect(toolResultSucceeded({ isError: false, result: { error: 'denied' } })).toBe(false)
     expect(toolResultSucceeded({ isError: true, result: { ok: true } })).toBe(false)
     expect(toolResultSucceeded({ isError: false, result: 'done' })).toBe(true)
+  })
+})
+
+describe('deniedEditNote', () => {
+  test('attempted edits, none succeeded -> note, regardless of wording', () => {
+    expect(deniedEditNote('Totals now match.', 1, 0)).toBe(DENIED_EDIT_NOTE)
+  })
+  test('no attempt, a success, empty text, or existing note -> null', () => {
+    expect(deniedEditNote('x', 0, 0)).toBeNull()
+    expect(deniedEditNote('x', 2, 1)).toBeNull()
+    expect(deniedEditNote('  ', 1, 0)).toBeNull()
+    expect(deniedEditNote(`x ${DENIED_EDIT_NOTE}`, 1, 0)).toBeNull()
   })
 })

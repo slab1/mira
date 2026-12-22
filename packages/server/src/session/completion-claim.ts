@@ -52,3 +52,25 @@ export function toolResultSucceeded(tr: { isError: boolean; result: unknown }): 
   }
   return true
 }
+
+/** File-edit tools (bash excluded: a failed shell command is routine and says nothing about edits). */
+export const FILE_EDIT_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'patch', 'multiedit'])
+
+export const DENIED_EDIT_NOTE =
+  '[Mira: an edit/write was attempted in this turn but did not succeed; no file was changed.]'
+
+/**
+ * Structural counterpart of the wording guard: whatever the model says, if it attempted file edits
+ * and none succeeded (denied, errored), state that plainly. `attempted` counts edit-tool calls,
+ * `successfulMutations` counts successful MUTATING_TOOLS results (same counter as unverifiedEditNote).
+ */
+export function deniedEditNote(
+  text: string,
+  attempted: number,
+  successfulMutations: number,
+): string | null {
+  if (attempted === 0 || successfulMutations > 0) return null
+  if (text.trim().length === 0) return null
+  if (text.includes(DENIED_EDIT_NOTE) || text.includes(UNVERIFIED_EDIT_NOTE)) return null
+  return DENIED_EDIT_NOTE
+}
