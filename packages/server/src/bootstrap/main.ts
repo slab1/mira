@@ -1023,7 +1023,12 @@ async function main() {
     requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
   // Community distribution (P3.4) — install skills/agents/knowledge modules
-  mountCommunityRoutes(app, { knowledge: learning.knowledge })
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+  })
   mountWorkspaceRoutes(app, {
     db,
     workspaceManager,

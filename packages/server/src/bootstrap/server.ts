@@ -404,7 +404,12 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     resolveRole,
     requireAuth,
   })
-  mountCommunityRoutes(app, { knowledge: learning.knowledge })
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+  })
   mountWorkspaceRoutes(app, {
     db,
     workspaceManager,
