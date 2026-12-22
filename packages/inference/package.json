@@ -1,6 +1,7 @@
 {
   "name": "@mira/inference",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Mira Inference Engine (MIE) — local-first inference runtime and routing for Ollama",
   "type": "module",
   "main": "src/index.ts",

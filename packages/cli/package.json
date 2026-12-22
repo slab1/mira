@@ -2,7 +2,7 @@
   "name": "mira-cli-ts",
   "version": "0.1.0",
   "description": "Mira CLI — standalone client and local launcher for Mira agent server (serve + session/agent/playbook/complete)",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
     "mira": "./dist/cli.js"

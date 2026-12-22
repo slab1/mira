@@ -81,6 +81,15 @@ contribute. Never include API keys or tokens in code, issues or PRs. Changes und
 are security-sensitive and get closer review (see `.github/CODEOWNERS`). Roles and tenants:
 [docs/ROLES_AND_TENANTS.md](docs/ROLES_AND_TENANTS.md).
 
+## Sign-off (DCO)
+
+Every commit must carry a `Signed-off-by` line (`git commit -s`), certifying the
+[Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or
+have the right to submit it, and you agree it is licensed under Apache-2.0. Do not submit code
+copied from other projects unless its license allows it, and say where it came from in the PR.
+The maintainer may later offer Mira under additional commercial terms (open-core); by signing
+off you agree your contribution can be distributed under Apache-2.0 and under those terms.
+
 ## Project Structure
 
 ```

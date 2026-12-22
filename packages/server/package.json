@@ -1,6 +1,7 @@
 {
   "name": "@mira/server",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Mira agent engine - SessionPrompt.loop, Tool Registry, Event Bus, Model Gateway",
   "type": "module",
   "main": "src/index.ts",
