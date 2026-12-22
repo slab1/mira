@@ -362,3 +362,23 @@ describe('route wiring', () => {
     expect((await system.governance.get(p.id))?.state).toBe('PROPOSED')
   })
 })
+
+describe('GET /evolution/proposals/:id/github-markdown', () => {
+  test('returns markdown with dynamic fence escaping for embedded backticks', async () => {
+    const p = await gate.createProposal(
+      { ...PATCH, change: '```ts\nexport const x = 1\n```' },
+      VERIFY,
+    )
+    const res = await app.request(`/evolution/proposals/${p.id}/github-markdown`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+    const md = await res.text()
+    expect(md).toContain(`# Mira Evolution Proposal: ${p.id}`)
+    expect(md).toContain('````diff\n```ts\nexport const x = 1\n```\n````')
+  })
+
+  test('returns 404 for unknown proposal id', async () => {
+    const res = await app.request('/evolution/proposals/missing_prop/github-markdown')
+    expect(res.status).toBe(404)
+  })
+})

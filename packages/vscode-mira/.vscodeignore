@@ -1,6 +1,9 @@
 src/**
 test/**
 node_modules/**
+.turbo/**
+coverage/**
+*.log
 tsconfig.json
 **/*.map
 .gitignore

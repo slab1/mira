@@ -264,6 +264,13 @@ describe('mira CLI basics', () => {
               headers: { 'Content-Type': 'text/markdown' },
             })
           }
+          if (url.pathname === '/evolution/proposals') {
+            return Response.json({
+              proposals: [
+                { id: 'prop-42', state: 'PROPOSED', targetFile: 'src/a.ts', change: '+ test' },
+              ],
+            })
+          }
           return new Response('not found', { status: 404 })
         },
       })
@@ -352,6 +359,26 @@ describe('mira CLI basics', () => {
         )
         expect(exportRes.code).toBe(0)
         expect(exportRes.out).toContain('# Mira Evolution Proposal: prop-42')
+
+        const exportJsonRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'export',
+          '--json',
+          'prop-42',
+        )
+        expect(exportJsonRes.code).toBe(0)
+        const parsedProposal = JSON.parse(exportJsonRes.out) as { id: string; state: string }
+        expect(parsedProposal).toMatchObject({ id: 'prop-42', state: 'PROPOSED' })
+
+        const exportAliasRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'pr',
+          'prop-42',
+        )
+        expect(exportAliasRes.code).toBe(0)
+        expect(exportAliasRes.out).toContain('# Mira Evolution Proposal: prop-42')
       } finally {
         server.stop(true)
       }

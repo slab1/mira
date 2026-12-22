@@ -2614,6 +2614,11 @@ export function mountEvolutionProposalRoutes(
     const proposal = await governance.get(id)
     if (!proposal) return c.json({ error: 'not found', id }, 404)
 
+    const changeText = proposal.change ?? '// no patch diff recorded'
+    const backtickRuns = changeText.match(/`+/g) ?? []
+    const fenceLen = Math.max(3, ...backtickRuns.map((r) => r.length + 1))
+    const fence = '`'.repeat(fenceLen)
+
     const md = [
       `# Mira Evolution Proposal: ${proposal.id}`,
       ``,
@@ -2622,9 +2627,9 @@ export function mountEvolutionProposalRoutes(
       `**Artifact Hash:** \`${proposal.metadata?.artifactHash ?? 'n/a'}\``,
       ``,
       `## Summary of Change`,
-      '```diff',
-      proposal.change ?? '// no patch diff recorded',
-      '```',
+      `${fence}diff`,
+      changeText,
+      fence,
       ``,
       `## Verification & Governance`,
       `- **Verified:** ${proposal.metadata?.verifyResult?.verified ? 'Yes' : 'No'}`,

@@ -8,6 +8,7 @@
  */
 
 import { createEffect, onMount, Show, For } from 'solid-js'
+import { rpc } from '../rpc/client'
 import { createAutopilotController, formatAutopilotTime } from '../stores/autopilot'
 import { toast } from './Toast'
 
@@ -481,7 +482,16 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                           <button
                             type="button"
                             onClick={async () => {
-                              const text = `# Proposal: ${p.painPointId}\nTarget: ${p.targetFile ?? 'none'}\nHash: ${p.expectedHash ?? 'n/a'}\n\n${p.reason}\n\n\`\`\`diff\n${p.change}\n\`\`\``
+                              let text = ''
+                              try {
+                                text = await rpc.exportProposalMarkdown(p.id)
+                              } catch {}
+                              if (!text) {
+                                const changeText = p.change ?? ''
+                                const runs = changeText.match(/`+/g) ?? []
+                                const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)))
+                                text = `# Proposal: ${p.painPointId}\nTarget: ${p.targetFile ?? 'none'}\nHash: ${p.expectedHash ?? 'n/a'}\n\n${p.reason}\n\n${fence}diff\n${changeText}\n${fence}`
+                              }
                               try {
                                 if (typeof navigator !== 'undefined' && navigator.clipboard) {
                                   await navigator.clipboard.writeText(text)

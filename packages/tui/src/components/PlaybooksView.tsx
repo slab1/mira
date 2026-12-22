@@ -496,7 +496,11 @@ export default function PlaybooksView(props: {
                     Mission Proof & Preflight ({selectedMissionId() || 'None selected'})
                   </div>
                   <Show
-                    when={missionProof()}
+                    when={
+                      missionProof()?.proof ||
+                      missionProof()?.proofBundle ||
+                      missionProof()?.preflight
+                    }
                     fallback={
                       <div style={{ color: '#6b7280', 'font-size': '11px' }}>
                         No proof bundle available for session {selectedMissionId() || '—'}
@@ -518,7 +522,14 @@ export default function PlaybooksView(props: {
                         overflow: 'auto',
                       }}
                     >
-                      {JSON.stringify(missionProof(), null, 2)}
+                      {JSON.stringify(
+                        {
+                          proof: missionProof()?.proof ?? missionProof()?.proofBundle ?? null,
+                          preflight: missionProof()?.preflight ?? null,
+                        },
+                        null,
+                        2,
+                      )}
                     </pre>
                   </Show>
                 </div>

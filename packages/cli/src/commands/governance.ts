@@ -17,19 +17,37 @@ export interface GovernanceCommandDeps {
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>
 }
 
-export function getSubcommandPositional(argv: string[], subcommand: string): string {
+const BOOLEAN_FLAGS = new Set([
+  '--json',
+  '--all',
+  '--offline',
+  '--help',
+  '-h',
+  '--version',
+  '-v',
+  '--yes',
+  '-y',
+  '--quiet',
+  '-q',
+  '--verbose',
+])
+
+export function getSubcommandPositional(argv: string[], subcommand: string | string[]): string {
   const args = argv.slice(3)
   const positionals: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? ''
     if (a.startsWith('--') || (a.startsWith('-') && a.length === 2)) {
-      const next = args[i + 1]
-      if (next && !next.startsWith('-')) i++
+      if (!BOOLEAN_FLAGS.has(a)) {
+        const next = args[i + 1]
+        if (next && !next.startsWith('-')) i++
+      }
       continue
     }
     positionals.push(a)
   }
-  const rest = positionals[0] === subcommand ? positionals.slice(1) : positionals
+  const names = Array.isArray(subcommand) ? subcommand : [subcommand]
+  const rest = positionals[0] && names.includes(positionals[0]) ? positionals.slice(1) : positionals
   return (rest[0] ?? '').trim()
 }
 
@@ -113,37 +131,51 @@ export async function cmdEvolutionExport(
   opts: Record<string, string | boolean>,
   deps: GovernanceCommandDeps,
 ): Promise<void> {
-  const id = String(opts.id ?? getSubcommandPositional(Bun.argv, 'export')).trim()
+  const id = String(opts.id ?? getSubcommandPositional(Bun.argv, ['export', 'pr', 'github'])).trim()
   if (!id) {
     console.error('evolution export requires <id> — e.g. mira evolution export <id> [--json]')
     process.exit(1)
   }
+  const fetchProposalRecord = async () => {
+    const pRes = await deps.apiFetch('/evolution/proposals')
+    if (!pRes.ok) return { ok: false as const, status: pRes.status, text: await pRes.text() }
+    const data = (await pRes.json()) as {
+      proposals?: Array<{
+        id: string
+        state?: string
+        targetFile?: string | null
+        change?: string
+        [k: string]: unknown
+      }>
+    }
+    const match = data.proposals?.find((p) => p.id === id)
+    if (!match) return { ok: false as const, status: 404, text: `proposal ${id} not found` }
+    return { ok: true as const, match }
+  }
+
+  if (opts.json) {
+    const found = await fetchProposalRecord()
+    if (!found.ok) {
+      console.error(`evolution export failed: ${found.status} ${found.text}`)
+      process.exit(1)
+    }
+    console.log(JSON.stringify(found.match, null, 2))
+    return
+  }
+
   const res = await deps.apiFetch(
     `/evolution/proposals/${encodeURIComponent(id)}/github-markdown`,
   )
   if (!res.ok) {
-    const pRes = await deps.apiFetch('/evolution/proposals')
-    if (pRes.ok) {
-      const data = (await pRes.json()) as {
-        proposals?: Array<{
-          id: string
-          state?: string
-          targetFile?: string | null
-          change?: string
-          [k: string]: unknown
-        }>
-      }
-      const match = data.proposals?.find((p) => p.id === id)
-      if (match) {
-        if (opts.json) {
-          console.log(JSON.stringify(match, null, 2))
-          return
-        }
-        console.log(
-          `# Mira Evolution Proposal: ${match.id}\n\nState: ${match.state}\nTarget: ${match.targetFile ?? 'none'}\n\n\`\`\`diff\n${match.change ?? ''}\n\`\`\``,
-        )
-        return
-      }
+    const found = await fetchProposalRecord()
+    if (found.ok) {
+      const changeText = found.match.change ?? ''
+      const runs = changeText.match(/`+/g) ?? []
+      const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)))
+      console.log(
+        `# Mira Evolution Proposal: ${found.match.id}\n\nState: ${found.match.state}\nTarget: ${found.match.targetFile ?? 'none'}\n\n${fence}diff\n${changeText}\n${fence}`,
+      )
+      return
     }
     console.error(`evolution export failed: ${res.status} ${await res.text()}`)
     process.exit(1)

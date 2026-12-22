@@ -104,6 +104,13 @@ export class ImprovementEngine {
     }
   }
 
+  /**
+   * Bind (or clear) the EvolutionCoordinator after bootstrap creates both subsystems.
+   */
+  setCoordinator(coordinator: EvolutionCoordinator | undefined): void {
+    this.deps.coordinator = coordinator
+  }
+
   // ── Synthesize ─────────────────────────────────────────────────────
 
   /**
@@ -427,16 +434,31 @@ export class ImprovementEngine {
     })
 
     if (this.deps.coordinator) {
-      await this.deps.coordinator
-        .runCycle({
+      try {
+        const cycle = await this.deps.coordinator.runCycle({
           failure: imp.reason,
           patch: imp.proposedChange,
           changedFiles: imp.targetFile ? [imp.targetFile] : undefined,
           repoRoot: this.config.rootDir,
         })
-        .catch((err) => {
-          console.warn(`[learning:improvement] coordinator runCycle failed for ${imp.id}:`, String(err))
-        })
+        if (cycle) {
+          this.deps.bus?.publish({
+            type: 'learning.updated',
+            payload: {
+              kind: 'learning.improvement.forwarded',
+              id: imp.id,
+              file: imp.targetFile,
+              cycleId: cycle.cycleId ?? null,
+              proposalId: cycle.proposalId ?? null,
+              state: cycle.state ?? null,
+              applied: false,
+            },
+            timestamp: Date.now(),
+          })
+        }
+      } catch (err) {
+        console.warn(`[learning:improvement] coordinator runCycle failed for ${imp.id}:`, String(err))
+      }
     }
 
     return true

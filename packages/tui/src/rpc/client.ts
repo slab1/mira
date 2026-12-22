@@ -418,9 +418,11 @@ export type MissionSummary = {
 }
 
 export type MissionProof = {
+  ok?: boolean
   sessionId?: string
-  preflight?: Record<string, unknown>
-  proofBundle?: Record<string, unknown>
+  preflight?: Record<string, unknown> | null
+  proof?: Record<string, unknown> | null
+  proofBundle?: Record<string, unknown> | null
 }
 
 // ── Base URL + Auth ───────────────────────────────────────────────
@@ -1319,6 +1321,16 @@ export const rpc = {
 
   getMissionProof: async (sessionId: string): Promise<MissionProof> =>
     req<MissionProof>(`/missions/${encodeURIComponent(sessionId)}/proof`),
+
+  exportProposalMarkdown: async (id: string): Promise<string> => {
+    const res = await fetch(
+      `${getBaseUrl()}/evolution/proposals/${encodeURIComponent(id)}/github-markdown`,
+      { headers: authHeaders() },
+    )
+    if (res.status === 401) throw new Error('unauthorized')
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+    return await res.text()
+  },
 
   checkGuardrails: (body: { tool: string; args?: Record<string, JsonValue>; sessionID?: string }) =>
     req<{ decision: 'allow' | 'deny' | 'warn'; reason?: string; tool: string; sessionID: string }>(

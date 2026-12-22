@@ -451,6 +451,8 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     requireAuth,
     shadowMira: shadow ?? undefined,
   })
+  learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
+  learning.improvement.setCoordinator(evolutionMount.coordinator)
 
   mountPlaybookRoutes(app, {
     db,

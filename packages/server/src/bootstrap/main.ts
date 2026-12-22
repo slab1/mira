@@ -1173,9 +1173,10 @@ async function main() {
         },
       },
     })
-    // The scheduler's governance gate was built before the coordinator existed;
-    // bind it now so promote/rollback transitions reach the coordinator ledger.
+    // The scheduler's governance gate and improvement engine were built before
+    // the coordinator existed; bind both now so proposals and transitions reach it.
     learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
+    learning.improvement.setCoordinator(evolutionMount.coordinator)
     // Opt-in: let the coordinator draft its own candidate diff from a diagnosis.
     // Output is validated (suspected files only, no control-plane paths, size cap)
     // and still passes every gate, shadow verification and governance below.
