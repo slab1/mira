@@ -394,7 +394,7 @@ jobs:
             ${{ github.workflow }} ${{ github.event_name == 'workflow_dispatch' && format('to {0}', github.event.inputs.environment) || '' }} 
             ${{ contains(needs.*.result, 'success') && 'succeeded' || 'failed' }}
 
-            ${{ needs.deploy-staging.result && '✅ Staging' || needs.deploy-staging.result == 'skipped' && '⏭️ Staging (skipped)' || '❌ Staging' }}
-            ${{ needs.deploy-canary.result && '✅ Canary' || needs.deploy-canary.result == 'skipped' && '⏭️ Canary (skipped)' || '❌ Canary' }}
-            ${{ needs.deploy-production.result && '✅ Production' || needs.deploy-production.result == 'skipped' && '⏭️ Production (skipped)' || '❌ Production' }}
-            ${{ needs.rollback.result && '✅ Rollback' || needs.rollback.result == 'skipped' && '⏭️ Rollback (skipped)' || '❌ Rollback' }}
+            ${{ needs.deploy-staging.result == 'success' && '✅ Staging' || needs.deploy-staging.result == 'skipped' && '⏭️ Staging (skipped)' || '❌ Staging' }}
+            ${{ needs.deploy-canary.result == 'success' && '✅ Canary' || needs.deploy-canary.result == 'skipped' && '⏭️ Canary (skipped)' || '❌ Canary' }}
+            ${{ needs.deploy-production.result == 'success' && '✅ Production' || needs.deploy-production.result == 'skipped' && '⏭️ Production (skipped)' || '❌ Production' }}
+            ${{ needs.rollback.result == 'success' && '✅ Rollback' || needs.rollback.result == 'skipped' && '⏭️ Rollback (skipped)' || '❌ Rollback' }}

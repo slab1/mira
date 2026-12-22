@@ -296,11 +296,16 @@ describe('Parent and child session lifecycle', () => {
     const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
 
     let abortedSignalSeen = false
+    let markStreamStarted!: () => void
+    const streamStarted = new Promise<void>((resolve) => {
+      markStreamStarted = resolve
+    })
     const gateway: Gateway = {
       ...stubGateway,
       stream: (req) =>
         Promise.resolve(
           (async function* () {
+            markStreamStarted()
             await new Promise<void>((resolve) => {
               if (req.signal?.aborted) {
                 abortedSignalSeen = true
@@ -346,7 +351,7 @@ describe('Parent and child session lifecycle', () => {
       writer,
     })
 
-    await new Promise((r) => setTimeout(r, 25))
+    await streamStarted
     const count = sp.abortSession(s.id)
     expect(count).toBe(1)
     await loopPromise

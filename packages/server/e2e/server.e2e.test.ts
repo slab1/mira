@@ -17,9 +17,12 @@ const AUTH = { Authorization: `Bearer ${TOKEN}` }
 let serverProc: ReturnType<typeof Bun.spawn> | null = null
 let e2eTempDir = ''
 
-async function waitForHealth(timeoutMs = 60_000) {
+async function waitForHealth(timeoutMs = 80_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (serverProc && serverProc.exitCode !== null) {
+      throw new Error(`server exited early with code ${serverProc.exitCode}`)
+    }
     try {
       const res = await fetch(`${BASE}/healthz`)
       if (res.ok) return await res.json()
@@ -134,7 +137,7 @@ describe('Mira server E2E', () => {
     // Export as markdown contains the conversation
     const md = await (await fetch(`${BASE}/session/${session.id}/export`, { headers: AUTH })).text()
     expect(md).toContain('# e2e-test-session')
-  })
+  }, 30_000)
 
   test('agent personas: create session with researcher template', async () => {
     const res = await fetch(`${BASE}/session`, {

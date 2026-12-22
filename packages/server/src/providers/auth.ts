@@ -31,11 +31,6 @@ export function readMiraEnv(): Record<string, string> {
       } catch {}
     }
   } catch {}
-  for (const [k, v] of Object.entries(out)) {
-    if (v && !process.env[k]) {
-      process.env[k] = v
-    }
-  }
   return out
 }
 

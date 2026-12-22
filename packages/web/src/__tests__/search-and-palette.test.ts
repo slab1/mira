@@ -1,16 +1,24 @@
 // @ts-nocheck
-import { describe, test, expect, afterEach } from 'bun:test'
+import { describe, test, expect, afterEach, mock } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createSettingsStore } from '../stores/settings'
-import { createAppStore } from '../stores/app'
-import {
+mock.module('../components/Toast', () => ({
+  toast: Object.assign(() => '', {
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    success: () => {},
+  }),
+}))
+const { createAppStore } = await import('../stores/app')
+const {
   buildGlobalSearchResults,
   buildPaletteItems,
   dispatchSlashCommand,
   filterCommands,
   fuzzyScore,
-} from '../components/commandHelpers'
+} = await import('../components/commandHelpers')
 
 const COMP_DIR = join(__dirname, '..', 'components')
 
