@@ -40,6 +40,7 @@ import {
   attachL5LeaseStore,
   authorizeAndIssueL5Lease,
   listL5Leases,
+  renewL5Lease,
   revokeL5Lease,
   type L5MaintainerLease,
 } from './credential-broker.js'
@@ -473,6 +474,89 @@ export class WorkspaceManager {
       }
     }
     return revoked
+  }
+
+  /**
+   * Renew an active, unrevoked L5 maintainer lease and synchronize expiresAt
+   * on bound Mira Core dev workspaces.
+   */
+  public renewMiraDevWorkspace(
+    workspaceIdOrLeaseId: string,
+    opts?: { ttlMs?: number; actorId?: string | null },
+  ): { lease: L5MaintainerLease; workspace: WorkspaceContext | null } {
+    const all = this.registry.listWorkspaces({ includeArchived: true })
+    const matchingWs = all.find(
+      (ws) => ws.workspaceId === workspaceIdOrLeaseId || ws.l5LeaseId === workspaceIdOrLeaseId,
+    )
+    const targetLeaseId = matchingWs?.l5LeaseId ?? workspaceIdOrLeaseId
+    const lease = renewL5Lease(targetLeaseId, {
+      ttlMs: opts?.ttlMs,
+      renewedBy: opts?.actorId ?? 'maintainer',
+    })
+
+    let updatedWs: WorkspaceContext | null = null
+    for (const ws of all) {
+      if (ws.l5LeaseId === lease.leaseId || ws.workspaceId === workspaceIdOrLeaseId) {
+        updatedWs = this.registry.updateWorkspace(ws.workspaceId, {
+          expiresAt: lease.expiresAt,
+        })
+        this.provenance.record({
+          workspaceId: ws.workspaceId,
+          projectId: ws.projectId,
+          eventType: 'status_changed',
+          fromStatus: ws.status,
+          toStatus: updatedWs.status,
+          actorId: opts?.actorId ?? 'maintainer',
+          note: `L5 lease ${lease.leaseId} renewed until ${new Date(lease.expiresAt).toISOString()}`,
+        })
+      }
+    }
+    return { lease, workspace: updatedWs }
+  }
+
+  /**
+   * Renew lease TTL for standard isolated workspaces (non-L5).
+   */
+  public renewWorkspaceLease(
+    workspaceId: string,
+    opts?: { ttlMs?: number; actor?: WorkspaceActor },
+  ): WorkspaceContext {
+    const ws = this.getWorkspace(workspaceId, opts?.actor)
+    if (!ws) {
+      throw new WorkspaceLifecycleError(`Workspace not found: ${workspaceId}`, 404)
+    }
+    if (ws.isMiraCoreDev || ws.l5LeaseId || ws.autonomyLevel === 'L5') {
+      throw new WorkspaceAuthorizationError(
+        'L5 Mira Dev workspaces must be renewed via /workspaces/mira-dev/:id/renew with maintainer credentials',
+      )
+    }
+    if (['archived', 'failed', 'rejected', 'promoted'].includes(ws.status)) {
+      throw new WorkspaceLifecycleError(
+        `Cannot renew workspace in terminal status "${ws.status}"`,
+        409,
+      )
+    }
+    const now = Date.now()
+    if (typeof ws.expiresAt === 'number' && ws.expiresAt <= now) {
+      throw new WorkspaceLifecycleError(`Workspace ${workspaceId} lease has already expired`, 409)
+    }
+    const ttlRaw = opts?.ttlMs ?? 60 * 60 * 1000
+    const clampedTtl = Math.max(60_000, Math.min(ttlRaw, 7 * 24 * 60 * 60 * 1000))
+    const nextExpiresAt = Math.min(
+      now + 7 * 24 * 60 * 60 * 1000,
+      Math.max(ws.expiresAt ?? now, now) + clampedTtl,
+    )
+    const updated = this.registry.updateWorkspace(workspaceId, { expiresAt: nextExpiresAt })
+    this.provenance.record({
+      workspaceId: updated.workspaceId,
+      projectId: updated.projectId,
+      eventType: 'status_changed',
+      fromStatus: ws.status,
+      toStatus: updated.status,
+      actorId: opts?.actor?.ownerId ?? null,
+      note: `Workspace lease renewed until ${new Date(nextExpiresAt).toISOString()}`,
+    })
+    return updated
   }
 
   /**

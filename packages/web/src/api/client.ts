@@ -244,8 +244,40 @@ export type MeProfile = {
   updatedAt: number
 }
 
+export type BusEventType =
+  | 'session.created'
+  | 'session.updated'
+  | 'session.deleted'
+  | 'message.created'
+  | 'message.updated'
+  | 'part.created'
+  | 'part.updated'
+  | 'todo.updated'
+  | 'job.created'
+  | 'job.updated'
+  | 'job.cancelled'
+  | 'learning.updated'
+  | 'permission.ask'
+  | 'permission.reply'
+  | 'question.ask'
+  | 'question.reply'
+  | 'server.heartbeat'
+  | 'server.sync'
+  | 'server.error'
+  | 'doom_loop'
+  | 'engine.health'
+  | 'engine.benchmark'
+  | 'engine.upgrade'
+  | 'engine.rollback'
+  | 'canary.started'
+  | 'canary.completed'
+  | 'canary.failed'
+  | 'canary.updated'
+  | 'canary.promoted'
+  | 'canary.rollback'
+
 export type BusEvent = {
-  type: string
+  type: BusEventType | (string & {})
   payload?: JsonValue
   sessionID?: string
   sequence?: number
@@ -3008,30 +3040,48 @@ export const api = {
       status?: string
       nextRunAt?: string | null
       lastRunAt?: string | null
+      paused?: boolean
       assignedWorkspaceId?: string | null
       assignedWorkspaceValid?: boolean
       assignedWorkspaceReason?: string | null
       assignedWorkspaceBaseBranch?: string | null
+      cycleHistory?: AutopilotCycleRecord[]
       scheduler?: {
         started?: boolean
+        paused?: boolean
         running?: string[]
         lastRun?: Record<string, number | null>
         intervals?: Record<string, number>
+        cycleHistory?: AutopilotCycleRecord[]
       }
     }>('/learning/status')
     const s = raw.scheduler
+    const cycleHistory = Array.isArray(raw.cycleHistory)
+      ? raw.cycleHistory
+      : Array.isArray(s?.cycleHistory)
+        ? s.cycleHistory
+        : undefined
     if (!s) {
       return {
-        status: raw.status ?? 'idle',
+        status: raw.status ?? (raw.paused ? 'paused' : 'idle'),
+        paused: raw.paused,
         nextRunAt: raw.nextRunAt ?? undefined,
         lastRunAt: raw.lastRunAt ?? undefined,
         assignedWorkspaceId: raw.assignedWorkspaceId ?? null,
         assignedWorkspaceValid: raw.assignedWorkspaceValid,
         assignedWorkspaceReason: raw.assignedWorkspaceReason ?? null,
         assignedWorkspaceBaseBranch: raw.assignedWorkspaceBaseBranch ?? null,
+        ...(cycleHistory ? { cycleHistory } : {}),
       }
     }
-    const status = s.started ? (s.running && s.running.length > 0 ? 'running' : 'idle') : 'stopped'
+    const paused = Boolean(raw.paused ?? s.paused)
+    const status = s.running && s.running.length > 0
+      ? 'running'
+      : paused
+        ? 'paused'
+        : s.started
+          ? 'idle'
+          : 'stopped'
     const lastTimestamps = Object.values(s.lastRun ?? {}).filter(
       (v): v is number => typeof v === 'number' && v > 0,
     )
@@ -3043,14 +3093,36 @@ export const api = {
     return {
       status,
       started: s.started,
+      paused,
       running: s.running,
+      intervals: s.intervals,
       lastRunAt: raw.lastRunAt ?? (lastMs ? new Date(lastMs).toISOString() : undefined),
       nextRunAt: raw.nextRunAt ?? (nextMs ? new Date(nextMs).toISOString() : undefined),
       assignedWorkspaceId: raw.assignedWorkspaceId ?? null,
       assignedWorkspaceValid: raw.assignedWorkspaceValid,
       assignedWorkspaceReason: raw.assignedWorkspaceReason ?? null,
       assignedWorkspaceBaseBranch: raw.assignedWorkspaceBaseBranch ?? null,
+      ...(cycleHistory ? { cycleHistory } : {}),
     }
+  },
+  triggerLearning: (kind: 'online' | 'consolidation' | 'maintenance' | 'patching' = 'patching') =>
+    req<{ ok?: boolean; trigger?: string; result?: unknown; status?: SchedulerStatus; error?: string }>(
+      '/learning/trigger',
+      { method: 'POST', body: JSON.stringify({ kind }) },
+    ),
+  pauseLearning: () =>
+    req<{ ok: boolean; paused: boolean; scheduler?: unknown }>('/learning/pause', {
+      method: 'POST',
+    }),
+  resumeLearning: () =>
+    req<{ ok: boolean; paused: boolean; scheduler?: unknown }>('/learning/resume', {
+      method: 'POST',
+    }),
+  listAutopilotCycles: async (limit = 20): Promise<AutopilotCycleRecord[]> => {
+    const res = await req<{ cycles?: AutopilotCycleRecord[] }>(
+      `/learning/cycles?limit=${encodeURIComponent(String(limit))}`,
+    )
+    return Array.isArray(res.cycles) ? res.cycles : []
   },
   getAutopilotWorkspace: async (): Promise<AutopilotWorkspaceState> => {
     const res = await req<AutopilotWorkspaceState & { ok?: boolean }>('/autopilot/workspace')
@@ -3095,6 +3167,72 @@ export const api = {
     const res = await req<{ workspaces?: AutopilotWorkspaceSummary[] }>('/workspaces/agents')
     return res.workspaces ?? []
   },
+  allocateAgentWorkspace: async (input: {
+    repositoryPath: string
+    projectId?: string
+    projectName?: string
+    agentId?: string
+    isolationMode?: 'worktree' | 'copy' | 'shared-readonly' | 'sandbox'
+    rolePolicy?: 'readonly' | 'writable' | 'review-snapshot' | 'candidate'
+    executionProfile?: 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
+    ttlMs?: number
+  }): Promise<AutopilotWorkspaceSummary> => {
+    const res = await req<{ workspace: AutopilotWorkspaceSummary }>('/workspaces/allocate', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+    return res.workspace
+  },
+  createMiraDevWorkspace: async (input: {
+    branch: string
+    optIn: boolean
+    ttlMs?: number
+  }): Promise<{ ok: boolean; lease: L5LeaseSummary; workspace: AutopilotWorkspaceSummary }> =>
+    req<{ ok: boolean; lease: L5LeaseSummary; workspace: AutopilotWorkspaceSummary }>(
+      '/workspaces/mira-dev',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  renewWorkspaceLease: async (
+    workspaceId: string,
+    ttlMs?: number,
+  ): Promise<{ ok: boolean; workspace: AutopilotWorkspaceSummary }> =>
+    req<{ ok: boolean; workspace: AutopilotWorkspaceSummary }>(
+      `/workspaces/agents/${encodeURIComponent(workspaceId)}/renew`,
+      {
+        method: 'POST',
+        body: JSON.stringify(ttlMs !== undefined ? { ttlMs } : {}),
+      },
+    ),
+  listL5Leases: async (includeRevoked = false): Promise<L5LeaseSummary[]> => {
+    const q = includeRevoked ? '?all=1' : ''
+    const res = await req<{ ok?: boolean; leases?: L5LeaseSummary[] }>(`/workspaces/mira-dev${q}`)
+    return res.leases ?? []
+  },
+  renewL5Lease: async (
+    workspaceOrLeaseId: string,
+    ttlMs?: number,
+  ): Promise<{ ok: boolean; lease: L5LeaseSummary; workspace: AutopilotWorkspaceSummary | null }> =>
+    req<{ ok: boolean; lease: L5LeaseSummary; workspace: AutopilotWorkspaceSummary | null }>(
+      `/workspaces/mira-dev/${encodeURIComponent(workspaceOrLeaseId)}/renew`,
+      {
+        method: 'POST',
+        body: JSON.stringify(ttlMs !== undefined ? { ttlMs } : {}),
+      },
+    ),
+  revokeL5Lease: async (
+    workspaceOrLeaseId: string,
+    reason = 'Revoked by operator in Web UI',
+  ): Promise<{ ok: boolean; revoked: boolean }> =>
+    req<{ ok: boolean; revoked: boolean }>(
+      `/workspaces/mira-dev/${encodeURIComponent(workspaceOrLeaseId)}/revoke`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    ),
   getLearningLastEvalDelta: async (): Promise<EvalDelta> => {
     const r = await req<{
       delta?: number
@@ -3196,6 +3334,79 @@ export const api = {
     }
     return { ok: true, id }
   },
+  denyPatch: async (
+    id: string,
+    opts?: { reason?: string; source?: 'approval' | 'generation' },
+  ): Promise<{ ok: boolean; id: string }> => {
+    const isGen = opts?.source === 'generation' || id.startsWith('gen_')
+    const reason = opts?.reason?.trim() || 'Denied by human operator'
+    if (isGen) {
+      const res = await req<{ ok?: boolean; error?: string }>(
+        `/evolution/generations/${encodeURIComponent(id)}/reject`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        },
+      )
+      if (!res.ok) throw new Error(res.error ?? `Failed to reject generation ${id}`)
+      return { ok: true, id }
+    }
+    const res = await req<{ ok?: boolean; denied?: boolean; reason?: string; error?: string }>(
+      `/evolution/deny/${encodeURIComponent(id)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    )
+    if (res.denied === false) {
+      throw new Error(res.reason ?? res.error ?? `Denial rejected for ${id}`)
+    }
+    return { ok: true, id }
+  },
+  listEngines: async (): Promise<EngineInfo[]> => {
+    const res = await req<{ engines?: EngineInfo[] }>('/engines')
+    return Array.isArray(res.engines) ? res.engines : []
+  },
+  getEnginesHealth: () =>
+    req<{ ok: boolean; count: number; health: Record<string, EngineHealthReport>; timestamp?: number }>(
+      '/engines/health',
+    ),
+  getEngineHealth: (id: string) =>
+    req<{ ok: boolean; id: string; health: EngineHealthReport }>(
+      `/engines/${encodeURIComponent(id)}/health`,
+    ),
+  benchmarkEngine: (id: string) =>
+    req<{ ok: boolean; id: string; benchmark: EngineBenchmarkReport }>(
+      `/engines/${encodeURIComponent(id)}/benchmark`,
+      { method: 'POST' },
+    ),
+  listCanaries: async (): Promise<CanarySummary[]> => {
+    const res = await req<{ canaries?: CanarySummary[] }>('/canary')
+    return Array.isArray(res.canaries) ? res.canaries : []
+  },
+  getCanary: (id: string) =>
+    req<{ ok: boolean; canary: CanaryDetail }>(`/canary/${encodeURIComponent(id)}`),
+  startCanary: (input: {
+    candidateId: string
+    traffic?: number
+    duration?: number
+    minSamples?: number
+    minWindowMs?: number
+  }) =>
+    req<{ ok: boolean; canaryId: string; candidateId: string; traffic: number }>(
+      '/canary/start',
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  promoteCanary: (id: string) =>
+    req<{ ok: boolean; id: string; canaryId: string; promoted: boolean; reason?: string }>(
+      `/canary/${encodeURIComponent(id)}/promote`,
+      { method: 'POST' },
+    ),
+  rollbackCanary: (id: string) =>
+    req<{ ok: boolean; id: string; canaryId: string; rolledback: boolean; reason?: string }>(
+      `/canary/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST' },
+    ),
   getModelEval: (model: string) =>
     req<ModelEval>(`/eval/model/${encodeURIComponent(model)}`).then((d) => ({
       model: d.model,
@@ -3238,6 +3449,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
+  exportProposalMarkdown: async (id: string): Promise<string> => {
+    const base = baseUrlCandidates()[0] ?? ''
+    const res = await fetch(
+      `${base}/evolution/proposals/${encodeURIComponent(id)}/github-markdown`,
+      { headers: authHeaders() },
+    )
+    if (res.status === 401) {
+      clearTokenOn401()
+      throw new ApiError(401, 'unauthorized')
+    }
+    if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`)
+    return await res.text()
+  },
 
   // ── AIDE² Recursive Lineage & Bandit Search ───────────────────
   getEvolutionLineage: (status?: string) =>
@@ -3922,16 +4146,139 @@ export type AutopilotWorkspaceState = {
   reason?: string
   workspace: AutopilotWorkspaceSummary | null
 }
+export type AutopilotCycleRecord = {
+  cycleId: string
+  kind: 'online' | 'consolidation' | 'maintenance' | 'patching'
+  startedAt: number
+  finishedAt: number
+  durationMs: number
+  status: 'completed' | 'failed' | 'skipped'
+  summary: string
+  error?: string
+  workspaceId?: string | null
+}
+export type L5LeaseSummary = {
+  leaseId: string
+  actorId: string
+  branch: string
+  sessionId?: string | null
+  issuedAt: number
+  expiresAt: number
+  revoked: boolean
+  revokedReason?: string
+  workspaceId: string | null
+  workspaceStatus: string | null
+  expired: boolean
+}
+export type EngineCheckItem = {
+  name: string
+  passed: boolean
+  detail: string
+  remediation?: string
+}
+export type EngineFailingCheck = {
+  name: string
+  detail: string
+  remediation: string
+}
+export type EngineInfo = {
+  id: string
+  version: string
+  capabilities: string[]
+}
+export type EngineHealthReport = {
+  id: string
+  version: string
+  status: 'healthy' | 'degraded' | 'unhealthy'
+  latencyMs: number
+  message?: string
+  timestamp: number
+  capabilities?: string[]
+  details?: Record<string, unknown>
+  checks?: EngineCheckItem[]
+  failingChecks?: EngineFailingCheck[]
+  remediation?: string[]
+}
+export type EngineBenchmarkReport = {
+  id: string
+  version: string
+  passed: boolean
+  metrics?: Record<string, number>
+  durationMs?: number
+  message?: string
+  timestamp: number
+}
+export type CanaryMetricsSnapshot = {
+  // Server monitor shape (CanaryMetrics)
+  success?: number
+  errors?: number
+  regression?: number
+  latency?: number
+  cost?: number
+  // Normalized/alias fields
+  sampleCount?: number
+  errorRate?: number
+  avgLatencyMs?: number
+  p95LatencyMs?: number
+  costUSD?: number
+  successRate?: number
+  regressionRate?: number
+  timestamp: number
+}
+export type CanaryEvaluation = {
+  canaryId?: string
+  decision?: 'promote' | 'rollback' | 'hold'
+  passed?: boolean
+  eligible?: boolean
+  gatePassed?: boolean
+  samples?: number
+  recommendation?: 'promote' | 'rollback' | 'hold'
+  reason: string
+  checks?: Array<{ name: string; passed: boolean; detail: string }>
+}
+export type CanaryAttribution = {
+  canaryId?: string
+  routed?: { canary: number; default: number; sharePct: number }
+  recorded?: { canary: number; default: number }
+  totalSamples?: number
+  canarySamples?: number
+  defaultSamples?: number
+  canaryShare?: number
+}
+export type CanarySummary = {
+  canaryId: string
+  candidateId: string
+  candidateVersion: string
+  parentVersion: string
+  traffic: number
+  durationMs: number
+  startedAt: number
+  expiresAt: number
+  status: 'running' | 'promoted' | 'rolledback' | 'expired'
+  lane: string
+  health?: 'healthy' | 'degraded' | 'failed'
+  baseline?: CanaryMetricsSnapshot
+  metrics?: CanaryMetricsSnapshot
+  attribution?: CanaryAttribution
+  evaluation?: CanaryEvaluation | null
+}
+export type CanaryDetail = CanarySummary & {
+  latest?: CanaryMetricsSnapshot
+  metricsList?: CanaryMetricsSnapshot[]
+}
 export type SchedulerStatus = {
   status: string
   nextRunAt?: string
   lastRunAt?: string
   started?: boolean
+  paused?: boolean
   running?: string[]
+  intervals?: Record<string, number>
   assignedWorkspaceId?: string | null
   assignedWorkspaceValid?: boolean
   assignedWorkspaceReason?: string | null
   assignedWorkspaceBaseBranch?: string | null
+  cycleHistory?: AutopilotCycleRecord[]
 }
 export type EvalDelta = {
   delta: number

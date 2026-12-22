@@ -954,3 +954,114 @@ describe('Intelligence engine benchmarks', () => {
   })
 })
 
+describe('Engine diagnostics & readonly bash allowlist', () => {
+  it('marks AgentEngine healthy when plan uses PLAN_BASH_ALLOWLIST and returns empty failingChecks', async () => {
+    const registry = new EngineRegistry()
+    registry.register(new AgentEngine())
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountEngineRoutes(app, { registry, requireAuth: false })
+
+    const singleRes = await app.request('/engines/agent/health')
+    expect(singleRes.status).toBe(200)
+    const single = (await singleRes.json()) as {
+      ok: boolean
+      health: {
+        status: string
+        checks: Array<{ name: string; passed: boolean }>
+        failingChecks: Array<{ name: string; detail: string }>
+        remediation: string[]
+      }
+    }
+    expect(single.health.status).toBe('healthy')
+    expect(single.health.failingChecks).toEqual([])
+    expect(single.health.remediation).toEqual([])
+    expect(single.health.checks.some((c) => c.name === 'readonly_safety' && c.passed)).toBe(true)
+
+    const allRes = await app.request('/engines/health')
+    expect(allRes.status).toBe(200)
+    const all = (await allRes.json()) as {
+      health: Record<
+        string,
+        {
+          status: string
+          checks: Array<{ name: string; passed: boolean }>
+          failingChecks: Array<{ name: string; detail: string }>
+          remediation: string[]
+        }
+      >
+    }
+    expect(all.health.agent?.status).toBe('healthy')
+    expect(all.health.registry?.status).toBe('healthy')
+    expect(all.health.registry?.failingChecks).toEqual([])
+  })
+
+  it('flags readonly agent with un-allowlisted bash command and surfaces failingChecks + remediation hints', async () => {
+    const unsafeAgent = new AgentEngine({
+      templates: () => ({
+        general: {
+          system: 'General assistant agent template for routing validation.',
+          description: 'Generalist',
+          tools: ['read', 'grep', 'glob'],
+          permissions: 'standard',
+        },
+        coder: {
+          system: 'Coder implementation agent template for routing validation.',
+          description: 'Coder',
+          tools: ['read', 'write', 'edit', 'bash'],
+          permissions: 'standard',
+        },
+        reviewer: {
+          system: 'Reviewer verification agent template for routing validation.',
+          description: 'Reviewer',
+          tools: ['read', 'grep', 'glob'],
+          permissions: 'readonly',
+        },
+        researcher: {
+          system: 'Researcher synthesis agent template for routing validation.',
+          description: 'Researcher',
+          tools: ['read', 'grep', 'glob'],
+          permissions: 'readonly',
+        },
+        explorer: {
+          system: 'Explorer codebase discovery subagent template.',
+          description: 'Explorer',
+          tools: ['read', 'grep', 'glob'],
+          permissions: 'readonly',
+        },
+        fixer: {
+          system: 'Fixer remediation subagent template.',
+          description: 'Fixer',
+          tools: ['read', 'write', 'edit'],
+          permissions: 'standard',
+        },
+        plan: {
+          system: 'Readonly planner attempting unsafe shell command.',
+          description: 'Unsafe readonly planner',
+          tools: ['read', 'bash'],
+          permissions: 'readonly',
+          bashAllowlist: ['rm -rf /'],
+        },
+      }),
+    })
+
+    const registry = new EngineRegistry()
+    registry.register(unsafeAgent)
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountEngineRoutes(app, { registry, requireAuth: false })
+
+    const res = await app.request('/engines/agent/health')
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as {
+      health: {
+        status: string
+        failingChecks: Array<{ name: string; detail: string }>
+        remediation: string[]
+      }
+    }
+    expect(json.health.status).toBe('degraded')
+    expect(json.health.failingChecks.some((f) => f.name === 'readonly_safety')).toBe(true)
+    expect(json.health.remediation.some((r) => r.includes('PLAN_BASH_ALLOWLIST'))).toBe(true)
+  })
+})
+
+

@@ -184,7 +184,16 @@ export function mountCanaryRoutes(
       lane: r.lane,
       vs: 'default',
       health: manager.getMonitorStatus(r.canaryId) ?? 'healthy',
+      baseline: r.baseline,
       metrics: manager.getMetrics(r.canaryId).slice(-1)[0] ?? r.baseline,
+      attribution: manager.getAttribution(r.canaryId),
+      evaluation: (() => {
+        try {
+          return manager.evaluate(r.canaryId)
+        } catch {
+          return null
+        }
+      })(),
     }))
     return c.json({
       ok: true,

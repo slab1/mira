@@ -1,13 +1,29 @@
 // @ts-nocheck
-import { createSignal, onMount, Show, For, createMemo } from 'solid-js'
-import { api, req, type PatchProposal, type ProposalState } from '../api/client'
+import { createSignal, onCleanup, onMount, Show, For, createMemo } from 'solid-js'
+import {
+  api,
+  createSocket,
+  req,
+  type EngineFailingCheck,
+  type PatchProposal,
+  type ProposalState,
+} from '../api/client'
 import { toast } from '../components/Toast'
 import { DataStateBadge } from '../components/DataState'
 import { ApprovalQueue } from '../components/ApprovalQueue'
 import { InvestigationQueue } from '../components/InvestigationQueue'
 import { RecursiveLineagePanel } from '../components/RecursiveLineagePanel'
+import { AutopilotPanel } from '../components/AutopilotPanel'
+import { EngineHealthPanel } from '../components/EngineHealthPanel'
 
-type EngineHealth = { id: string; status: string; healthy: boolean }
+type EngineHealth = {
+  id: string
+  status: string
+  healthy: boolean
+  message?: string
+  failingChecks?: EngineFailingCheck[]
+  remediation?: string[]
+}
 type LedgerEntry = {
   id: string
   title?: string
@@ -282,7 +298,14 @@ export default function EvolutionPage() {
               (j as { health?: Record<string, unknown> }).health ?? (j as Record<string, unknown>)
             const entries: EngineHealth[] = ENGINE_IDS.map((id) => {
               const raw = (h as Record<string, unknown>)[id] as
-                { status?: string; healthy?: boolean; ok?: boolean } | undefined
+                {
+                  status?: string
+                  healthy?: boolean
+                  ok?: boolean
+                  message?: string
+                  failingChecks?: EngineFailingCheck[]
+                  remediation?: string[]
+                } | undefined
               // fallback: if health is flat with engine ids, else mark healthy
               const healthy = raw
                 ? (raw.healthy ??
@@ -293,7 +316,14 @@ export default function EvolutionPage() {
                     : false))
                 : false
               const status = raw?.status ? String(raw.status) : healthy ? 'Healthy' : 'Unknown'
-              return { id, status, healthy: Boolean(healthy) }
+              return {
+                id,
+                status,
+                healthy: Boolean(healthy),
+                message: raw?.message,
+                failingChecks: Array.isArray(raw?.failingChecks) ? raw.failingChecks : [],
+                remediation: Array.isArray(raw?.remediation) ? raw.remediation : [],
+              }
             })
             // No per-engine data: report UNKNOWN, never "Healthy". Painting five
             // green rows when the backend said nothing is a false all-clear —
@@ -453,7 +483,23 @@ export default function EvolutionPage() {
     )
   }
 
-  onMount(() => void fetchAll())
+  onMount(() => {
+    void fetchAll()
+    const sock = createSocket({
+      event: (ev) => {
+        if (
+          ev.type.startsWith('canary.') ||
+          ev.type === 'engine.upgrade' ||
+          ev.type === 'engine.rollback' ||
+          ev.type === 'learning.updated'
+        ) {
+          void fetchAll()
+        }
+      },
+    })
+    sock.connect()
+    onCleanup(() => sock.disconnect())
+  })
 
   const c = () => candidate()
 
@@ -769,37 +815,57 @@ export default function EvolutionPage() {
                         role="listitem"
                         style={{
                           display: 'flex',
-                          'align-items': 'center',
-                          'justify-content': 'space-between',
-                          gap: '8px',
+                          'flex-direction': 'column',
+                          gap: '4px',
                           padding: '6px 8px',
                           'border-radius': 'var(--r-md)',
                           background: e.healthy ? 'var(--ok-soft)' : 'var(--bg-app)',
                           border: `1px solid ${e.healthy ? 'var(--ok-border)' : 'var(--border)'}`,
                         }}
                       >
-                        <span
+                        <div
                           style={{
-                            'font-size': 'var(--fs-sm)',
-                            'font-weight': '600',
-                            color: 'var(--fg)',
-                          }}
-                        >
-                          {ENGINE_LABELS[e.id] ?? e.id}
-                        </span>
-                        <span
-                          style={{
-                            display: 'inline-flex',
+                            display: 'flex',
                             'align-items': 'center',
-                            gap: '6px',
-                            'font-size': 'var(--fs-xs)',
-                            'font-weight': '600',
-                            color: e.healthy ? 'var(--ok)' : 'var(--fg-subtle)',
-                            'font-family': 'var(--font-mono)',
+                            'justify-content': 'space-between',
+                            gap: '8px',
                           }}
                         >
-                          <Dot healthy={e.healthy} /> {e.status}
-                        </span>
+                          <span
+                            style={{
+                              'font-size': 'var(--fs-sm)',
+                              'font-weight': '600',
+                              color: 'var(--fg)',
+                            }}
+                          >
+                            {ENGINE_LABELS[e.id] ?? e.id}
+                          </span>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              'align-items': 'center',
+                              gap: '6px',
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '600',
+                              color: e.healthy ? 'var(--ok)' : 'var(--warn)',
+                              'font-family': 'var(--font-mono)',
+                            }}
+                          >
+                            <Dot healthy={e.healthy} /> {e.status}
+                          </span>
+                        </div>
+                        <Show when={!e.healthy && (e.failingChecks?.length ?? 0) > 0}>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-2xs)',
+                              color: 'var(--warn)',
+                              'line-height': '1.4',
+                            }}
+                          >
+                            {e.failingChecks![0].name}: {e.failingChecks![0].detail} — Fix:{' '}
+                            {e.failingChecks![0].remediation}
+                          </div>
+                        </Show>
                       </div>
                     )}
                   </For>
@@ -2098,6 +2164,12 @@ export default function EvolutionPage() {
               </div>
             </Show>
           </section>
+
+          {/* Autopilot & Canary Control Loop */}
+          <AutopilotPanel />
+
+          {/* All Modular Engine Diagnostics */}
+          <EngineHealthPanel compact onRefresh={() => void fetchAll()} />
 
           {/* Safety footer */}
           <div

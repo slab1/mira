@@ -69,15 +69,70 @@ export class AgentEngine implements MiraEngine {
         })
       subagentsReady = laneContractReady && names.has('explorer') && names.has('fixer')
       const unsafeReadonlyTemplates: string[] = []
+      const planBashAllowlist = new Set<string>(
+        Array.isArray(mod.PLAN_BASH_ALLOWLIST) ? mod.PLAN_BASH_ALLOWLIST : [],
+      )
       readonlySafetyReady = Object.entries(templates).every(([name, template]) => {
         if (!this.isValidTemplate(template)) return false
         const record = template as Record<string, unknown>
         if (record.permissions !== 'readonly') return true
         const tools = record.tools as string[]
-        const safe = !tools.some((tool) => ['bash', 'write', 'edit', 'patch'].includes(tool))
-        if (!safe) unsafeReadonlyTemplates.push(name)
-        return safe
+        if (tools.some((tool) => ['write', 'edit', 'patch', 'revert'].includes(tool))) {
+          unsafeReadonlyTemplates.push(name)
+          return false
+        }
+        if (tools.includes('bash')) {
+          const allowlist = Array.isArray(record.bashAllowlist) ? record.bashAllowlist : []
+          const safeBash =
+            allowlist.length > 0 &&
+            allowlist.every((entry) => typeof entry === 'string' && planBashAllowlist.has(entry))
+          if (!safeBash) {
+            unsafeReadonlyTemplates.push(name)
+            return false
+          }
+        }
+        return true
       })
+
+      const checks = [
+        {
+          name: 'template_contract',
+          passed: templateCount > 0 && validTemplateCount === templateCount && invalidTemplates.length === 0,
+          detail:
+            invalidTemplates.length > 0
+              ? `Malformed templates: ${invalidTemplates.join(', ')}`
+              : `${validTemplateCount}/${templateCount} valid templates`,
+        },
+        {
+          name: 'routing',
+          passed: routingReady,
+          detail: routingReady
+            ? 'Core routing lanes (general, coder, reviewer, researcher) registered'
+            : 'Missing one or more required routing templates (general, coder, reviewer, researcher)',
+        },
+        {
+          name: 'lane_contract',
+          passed: laneContractReady,
+          detail: laneContractReady
+            ? 'All routing lane contracts validated'
+            : 'One or more routing lane templates failed contract validation',
+        },
+        {
+          name: 'subagents',
+          passed: subagentsReady,
+          detail: subagentsReady
+            ? 'Required subagent templates (explorer, fixer) registered'
+            : 'Missing required subagent templates (explorer, fixer)',
+        },
+        {
+          name: 'readonly_safety',
+          passed: readonlySafetyReady,
+          detail:
+            unsafeReadonlyTemplates.length > 0
+              ? `Readonly templates violate safety allowlist: ${unsafeReadonlyTemplates.join(', ')}`
+              : 'All readonly templates respect mutation & PLAN_BASH_ALLOWLIST rules',
+        },
+      ]
 
       details = {
         templateCount,
@@ -89,6 +144,7 @@ export class AgentEngine implements MiraEngine {
         subagentsReady,
         readonlySafetyReady,
         unsafeReadonlyTemplates,
+        checks,
       } as unknown as JsonValue
     } catch (e) {
       details = { error: String(e).slice(0, 300) } as unknown as JsonValue
@@ -107,8 +163,8 @@ export class AgentEngine implements MiraEngine {
       status: isHealthy ? 'healthy' : 'degraded',
       latencyMs,
       message: isHealthy
-        ? `templates=${templateCount} routing=ready lane-contract=ready subagents=ready`
-        : `templates=${validTemplateCount}/${templateCount} invalid=${invalidTemplates.length} routing=${routingReady ? 'ready' : 'degraded'} lane-contract=${laneContractReady ? 'ready' : 'degraded'} subagents=${subagentsReady ? 'ready' : 'degraded'}`,
+        ? `templates=${templateCount} routing=ready lane-contract=ready subagents=ready readonly-safety=ready`
+        : `templates=${validTemplateCount}/${templateCount} invalid=${invalidTemplates.length} routing=${routingReady ? 'ready' : 'degraded'} lane-contract=${laneContractReady ? 'ready' : 'degraded'} subagents=${subagentsReady ? 'ready' : 'degraded'} readonly-safety=${readonlySafetyReady ? 'ready' : 'degraded'}`,
       details,
       timestamp: Date.now(),
       capabilities: this.capabilities,

@@ -375,9 +375,24 @@ export class CanaryManager {
           this.store?.appendSample(canaryId, lane, metrics, health)
         } catch {}
       },
-      onHealthUpdate: (canaryId, health) => {
-        if (health !== 'failed') return
+      onHealthUpdate: (canaryId, health, metrics) => {
         const rec = this.canaries.get(canaryId)
+        try {
+          if (health !== 'healthy') {
+            this.bus?.publish({
+              type: 'canary.updated' as unknown as BusEventType,
+              payload: {
+                canaryId,
+                candidateId: rec?.candidateId ?? null,
+                status: rec?.status ?? null,
+                health,
+                metrics,
+              } as unknown as JsonValue,
+              timestamp: Date.now(),
+            } as unknown as import('../types/index.js').BusEvent)
+          }
+        } catch {}
+        if (health !== 'failed') return
         if (!rec || rec.status !== 'promoted' || this.autoRollbackInFlight.has(canaryId)) return
         this.autoRollbackInFlight.add(canaryId)
         void this.rollback(canaryId)

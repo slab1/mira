@@ -589,6 +589,51 @@ export function mountWorkspaceRoutes(
     }
   })
 
+  app.post('/workspaces/mira-dev/:id/renew', async (c) => {
+    let body: { ttlMs?: number } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const actor = actorFromReq(c)
+      const bearer = extractBearer(c)
+      assertMaintainerAuthorizedForL5Action({
+        maintainerToken: bearer || undefined,
+        actorId: actor?.ownerId ?? null,
+        actorRole: actor?.role ?? null,
+        action: 'l5_renew_denied_unauthorized',
+      })
+      const ttlMs =
+        typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined
+      const out = manager.renewMiraDevWorkspace(c.req.param('id'), {
+        ttlMs,
+        actorId: actor?.ownerId ?? 'maintainer',
+      })
+      return c.json({ ok: true, lease: out.lease, workspace: out.workspace })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
+  app.post('/workspaces/agents/:id/renew', async (c) => {
+    let body: { ttlMs?: number } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {}
+    try {
+      const actor = actorFromReq(c)
+      if (actor?.role === 'viewer') {
+        return c.json({ error: 'forbidden: viewer role cannot renew workspace lease' }, 403)
+      }
+      const ttlMs =
+        typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined
+      const ws = manager.renewWorkspaceLease(c.req.param('id'), { ttlMs, actor })
+      return c.json({ ok: true, workspace: ws })
+    } catch (err) {
+      return handleWorkspaceErr(c, err)
+    }
+  })
+
   app.post('/workspaces/mira-dev/:id/revoke', async (c) => {
     let body: { reason?: string } = {}
     try {

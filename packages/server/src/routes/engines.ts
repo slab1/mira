@@ -14,6 +14,7 @@ import { isProduction } from '../auth/dev-mode.js'
 import { roleAtLeast, type Role } from '../auth/roles.js'
 import type { Bus } from '../bus/index.js'
 import type { CandidateArtifact } from '../engines/artifact-upgrade.js'
+import { enrichEngineHealthReport } from '../engines/diagnostics.js'
 import type { EngineRegistry } from '../engines/registry.js'
 import type { JsonValue } from '../types/index.js'
 
@@ -129,21 +130,24 @@ export function mountEngineRoutes(
         const count = Object.keys(health).length
         const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
         const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
-        const report = {
-          id: 'registry',
-          version: '1.0.0',
-          status,
-          latencyMs: 0,
-          message: `${count} modular engines governed`,
-          timestamp: Date.now(),
-          capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
-        }
+        const report = enrichEngineHealthReport(
+          {
+            id: 'registry',
+            version: '1.0.0',
+            status,
+            latencyMs: 0,
+            message: `${count} modular engines governed`,
+            timestamp: Date.now(),
+            capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
+          },
+          health,
+        )
         publish('engine.health', report as unknown as JsonValue)
         return c.json({ ok: true, id: 'registry', health: report })
       }
       return c.json({ error: 'not found', id }, 404)
     }
-    const report = await eng.health()
+    const report = enrichEngineHealthReport(await eng.health())
     publish('engine.health', report as unknown as JsonValue)
     return c.json({ ok: true, id, health: report })
   })
@@ -235,9 +239,12 @@ export function mountEngineRoutes(
     const count = Object.keys(health).length
     const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
     const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
-    const extendedHealth: Record<string, unknown> = {
-      ...health,
-      registry: {
+    const enrichedHealth: Record<string, unknown> = {}
+    for (const [k, rep] of Object.entries(health)) {
+      enrichedHealth[k] = enrichEngineHealthReport(rep)
+    }
+    enrichedHealth['registry'] = enrichEngineHealthReport(
+      {
         id: 'registry',
         version: '1.0.0',
         status,
@@ -246,13 +253,14 @@ export function mountEngineRoutes(
         timestamp: Date.now(),
         capabilities: ['registry-core', 'modular-discovery', 'versioning', 'rollback-control'],
       },
-    }
+      health,
+    )
     publish('engine.health', {
       id: 'registry',
       count,
       status,
       timestamp: Date.now(),
     } as unknown as JsonValue)
-    return c.json({ ok: true, count, health: extendedHealth, timestamp: Date.now() })
+    return c.json({ ok: true, count, health: enrichedHealth, timestamp: Date.now() })
   })
 }

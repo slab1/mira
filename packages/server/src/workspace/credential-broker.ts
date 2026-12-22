@@ -103,7 +103,7 @@ export interface L5MaintainerLease {
 export interface L5LeaseAuditEntry {
   id: number
   leaseId: string
-  eventType: 'issued' | 'verified' | 'expired' | 'revoked' | 'denied'
+  eventType: 'issued' | 'verified' | 'renewed' | 'expired' | 'revoked' | 'denied'
   actorId: string
   branch: string | null
   sessionId: string | null
@@ -647,6 +647,113 @@ export function revokeL5Lease(
     metadata: { leaseId, leaseActorId: lease.actorId },
   })
   return true
+}
+
+export function renewL5Lease(
+  leaseId: string,
+  opts?: { ttlMs?: number; renewedBy?: string | null },
+): L5MaintainerLease {
+  if (!leaseId || !leaseId.trim()) {
+    throw new WorkspaceAuthorizationError('Missing L5 maintainer lease id')
+  }
+  const now = Date.now()
+  const ttlRaw = opts?.ttlMs ?? DEFAULT_L5_LEASE_TTL_MS
+  const clampedTtl = Math.max(60_000, Math.min(ttlRaw, 24 * 60 * 60 * 1000))
+  const maxAllowedExpiry = now + 24 * 60 * 60 * 1000
+  const actorId = opts?.renewedBy?.trim() || 'maintainer'
+
+  let renewed: L5MaintainerLease | undefined
+  if (attachedLeaseSqlite) {
+    try {
+      renewed = withImmediateTx(attachedLeaseSqlite, () => {
+        const row = attachedLeaseSqlite!
+          .prepare(`SELECT * FROM l5_maintainer_leases WHERE lease_id = ?`)
+          .get(leaseId) as L5LeaseRow | undefined
+        if (!row) {
+          throw new WorkspaceAuthorizationError(`L5 maintainer lease not found: ${leaseId}`)
+        }
+        const parsed = rowToLease(row)
+        if (parsed.revoked) {
+          throw new WorkspaceAuthorizationError(
+            `Cannot renew revoked L5 maintainer lease ${leaseId}: ${parsed.revokedReason ?? 'revoked'}`,
+          )
+        }
+        if (now > parsed.expiresAt) {
+          attachedLeaseSqlite!
+            .prepare(
+              `UPDATE l5_maintainer_leases
+               SET revoked = 1, revoked_at = ?, revoked_by = ?, revoked_reason = ?
+               WHERE lease_id = ? AND revoked = 0`,
+            )
+            .run(now, 'system:expiry', 'lease expired', leaseId)
+          recordLeaseAuditRow(attachedLeaseSqlite!, {
+            leaseId,
+            eventType: 'expired',
+            actorId: parsed.actorId,
+            branch: parsed.branch,
+            sessionId: parsed.sessionId ?? null,
+            reason: 'lease expired before renewal',
+            createdAt: now,
+          })
+          throw new WorkspaceAuthorizationError(`L5 maintainer lease ${leaseId} has expired`)
+        }
+        const nextExpiresAt = Math.min(maxAllowedExpiry, Math.max(parsed.expiresAt, now) + clampedTtl)
+        attachedLeaseSqlite!
+          .prepare(`UPDATE l5_maintainer_leases SET expires_at = ? WHERE lease_id = ?`)
+          .run(nextExpiresAt, leaseId)
+        recordLeaseAuditRow(attachedLeaseSqlite!, {
+          leaseId,
+          eventType: 'renewed',
+          actorId,
+          branch: parsed.branch,
+          sessionId: parsed.sessionId ?? null,
+          reason: `extended ttl by ${clampedTtl}ms`,
+          metadata: { previousExpiresAt: parsed.expiresAt, nextExpiresAt },
+          createdAt: now,
+        })
+        return { ...parsed, expiresAt: nextExpiresAt }
+      })
+    } catch (err) {
+      if (err instanceof WorkspaceAuthorizationError) throw err
+      throw new WorkspaceAuthorizationError(
+        `Failed to renew L5 maintainer lease (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  } else {
+    const existing = l5Leases.get(leaseId)
+    if (!existing) {
+      throw new WorkspaceAuthorizationError(`L5 maintainer lease not found: ${leaseId}`)
+    }
+    if (existing.revoked) {
+      throw new WorkspaceAuthorizationError(
+        `Cannot renew revoked L5 maintainer lease ${leaseId}: ${existing.revokedReason ?? 'revoked'}`,
+      )
+    }
+    if (now > existing.expiresAt) {
+      existing.revoked = true
+      existing.revokedAt = now
+      existing.revokedBy = 'system:expiry'
+      existing.revokedReason = 'lease expired'
+      throw new WorkspaceAuthorizationError(`L5 maintainer lease ${leaseId} has expired`)
+    }
+    const nextExpiresAt = Math.min(maxAllowedExpiry, Math.max(existing.expiresAt, now) + clampedTtl)
+    existing.expiresAt = nextExpiresAt
+    renewed = { ...existing }
+  }
+
+  recordIsolationAudit({
+    category: 'l5-maintainer',
+    action: 'l5_lease_renewed',
+    allowed: true,
+    agentId: actorId,
+    autonomyLevel: 'L5',
+    metadata: {
+      leaseId: renewed.leaseId,
+      branch: renewed.branch,
+      expiresAt: renewed.expiresAt,
+    },
+  })
+  return renewed
 }
 
 export function getL5Lease(leaseId: string): L5MaintainerLease | undefined {

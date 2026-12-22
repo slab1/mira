@@ -1,9 +1,10 @@
 // @ts-nocheck
 import { createSignal, onMount, Show, For } from 'solid-js'
-import { req, type SandboxStatusReport } from '../api/client'
+import { req, type EngineHealthReport, type SandboxStatusReport } from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
 import { AuditTrail } from '../components/AuditTrail'
 import { Card, SectionHeader, StatusRow } from '../components/DesignSystem'
+import { EngineHealthPanel } from '../components/EngineHealthPanel'
 
 interface HealthStatus {
   status: string
@@ -42,7 +43,7 @@ interface EngineEntry {
 interface EngineHealthMap {
   ok: boolean
   count: number
-  health: Record<string, { id: string; version: string; status: 'healthy' | 'degraded' | 'unhealthy'; latencyMs: number; message?: string }>
+  health: Record<string, EngineHealthReport>
 }
 
 export default function SystemPage() {
@@ -50,7 +51,7 @@ export default function SystemPage() {
   const [config, setConfig] = createSignal<SystemConfig | null>(null)
   const [dashboard, setDashboard] = createSignal<DashboardData | null>(null)
   const [engines, setEngines] = createSignal<EngineEntry[]>([])
-  const [engineHealth, setEngineHealth] = createSignal<Record<string, { id: string; version: string; status: string; latencyMs: number; message?: string }>>({})
+  const [engineHealth, setEngineHealth] = createSignal<Record<string, EngineHealthReport>>({})
   const [sandboxStatus, setSandboxStatus] = createSignal<SandboxStatusReport | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
@@ -195,46 +196,12 @@ export default function SystemPage() {
           )}
         </Show>
 
-        {/* 15 Modular Engines Health */}
-        <Card padding="16px">
-          <SectionHeader
-            title="Modular Engine Registry"
-            sub="15 core engines & flagship initiatives (Evolution, Shadow, Ledger, Research, Patch, Self-Healing)"
-          />
-          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px', 'margin-top': '8px' }}>
-            <For each={engines()}>
-              {(eng) => {
-                const rep = () => engineHealth()[eng.id]
-                const status = () => rep()?.status ?? 'unknown'
-                const ok = () => status() === 'healthy'
-                const latency = () => (rep()?.latencyMs !== undefined ? `${rep()!.latencyMs}ms` : '—')
-                const message = () => rep()?.message ? ` · ${rep()!.message}` : ''
-                return (
-                  <StatusRow
-                    label={`${eng.id} (v${eng.version})`}
-                    value={`${status().toUpperCase()} (${latency()}${message()})`}
-                    ok={ok()}
-                  />
-                )
-              }}
-            </For>
-            <Show when={engines().length === 0}>
-              <Show
-                when={state() === 'loading'}
-                fallback={
-                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
-                    No engines registered or health telemetry unavailable.
-                  </div>
-                }
-              >
-                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', padding: '4px 0' }}>
-                  <div class="skeleton" style={{ height: '24px', width: '100%' }} />
-                  <div class="skeleton" style={{ height: '24px', width: '90%' }} />
-                </div>
-              </Show>
-            </Show>
-          </div>
-        </Card>
+        {/* Modular Engines Health & Diagnostics */}
+        <EngineHealthPanel
+          engines={engines()}
+          healthMap={engineHealth()}
+          onRefresh={() => void loadSystem()}
+        />
 
         {/* Config Category */}
         <Show when={config()}>

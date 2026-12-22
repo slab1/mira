@@ -8,6 +8,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { McpMarketplace } from './McpMarketplace'
 import { CommunityPanel } from './CommunityPanel'
 import { ModelBenchmarkView } from './ModelBenchmarkView'
+import { AutopilotPanel } from './AutopilotPanel'
 import { toast } from './Toast'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 
@@ -695,6 +696,7 @@ export type SettingsTabId =
   | 'general'
   | 'providers'
   | 'benchmark'
+  | 'autopilot'
   | 'permissions'
   | 'connectors'
   | 'agents'
@@ -708,6 +710,7 @@ const TABS: Array<{ id: TabId; label: string; icon: string; desc: string }> = [
   { id: 'general', label: 'General', icon: '⚙', desc: 'Model & appearance' },
   { id: 'providers', label: 'Providers', icon: '🔑', desc: 'API keys' },
   { id: 'benchmark', label: 'Benchmarks', icon: '⇄', desc: 'Speed & cost' },
+  { id: 'autopilot', label: 'Autopilot', icon: '✦', desc: 'Scheduler, leases & canary' },
   { id: 'permissions', label: 'Permissions', icon: '🛡', desc: 'Tool access' },
   { id: 'connectors', label: 'Connectors', icon: '🔌', desc: 'MCP servers' },
   { id: 'agents', label: 'Agents', icon: '🤖', desc: 'Lane personas' },
@@ -3810,6 +3813,15 @@ export function SettingsPanel(props: {
                       </button>
                     </div>
                   </form>
+                </div>
+              </Show>
+              <Show when={tab() === 'autopilot'}>
+                <div
+                  id="settings-panel-autopilot"
+                  role="tabpanel"
+                  aria-labelledby="settings-tab-autopilot"
+                >
+                  <AutopilotPanel />
                 </div>
               </Show>
             </div>

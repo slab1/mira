@@ -838,10 +838,46 @@ export function mountLearningRoutes(
   })
 
   app.post('/learning/trigger', async (c) => {
-    const body = await c.req.json().catch(() => ({}))
-    const kind = body.kind ?? 'all'
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    if (actor?.role === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { kind?: unknown }
+    const allowedKinds = new Set(['online', 'usage', 'improvement', 'patching', 'all'])
+    const kind =
+      typeof body.kind === 'string' && allowedKinds.has(body.kind)
+        ? (body.kind as 'online' | 'usage' | 'improvement' | 'patching' | 'all')
+        : 'all'
     const result = await system.scheduler.trigger(kind)
-    return c.json({ kind, result })
+    return c.json({ ok: true, kind, result, scheduler: system.scheduler.status() })
+  })
+
+  app.post('/learning/pause', (c) => {
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    if (actor?.role === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    const scheduler = system.scheduler.pause()
+    return c.json({ ok: true, paused: true, scheduler })
+  })
+
+  app.post('/learning/resume', (c) => {
+    const { err, actor } = autopilotActor(c)
+    if (err) return err
+    if (actor?.role === 'viewer') {
+      return c.json({ error: 'forbidden: viewer role is read-only' }, 403)
+    }
+    const scheduler = system.scheduler.resume()
+    return c.json({ ok: true, paused: false, scheduler })
+  })
+
+  app.get('/learning/cycles', (c) => {
+    const limitRaw = Number(c.req.query('limit') ?? '25')
+    const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, Math.floor(limitRaw))) : 25
+    const cycles = system.scheduler.getCycleHistory(limit)
+    return c.json({ ok: true, count: cycles.length, cycles })
   })
 
   // Reader scope for the authenticated caller: their entries plus global ones.

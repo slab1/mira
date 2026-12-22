@@ -326,11 +326,27 @@ describe('canary routes 200', () => {
     expect(started.startedAt).toBeGreaterThan(0)
     const canaryId = started.canaryId
 
-    // GET /canary — now 1
+    // GET /canary — now 1 with baseline, attribution, and evaluation
     res = await app.request('/canary')
     expect(res.status).toBe(200)
-    list = (await res.json()) as { count: number }
-    expect(list.count).toBe(1)
+    const listed = (await res.json()) as {
+      count: number
+      canaries?: Array<{
+        baseline?: unknown
+        attribution?: { totalSamples: number }
+        evaluation?: { decision: 'promote' | 'rollback'; reason: string } | null
+      }>
+    }
+    expect(listed.count).toBe(1)
+    expect(listed.canaries?.[0]?.baseline).toBeDefined()
+    expect(listed.canaries?.[0]?.attribution).toBeDefined()
+    expect(listed.canaries?.[0]?.evaluation?.decision).toBeDefined()
+
+    // Subscribe for canary.updated emitted on monitor health change
+    const busEvents: Array<{ type: string; payload: unknown }> = []
+    bus.subscribe('canary.updated' as never, (ev) => {
+      busEvents.push({ type: ev.type, payload: ev.payload })
+    })
 
     // GET /canary/:id — 200 with baseline/metrics/health/evaluation
     res = await app.request(`/canary/${canaryId}`)
@@ -379,6 +395,7 @@ describe('canary routes 200', () => {
       cost: 0.3,
       timestamp: Date.now(),
     })
+    expect(busEvents.some((e) => e.type === 'canary.updated')).toBe(true)
 
     // POST /canary/:id/rollback — 200
     res = await app.request(`/canary/${canaryId2}/rollback`, { method: 'POST' })

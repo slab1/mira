@@ -7,6 +7,11 @@ import { Bus } from '../bus/index.js'
 import { createLearningSystem, mountLearningRoutes } from '../learning/index.js'
 import { createDatabase, migrate } from '../storage/db.js'
 import { WorkspaceManager } from '../workspace/manager.js'
+import { mountWorkspaceRoutes } from '../routes/workspace.js'
+import {
+  attachL5LeaseStore,
+  resetL5LeaseStoreForTests,
+} from '../workspace/credential-broker.js'
 import { Applier } from './applier.js'
 import { createPullRequestForPatch, resolveAutopilotWorkspaceTarget } from './autopilot.js'
 import { Promoter } from './governance/promoter.js'
@@ -605,6 +610,198 @@ describe('Autopilot assigned workspace access & isolation', () => {
       expect(result.reason).toContain('sandboxed')
     } else {
       expect(result.reason).toMatch(/sandbox|shadow/)
+    }
+  })
+
+  test('Learning scheduler supports pause, resume, manual trigger, SQLite cycle history, and viewer RBAC', async () => {
+    const { repoDir } = makeGitProject()
+    const db = createDatabase(':memory:')
+    await migrate(db)
+    const bus = new Bus()
+    const storageDir = makeTempDir('ap-sched-ws-')
+    const manager = new WorkspaceManager({ storageDir })
+    const learning = createLearningSystem({ db, bus, workspaceManager: manager, rootDir: repoDir })
+    await learning.knowledge.load()
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    const tokens: Record<string, { owner: string; role: 'viewer' | 'operator' }> = {
+      'tok-viewer': { owner: 'v1', role: 'viewer' },
+      'tok-op': { owner: 'o1', role: 'operator' },
+    }
+    mountLearningRoutes(app, learning, {
+      resolveOwner: (t) => tokens[t]?.owner,
+      resolveRole: (t) => tokens[t]?.role ?? 'viewer',
+    })
+
+    // Viewer cannot pause, resume, or trigger
+    expect(
+      (
+        await app.request('/learning/pause', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok-viewer' },
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await app.request('/learning/trigger', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok-viewer', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'patching' }),
+        })
+      ).status,
+    ).toBe(403)
+
+    // Operator pauses scheduler
+    const pauseRes = await app.request('/learning/pause', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-op' },
+    })
+    expect(pauseRes.status).toBe(200)
+    const pausedJson = (await pauseRes.json()) as { paused: boolean; scheduler: { paused: boolean } }
+    expect(pausedJson.paused).toBe(true)
+    expect(pausedJson.scheduler.paused).toBe(true)
+
+    // Operator triggers manual patching cycle and history persists
+    const trigRes = await app.request('/learning/trigger', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-op', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'patching' }),
+    })
+    expect(trigRes.status).toBe(200)
+
+    const cyclesRes = await app.request('/learning/cycles?limit=5', {
+      headers: { Authorization: 'Bearer tok-op' },
+    })
+    expect(cyclesRes.status).toBe(200)
+    const cyclesJson = (await cyclesRes.json()) as {
+      ok: boolean
+      cycles: Array<{ id: string; kind: string; status: string }>
+    }
+    expect(cyclesJson.ok).toBe(true)
+    expect(cyclesJson.cycles.some((c) => c.kind === 'patching')).toBe(true)
+
+    // Operator resumes scheduler and status reflects resumed state + cycleHistory
+    const resumeRes = await app.request('/learning/resume', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-op' },
+    })
+    expect(resumeRes.status).toBe(200)
+
+    const statusRes = await app.request('/learning/status', {
+      headers: { Authorization: 'Bearer tok-op' },
+    })
+    const statusJson = (await statusRes.json()) as {
+      scheduler: { paused: boolean; cycleHistory: Array<{ kind: string }> }
+    }
+    expect(statusJson.scheduler.paused).toBe(false)
+    expect(statusJson.scheduler.cycleHistory.some((c) => c.kind === 'patching')).toBe(true)
+  })
+
+  test('Workspace and L5 mira-dev lease renewal routes extend expiry and enforce revoke + viewer guards', async () => {
+    const prevL5 = process.env.MIRA_L5_DEV_ENABLED
+    const prevMaint = process.env.MIRA_MAINTAINER_TOKEN
+    process.env.MIRA_L5_DEV_ENABLED = '1'
+    process.env.MIRA_MAINTAINER_TOKEN = 'maint-renew-secret'
+    resetL5LeaseStoreForTests({ clearMemory: true })
+
+    try {
+      const { repoDir } = makeGitProject()
+      const db = createDatabase(':memory:')
+      await migrate(db)
+      attachL5LeaseStore(db)
+      const storageDir = makeTempDir('ap-renew-ws-')
+      const manager = new WorkspaceManager({ storageDir })
+
+      const wt = manager.createWorkspace({
+        projectId: 'proj_renew',
+        repositoryPath: repoDir,
+        isolationMode: 'worktree',
+        rolePolicy: 'writable',
+        ttlMs: 30_000,
+      })
+
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      const tokens: Record<string, { owner: string; role: string }> = {
+        'tok-viewer': { owner: 'v1', role: 'viewer' },
+        'maint-renew-secret': { owner: 'maint-1', role: 'maintainer' },
+      }
+      mountWorkspaceRoutes(app, {
+        db,
+        workspaceManager: manager,
+        resolveOwner: (t) => tokens[t]?.owner,
+        resolveRole: (t) => tokens[t]?.role,
+      })
+
+      // Viewer cannot renew worktree workspace lease
+      expect(
+        (
+          await app.request(`/workspaces/agents/${wt.workspaceId}/renew`, {
+            method: 'POST',
+            headers: { Authorization: 'Bearer tok-viewer', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ttlMs: 120_000 }),
+          })
+        ).status,
+      ).toBe(403)
+
+      // Maintainer renews worktree workspace lease
+      const wtRenew = await app.request(`/workspaces/agents/${wt.workspaceId}/renew`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttlMs: 600_000 }),
+      })
+      expect(wtRenew.status).toBe(200)
+      const wtRenewJson = (await wtRenew.json()) as { workspace: { expiresAt: number } }
+      expect(wtRenewJson.workspace.expiresAt).toBeGreaterThan(wt.expiresAt ?? 0)
+
+      // Create explicit opt-in L5 mira-dev workspace & renew its lease
+      const createL5 = await app.request('/workspaces/mira-dev', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: 'mira/dev-renew-test', optIn: true, ttlMs: 60_000 }),
+      })
+      expect(createL5.status).toBe(201)
+      const created = (await createL5.json()) as {
+        workspace: { workspaceId: string; expiresAt: number }
+        lease: { leaseId: string; expiresAt: number }
+      }
+
+      const renewL5 = await app.request(`/workspaces/mira-dev/${created.workspace.workspaceId}/renew`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttlMs: 900_000 }),
+      })
+      expect(renewL5.status).toBe(200)
+      const renewedL5Json = (await renewL5.json()) as {
+        lease: { expiresAt: number }
+        workspace: { expiresAt: number }
+      }
+      expect(renewedL5Json.lease.expiresAt).toBeGreaterThan(created.lease.expiresAt)
+      expect(renewedL5Json.workspace.expiresAt).toBeGreaterThan(created.workspace.expiresAt)
+
+      // Revoking L5 lease causes subsequent renewal to fail closed
+      const revokeL5 = await app.request(`/workspaces/mira-dev/${created.workspace.workspaceId}/revoke`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'test done' }),
+      })
+      expect(revokeL5.status).toBe(200)
+
+      const renewAfterRevoke = await app.request(
+        `/workspaces/mira-dev/${created.workspace.workspaceId}/renew`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttlMs: 900_000 }),
+        },
+      )
+      expect([403, 404, 409]).toContain(renewAfterRevoke.status)
+    } finally {
+      resetL5LeaseStoreForTests({ clearMemory: true })
+      if (prevL5 === undefined) delete process.env.MIRA_L5_DEV_ENABLED
+      else process.env.MIRA_L5_DEV_ENABLED = prevL5
+      if (prevMaint === undefined) delete process.env.MIRA_MAINTAINER_TOKEN
+      else process.env.MIRA_MAINTAINER_TOKEN = prevMaint
     }
   })
 })

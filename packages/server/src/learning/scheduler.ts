@@ -80,6 +80,18 @@ export interface SchedulerDeps {
 
 export type JobKind = 'online' | 'usage' | 'improvement' | 'patching' | 'all'
 
+export interface AutopilotCycleRecord {
+  id: string
+  kind: JobKind
+  status: 'completed' | 'failed' | 'skipped'
+  startedAt: number
+  completedAt: number
+  durationMs: number
+  count: number
+  summary: string
+  error?: string
+}
+
 // ── Scheduler ────────────────────────────────────────────────────────
 
 export class LearningScheduler {
@@ -87,7 +99,9 @@ export class LearningScheduler {
   private timers: Array<Timer> = []
   private running = new Set<JobKind>()
   private started = false
+  private paused = false
   private unsubs: Array<() => void> = []
+  private cycleHistory: AutopilotCycleRecord[] = []
 
   // Last-run timestamps (for /health + TUI)
   public lastRun: Record<JobKind, number | null> = {
@@ -111,6 +125,7 @@ export class LearningScheduler {
       jitter: config.jitter ?? 0.15,
       busDrivenUsage: config.busDrivenUsage ?? true,
     } as Required<SchedulerConfig>
+    this.loadCycleHistoryFromDb()
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────
@@ -118,6 +133,7 @@ export class LearningScheduler {
   start(): void {
     if (this.started) return
     this.started = true
+    this.paused = false
     console.log(
       '[learning:scheduler] starting — online every ' +
         `${Math.round(this.config.onlineIntervalMs / 60000)}m, improvement every ${Math.round(this.config.improvementIntervalMs / 3600000)}h`,
@@ -139,6 +155,7 @@ export class LearningScheduler {
       const bus = this.deps.bus
       // Session finish signals: message.updated with done:true, or session.deleted
       const unsub1 = bus.subscribe('message.updated', async (event) => {
+        if (this.paused) return
         const payload = event.payload as { done?: boolean } | undefined
         if (payload?.done) {
           await this.runUsage().catch((err) =>
@@ -166,7 +183,33 @@ export class LearningScheduler {
       } catch {}
     this.unsubs = []
     this.started = false
+    this.paused = false
     console.log('[learning:scheduler] stopped')
+  }
+
+  pause(): Record<string, JsonValue> {
+    this.paused = true
+    this.deps.bus?.publish({
+      type: 'learning.updated',
+      payload: { kind: 'learning.scheduler.paused', paused: true },
+      timestamp: Date.now(),
+    })
+    return this.status()
+  }
+
+  resume(): Record<string, JsonValue> {
+    this.paused = false
+    this.deps.bus?.publish({
+      type: 'learning.updated',
+      payload: { kind: 'learning.scheduler.resumed', paused: false },
+      timestamp: Date.now(),
+    })
+    return this.status()
+  }
+
+  getCycleHistory(limit = 25): AutopilotCycleRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit) || 25))
+    return this.cycleHistory.slice(0, safeLimit).map((c) => ({ ...c }))
   }
 
   // ── Manual trigger (for TUI / API / tests) ─────────────────────────
@@ -304,12 +347,14 @@ export class LearningScheduler {
   /** Per-cycle telemetry — duration + item count (+ gateway token/cost stats
    *  when wired). Follows the failure-stats pattern: `lastResult` + bus + log. */
   private recordCycleTelemetry(
-    cycle: 'online' | 'usage' | 'improvement',
+    cycle: 'online' | 'usage' | 'improvement' | 'patching',
     startedAt: number,
     count: number,
+    opts?: { status?: 'completed' | 'failed' | 'skipped'; summary?: string; error?: string },
   ): JsonValue {
-    const durationMs = Date.now() - startedAt
-    const payload: Record<string, JsonValue> = { cycle, durationMs, count, at: Date.now() }
+    const completedAt = Date.now()
+    const durationMs = Math.max(0, completedAt - startedAt)
+    const payload: Record<string, JsonValue> = { cycle, durationMs, count, at: completedAt }
     try {
       const s = this.deps.gateway?.stats?.()
       if (s) {
@@ -321,6 +366,17 @@ export class LearningScheduler {
     } catch {}
     const json = toJsonValue(payload)
     this.lastResult[`${cycle}Telemetry`] = json
+    this.appendCycleHistory({
+      id: `cyc_${cycle}_${completedAt.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: cycle,
+      status: opts?.status ?? 'completed',
+      startedAt,
+      completedAt,
+      durationMs,
+      count,
+      summary: opts?.summary ?? `${cycle}: ${count} item(s) in ${durationMs}ms`,
+      ...(opts?.error ? { error: opts.error } : {}),
+    })
     this.publish(cycle, json)
     console.log(
       `[learning:scheduler] ${cycle} telemetry: ${durationMs}ms, ${count} items` +
@@ -329,6 +385,84 @@ export class LearningScheduler {
           : ''),
     )
     return json
+  }
+
+  private loadCycleHistoryFromDb(): void {
+    const sqlite = this.deps.db?.sqlite
+    if (!sqlite) return
+    try {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS autopilot_cycles (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          completed_at INTEGER NOT NULL,
+          duration_ms INTEGER NOT NULL,
+          count INTEGER NOT NULL,
+          summary TEXT NOT NULL,
+          error TEXT
+        );
+      `)
+      const rows = sqlite
+        .prepare(
+          `SELECT id, kind, status, started_at, completed_at, duration_ms, count, summary, error
+           FROM autopilot_cycles
+           ORDER BY completed_at DESC
+           LIMIT 25`,
+        )
+        .all() as Array<{
+        id: string
+        kind: string
+        status: string
+        started_at: number
+        completed_at: number
+        duration_ms: number
+        count: number
+        summary: string
+        error: string | null
+      }>
+      this.cycleHistory = rows.map((r) => ({
+        id: r.id,
+        kind: (r.kind as JobKind) ?? 'all',
+        status:
+          r.status === 'failed' || r.status === 'skipped' ? r.status : 'completed',
+        startedAt: Number(r.started_at) || 0,
+        completedAt: Number(r.completed_at) || 0,
+        durationMs: Number(r.duration_ms) || 0,
+        count: Number(r.count) || 0,
+        summary: String(r.summary ?? ''),
+        ...(r.error ? { error: r.error } : {}),
+      }))
+    } catch {}
+  }
+
+  private appendCycleHistory(entry: AutopilotCycleRecord): void {
+    this.cycleHistory.unshift(entry)
+    if (this.cycleHistory.length > 25) {
+      this.cycleHistory.length = 25
+    }
+    const sqlite = this.deps.db?.sqlite
+    if (!sqlite) return
+    try {
+      sqlite
+        .prepare(
+          `INSERT OR REPLACE INTO autopilot_cycles
+            (id, kind, status, started_at, completed_at, duration_ms, count, summary, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          entry.id,
+          entry.kind,
+          entry.status,
+          entry.startedAt,
+          entry.completedAt,
+          entry.durationMs,
+          entry.count,
+          entry.summary,
+          entry.error ?? null,
+        )
+    } catch {}
   }
 
   /**
@@ -507,12 +641,29 @@ export class LearningScheduler {
   }
 
   private async runPatching(): Promise<JsonValue> {
-    if (!this.deps.patching) return null as JsonValue
+    if (!this.deps.patching) {
+      this.appendCycleHistory({
+        id: `cyc_patching_${Date.now().toString(36)}`,
+        kind: 'patching',
+        status: 'skipped',
+        startedAt: Date.now(),
+        completedAt: Date.now(),
+        durationMs: 0,
+        count: 0,
+        summary: 'patching skipped (patching engine unavailable)',
+      })
+      return null as JsonValue
+    }
     if (this.running.has('patching')) {
       console.log('[learning:scheduler] patching already running — skip')
       return null as JsonValue
     }
     this.running.add('patching')
+    const startedAt = Date.now()
+    let patchCount = 0
+    let patchStatus: 'completed' | 'failed' = 'completed'
+    let patchSummary = 'patching cycle completed'
+    let patchError: string | undefined
     try {
       console.log('[learning:scheduler] → patching cycle (9 pain points)')
       // Feed current signals: usage + latency + eval (if gate enabled)
@@ -535,14 +686,36 @@ export class LearningScheduler {
       })
       this.lastRun.patching = Date.now()
       this.lastResult['patching'] = toJsonValue({ ...result, at: this.lastRun.patching })
+      const resRec = result as unknown as {
+        applied?: unknown[]
+        pending?: unknown[]
+        skipped?: unknown[]
+        detected?: unknown[]
+      }
+      const appliedN = Array.isArray(resRec.applied) ? resRec.applied.length : 0
+      const pendingN = Array.isArray(resRec.pending) ? resRec.pending.length : 0
+      const detectedN = Array.isArray(resRec.detected) ? resRec.detected.length : appliedN + pendingN
+      patchCount = appliedN + pendingN
+      patchSummary = `detected ${detectedN}, applied ${appliedN}, pending ${pendingN}`
       this.publish('patching', toJsonValue(result))
       return toJsonValue(result)
+    } catch (err) {
+      patchStatus = 'failed'
+      patchError = String(err).slice(0, 300)
+      patchSummary = `patching failed: ${patchError}`
+      throw err
     } finally {
+      this.recordCycleTelemetry('patching', startedAt, patchCount, {
+        status: patchStatus,
+        summary: patchSummary,
+        error: patchError,
+      })
       this.running.delete('patching')
     }
   }
 
   private async runAll(): Promise<JsonValue> {
+    const startedAt = Date.now()
     const online = await this.runOnline().catch((err) => ({ error: String(err) }))
     const usage = await this.runUsage().catch((err) => ({ error: String(err) }))
     const improvement = await this.runImprovement().catch((err) => ({ error: String(err) }))
@@ -550,6 +723,16 @@ export class LearningScheduler {
       ? await this.runPatching().catch((err) => ({ error: String(err) }))
       : null
     this.lastRun.all = Date.now()
+    this.appendCycleHistory({
+      id: `cyc_all_${this.lastRun.all.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'all',
+      status: 'completed',
+      startedAt,
+      completedAt: this.lastRun.all,
+      durationMs: Math.max(0, this.lastRun.all - startedAt),
+      count: 4,
+      summary: 'full learning & patching cycle completed',
+    })
     return toJsonValue({ online, usage, improvement, patching, at: this.lastRun.all })
   }
 
@@ -558,6 +741,7 @@ export class LearningScheduler {
   private schedule(kind: JobKind, intervalMs: number, fn: () => Promise<JsonValue>): void {
     const jittered = applyJitter(intervalMs, this.config.jitter)
     const timer = setInterval(() => {
+      if (this.paused) return
       fn().catch((err) => console.warn(`[learning:scheduler] ${kind} failed:`, String(err)))
     }, jittered)
     // Don't prevent process exit in tests
@@ -602,9 +786,11 @@ export class LearningScheduler {
   status(): Record<string, JsonValue> {
     return {
       started: this.started as JsonValue,
+      paused: this.paused as JsonValue,
       running: [...this.running] as JsonValue,
       lastRun: toJsonValue(this.lastRun),
       lastResult: toJsonValue(this.lastResult),
+      cycleHistory: toJsonValue(this.cycleHistory.slice(0, 15)),
       intervals: {
         onlineMs: this.config.onlineIntervalMs,
         improvementMs: this.config.improvementIntervalMs,
