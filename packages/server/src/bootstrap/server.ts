@@ -404,7 +404,12 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     resolveRole,
     requireAuth,
   })
-  mountCommunityRoutes(app, { knowledge: learning.knowledge })
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+  })
   mountWorkspaceRoutes(app, {
     db,
     workspaceManager,
@@ -471,7 +476,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   })
 
   if (shadow) {
-    mountShadowRoutes(app, { shadow })
+    mountShadowRoutes(app, { shadow, resolveOwner, resolveRole, bearerOf })
   }
 
   mountCoordinationRoutes(app, {

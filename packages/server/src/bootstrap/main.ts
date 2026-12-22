@@ -1023,7 +1023,12 @@ async function main() {
     requireAuth: isProduction() && process.env.MIRA_STRICT_AUTH !== '0',
   })
   // Community distribution (P3.4) — install skills/agents/knowledge modules
-  mountCommunityRoutes(app, { knowledge: learning.knowledge })
+  mountCommunityRoutes(app, {
+    knowledge: learning.knowledge,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+  })
   mountWorkspaceRoutes(app, {
     db,
     workspaceManager,
@@ -1440,7 +1445,14 @@ async function main() {
       shadowRef = shadowMira
       // Late-bind into evolution observe pipeline (see shadowMiraForEvolution above)
       shadowMiraForEvolution = shadowMira
-      mountShadowRoutes(app, { shadow: shadowMira, repoRoot: miraRepoRoot, workspaceManager })
+      mountShadowRoutes(app, {
+        shadow: shadowMira,
+        repoRoot: miraRepoRoot,
+        workspaceManager,
+        resolveOwner,
+        resolveRole,
+        bearerOf,
+      })
       // §12 Multi-Agent Coordination — task ownership, TTL file locks,
       // conflict detection, version-aware patches, transaction boundaries.
       // Durable store: claims/locks/writes survive a server restart so two

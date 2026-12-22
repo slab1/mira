@@ -27,6 +27,7 @@
 import type { Hono, Context } from 'hono'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import { adminGate, type AdminGateDeps } from '../auth/admin-gate.js'
 import { getConfig, removeAgentFromConfig, saveConfig } from '../config/index.js'
 import { isPathAllowed, sanitizePath } from '../guardrails/index.js'
 import {
@@ -117,13 +118,22 @@ function composeSkillPack(
 
 export function mountCommunityRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
-  deps: {
+  deps: AdminGateDeps & {
     /** KnowledgeBase for module seeding (learning/knowledge.ts) */
     knowledge?: {
       store: (input: StoreInput) => Promise<{ id: string }>
     }
   },
 ) {
+  // Installs/removals/publishes write config, skills and agents: admin only
+  // when a credential resolves (open dev mode without tokens stays open).
+  app.use('/community/*', async (c, next) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') return next()
+    const denied = adminGate(c, deps, 'changing community content')
+    if (denied) return denied
+    return next()
+  })
+
   // ── GET /community/registry — catalog browse/search across kinds ──
   app.get('/community/registry', (c: Context) => {
     const rawQ = c.req.query('q') ?? ''
@@ -186,9 +196,7 @@ export function mountCommunityRoutes(
       rawFrontmatter: parsed.data,
       sourceKind: entry.source.kind === 'packaged' ? 'packaged' : 'community-installed',
     })
-    const blocking = scan.findings.filter(
-      (f) => f.severity === 'critical' || f.severity === 'high',
-    )
+    const blocking = scan.findings.filter((f) => f.severity === 'critical' || f.severity === 'high')
     if (blocking.length > 0 && entry.source.kind !== 'packaged') {
       return c.json(
         { error: `skill blocked by security scan (${blocking[0]!.asi}): ${blocking[0]!.message}` },
