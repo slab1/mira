@@ -636,7 +636,7 @@ export type SkillsDiagnosticsResponse = {
 
 /** Community registry entry (P3.4) — skills, agents and knowledge modules. */
 export type CommunityEntry = {
-  kind: 'skill' | 'agent' | 'knowledge'
+  kind: 'skill' | 'agent' | 'knowledge' | 'vertical'
   name: string
   description: string
   category: string
@@ -2418,7 +2418,7 @@ export const api = {
 
   // ── Community registry (P3.4) — skills / agents / knowledge modules ──
   listCommunityRegistry: (
-    opts: { kind?: 'skill' | 'agent' | 'knowledge'; q?: string; limit?: number } = {},
+    opts: { kind?: 'skill' | 'agent' | 'knowledge' | 'vertical'; q?: string; limit?: number } = {},
   ) => {
     const p = new URLSearchParams()
     if (opts.kind) p.set('kind', opts.kind)
@@ -2446,6 +2446,10 @@ export const api = {
   listInstalledCommunitySkills: (cwd?: string) =>
     req<{ cwd: string; installed: string[] }>(
       `/community/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`,
+    ),
+  listInstalledCommunityAgents: (cwd?: string) =>
+    req<{ cwd: string; installed: string[] }>(
+      `/community/agents${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`,
     ),
 
   // ── Compliance (P3.5) — violations, retention ────────────────────
@@ -3539,6 +3543,11 @@ export const api = {
       `/engines/${encodeURIComponent(id)}/benchmark`,
       { method: 'POST' },
     ),
+  rollbackEngine: (id: string) =>
+    req<{ ok: boolean; id: string; rolledBack: boolean; version: string }>(
+      `/engines/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST' },
+    ),
   listCanaries: async (): Promise<CanarySummary[]> => {
     const res = await req<{ canaries?: CanarySummary[] }>('/canary')
     return Array.isArray(res.canaries) ? res.canaries : []
@@ -4371,6 +4380,8 @@ export type EngineInfo = {
   id: string
   version: string
   capabilities: string[]
+  priorVersion?: string | null
+  canRollback?: boolean
 }
 export type EngineHealthReport = {
   id: string

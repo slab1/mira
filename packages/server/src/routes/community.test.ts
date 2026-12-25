@@ -169,6 +169,23 @@ describe('knowledge module install', () => {
   })
 })
 
+describe('installed agent listing', () => {
+  test('GET /community/agents lists agents installed into project mira.json', async () => {
+    let res = await post(`/community/agents/doc-writer${cwdQ()}`)
+    expect(res.status).toBe(201)
+    res = await get(`/community/agents${cwdQ()}`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { installed: string[] }
+    expect(body.installed).toContain('doc-writer')
+
+    res = await del(`/community/agents/doc-writer${cwdQ()}`)
+    expect(res.status).toBe(200)
+    res = await get(`/community/agents${cwdQ()}`)
+    const after = (await res.json()) as { installed: string[] }
+    expect(after.installed).not.toContain('doc-writer')
+  })
+})
+
 describe('agent install lifecycle', () => {
   test('installs a catalog agent into project mira.json', async () => {
     const res = await post(`/community/agents/api-designer${cwdQ()}`)

@@ -242,7 +242,21 @@ export function mountCommunityRoutes(
     return c.json({ removed: name })
   })
 
-  // ── GET /community/skills — installed (project-local) packs ────────
+  // GET /community/agents - installed project agents (mira.json `agents`)
+  app.get('/community/agents', (c: Context) => {
+    const resolved = resolveCwd(c)
+    if (resolved.error) return c.json({ error: resolved.error }, (resolved.status ?? 400) as 400)
+    const cwd = resolved.cwd ?? process.cwd()
+    let installed: string[] = []
+    try {
+      installed = Object.keys(getConfig(cwd).agents ?? {}).sort()
+    } catch {
+      installed = []
+    }
+    return c.json({ cwd, installed })
+  })
+
+  // GET /community/skills - installed project-local skill packs
   app.get('/community/skills', async (c: Context) => {
     const resolved = resolveCwd(c)
     if (resolved.error) return c.json({ error: resolved.error }, (resolved.status ?? 400) as 400)

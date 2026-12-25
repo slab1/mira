@@ -96,6 +96,19 @@ export function summarizeEngineHealth(reports: EngineHealthReport[]): {
   }
 }
 
+export function engineAvailability(info: EngineInfo | undefined): {
+  version: string | null
+  priorVersion: string | null
+  canRollback: boolean
+} {
+  const priorVersion = info?.priorVersion ?? null
+  return {
+    version: info?.version ?? null,
+    priorVersion,
+    canRollback: typeof info?.canRollback === 'boolean' ? info.canRollback : priorVersion !== null,
+  }
+}
+
 export function mergeSingleEngineReport(
   current: Record<string, EngineHealthReport>,
   report: EngineHealthReport,

@@ -20,24 +20,35 @@ const KINDS: Array<{ id: Kind | 'all'; label: string }> = [
   { id: 'skill', label: 'Skills' },
   { id: 'agent', label: 'Agents' },
   { id: 'knowledge', label: 'Knowledge' },
+  { id: 'vertical', label: 'Bundles' },
 ]
 
 const KIND_LABEL: Record<Kind, string> = {
   skill: 'skill',
   agent: 'agent',
   knowledge: 'module',
+  vertical: 'bundle',
 }
 
 export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }) {
   const [kind, setKind] = createSignal<Kind | 'all'>('all')
   const [query, setQuery] = createSignal('')
   const [entries, setEntries] = createSignal<CommunityEntry[]>([])
-  const [installed, setInstalled] = createSignal<string[]>([])
+  const [installedSkills, setInstalledSkills] = createSignal<string[]>([])
+  const [installedAgents, setInstalledAgents] = createSignal<string[]>([])
   const [loading, setLoading] = createSignal(false)
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
 
-  const isInstalled = (e: CommunityEntry) => e.kind === 'skill' && installed().includes(e.name)
+  const isInstalled = (e: CommunityEntry) => {
+    if (e.kind === 'skill') return installedSkills().includes(e.name)
+    if (e.kind === 'agent') return installedAgents().includes(e.name)
+    return false
+  }
+
+  const refreshAll = async () => {
+    await Promise.all([load(), loadInstalled()])
+  }
 
   const load = async () => {
     setLoading(true)
@@ -58,12 +69,12 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
   }
 
   const loadInstalled = async () => {
-    try {
-      const res = await api.listInstalledCommunitySkills(props.cwd)
-      setInstalled(res.installed ?? [])
-    } catch {
-      setInstalled([])
-    }
+    const [skills, agents] = await Promise.all([
+      api.listInstalledCommunitySkills(props.cwd).catch(() => ({ installed: [] as string[] })),
+      api.listInstalledCommunityAgents(props.cwd).catch(() => ({ installed: [] as string[] })),
+    ])
+    setInstalledSkills(skills.installed ?? [])
+    setInstalledAgents(agents.installed ?? [])
   }
 
   const install = async (e: CommunityEntry) => {
@@ -73,7 +84,7 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
     try {
       await api.installCommunityEntry(e, props.cwd)
       toast.success(`${KIND_LABEL[e.kind]} "${e.name}" installed`)
-      if (e.kind === 'skill') await loadInstalled()
+      if (e.kind === 'skill' || e.kind === 'agent' || e.kind === 'vertical') await loadInstalled()
       props.onInstalled?.()
     } catch (err) {
       toast.error(`Install "${e.name}" failed: ${(err as Error).message}`)
@@ -88,7 +99,8 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
     try {
       await api.uninstallCommunityEntry(e.kind, e.name, props.cwd)
       toast.success(`${KIND_LABEL[e.kind]} "${e.name}" removed`)
-      if (e.kind === 'skill') await loadInstalled()
+      await loadInstalled()
+      props.onInstalled?.()
     } catch (err) {
       toast.error(`Remove "${e.name}" failed: ${(err as Error).message}`)
     } finally {
@@ -96,8 +108,22 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
     }
   }
 
+  const installLabel = (e: CommunityEntry) => {
+    if (busy() === e.name) {
+      return e.kind === 'knowledge'
+        ? 'Seeding…'
+        : e.kind === 'vertical'
+          ? 'Installing bundle…'
+          : 'Installing…'
+    }
+    if (isInstalled(e)) return 'Reinstall'
+    if (e.kind === 'knowledge') return 'Seed'
+    if (e.kind === 'vertical') return 'Install bundle'
+    return 'Install'
+  }
+
   onMount(async () => {
-    await Promise.all([load(), loadInstalled()])
+    await refreshAll()
   })
 
   return (
@@ -109,7 +135,7 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
         <button
           type="button"
           class="btn btn-outline"
-          onClick={() => void load()}
+          onClick={() => void refreshAll()}
           disabled={loading()}
           style={{
             'margin-left': 'auto',
@@ -200,6 +226,7 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
                     >
                       {KIND_LABEL[e.kind]} · {e.category}
                       {e.version ? ` · v${e.version}` : ''}
+                      {isInstalled(e) ? ' · installed' : ''}
                     </span>
                   </span>
                   <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
@@ -207,7 +234,7 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', 'flex-shrink': '0' }}>
-                  <Show when={e.kind !== 'knowledge' && isInstalled(e)}>
+                  <Show when={isInstalled(e) && (e.kind === 'skill' || e.kind === 'agent')}>
                     <button
                       type="button"
                       class="btn btn-outline"
@@ -228,14 +255,14 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
                     class="btn btn-solid"
                     disabled={busy() === e.name}
                     onClick={() => void install(e)}
-                    aria-label={`Install ${KIND_LABEL[e.kind]} ${e.name}`}
+                    aria-label={`${installLabel(e)} ${KIND_LABEL[e.kind]} ${e.name}`}
                     style={{
                       padding: '5px 12px',
                       'font-size': 'var(--fs-xs)',
                       'min-height': '28px',
                     }}
                   >
-                    {busy() === e.name ? 'Installing…' : 'Install'}
+                    {installLabel(e)}
                   </button>
                 </div>
               </div>
@@ -246,7 +273,8 @@ export function CommunityPanel(props: { cwd?: string; onInstalled?: () => void }
 
       <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
         Skills install into <code>.mira/skills/</code> · agents into <code>mira.json → agents</code>{' '}
-        · knowledge modules seed the memory store. All take effect without a restart.
+        · knowledge modules seed the memory store and stay seeded · bundles install an agent with
+        its skills and knowledge in one step. All take effect without a restart.
       </div>
     </div>
   )

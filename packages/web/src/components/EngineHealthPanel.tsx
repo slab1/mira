@@ -9,6 +9,7 @@ import {
   type EngineInfo,
 } from '../api/client'
 import {
+  engineAvailability,
   mergeSingleEngineReport,
   normalizeEngineHealthReports,
   summarizeEngineHealth,
@@ -34,6 +35,7 @@ export function EngineHealthPanel(props: {
   const [error, setError] = createSignal<string | null>(null)
   const [expandedId, setExpandedId] = createSignal<string | null>(null)
   const [benchmarkingId, setBenchmarkingId] = createSignal<string | null>(null)
+  const [rollingBackId, setRollingBackId] = createSignal<string | null>(null)
   const [benchmarks, setBenchmarks] = createSignal<Record<string, EngineBenchmarkReport>>({})
 
   createEffect(() => {
@@ -52,6 +54,7 @@ export function EngineHealthPanel(props: {
     if (inFlight) return
     inFlight = true
     setError(null)
+    setLoading(true)
     try {
       const [engList, healthRes] = await Promise.all([
         api.listEngines().catch(() => [] as EngineInfo[]),
@@ -63,9 +66,7 @@ export function EngineHealthPanel(props: {
     } catch (e) {
       const msg = (e as Error)?.message ?? 'Failed to fetch engine health'
       setError(
-        /429|too many requests/i.test(msg)
-          ? 'Rate limited — wait a moment and click Refresh'
-          : msg,
+        /429|too many requests/i.test(msg) ? 'Rate limited — wait a moment and click Refresh' : msg,
       )
     } finally {
       inFlight = false
@@ -76,6 +77,15 @@ export function EngineHealthPanel(props: {
   onMount(() => {
     if (!props.healthMap) {
       void refresh(false)
+    } else if (!props.engines) {
+      // Compact/embedded mode may supply health only; load engine metadata so
+      // rollback availability is still known.
+      void api
+        .listEngines()
+        .then((list) => {
+          if (Array.isArray(list) && list.length > 0) setEngines(list)
+        })
+        .catch(() => {})
     }
     const sock = createSocket({
       event: (ev: BusEvent) => {
@@ -111,6 +121,19 @@ export function EngineHealthPanel(props: {
 
   const normalized = createMemo(() => normalizeEngineHealthReports(healthMap(), engines()))
   const summary = createMemo(() => summarizeEngineHealth(normalized().reports))
+
+  const runRollback = async (id: string) => {
+    setRollingBackId(id)
+    setError(null)
+    try {
+      await api.rollbackEngine(id)
+      await refresh(true)
+    } catch (e) {
+      setError((e as Error)?.message ?? `Rollback failed for ${id}`)
+    } finally {
+      setRollingBackId(null)
+    }
+  }
 
   const runBenchmark = async (id: string) => {
     setBenchmarkingId(id)
@@ -198,6 +221,24 @@ export function EngineHealthPanel(props: {
               </span>
             </Show>
           </div>
+          <Show when={normalized().registry}>
+            {(reg) => (
+              <div
+                style={{
+                  'margin-top': '3px',
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                  'font-family': 'var(--font-mono)',
+                }}
+              >
+                Registry v{reg().version} ·{' '}
+                <span style={{ color: statusColor(reg().status), 'font-weight': '700' }}>
+                  {reg().status.toUpperCase()}
+                </span>
+                {reg().message ? ` · ${reg().message}` : ''}
+              </div>
+            )}
+          </Show>
         </div>
         <button
           type="button"
@@ -252,6 +293,8 @@ export function EngineHealthPanel(props: {
             const failing = () => rep.failingChecks ?? []
             const checks = () => rep.checks ?? []
             const bench = () => benchmarks()[rep.id]
+            const avail = () => engineAvailability(engines().find((e) => e.id === rep.id))
+            const detailId = `engine-detail-${rep.id}`
             return (
               <div
                 style={{
@@ -275,6 +318,7 @@ export function EngineHealthPanel(props: {
                     type="button"
                     class="btn btn-ghost"
                     aria-expanded={isExpanded() ? 'true' : 'false'}
+                    aria-controls={detailId}
                     onClick={() => setExpandedId((cur) => (cur === rep.id ? '' : rep.id))}
                     style={{
                       padding: '2px 4px',
@@ -314,6 +358,18 @@ export function EngineHealthPanel(props: {
                     >
                       v{rep.version}
                     </span>
+                    <Show when={avail().priorVersion}>
+                      <span
+                        title="Previous verified version available for rollback"
+                        style={{
+                          'font-size': 'var(--fs-2xs)',
+                          color: 'var(--fg-subtle)',
+                          'font-family': 'var(--font-mono)',
+                        }}
+                      >
+                        ← v{avail().priorVersion}
+                      </span>
+                    </Show>
                     <Show when={rep.message}>
                       <span
                         style={{
@@ -356,10 +412,25 @@ export function EngineHealthPanel(props: {
                     >
                       {rep.latencyMs}ms
                     </span>
+                    <Show when={avail().canRollback}>
+                      <button
+                        type="button"
+                        class="btn btn-outline"
+                        disabled={rollingBackId() === rep.id || benchmarkingId() === rep.id}
+                        onClick={() => void runRollback(rep.id)}
+                        title={`Roll back ${rep.id} to v${avail().priorVersion ?? 'previous'}`}
+                        style={{
+                          padding: '3px 8px',
+                          'font-size': 'var(--fs-2xs)',
+                        }}
+                      >
+                        {rollingBackId() === rep.id ? 'Rolling back…' : 'Rollback'}
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="btn btn-outline"
-                      disabled={benchmarkingId() === rep.id}
+                      disabled={benchmarkingId() === rep.id || rollingBackId() === rep.id}
                       onClick={() => void runBenchmark(rep.id)}
                       style={{
                         padding: '3px 8px',
@@ -373,6 +444,7 @@ export function EngineHealthPanel(props: {
 
                 <Show when={isExpanded()}>
                   <div
+                    id={detailId}
                     style={{
                       'margin-left': '18px',
                       padding: '8px 10px',
@@ -462,9 +534,9 @@ export function EngineHealthPanel(props: {
                           const repB = b()
                           if (typeof repB.passed === 'boolean') return repB.passed
                           const details = repB.details as
-                            | { measured?: boolean; unavailable?: boolean }
-                            | undefined
-                          if (details?.unavailable === true || details?.measured === false) return false
+                            { measured?: boolean; unavailable?: boolean } | undefined
+                          if (details?.unavailable === true || details?.measured === false)
+                            return false
                           return (repB.successRate ?? 0) >= 0.5
                         }
                         const benchDuration = () => b().durationMs ?? b().latencyMs
@@ -501,7 +573,9 @@ export function EngineHealthPanel(props: {
                               {b().message ? ` · ${b().message}` : ''}
                             </div>
                             <Show when={benchChecks().length > 0}>
-                              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                              <div
+                                style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}
+                              >
                                 <For each={benchChecks()}>
                                   {(chk) => (
                                     <div
@@ -512,10 +586,16 @@ export function EngineHealthPanel(props: {
                                         'font-family': 'var(--font-mono)',
                                       }}
                                     >
-                                      <span style={{ color: chk.passed ? 'var(--ok)' : 'var(--danger)' }}>
+                                      <span
+                                        style={{
+                                          color: chk.passed ? 'var(--ok)' : 'var(--danger)',
+                                        }}
+                                      >
                                         {chk.passed ? 'PASS' : 'FAIL'} · {chk.name}
                                       </span>
-                                      <span style={{ color: 'var(--fg-subtle)' }}>{chk.detail}</span>
+                                      <span style={{ color: 'var(--fg-subtle)' }}>
+                                        {chk.detail}
+                                      </span>
                                     </div>
                                   )}
                                 </For>

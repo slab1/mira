@@ -15,7 +15,7 @@ import { roleAtLeast, type Role } from '../auth/roles.js'
 import type { Bus } from '../bus/index.js'
 import type { CandidateArtifact } from '../engines/artifact-upgrade.js'
 import { enrichEngineHealthReport } from '../engines/diagnostics.js'
-import type { EngineRegistry } from '../engines/registry.js'
+import type { BenchmarkReport, EngineRegistry, HealthReport } from '../engines/registry.js'
 import type { JsonValue } from '../types/index.js'
 
 export interface EngineRouteDeps {
@@ -48,8 +48,7 @@ export function mountEngineRoutes(
     c: Context<{ Variables: { requestId: string } }>,
     minRole?: Role,
   ):
-    | { ok: true; owner?: string; role?: Role }
-    | { ok: false; status: 401 | 403; error: string } => {
+    { ok: true; owner?: string; role?: Role } | { ok: false; status: 401 | 403; error: string } => {
     const token = bearerOf(c.req.header('Authorization'))
 
     if (deps.resolveOwner) {
@@ -101,11 +100,16 @@ export function mountEngineRoutes(
     const auth = checkAccess(c)
     if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const { primary, fallback } = routingInfo()
-    const engines = registry.list().map((e) => ({
-      id: e.id,
-      version: e.version,
-      capabilities: e.capabilities,
-    }))
+    const engines = registry.list().map((e) => {
+      const priorVersion = registry.priorOf(e.id) ?? null
+      return {
+        id: e.id,
+        version: e.version,
+        capabilities: e.capabilities,
+        priorVersion,
+        canRollback: priorVersion !== null,
+      }
+    })
     return c.json({
       ok: true,
       status: 'Implemented — 15 modular engines governed by EngineRegistry',
@@ -149,7 +153,21 @@ export function mountEngineRoutes(
       }
       return c.json({ error: 'not found', id }, 404)
     }
-    const report = enrichEngineHealthReport(await eng.health())
+    let rawReport: HealthReport
+    try {
+      rawReport = await eng.health()
+    } catch (e) {
+      rawReport = {
+        id,
+        version: eng.version,
+        status: 'unhealthy' as const,
+        latencyMs: 0,
+        message: String(e).slice(0, 500),
+        timestamp: Date.now(),
+        capabilities: eng.capabilities,
+      }
+    }
+    const report = enrichEngineHealthReport(rawReport)
     publish('engine.health', report as unknown as JsonValue)
     return c.json({ ok: true, id, health: report })
   })
@@ -161,7 +179,12 @@ export function mountEngineRoutes(
     const id = c.req.param('id')
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
-    const report = await eng.benchmark()
+    let report: BenchmarkReport
+    try {
+      report = await eng.benchmark()
+    } catch (e) {
+      return c.json({ ok: false, id, error: String(e).slice(0, 500) }, 500)
+    }
     const details =
       report.details && typeof report.details === 'object' && !Array.isArray(report.details)
         ? (report.details as Record<string, unknown>)
@@ -243,6 +266,7 @@ export function mountEngineRoutes(
       id,
       fromVersion,
       toVersion: eng.version,
+      priorVersion: registry.priorOf(id) ?? null,
       rolledBack: true,
       actor: auth.owner ?? null,
       timestamp: Date.now(),
@@ -284,5 +308,26 @@ export function mountEngineRoutes(
       timestamp: Date.now(),
     } as unknown as JsonValue)
     return c.json({ ok: true, count, health: enrichedHealth, timestamp: Date.now() })
+  })
+
+  // GET /engines/:id — single-engine descriptor (version + rollback availability)
+  // Declared after /engines/health so the aggregate route is never shadowed.
+  app.get('/engines/:id', (c) => {
+    const auth = checkAccess(c)
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
+    const id = c.req.param('id')
+    const eng = registry.get(id)
+    if (!eng) return c.json({ error: 'not found', id }, 404)
+    const priorVersion = registry.priorOf(id) ?? null
+    return c.json({
+      ok: true,
+      engine: {
+        id: eng.id,
+        version: eng.version,
+        capabilities: eng.capabilities,
+        priorVersion,
+        canRollback: priorVersion !== null,
+      },
+    })
   })
 }

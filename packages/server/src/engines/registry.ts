@@ -107,6 +107,21 @@ export class EngineRegistry {
   private stateStore?: EngineStateStore
   private persistedCache = new Map<string, PersistedEngineState>()
   private onEvent?: (event: EngineLifecycleEvent) => void
+  private ops = new Map<string, Promise<void>>()
+
+  /** Serialize lifecycle mutations per engine so concurrent upgrades/rollbacks can't race. */
+  private enqueueOp<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.ops.get(id) ?? Promise.resolve()
+    const run = prev.then(task, task)
+    const tracked = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.ops.set(id, tracked)
+    return run.finally(() => {
+      if (this.ops.get(id) === tracked) this.ops.delete(id)
+    })
+  }
 
   setEventSink(sink: ((event: EngineLifecycleEvent) => void) | undefined): void {
     this.onEvent = sink
@@ -188,41 +203,56 @@ export class EngineRegistry {
   }
 
   async healthAll(): Promise<Record<string, HealthReport>> {
-    const out: Record<string, HealthReport> = {}
-    for (const [id, eng] of this.engines) {
-      try {
-        out[id] = await eng.health()
-      } catch (e) {
-        out[id] = {
-          id,
-          version: eng.version,
-          status: 'unhealthy',
-          message: String(e).slice(0, 500),
-          timestamp: Date.now(),
-          capabilities: eng.capabilities,
+    // Probe concurrently; a slow or throwing engine no longer blocks the others.
+    const entries = [...this.engines.entries()]
+    const settled = await Promise.all(
+      entries.map(async ([id, eng]): Promise<[string, HealthReport]> => {
+        try {
+          return [id, await eng.health()]
+        } catch (e) {
+          return [
+            id,
+            {
+              id,
+              version: eng.version,
+              status: 'unhealthy',
+              message: String(e).slice(0, 500),
+              timestamp: Date.now(),
+              capabilities: eng.capabilities,
+            },
+          ]
         }
-      }
-    }
+      }),
+    )
+    const out: Record<string, HealthReport> = {}
+    for (const [id, report] of settled) out[id] = report
     return out
   }
 
   async benchmarkAll(): Promise<Record<string, BenchmarkReport>> {
-    const out: Record<string, BenchmarkReport> = {}
-    for (const [id, eng] of this.engines) {
-      try {
-        out[id] = await eng.benchmark()
-      } catch (e) {
-        out[id] = {
-          id,
-          version: eng.version,
-          latencyMs: 0,
-          successRate: 0,
-          costDelta: 0,
-          timestamp: Date.now(),
-          details: { error: String(e).slice(0, 500) } as unknown as JsonValue,
+    const entries = [...this.engines.entries()]
+    const settled = await Promise.all(
+      entries.map(async ([id, eng]): Promise<[string, BenchmarkReport]> => {
+        try {
+          return [id, await eng.benchmark()]
+        } catch (e) {
+          return [
+            id,
+            {
+              id,
+              version: eng.version,
+              latencyMs: 0,
+              successRate: 0,
+              costDelta: 0,
+              timestamp: Date.now(),
+              details: { error: String(e).slice(0, 500) } as unknown as JsonValue,
+            },
+          ]
         }
-      }
-    }
+      }),
+    )
+    const out: Record<string, BenchmarkReport> = {}
+    for (const [id, report] of settled) out[id] = report
     return out
   }
 
@@ -235,44 +265,50 @@ export class EngineRegistry {
   }
 
   async upgrade(id: string, candidate?: CandidateArtifact): Promise<UpgradeResult> {
-    const eng = this.engines.get(id)
-    if (!eng) throw new Error(`Engine ${id} not found`)
-    const before = eng.version
-    const result = await eng.upgrade(candidate)
-    if (result.upgraded) {
-      this.priorVersion.set(id, before)
-      this.persistEngine(id, eng)
-    }
-    this.emit({
-      type: 'engine.upgrade',
-      engineId: id,
-      payload: result as unknown as JsonValue,
+    return this.enqueueOp(id, async () => {
+      const eng = this.engines.get(id)
+      if (!eng) throw new Error(`Engine ${id} not found`)
+      const before = eng.version
+      const result = await eng.upgrade(candidate)
+      if (result.upgraded) {
+        this.priorVersion.set(id, before)
+        this.persistEngine(id, eng)
+      }
+      this.emit({
+        type: 'engine.upgrade',
+        engineId: id,
+        payload: result as unknown as JsonValue,
+      })
+      return result
     })
-    return result
   }
 
   async rollback(id: string): Promise<void> {
-    const eng = this.engines.get(id)
-    if (!eng) throw new Error(`Engine ${id} not found`)
-    const before = eng.version
-    await eng.rollback()
-    const snap = readUpgraderState(eng)
-    const nextPrior = snap?.history.length ? snap.history[snap.history.length - 1]?.version : undefined
-    if (nextPrior) {
-      this.priorVersion.set(id, nextPrior)
-    } else {
-      this.priorVersion.delete(id)
-    }
-    this.persistEngine(id, eng)
-    this.emit({
-      type: 'engine.rollback',
-      engineId: id,
-      payload: {
-        id,
-        fromVersion: before,
-        toVersion: eng.version,
-        timestamp: Date.now(),
-      } as unknown as JsonValue,
+    return this.enqueueOp(id, async () => {
+      const eng = this.engines.get(id)
+      if (!eng) throw new Error(`Engine ${id} not found`)
+      const before = eng.version
+      await eng.rollback()
+      const snap = readUpgraderState(eng)
+      const nextPrior = snap?.history.length
+        ? snap.history[snap.history.length - 1]?.version
+        : undefined
+      if (nextPrior) {
+        this.priorVersion.set(id, nextPrior)
+      } else {
+        this.priorVersion.delete(id)
+      }
+      this.persistEngine(id, eng)
+      this.emit({
+        type: 'engine.rollback',
+        engineId: id,
+        payload: {
+          id,
+          fromVersion: before,
+          toVersion: eng.version,
+          timestamp: Date.now(),
+        } as unknown as JsonValue,
+      })
     })
   }
 

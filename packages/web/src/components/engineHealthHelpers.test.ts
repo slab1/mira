@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  engineAvailability,
   mergeSingleEngineReport,
   normalizeEngineHealthReports,
   summarizeEngineHealth,
@@ -92,5 +93,37 @@ describe('Web engineHealthHelpers', () => {
     expect(Object.keys(updated).sort()).toEqual(['agent', 'tool'])
     expect(updated.agent?.checks).toEqual([])
     expect(updated.agent?.failingChecks).toEqual([])
+  })
+})
+
+describe('engineAvailability', () => {
+  test('derives rollback availability from priorVersion even when canRollback is omitted', () => {
+    expect(engineAvailability(undefined)).toEqual({
+      version: null,
+      priorVersion: null,
+      canRollback: false,
+    })
+    expect(
+      engineAvailability({
+        id: 'agent',
+        version: '0.1.1',
+        capabilities: [],
+        priorVersion: '0.1.0',
+        canRollback: true,
+      }),
+    ).toEqual({ version: '0.1.1', priorVersion: '0.1.0', canRollback: true })
+    expect(
+      engineAvailability({ id: 'agent', version: '0.1.1', capabilities: [], priorVersion: '0.1.0' })
+        .canRollback,
+    ).toBe(true)
+    expect(
+      engineAvailability({
+        id: 'agent',
+        version: '0.1.0',
+        capabilities: [],
+        priorVersion: null,
+        canRollback: false,
+      }).canRollback,
+    ).toBe(false)
   })
 })
