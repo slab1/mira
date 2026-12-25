@@ -1082,7 +1082,9 @@ export function SettingsPanel(props: {
       if (!r.ok) {
         const err = r.error ?? 'unknown error'
         if (err.includes('missing apiKey')) {
-          toast.warn(`Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`)
+          toast.warn(
+            `Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`,
+          )
         } else {
           toast.error(`Refresh failed for "${id}": ${err}`)
         }
@@ -1094,7 +1096,9 @@ export function SettingsPanel(props: {
     } catch (e) {
       const msg = (e as Error).message ?? String(e)
       if (msg.includes('missing apiKey')) {
-        toast.warn(`Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`)
+        toast.warn(
+          `Provider "${id}" has no API key configured. Add one via Connect or set ${id.toUpperCase()}_API_KEY in ~/.mira/mira.env.`,
+        )
       } else {
         toast.error(`Refresh failed for "${id}": ${msg}`)
       }
@@ -1347,9 +1351,6 @@ export function SettingsPanel(props: {
         if (!t) {
           const fetched = await ensureToken().catch(() => '')
           if (fetched) t = fetched
-        }
-        if (!t) {
-          t = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
         }
         if (t && ws.readyState === WebSocket.OPEN) {
           try {
@@ -1795,7 +1796,9 @@ export function SettingsPanel(props: {
                           placeholder="300000"
                           autocomplete="off"
                         />
-                        <span class="settings-hint">Wait window for ask-mode tool approvals (default 300000ms = 5 min).</span>
+                        <span class="settings-hint">
+                          Wait window for ask-mode tool approvals (default 300000ms = 5 min).
+                        </span>
                       </div>
 
                       <div
@@ -3519,7 +3522,12 @@ export function SettingsPanel(props: {
                           <For each={s().skillsDiagnostics?.quarantined ?? []}>
                             {(q) => (
                               <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--danger)' }}>
-                                <code style={{ 'font-family': 'var(--font-mono)', 'font-weight': '600' }}>
+                                <code
+                                  style={{
+                                    'font-family': 'var(--font-mono)',
+                                    'font-weight': '600',
+                                  }}
+                                >
                                   {q.name}
                                 </code>{' '}
                                 quarantined: {q.reasons.join('; ')}
@@ -3532,7 +3540,9 @@ export function SettingsPanel(props: {
                         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
                           <For each={s().skillsDiagnostics?.warnings ?? []}>
                             {(w) => (
-                              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+                              <div
+                                style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}
+                              >
                                 <span
                                   class="pill pill-warn"
                                   style={{ 'font-size': 'var(--fs-2xs)', 'margin-right': '6px' }}

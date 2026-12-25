@@ -21,47 +21,43 @@ class MemoryStorage {
 const originalFetch = globalThis.fetch
 const originalSessionStorage = globalThis.sessionStorage
 const originalLocalStorage = globalThis.localStorage
+const originalWindow = globalThis.window
 
 beforeEach(() => {
   globalThis.sessionStorage = new MemoryStorage()
   globalThis.localStorage = new MemoryStorage()
-  setToken('')
 })
 
 afterEach(() => {
   globalThis.fetch = originalFetch
   globalThis.sessionStorage = originalSessionStorage
   globalThis.localStorage = originalLocalStorage
+  globalThis.window = originalWindow
 })
 
-describe('token clear marker', () => {
-  test('401 prevents a rejected VITE_MIRA_TOKEN fallback from being reused', async () => {
-    const env = import.meta.env as Record<string, string | undefined>
-    const prevEnvToken = env.VITE_MIRA_TOKEN
-    env.VITE_MIRA_TOKEN = 'rejected-env-token'
-    try {
-      expect(import.meta.env.VITE_MIRA_TOKEN).toBe('rejected-env-token')
-      setToken('rejected-env-token')
-      clearTokenOn401()
+function installWindow(search = ''): void {
+  globalThis.window = {
+    location: {
+      protocol: 'http:',
+      host: '127.0.0.1:3000',
+      hostname: '127.0.0.1',
+      origin: 'http://127.0.0.1:3000',
+      search,
+    },
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {
+      return true
+    },
+  } as any
+}
 
-      expect(getToken()).toBe('')
-      globalThis.fetch = async () => ({ json: async () => ({}) }) as Response
-      expect(await ensureToken()).toBe('')
-      expect(getToken()).toBe('')
-    } finally {
-      if (prevEnvToken === undefined) delete env.VITE_MIRA_TOKEN
-      else env.VITE_MIRA_TOKEN = prevEnvToken
-    }
-  })
-
-  test('explicit token replacement clears the marker and becomes active', () => {
-    clearTokenOn401()
-    setToken('replacement-token')
-    expect(getToken()).toBe('replacement-token')
-  })
-
-  test('discovered token replaces the rejected fallback and clears the marker', async () => {
-    clearTokenOn401()
+describe('token storage & clear marker', () => {
+  // Keep this test first: it exercises the fresh-tab state (no clear marker yet).
+  test('discovers a same-origin dev token when no token is set', async () => {
+    installWindow()
     globalThis.fetch = async (input: RequestInfo | URL) =>
       ({
         json: async () =>
@@ -72,9 +68,49 @@ describe('token clear marker', () => {
     expect(getToken()).toBe('discovered-token')
   })
 
+  test('401 clears the token and blocks auto-discovery until an explicit token is entered', async () => {
+    installWindow()
+    setToken('rejected-token')
+    expect(getToken()).toBe('rejected-token')
+
+    clearTokenOn401()
+    expect(getToken()).toBe('')
+    expect(globalThis.sessionStorage.getItem('mira_token')).toBeNull()
+    expect(globalThis.sessionStorage.getItem('mira_token_origin')).toBeNull()
+
+    let fetchCalls = 0
+    globalThis.fetch = async () => {
+      fetchCalls += 1
+      return { json: async () => ({ token: 'rediscovered-token' }) } as Response
+    }
+    expect(await ensureToken()).toBe('')
+    expect(fetchCalls).toBe(0)
+    expect(getToken()).toBe('')
+
+    setToken('replacement-token')
+    expect(getToken()).toBe('replacement-token')
+  })
+
+  test('tokens are never persisted to localStorage (sessionStorage only)', () => {
+    installWindow()
+    setToken('tab-scoped-secret')
+    setToken('tab-scoped-secret')
+    expect(globalThis.sessionStorage.getItem('mira_token')).toBe('tab-scoped-secret')
+    expect(globalThis.localStorage.getItem('mira_token')).toBeNull()
+    expect(globalThis.localStorage.getItem('mira_token_origin')).toBeNull()
+    expect(globalThis.localStorage.getItem('mira_token_cleared')).toBeNull()
+  })
+
+  test('legacy localStorage token is purged and never read back', () => {
+    installWindow()
+    globalThis.localStorage.setItem('mira_token', 'legacy-persisted-token')
+    getToken()
+    expect(globalThis.localStorage.getItem('mira_token')).toBeNull()
+    expect(globalThis.sessionStorage.getItem('mira_token')).toBeNull()
+  })
+
   test('setToken suppresses duplicate mira:token-change when token is unchanged', () => {
     const events: string[] = []
-    const origWindow = globalThis.window
     globalThis.window = {
       dispatchEvent(ev: CustomEvent<{ token: string }>) {
         if (ev?.type === 'mira:token-change') events.push(ev.detail?.token ?? '')
@@ -82,16 +118,20 @@ describe('token clear marker', () => {
       },
       addEventListener() {},
       removeEventListener() {},
-      location: { protocol: 'http:', host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+      location: {
+        protocol: 'http:',
+        host: '127.0.0.1:3000',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:3000',
+        search: '',
+      },
+      localStorage: globalThis.localStorage,
+      sessionStorage: globalThis.sessionStorage,
     } as any
 
-    try {
-      setToken('tok-abc')
-      setToken('tok-abc')
-      expect(events).toEqual(['tok-abc'])
-    } finally {
-      globalThis.window = origWindow
-    }
+    setToken('tok-abc')
+    setToken('tok-abc')
+    expect(events).toEqual(['tok-abc'])
   })
 
   test('createSocket avoids duplicate CONNECTING sockets and ignores stale close/error after reconnect', () => {
@@ -120,18 +160,8 @@ describe('token clear marker', () => {
     }
 
     const origWS = globalThis.WebSocket
-    const origWindow = globalThis.window
     globalThis.WebSocket = FakeSocket as any
-    globalThis.window = {
-      addEventListener() {},
-      removeEventListener() {},
-      dispatchEvent() {
-        return true
-      },
-      localStorage: globalThis.localStorage,
-      sessionStorage: globalThis.sessionStorage,
-      location: { protocol: 'http:', host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
-    } as any
+    installWindow()
     let closeCount = 0
     let errorCount = 0
 
@@ -164,7 +194,6 @@ describe('token clear marker', () => {
       expect(sock.ws).toBeNull()
     } finally {
       globalThis.WebSocket = origWS
-      globalThis.window = origWindow
     }
   })
 })

@@ -757,79 +757,184 @@ export type KnowledgeGraph = {
 }
 
 const API_URL_KEY = 'mira_api_url'
+const API_URL_WARN_ONCE = { runtime: false, query: false }
+
+function pageOrigin(): string {
+  try {
+    if (typeof window === 'undefined' || !window.location) return ''
+    const loc = window.location
+    if (loc.origin && loc.origin !== 'null') return loc.origin
+    if (loc.protocol && loc.host) return `${loc.protocol}//${loc.host}`
+  } catch {}
+  return ''
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase()
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === '0.0.0.0'
+}
+
+/**
+ * Normalize and validate an API base URL.
+ * Allowed: empty (same-origin default), a same-origin absolute path ("/api"),
+ * or an absolute http(s) URL without embedded credentials/query/hash.
+ * `queryParam` additionally restricts shareable `?api=` links to https or
+ * loopback http (no plain-http remote targets). Returns null when invalid.
+ */
+export function normalizeApiUrl(raw: string, opts: { queryParam?: boolean } = {}): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('//')) return null
+  if (trimmed.startsWith('/')) {
+    if (/[?#\s\\]/.test(trimmed)) return null
+    const path = trimmed.replace(/\/+$/, '')
+    return path || ''
+  }
+  try {
+    const u = new URL(trimmed)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    if (u.username || u.password || u.search || u.hash) return null
+    if (opts.queryParam) {
+      if (u.protocol !== 'https:' && !isLoopbackHost(u.hostname)) return null
+    }
+    const path = u.pathname.replace(/\/+$/, '')
+    return `${u.origin}${path}`
+  } catch {
+    return null
+  }
+}
+
+export function isValidApiUrl(raw: string): boolean {
+  return normalizeApiUrl(raw) !== null
+}
+
+function isLoopbackApiUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw, pageOrigin() || undefined)
+    return isLoopbackHost(u.hostname)
+  } catch {
+    return false
+  }
+}
 
 function getEnvBase(): string {
   try {
     const env = (import.meta as { env?: Record<string, string> }).env
-    return (env?.VITE_API_URL ?? '').trim().replace(/\/+$/, '')
+    const raw = env?.VITE_API_URL ?? ''
+    if (!raw.trim()) return ''
+    return normalizeApiUrl(raw) ?? ''
   } catch {
     return ''
   }
 }
 
-let runtimeApiUrlWarned = false
-function getRuntimeApiUrl(): string {
+type ApiUrlSource = 'stored' | 'query' | 'window' | 'none'
+type ResolvedApiUrl = { url: string; source: ApiUrlSource }
+
+function resolveRuntimeApiUrl(): ResolvedApiUrl {
+  const warn = (message: string, value: unknown) => {
+    if (API_URL_WARN_ONCE.runtime) return
+    API_URL_WARN_ONCE.runtime = true
+    console.warn(message, value)
+  }
   try {
-    // 1. Explicit user override (survives rebuilds, fixes ephemeral trycloudflare URL without redeploy)
-    const stored = typeof window !== 'undefined' ? window.localStorage.getItem(API_URL_KEY) : null
+    if (typeof window === 'undefined') return { url: '', source: 'none' }
+
+    // 1. Explicit user override persisted by setApiUrl() (AuthGate submit).
+    let stored: string | null = null
+    try {
+      stored = window.localStorage.getItem(API_URL_KEY)
+    } catch {}
     if (stored && stored.trim()) {
-      const trimmed = stored.trim().replace(/\/$/, '')
-      // Safety: If the page is accessed remotely (e.g. Cloud Run, tunnel, preview),
-      // a stored loopback address (localhost/127.0.0.1) cannot reach the server container.
-      if (
-        typeof window !== 'undefined' &&
-        window.location.hostname !== 'localhost' &&
-        window.location.hostname !== '127.0.0.1'
-      ) {
-        if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(trimmed)) {
-          window.localStorage.removeItem(API_URL_KEY)
-          return ''
-        }
-      }
-      return trimmed
-    }
-    // 2. URL query param ?api=https://... (shareable link) — validated (P3-6: only localhost or https)
-    if (typeof window !== 'undefined') {
-      const q = new URLSearchParams(window.location.search).get('api')
-      if (q && q.trim()) {
-        const trimmed = q.trim().replace(/\/$/, '')
-        // Validate ?api= is only for URL, not token — only localhost or https allowed
+      const normalized = normalizeApiUrl(stored)
+      if (normalized === null) {
         try {
-          const u = new URL(trimmed)
-          const isLocalhost =
-            u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1'
-          const isHttps = u.protocol === 'https:'
-          if (isLocalhost || isHttps) return trimmed
-          if (!runtimeApiUrlWarned) {
-            runtimeApiUrlWarned = true
-            console.warn('[mira] ?api= rejected: only localhost or https allowed', trimmed)
-          }
-        } catch {
-          // Allow https:// prefix even if URL parse fails (edge), otherwise reject
-          if (trimmed.startsWith('https://')) return trimmed
-          if (!runtimeApiUrlWarned) {
-            runtimeApiUrlWarned = true
-            console.warn('[mira] ?api= rejected: invalid URL', trimmed)
-          }
+          window.localStorage.removeItem(API_URL_KEY)
+        } catch {}
+        warn('[mira] stored API URL rejected: invalid URL', stored)
+      } else if (!normalized) {
+        try {
+          window.localStorage.removeItem(API_URL_KEY)
+        } catch {}
+      } else if (
+        window.location?.hostname &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1' &&
+        isLoopbackApiUrl(normalized)
+      ) {
+        // Safety: a remote page cannot reach a stored loopback address.
+        try {
+          window.localStorage.removeItem(API_URL_KEY)
+        } catch {}
+      } else {
+        return { url: normalized, source: 'stored' }
+      }
+    }
+
+    // 2. Shareable `?api=` link. Validated and normalized, but treated as an
+    //    unconfirmed prefill: see hasUnconfirmedApiUrl() / token origin binding.
+    try {
+      const q = new URLSearchParams(window.location?.search ?? '').get('api')
+      if (q && q.trim()) {
+        const normalized = normalizeApiUrl(q, { queryParam: true })
+        if (normalized !== null) return { url: normalized, source: 'query' }
+        if (!API_URL_WARN_ONCE.query) {
+          API_URL_WARN_ONCE.query = true
+          console.warn('[mira] ?api= rejected: only https or loopback http URLs allowed', q)
         }
       }
-      // 3. Window-injected (for runtime-config.json or watchdog)
-      const w = window as { __MIRA_API_URL?: string }
-      if (w.__MIRA_API_URL && w.__MIRA_API_URL.trim())
-        return w.__MIRA_API_URL.trim().replace(/\/$/, '')
+    } catch {}
+
+    // 3. Window-injected runtime config (runtime-config.json / watchdog).
+    const w = window as { __MIRA_API_URL?: string }
+    if (w.__MIRA_API_URL && w.__MIRA_API_URL.trim()) {
+      const normalized = normalizeApiUrl(w.__MIRA_API_URL)
+      if (normalized !== null) return { url: normalized, source: 'window' }
+      warn('[mira] __MIRA_API_URL rejected: invalid URL', w.__MIRA_API_URL)
     }
   } catch (e) {
-    // localStorage/query-string access can throw (SSR, storage disabled) — log once, keep baked default.
-    if (!runtimeApiUrlWarned) {
-      runtimeApiUrlWarned = true
-      console.warn('[mira] getRuntimeApiUrl() unavailable, using baked default', e)
-    }
+    warn('[mira] API URL resolution unavailable, using baked default', e)
   }
-  return ''
+  return { url: '', source: 'none' }
 }
 
 export function getApiUrl(): string {
-  return getRuntimeApiUrl() || getEnvBase()
+  return resolveRuntimeApiUrl().url || getEnvBase()
+}
+
+/**
+ * True when a cross-origin `?api=` link is active but has not been confirmed
+ * by the user through AuthGate. The app must not auto-authenticate or reuse a
+ * stored token for that origin until the user explicitly connects.
+ */
+export function hasUnconfirmedApiUrl(): boolean {
+  const runtime = resolveRuntimeApiUrl()
+  if (runtime.source !== 'query' || !runtime.url) return false
+  try {
+    const origin = pageOrigin()
+    if (!origin) return true
+    return new URL(runtime.url, origin).origin !== origin
+  } catch {
+    return true
+  }
+}
+
+/** Resolve the origin (scheme://host[:port]) an API base targets. */
+export function resolveApiOrigin(apiUrl?: string): string {
+  const origin = pageOrigin()
+  const raw = apiUrl !== undefined ? normalizeApiUrl(apiUrl) : baseUrl()
+  if (raw === null) return ''
+  if (!raw) return origin
+  try {
+    return new URL(raw, origin || undefined).origin
+  } catch {
+    return apiUrl !== undefined ? '' : origin
+  }
+}
+
+export function isSameOriginApiUrl(apiUrl: string): boolean {
+  if (normalizeApiUrl(apiUrl) === null) return false
+  return resolveApiOrigin(apiUrl) === pageOrigin()
 }
 
 export function resolveServerHost(fallback = 'unknown'): string {
@@ -847,12 +952,14 @@ export function resolveServerHost(fallback = 'unknown'): string {
 }
 
 export function setApiUrl(url: string): void {
+  const normalized = normalizeApiUrl(url)
   try {
-    const trimmed = url.trim().replace(/\/$/, '')
-    if (trimmed) window.localStorage.setItem(API_URL_KEY, trimmed)
+    if (normalized) window.localStorage.setItem(API_URL_KEY, normalized)
     else window.localStorage.removeItem(API_URL_KEY)
     try {
-      window.dispatchEvent(new CustomEvent('mira:api-url-change', { detail: { url: trimmed } }))
+      window.dispatchEvent(
+        new CustomEvent('mira:api-url-change', { detail: { url: normalized ?? '' } }),
+      )
     } catch {}
   } catch {}
 }
@@ -878,10 +985,10 @@ export function defaultApiUrl(): string {
 }
 
 function baseUrl(): string {
-  const runtime = getRuntimeApiUrl()
+  const runtime = resolveRuntimeApiUrl().url
   if (runtime) return runtime
   const raw = getEnvBase()
-  if (raw) return raw.replace(/\/$/, '')
+  if (raw) return raw
   // In any standard browser environment without an explicit API URL override, use relative URLs ("")
   // so requests stay on the same origin/protocol and flow cleanly through Vite/Nginx proxies.
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) return ''
@@ -891,7 +998,7 @@ function baseUrl(): string {
 function baseUrlCandidates(): string[] {
   const b = baseUrl()
   if (!b) return [b]
-  if (getRuntimeApiUrl() || getEnvBase()) return [b]
+  if (resolveRuntimeApiUrl().url || getEnvBase()) return [b]
   // Sweep the local port-rotation range for any loopback base (base first,
   // then 4096..4110 minus the base port). Non-loopback bases are returned as-is.
   let u: URL
@@ -913,32 +1020,53 @@ function baseUrlCandidates(): string[] {
 
 // ── Auth (bearer token; servers with MIRA_TOKEN/MIRA_API_KEYS require it) ──
 // Token sources (in priority order):
-//  1. sessionStorage `mira_token` — written by AuthGate via setToken(), survives reload,
-//     dispatched as `mira:token-change` (same-tab). sessionStorage is tab-scoped,
-//     so cross-tab `storage` events do NOT fire — same-tab CustomEvent sync only.
-//  2. Vite env `VITE_MIRA_TOKEN` — explicit override, else vite dev auto-injects
-//     MIRA_TOKEN from ~/.mira/mira.env (respects $MIRA_DIR; auto-created on first server boot).
+//  1. sessionStorage `mira_token` — written by setToken()/AuthGate, survives reload,
+//     dispatched as `mira:token-change` (same-tab). sessionStorage is tab-scoped;
+//     tokens are never persisted to localStorage.
+//  2. VITE_API_URL is a build-time base URL, never a token. Tokens must never be
+//     baked into the client bundle (previously ~/.mira/mira.env was inlined).
 // Server side: ~/.mira/mira.env  →  MIRA_TOKEN=…  (auto-created 64-hex on first boot in dev;
 //  existing file adopted, never overwritten; production without auth refuses to start).
 //  Opt out: MIRA_NO_AUTOPROVISION=1. req() clears on 401 via clearTokenOn401.
 const TOKEN_KEY = 'mira_token'
-// Set when the user submits an empty token OR a 401 clears the credential.
-// While set, the baked VITE_MIRA_TOKEN fallback is ignored — without this a
-// stale baked token (server rotated ~/.mira/mira.env) retries forever and the
-// gate can never escape "Invalid token".
+// Origin (scheme://host[:port]) the token was entered/validated against. A token
+// is never attached to requests or WebSocket auth for a different API origin, so
+// `?api=https://attacker.example` links cannot exfiltrate it.
+const TOKEN_ORIGIN_KEY = 'mira_token_origin'
+// Set when the user submits an empty token OR a 401 clears the credential, so
+// `/auth/token` auto-discovery is not retried until an explicit token is entered.
 const TOKEN_CLEARED_KEY = 'mira_token_cleared'
 let memoryToken = ''
+let memoryTokenOrigin = ''
 let memoryTokenCleared = false
+
+function secureSessionRead(key: string): string {
+  try {
+    return sessionStorage.getItem(key) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function secureSessionWrite(key: string, value: string | null): void {
+  try {
+    if (value === null) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, value)
+  } catch {}
+}
+
+function purgeLegacyPersistentAuth(): void {
+  try {
+    // Legacy versions persisted the bearer token + markers in localStorage.
+    localStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(TOKEN_CLEARED_KEY)
+    localStorage.removeItem(TOKEN_ORIGIN_KEY)
+  } catch {}
+}
 
 function tokenWasCleared(): boolean {
   if (memoryTokenCleared) return true
-  try {
-    if (sessionStorage.getItem(TOKEN_CLEARED_KEY) === '1') return true
-  } catch {}
-  try {
-    if (localStorage.getItem(TOKEN_CLEARED_KEY) === '1') return true
-  } catch {}
-  return false
+  return secureSessionRead(TOKEN_CLEARED_KEY) === '1'
 }
 
 export class ApiError extends Error {
@@ -1006,9 +1134,16 @@ export function parseHttpErrorBody(
   return { message: base.trim(), code }
 }
 
-export async function ensureToken(): Promise<string> {
+export async function ensureToken(opts: { forceDiscovery?: boolean } = {}): Promise<string> {
   const t = getToken()
   if (t && t !== 'dev-local-token-not-secret') return t
+  // After an explicit clear/401, do not auto-discover/resurrect a token until
+  // the user enters one (or explicitly submits the AuthGate form).
+  if (tokenWasCleared() && !opts.forceDiscovery) return ''
+  // Auto-discovery only applies to a same-origin (page origin) API base. Never
+  // fetch a page-origin token and forward it to a cross-origin API URL.
+  const page = pageOrigin()
+  if (!page || resolveApiOrigin() !== page) return ''
   try {
     const res = await fetch('/auth/token')
       .then((r) => r.json())
@@ -1027,62 +1162,49 @@ export async function ensureToken(): Promise<string> {
       return res.token
     }
   } catch {}
-  const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
-  if (envToken && envToken !== 'dev-local-token-not-secret') {
-    setToken(envToken)
-    return envToken
-  }
-  return t || ''
+  return ''
 }
 
 export function getToken(): string {
-  let stored: string | null = null
-  try {
-    stored = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY)
-  } catch {}
-  if (stored && stored !== 'dev-local-token-not-secret') return stored
-  if (memoryToken && memoryToken !== 'dev-local-token-not-secret') return memoryToken
-  const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
-  if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
-  return stored || memoryToken || ''
+  purgeLegacyPersistentAuth()
+  let stored = secureSessionRead(TOKEN_KEY)
+  if (!stored && memoryToken) stored = memoryToken
+  if (!stored || stored === 'dev-local-token-not-secret') return ''
+  const currentOrigin = resolveApiOrigin()
+  const boundOrigin = secureSessionRead(TOKEN_ORIGIN_KEY) || memoryTokenOrigin
+  if (boundOrigin) {
+    return boundOrigin === currentOrigin ? stored : ''
+  }
+  // Legacy tab session created before origin binding existed: bind it lazily,
+  // but never adopt it while a cross-origin `?api=` override is awaiting
+  // explicit user confirmation.
+  if (hasUnconfirmedApiUrl()) return ''
+  if (currentOrigin) {
+    memoryTokenOrigin = currentOrigin
+    secureSessionWrite(TOKEN_ORIGIN_KEY, currentOrigin)
+  }
+  return stored
 }
 
 export function setToken(token: string): void {
   const prev = getToken()
   const hadCleared = tokenWasCleared()
+  purgeLegacyPersistentAuth()
   memoryToken = token || ''
+  memoryTokenOrigin = token ? resolveApiOrigin() : ''
   memoryTokenCleared = !token
-  try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_KEY, token)
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY)
-    }
-  } catch {}
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token)
-    } else {
-      localStorage.removeItem(TOKEN_KEY)
-    }
-  } catch {}
-  try {
-    if (token) {
-      sessionStorage.removeItem(TOKEN_CLEARED_KEY)
-    } else {
-      sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
-    }
-  } catch {}
-  try {
-    if (token) {
-      localStorage.removeItem(TOKEN_CLEARED_KEY)
-    } else {
-      localStorage.setItem(TOKEN_CLEARED_KEY, '1')
-    }
-  } catch {}
+  if (token) {
+    secureSessionWrite(TOKEN_KEY, token)
+    secureSessionWrite(TOKEN_ORIGIN_KEY, memoryTokenOrigin)
+    secureSessionWrite(TOKEN_CLEARED_KEY, null)
+  } else {
+    secureSessionWrite(TOKEN_KEY, null)
+    secureSessionWrite(TOKEN_ORIGIN_KEY, null)
+    secureSessionWrite(TOKEN_CLEARED_KEY, '1')
+  }
   const changed = token !== prev || (Boolean(token) && hadCleared) || (!token && !hadCleared)
   if (changed) {
-    // notify same-tab listeners (storage event only fires cross-tab)
+    // notify same-tab listeners (sessionStorage is tab-scoped; no cross-tab sync)
     try {
       window.dispatchEvent(new CustomEvent('mira:token-change', { detail: { token } }))
     } catch {}
@@ -1091,19 +1213,12 @@ export function setToken(token: string): void {
 
 export function clearTokenOn401(): void {
   memoryToken = ''
+  memoryTokenOrigin = ''
   memoryTokenCleared = true
-  try {
-    sessionStorage.removeItem(TOKEN_KEY)
-  } catch {}
-  try {
-    localStorage.removeItem(TOKEN_KEY)
-  } catch {}
-  try {
-    sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
-  } catch {}
-  try {
-    localStorage.setItem(TOKEN_CLEARED_KEY, '1')
-  } catch {}
+  purgeLegacyPersistentAuth()
+  secureSessionWrite(TOKEN_KEY, null)
+  secureSessionWrite(TOKEN_ORIGIN_KEY, null)
+  secureSessionWrite(TOKEN_CLEARED_KEY, '1')
   try {
     window.dispatchEvent(new CustomEvent('mira:auth-invalid'))
   } catch {}
@@ -1142,26 +1257,6 @@ export async function validateToken(): Promise<boolean> {
       )
     throw e
   }
-}
-
-// cross-tab token sync — storage event only fires in other tabs.
-// Note: sessionStorage is tab-scoped, so the storage event does NOT fire
-// for sessionStorage changes in other tabs. Cross-tab token sync is lost
-// with sessionStorage, but same-tab sync via mira:token-change CustomEvent
-// still works. This is an accepted tradeoff for XSS resistance.
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', (e) => {
-    if (e.key === TOKEN_KEY) {
-      try {
-        window.dispatchEvent(
-          new CustomEvent('mira:auth-invalid', { detail: { token: e.newValue } }),
-        )
-        window.dispatchEvent(
-          new CustomEvent('mira:token-change', { detail: { token: e.newValue ?? '' } }),
-        )
-      } catch {}
-    }
-  })
 }
 
 function authHeaders(extra?: HeadersInit): HeadersInit {
@@ -2277,7 +2372,11 @@ export const api = {
           costUSD: number
         } | null
       }>
-    }>(cwd ? `/providers/benchmark/catalog?cwd=${encodeURIComponent(cwd)}` : '/providers/benchmark/catalog'),
+    }>(
+      cwd
+        ? `/providers/benchmark/catalog?cwd=${encodeURIComponent(cwd)}`
+        : '/providers/benchmark/catalog',
+    ),
   runModelBenchmark: (body: {
     models: string[]
     prompt?: string
@@ -3128,13 +3227,14 @@ export const api = {
       }
     }
     const paused = Boolean(raw.paused ?? s.paused)
-    const status = s.running && s.running.length > 0
-      ? 'running'
-      : paused
-        ? 'paused'
-        : s.started
-          ? 'idle'
-          : 'stopped'
+    const status =
+      s.running && s.running.length > 0
+        ? 'running'
+        : paused
+          ? 'paused'
+          : s.started
+            ? 'idle'
+            : 'stopped'
     const lastTimestamps = Object.values(s.lastRun ?? {}).filter(
       (v): v is number => typeof v === 'number' && v > 0,
     )
@@ -3159,10 +3259,13 @@ export const api = {
     }
   },
   triggerLearning: (kind: 'online' | 'consolidation' | 'maintenance' | 'patching' = 'patching') =>
-    req<{ ok?: boolean; trigger?: string; result?: unknown; status?: SchedulerStatus; error?: string }>(
-      '/learning/trigger',
-      { method: 'POST', body: JSON.stringify({ kind }) },
-    ),
+    req<{
+      ok?: boolean
+      trigger?: string
+      result?: unknown
+      status?: SchedulerStatus
+      error?: string
+    }>('/learning/trigger', { method: 'POST', body: JSON.stringify({ kind }) }),
   pauseLearning: () =>
     req<{ ok: boolean; paused: boolean; scheduler?: unknown }>('/learning/pause', {
       method: 'POST',
@@ -3421,9 +3524,12 @@ export const api = {
     return Array.isArray(res.engines) ? res.engines : []
   },
   getEnginesHealth: () =>
-    req<{ ok: boolean; count: number; health: Record<string, EngineHealthReport>; timestamp?: number }>(
-      '/engines/health',
-    ),
+    req<{
+      ok: boolean
+      count: number
+      health: Record<string, EngineHealthReport>
+      timestamp?: number
+    }>('/engines/health'),
   getEngineHealth: (id: string) =>
     req<{ ok: boolean; id: string; health: EngineHealthReport }>(
       `/engines/${encodeURIComponent(id)}/health`,
@@ -3447,10 +3553,10 @@ export const api = {
     minWindowMs?: number
     proposalId?: string
   }) =>
-    req<{ ok: boolean; canaryId: string; candidateId: string; traffic: number }>(
-      '/canary/start',
-      { method: 'POST', body: JSON.stringify(input) },
-    ),
+    req<{ ok: boolean; canaryId: string; candidateId: string; traffic: number }>('/canary/start', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   promoteCanary: (id: string) =>
     req<{ ok: boolean; id: string; canaryId: string; promoted: boolean; reason?: string }>(
       `/canary/${encodeURIComponent(id)}/promote`,
@@ -3919,10 +4025,9 @@ export function getWsUrl(): string {
 
 export function getTerminalWsUrl(opts: { cwd?: string; projectId?: string } = {}): string {
   const base = baseUrl()
-  const rawToken = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
-  const token = rawToken === 'dev-local-token-not-secret' ? '' : rawToken
+  // Auth is sent as the first WebSocket message (createTerminalSocket) — never
+  // put the bearer token in the URL where proxies/logs can record it.
   const params = new URLSearchParams()
-  if (token) params.set('token', token)
   if (opts.cwd) params.set('cwd', opts.cwd)
   if (opts.projectId) params.set('projectId', opts.projectId)
   const qs = params.toString() ? `?${params.toString()}` : ''
@@ -3977,9 +4082,6 @@ export function createTerminalSocket(
       if (!t || t === 'dev-local-token-not-secret') {
         const fetched = await ensureToken().catch(() => '')
         if (fetched) t = fetched
-      }
-      if (!t) {
-        t = (import.meta.env.VITE_MIRA_TOKEN as string) ?? ''
       }
       if (t && t !== 'dev-local-token-not-secret') {
         try {
@@ -4517,7 +4619,10 @@ export type TelemetryCostResponse = {
     totalUSD: number
     totalInputTokens: number
     totalOutputTokens: number
-    byModel: Record<string, { runs: number; usd: number; inputTokens: number; outputTokens: number }>
+    byModel: Record<
+      string,
+      { runs: number; usd: number; inputTokens: number; outputTokens: number }
+    >
     byAgent: Record<string, { runs: number; usd: number }>
     bySession: Record<string, { runs: number; usd: number }>
   }
@@ -4558,4 +4663,3 @@ export type BlastRadiusResponse = {
   exportedSymbolCallers: Array<{ symbol: string; definedIn: string; callers: string[] }>
   recommendedTestCommand: string | null
 }
-

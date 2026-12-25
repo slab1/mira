@@ -1,10 +1,4 @@
-import {
-  createSignal,
-  ErrorBoundary,
-  onMount,
-  Show,
-  onCleanup,
-} from 'solid-js'
+import { createSignal, ErrorBoundary, onMount, Show, onCleanup } from 'solid-js'
 import './index.css'
 import './m3-expressive.css'
 import { createAppStore } from './stores/app'
@@ -31,11 +25,16 @@ import {
   getApiUrl,
   defaultApiUrl,
   setApiUrl,
+  hasUnconfirmedApiUrl,
+  isValidApiUrl,
+  resolveApiOrigin,
+  isSameOriginApiUrl,
 } from './api/client'
 
 function AuthGate(props: { onReady: () => void }) {
   const [value, setValue] = createSignal(getToken())
   const [apiUrl, setApiUrlValue] = createSignal(getApiUrl())
+  const [tokenEdited, setTokenEdited] = createSignal(false)
   const [error, setError] = createSignal('')
   const [checking, setChecking] = createSignal(false)
 
@@ -49,9 +48,11 @@ function AuthGate(props: { onReady: () => void }) {
     }
 
     const autoLogin = async () => {
+      // Cross-origin `?api=` links require an explicit Connect click in AuthGate.
+      if (hasUnconfirmedApiUrl()) return
       const disc = await ensureToken().catch(() => '')
       if (disposed || completed) return
-      const cand = disc || getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
+      const cand = disc || getToken() || ''
       if (cand && cand !== 'dev-local-token-not-secret') {
         setValue(cand)
         setToken(cand)
@@ -68,7 +69,7 @@ function AuthGate(props: { onReady: () => void }) {
     void autoLogin()
 
     const onTokenChange = (e: Event): void => {
-      if (disposed || completed || checking()) return
+      if (disposed || completed || checking() || hasUnconfirmedApiUrl()) return
       const detail = (e as CustomEvent<{ token?: string }>).detail
       if (detail && typeof detail.token === 'string' && detail.token) {
         setValue(detail.token)
@@ -88,15 +89,9 @@ function AuthGate(props: { onReady: () => void }) {
 
   async function connect(e?: Event): Promise<void> {
     e?.preventDefault()
-    let trimmed = value().trim()
-    if (!trimmed || trimmed === 'dev-local-token-not-secret') {
-      trimmed = await ensureToken().catch(() => '')
-    }
-    if (/^MIRA_TOKEN\s*=/i.test(trimmed))
-      trimmed = trimmed.replace(/^MIRA_TOKEN\s*=\s*/i, '').trim()
-    trimmed = trimmed.replace(/^["'](.+)["']$/, '$1').trim()
-    let urlTrimmed = apiUrl().trim().replace(/\/$/, '')
-    urlTrimmed = urlTrimmed
+    let urlTrimmed = apiUrl()
+      .trim()
+      .replace(/\/$/, '')
       .replace(/\/healthz\/?$/i, '')
       .replace(/\/health\/?$/i, '')
       .replace(/\/$/, '')
@@ -109,21 +104,43 @@ function AuthGate(props: { onReady: () => void }) {
       urlTrimmed = ''
       setApiUrlValue('')
     }
+    if (urlTrimmed && !isValidApiUrl(urlTrimmed)) {
+      setError('Invalid server URL — use an http(s) URL without credentials')
+      return
+    }
+    const targetOrigin = resolveApiOrigin(urlTrimmed)
+    const switchingOrigin = targetOrigin !== resolveApiOrigin()
+    let trimmed = value().trim()
+    if (switchingOrigin && !tokenEdited()) {
+      // Never forward a token prefilled for a different server to a new origin.
+      trimmed = ''
+      setValue('')
+    }
+    if (/^MIRA_TOKEN\s*=/i.test(trimmed))
+      trimmed = trimmed.replace(/^MIRA_TOKEN\s*=\s*/i, '').trim()
+    trimmed = trimmed.replace(/^["'](.+)["']$/, '$1').trim()
     setError('')
     setChecking(true)
     setApiUrl(urlTrimmed)
+    if ((!trimmed || trimmed === 'dev-local-token-not-secret') && isSameOriginApiUrl(urlTrimmed)) {
+      // Same-origin local dev only: explicit Connect may re-discover `/auth/token`
+      // (e.g. after token rotation); cross-origin targets never get page tokens.
+      trimmed = await ensureToken({ forceDiscovery: true }).catch(() => '')
+    }
     setToken(trimmed)
     try {
       const ok = await validateToken()
       if (!ok) {
-        const fresh = await ensureToken().catch(() => '')
-        if (fresh && fresh !== trimmed) {
-          setValue(fresh)
-          setToken(fresh)
-          const retryOk = await validateToken().catch(() => false)
-          if (retryOk) {
-            props.onReady()
-            return
+        if (isSameOriginApiUrl(urlTrimmed)) {
+          const fresh = await ensureToken({ forceDiscovery: true }).catch(() => '')
+          if (fresh && fresh !== trimmed) {
+            setValue(fresh)
+            setToken(fresh)
+            const retryOk = await validateToken().catch(() => false)
+            if (retryOk) {
+              props.onReady()
+              return
+            }
           }
         }
         setError('Invalid token')
@@ -220,14 +237,18 @@ function AuthGate(props: { onReady: () => void }) {
 
         <div>
           <div
-            style={{ 'font-size': '14px', 'font-weight': '600', 'margin-bottom': '4px', color: 'var(--fg)' }}
+            style={{
+              'font-size': '14px',
+              'font-weight': '600',
+              'margin-bottom': '4px',
+              color: 'var(--fg)',
+            }}
           >
             Connect to your Mira workspace
           </div>
-          <div
-            style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.55' }}
-          >
-            Enter your server address and access token to continue. Leave Server URL blank on local connections.
+          <div style={{ 'font-size': '12px', color: 'var(--fg-muted)', 'line-height': '1.55' }}>
+            Enter your server address and access token to continue. Leave Server URL blank on local
+            connections.
           </div>
         </div>
 
@@ -269,7 +290,10 @@ function AuthGate(props: { onReady: () => void }) {
           placeholder="Paste your workspace access token"
           autocomplete="off"
           spellcheck={false}
-          onInput={(e) => setValue(e.currentTarget.value)}
+          onInput={(e) => {
+            setTokenEdited(true)
+            setValue(e.currentTarget.value)
+          }}
           style={{
             background: 'var(--bg-surface)',
             border: '1px solid var(--border-strong)',
@@ -298,11 +322,7 @@ function AuthGate(props: { onReady: () => void }) {
         </details>
 
         <Show when={error()}>
-          <div
-            id="auth-error"
-            role="alert"
-            style={{ 'font-size': '12px', color: 'var(--danger)' }}
-          >
+          <div id="auth-error" role="alert" style={{ 'font-size': '12px', color: 'var(--danger)' }}>
             ⚠ {error()}
           </div>
         </Show>
@@ -332,7 +352,9 @@ function AuthGate(props: { onReady: () => void }) {
 export default function App() {
   const store = createAppStore()
   const settings = createSettingsStore()
-  const [authState, setAuthState] = createSignal<'checking' | 'authorized' | 'unauthenticated'>('checking')
+  const [authState, setAuthState] = createSignal<'checking' | 'authorized' | 'unauthenticated'>(
+    'checking',
+  )
   const [settingsOpen, setSettingsOpen] = createSignal(false)
   const [settingsTab, setSettingsTab] = createSignal<SettingsTabId | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = createSignal(false)
@@ -384,7 +406,10 @@ export default function App() {
     if (forceReconnect || tokenChanged) {
       if (ws) store.socket.reconnect()
       else store.socket.connect()
-    } else if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+    } else if (
+      !ws ||
+      (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)
+    ) {
       store.socket.connect()
     }
     lastBootToken = currentToken
@@ -421,10 +446,16 @@ export default function App() {
 
     const probe = async (): Promise<void> => {
       authRejected = false
+      if (hasUnconfirmedApiUrl()) {
+        // Shareable `?api=` cross-origin links must not auto-authenticate with
+        // stored tokens — AuthGate asks the user to explicitly connect.
+        setAuthState('unauthenticated')
+        return
+      }
       let token = await ensureToken().catch(() => '')
       if (disposed) return
       if (!token || token === 'dev-local-token-not-secret') {
-        token = getToken() || (import.meta.env.VITE_MIRA_TOKEN as string) || ''
+        token = getToken()
       }
       if (token && token !== 'dev-local-token-not-secret') {
         setToken(token)
@@ -511,9 +542,7 @@ export default function App() {
         if (paletteOpen()) setPaletteOpen(false)
         else {
           const fromGlobalSearch =
-            el?.id === 'mira-global-search'
-              ? ((el as HTMLInputElement).value ?? '').trim()
-              : ''
+            el?.id === 'mira-global-search' ? ((el as HTMLInputElement).value ?? '').trim() : ''
           if (fromGlobalSearch && el instanceof HTMLElement) el.blur()
           openPalette(fromGlobalSearch)
         }
@@ -698,10 +727,7 @@ export default function App() {
 
   return (
     <ErrorBoundary fallback={renderCrashFallback}>
-      <Show
-        when={authState() !== 'checking'}
-        fallback={loadingSplash}
-      >
+      <Show when={authState() !== 'checking'} fallback={loadingSplash}>
         <Show
           when={authState() === 'authorized'}
           fallback={
@@ -714,58 +740,51 @@ export default function App() {
             />
           }
         >
-          <LazyBoundary
-            label="Mira workspace"
-            fullHeight
-            fallback={loadingSplash}
-          >
+          <LazyBoundary label="Mira workspace" fullHeight fallback={loadingSplash}>
             <MiraGoldLayout store={store} settings={settings} />
           </LazyBoundary>
-        <SettingsPanel
-          store={settings}
-          open={settingsOpen()}
-          initialTab={settingsTab()}
-          onClose={() => {
-            setSettingsOpen(false)
-            setSettingsTab(undefined)
-          }}
-        />
-        <CommandPalette
-          settings={settings}
-          store={store}
-          files={paletteFiles()}
-          open={paletteOpen()}
-          initialQuery={paletteInitialQuery()}
-          onClose={() => {
-            setPaletteOpen(false)
-            setPaletteInitialQuery('')
-          }}
-          onInsert={handlePaletteInsert}
-          onOpenTrace={() => setTraceOpen(true)}
-          onOpenHelp={() => setHelpOpen(true)}
-        />
-        <HelpOverlay
-          open={helpOpen()}
-          onClose={() => setHelpOpen(false)}
-          settings={settings}
-          onSelectCommand={handlePaletteInsert}
-        />
-        <TraceViewer
-          sessionID={store.state.currentId}
-          open={traceOpen()}
-          onClose={() => setTraceOpen(false)}
-        />
-        <ConnectModal
-          open={connectOpen()}
-          onClose={() => setConnectOpen(false)}
-          initialProvider={connectProvider()}
-          settings={settings}
-        />
-        <MeModal
-          open={meOpen()}
-          onClose={() => setMeOpen(false)}
-        />
-        <ToastViewport />
+          <SettingsPanel
+            store={settings}
+            open={settingsOpen()}
+            initialTab={settingsTab()}
+            onClose={() => {
+              setSettingsOpen(false)
+              setSettingsTab(undefined)
+            }}
+          />
+          <CommandPalette
+            settings={settings}
+            store={store}
+            files={paletteFiles()}
+            open={paletteOpen()}
+            initialQuery={paletteInitialQuery()}
+            onClose={() => {
+              setPaletteOpen(false)
+              setPaletteInitialQuery('')
+            }}
+            onInsert={handlePaletteInsert}
+            onOpenTrace={() => setTraceOpen(true)}
+            onOpenHelp={() => setHelpOpen(true)}
+          />
+          <HelpOverlay
+            open={helpOpen()}
+            onClose={() => setHelpOpen(false)}
+            settings={settings}
+            onSelectCommand={handlePaletteInsert}
+          />
+          <TraceViewer
+            sessionID={store.state.currentId}
+            open={traceOpen()}
+            onClose={() => setTraceOpen(false)}
+          />
+          <ConnectModal
+            open={connectOpen()}
+            onClose={() => setConnectOpen(false)}
+            initialProvider={connectProvider()}
+            settings={settings}
+          />
+          <MeModal open={meOpen()} onClose={() => setMeOpen(false)} />
+          <ToastViewport />
         </Show>
       </Show>
     </ErrorBoundary>

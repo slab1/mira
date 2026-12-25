@@ -79,6 +79,9 @@ function miraEnvToken(): string {
   return ''
 }
 
+// Dev-server only: resolve a same-machine token so local developers don't need
+// to copy it from ~/.mira/mira.env. This is NEVER injected into client bundles;
+// the vite middleware that uses it is restricted to loopback requests below.
 function resolveActiveToken(): string {
   const fileToken = miraEnvToken()
   if (fileToken) return fileToken
@@ -86,8 +89,6 @@ function resolveActiveToken(): string {
   if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
   return ''
 }
-
-const FIRST_RUN_TOKEN = resolveActiveToken()
 
 // Dev-server API target: MIRA_DEV_API (full URL) or MIRA_DEV_PORT (port only).
 // vite.config runs in Node, so plain process.env is available.
@@ -98,10 +99,10 @@ const API_TARGET =
 
 const IS_HOSTED_PREVIEW = Boolean(
   process.env.DISABLE_HMR === 'true' ||
-    process.env.GOOGLE_RUNTIME ||
-    process.env.K_SERVICE ||
-    process.env.NG_ALLOWED_HOSTS ||
-    process.env.CLOUD_RUN_TIMEOUT_SECONDS,
+  process.env.GOOGLE_RUNTIME ||
+  process.env.K_SERVICE ||
+  process.env.NG_ALLOWED_HOSTS ||
+  process.env.CLOUD_RUN_TIMEOUT_SECONDS,
 )
 
 const HMR_CONFIG = IS_HOSTED_PREVIEW
@@ -132,7 +133,11 @@ const disableHmrClientPlugin = {
 const bypassSpaNavigation = (req: any) => {
   const accept = String(req?.headers?.accept ?? '')
   const hasAuth = Boolean(req?.headers?.authorization)
-  if ((req?.method === 'GET' || req?.method === 'HEAD') && accept.includes('text/html') && !hasAuth) {
+  if (
+    (req?.method === 'GET' || req?.method === 'HEAD') &&
+    accept.includes('text/html') &&
+    !hasAuth
+  ) {
     return '/index.html'
   }
 }
@@ -176,7 +181,6 @@ const proxyConfig = {
   // Proxy API + WebSocket to Mira server (IPv4 — server binds 127.0.0.1).
   // changeOrigin: true forwards the Origin/Authorization headers so the
   // server's auth gate sees the bearer token the browser sent.
-  '/auth': { ...httpProxyOpts },
   '/me': { ...httpProxyOpts },
   '/orgs': { ...httpProxyOpts },
   '/session': { ...httpProxyOpts },
@@ -279,21 +283,86 @@ const proxyConfig = {
   },
 }
 
+const DEV_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+function isLoopbackIp(raw: string | undefined): boolean {
+  const ip = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+  if (!ip) return false
+  if (ip === '::1' || ip === '127.0.0.1' || ip === '::ffff:127.0.0.1') return true
+  const v4 = ip.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!v4) return false
+  return v4.slice(1).every((oct) => Number(oct) >= 0 && Number(oct) <= 255)
+}
+
+function hostnameFromHostHeader(raw: string): string {
+  const host = raw.trim().toLowerCase()
+  if (!host) return ''
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']')
+    return end > 0 ? host.slice(1, end) : ''
+  }
+  return host.replace(/:\d+$/, '')
+}
+
+// Modeled on the server's isLoopbackTokenRequest(): real socket peer + Host +
+// Origin + Sec-Fetch-Site, and reject any proxied/forwarded request. A tunnel
+// or LAN client (public Host / forwarded headers / non-loopback peer) is denied.
+function isLoopbackDevTokenRequest(req: any): boolean {
+  const headers = req?.headers ?? {}
+  if (
+    headers['x-forwarded-for'] ||
+    headers.forwarded ||
+    headers['x-forwarded-host'] ||
+    headers['x-real-ip']
+  ) {
+    return false
+  }
+  const host = hostnameFromHostHeader(String(headers.host ?? ''))
+  if (!host || (!DEV_LOOPBACK_HOSTS.has(host) && !isLoopbackIp(host))) return false
+  if (
+    String(headers['sec-fetch-site'] ?? '')
+      .trim()
+      .toLowerCase() === 'cross-site'
+  )
+    return false
+  const origin = String(headers.origin ?? '').trim()
+  if (origin) {
+    try {
+      const u = new URL(origin)
+      const h = u.hostname.toLowerCase()
+      if (
+        (u.protocol !== 'http:' && u.protocol !== 'https:') ||
+        (h !== 'localhost' && !isLoopbackIp(h) && h !== '::1' && h !== '[::1]')
+      ) {
+        return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return isLoopbackIp(req?.socket?.remoteAddress)
+}
+
 const mountTokenMiddlewares = (middlewares: any) => {
+  if (process.env.NODE_ENV === 'production') return
   const sendToken = (req: any, res: any) => {
-    const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin : ''
-    if (origin) {
-      try {
-        const u = new URL(origin)
-        const host = u.hostname.toLowerCase()
-        if (
-          (u.protocol === 'http:' || u.protocol === 'https:') &&
-          (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1')
-        ) {
-          res.setHeader('Access-Control-Allow-Origin', u.origin)
-          res.setHeader('Vary', 'Origin')
-        }
-      } catch {}
+    if (req?.method !== 'GET' && req?.method !== 'HEAD') {
+      res.statusCode = 405
+      res.setHeader('Content-Type', 'application/json')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+      return
+    }
+    if (!isLoopbackDevTokenRequest(req)) {
+      res.statusCode = 403
+      res.setHeader('Content-Type', 'application/json')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(
+        JSON.stringify({ ok: false, error: 'token endpoint is restricted to local development' }),
+      )
+      return
     }
     res.setHeader('Content-Type', 'application/json')
     res.setHeader('Cache-Control', 'no-store')
@@ -303,44 +372,51 @@ const mountTokenMiddlewares = (middlewares: any) => {
   middlewares.use('/__mira/token', sendToken)
 }
 
+// Bind loopback by default. Set MIRA_WEB_HOST=0.0.0.0 (or run in a detected
+// hosted preview) to expose the dev/preview server on other interfaces.
+const WEB_HOST = process.env.MIRA_WEB_HOST?.trim() || (IS_HOSTED_PREVIEW ? '0.0.0.0' : '127.0.0.1')
+const WEB_CORS_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
+const WEB_ALLOWED_HOSTS = process.env.MIRA_WEB_ALLOWED_HOSTS
+  ? process.env.MIRA_WEB_ALLOWED_HOSTS.split(',')
+      .map((h) => h.trim())
+      .filter(Boolean)
+  : true
+
 export default defineConfig({
   root: __dirname,
   customLogger: logger,
+  // Never expose VITE_MIRA_TOKEN (or any other VITE_* var) to the client.
+  // Only VITE_API_URL is read via import.meta.env in web source.
+  envPrefix: ['VITE_API_URL'],
   plugins: [
     solid(),
     disableHmrClientPlugin,
     {
       name: 'mira-auth-token-endpoint',
+      apply: 'serve',
       configureServer(server: any) {
-        mountTokenMiddlewares(server.middlewares)
-      },
-      configurePreviewServer(server: any) {
         mountTokenMiddlewares(server.middlewares)
       },
     } as any,
   ],
-  define: {
-    'import.meta.env.VITE_MIRA_TOKEN': JSON.stringify(FIRST_RUN_TOKEN),
-  },
   // GitHub Pages serves project sites under /<repo>/ — assets must resolve there.
   // Env override keeps other hosts (tunnel, PaaS, same-origin) on "/".
   base: process.env.VITE_BASE ?? '/',
   server: {
     port: Number(process.env.MIRA_WEB_PORT ?? 3000),
-    host: true,
+    host: WEB_HOST,
     strictPort: false,
     hmr: HMR_CONFIG,
-    cors: true,
-    // Allow Cloudflare tunnel hosts — Vite ServerOptions allows boolean true (Vite 6+)
-    allowedHosts: true,
+    cors: { origin: WEB_CORS_ORIGIN },
+    allowedHosts: WEB_ALLOWED_HOSTS,
     proxy: proxyConfig,
   },
   preview: {
     port: Number(process.env.MIRA_WEB_PORT ?? 3000),
-    host: true,
+    host: WEB_HOST,
     strictPort: false,
-    cors: true,
-    allowedHosts: true,
+    cors: { origin: WEB_CORS_ORIGIN },
+    allowedHosts: WEB_ALLOWED_HOSTS,
     proxy: proxyConfig,
   },
   build: {

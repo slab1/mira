@@ -11,6 +11,7 @@ import {
 } from '../api/client'
 import { toast } from '../components/Toast'
 import { DataStateBadge } from '../components/DataState'
+import { safeHttpHref } from '../components/researchHelpers'
 import { ApprovalQueue } from '../components/ApprovalQueue'
 import { InvestigationQueue } from '../components/InvestigationQueue'
 import { RecursiveLineagePanel } from '../components/RecursiveLineagePanel'
@@ -216,8 +217,7 @@ export default function EvolutionPage() {
       ) || (proposals().length > 0 ? proposals()[0] : null)
     if (activeProposal) {
       const bench = activeProposal.metadata?.benchmark as
-        | { summary?: string; deltaPct?: number; passed?: boolean }
-        | undefined
+        { summary?: string; deltaPct?: number; passed?: boolean } | undefined
       const sec = activeProposal.metadata?.security as { passed?: boolean } | undefined
       const statusStr = String(activeProposal.state ?? 'PROPOSED')
       const settled =
@@ -267,7 +267,8 @@ export default function EvolutionPage() {
       const extractedFile =
         typeof evObj?.targetFile === 'string'
           ? evObj.targetFile
-          : typeof (evObj?.candidate as { targetFile?: unknown } | undefined)?.targetFile === 'string'
+          : typeof (evObj?.candidate as { targetFile?: unknown } | undefined)?.targetFile ===
+              'string'
             ? String((evObj?.candidate as { targetFile: string }).targetFile)
             : null
       const statusStr = String(top.verdict ?? 'Verified')
@@ -368,14 +369,15 @@ export default function EvolutionPage() {
             }
             const entries: EngineHealth[] = ENGINE_IDS.map((id) => {
               const raw = (h as Record<string, unknown>)[id] as
-                {
-                  status?: string
-                  healthy?: boolean
-                  ok?: boolean
-                  message?: string
-                  failingChecks?: EngineFailingCheck[]
-                  remediation?: string[]
-                } | undefined
+                | {
+                    status?: string
+                    healthy?: boolean
+                    ok?: boolean
+                    message?: string
+                    failingChecks?: EngineFailingCheck[]
+                    remediation?: string[]
+                  }
+                | undefined
               // fallback: if health is flat with engine ids, else mark healthy
               const healthy = raw
                 ? (raw.healthy ??
@@ -531,7 +533,8 @@ export default function EvolutionPage() {
       promises.push(
         req<{ ok: boolean; proposals: any[] }>('/playbooks/proposals/list')
           .then((res) => {
-            if (res?.ok && Array.isArray(res.proposals)) setPlaybookProposalCount(res.proposals.length)
+            if (res?.ok && Array.isArray(res.proposals))
+              setPlaybookProposalCount(res.proposals.length)
           })
           .catch(() => setPlaybookProposalCount(0)),
       )
@@ -580,7 +583,9 @@ export default function EvolutionPage() {
     setActionBusy('shadow')
     try {
       const active = c()
-      const target = (active?.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning').trim()
+      const target = (
+        active?.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning'
+      ).trim()
       const patchPayload =
         active?.targetFile && active?.diff
           ? { patch: { targetFile: active.targetFile, change: active.diff } }
@@ -603,7 +608,9 @@ export default function EvolutionPage() {
     const active = c()
     if (!active) return
     const rawId = active.rawId
-    const target = (active.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning').trim()
+    const target = (
+      active.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning'
+    ).trim()
     setActionBusy('canary')
     try {
       if (active.sourceKind === 'proposal') {
@@ -618,13 +625,15 @@ export default function EvolutionPage() {
         toast.success(`Canary ${j2.canaryId ?? target} at 5% for proposal ${rawId}`)
       } else {
         if (rawId && !active.settled) {
-          const j = await req<{ ok?: boolean; approved?: boolean; reason?: string; error?: string }>(
-            `/evolution/approve/${encodeURIComponent(rawId)}`,
-            {
-              method: 'POST',
-              body: JSON.stringify({ approver: 'human' }),
-            },
-          )
+          const j = await req<{
+            ok?: boolean
+            approved?: boolean
+            reason?: string
+            error?: string
+          }>(`/evolution/approve/${encodeURIComponent(rawId)}`, {
+            method: 'POST',
+            body: JSON.stringify({ approver: 'human' }),
+          })
           if (j.ok === false || j.approved === false) {
             throw new Error(j.reason ?? j.error ?? `Approval failed for ${rawId}`)
           }
@@ -675,7 +684,9 @@ export default function EvolutionPage() {
         if (active.sourceKind === 'proposal') {
           await api.rollbackProposal(rawId, 'human rejected via Evolution UI')
         } else {
-          await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' }).catch(() => {})
+          await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' }).catch(
+            () => {},
+          )
           await req('/memory/evolution/remember', {
             method: 'POST',
             body: JSON.stringify({
@@ -851,8 +862,8 @@ export default function EvolutionPage() {
                       'line-height': '1.4',
                     }}
                   >
-                    Two governed tracks: Proposals (code-patch PRs) &amp; Engine Canaries (shadow → 5%
-                    traffic gate) ·{' '}
+                    Two governed tracks: Proposals (code-patch PRs) &amp; Engine Canaries (shadow →
+                    5% traffic gate) ·{' '}
                     <span style={{ color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
                       nvidia primary · colibri opportunistic
                     </span>
@@ -1018,13 +1029,13 @@ export default function EvolutionPage() {
                 {summary().enginesHealthy}/{summary().enginesTotal} core healthy
                 <Show when={engineHealthMap()}>
                   {(hm) => {
-                    const modEntries = () =>
-                      Object.entries(hm()).filter(([k]) => k !== 'registry')
+                    const modEntries = () => Object.entries(hm()).filter(([k]) => k !== 'registry')
                     const modOk = () =>
                       modEntries().filter(([, v]) => v?.status === 'healthy').length
                     return (
                       <>
-                        {' '}· {modOk()}/{modEntries().length} modular
+                        {' '}
+                        · {modOk()}/{modEntries().length} modular
                       </>
                     )
                   }}
@@ -1155,7 +1166,15 @@ export default function EvolutionPage() {
                 border: '1px solid var(--border)',
               }}
             >
-              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', 'flex-wrap': 'wrap' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'justify-content': 'space-between',
+                  gap: '10px',
+                  'flex-wrap': 'wrap',
+                }}
+              >
                 <div>
                   <div
                     id="evolution-playbook-governance-title"
@@ -1168,11 +1187,25 @@ export default function EvolutionPage() {
                   >
                     Playbook Governance & Evolution
                   </div>
-                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
-                    Version-controlled YAML procedures, 2-person approval gates, and HMAC-SHA256 audit receipts.
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                      'margin-top': '2px',
+                    }}
+                  >
+                    Version-controlled YAML procedures, 2-person approval gates, and HMAC-SHA256
+                    audit receipts.
                   </div>
                 </div>
-                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+                <div
+                  style={{
+                    'font-size': 'var(--fs-xs)',
+                    color: 'var(--fg-muted)',
+                    'font-family': 'var(--font-mono)',
+                    'font-variant-numeric': 'tabular-nums',
+                  }}
+                >
                   <span>{playbookPendingCount()} pending review</span>
                   <span style={{ margin: '0 6px', color: 'var(--fg-faint)' }}>·</span>
                   <span>{playbookProposalCount()} proposals</span>
@@ -1303,9 +1336,13 @@ export default function EvolutionPage() {
                     'line-height': '1.6',
                   }}
                 >
-                  Mira's self-evolution engine requires empirical verification before mutating core capabilities. No proposals or shadow benchmarks are currently running. Run a shadow benchmark to evaluate candidate improvements.
+                  Mira's self-evolution engine requires empirical verification before mutating core
+                  capabilities. No proposals or shadow benchmarks are currently running. Run a
+                  shadow benchmark to evaluate candidate improvements.
                 </p>
-                <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'margin-top': '4px' }}>
+                <div
+                  style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'margin-top': '4px' }}
+                >
                   <button
                     type="button"
                     class="btn btn-primary"
@@ -1327,583 +1364,702 @@ export default function EvolutionPage() {
               </section>
             }
           >
-          <section
-            class="card"
-            aria-labelledby="improvement-candidate-title"
-            style={{
-              padding: '16px',
-              display: 'flex',
-              'flex-direction': 'column',
-              gap: '12px',
-              border: '1px solid var(--accent-border)',
-              'box-shadow': '0 0 0 4px var(--accent-soft)',
-            }}
-          >
-            <div
+            <section
+              class="card"
+              aria-labelledby="improvement-candidate-title"
               style={{
+                padding: '16px',
                 display: 'flex',
-                'align-items': 'flex-start',
-                'justify-content': 'space-between',
+                'flex-direction': 'column',
                 gap: '12px',
-                'flex-wrap': 'wrap',
+                border: '1px solid var(--accent-border)',
+                'box-shadow': '0 0 0 4px var(--accent-soft)',
               }}
             >
-              <div>
-                <div
-                  id="improvement-candidate-title"
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '800',
-                    'letter-spacing': '0.06em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--accent)',
-                    'font-family': 'var(--font-mono)',
-                  }}
-                >
-                  IMPROVEMENT {c()!.id}
-                </div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-lg)',
-                    'font-weight': '700',
-                    'letter-spacing': '-0.02em',
-                    color: 'var(--fg)',
-                    'margin-top': '4px',
-                  }}
-                >
-                  {c()!.title}
-                </div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg-subtle)',
-                    'margin-top': '2px',
-                    'font-family': 'var(--font-mono)',
-                  }}
-                >
-                  Type: {c()!.type} · Evidence: {c()!.evidence} · Engine: {c()!.affectedEngine}
-                </div>
-              </div>
-              <span
+              <div
                 style={{
-                  'font-family': 'var(--font-mono)',
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  color:
-                    c()!.status.toLowerCase().includes('verif') ||
-                    c()!.status.toLowerCase().includes('pass')
-                      ? 'var(--ok)'
-                      : c()!.status.toLowerCase().includes('pend')
-                        ? 'var(--warn)'
-                        : 'var(--fg-muted)',
-                  'white-space': 'nowrap',
+                  display: 'flex',
+                  'align-items': 'flex-start',
+                  'justify-content': 'space-between',
+                  gap: '12px',
+                  'flex-wrap': 'wrap',
                 }}
-                aria-label={`Status ${c()!.status}`}
               >
-                {c()!.status}
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: 'grid',
-                'grid-template-columns': 'repeat(auto-fit, minmax(160px, 1fr))',
-                gap: '12px',
-                padding: '10px 12px',
-                background: 'var(--bg-app)',
-                border: '1px solid var(--border)',
-                'border-radius': 'var(--r-md)',
-                'font-size': 'var(--fs-sm)',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-2xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-faint)',
-                  }}
-                >
-                  Risk
+                <div>
+                  <div
+                    id="improvement-candidate-title"
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '800',
+                      'letter-spacing': '0.06em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--accent)',
+                      'font-family': 'var(--font-mono)',
+                    }}
+                  >
+                    IMPROVEMENT {c()!.id}
+                  </div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-lg)',
+                      'font-weight': '700',
+                      'letter-spacing': '-0.02em',
+                      color: 'var(--fg)',
+                      'margin-top': '4px',
+                    }}
+                  >
+                    {c()!.title}
+                  </div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                      'margin-top': '2px',
+                      'font-family': 'var(--font-mono)',
+                    }}
+                  >
+                    Type: {c()!.type} · Evidence: {c()!.evidence} · Engine: {c()!.affectedEngine}
+                  </div>
                 </div>
-                <div
+                <span
                   style={{
-                    'font-weight': '600',
-                    color: c()!.risk === 'Medium' ? 'var(--warn)' : 'var(--fg)',
-                    'margin-top': '2px',
-                  }}
-                >
-                  {c()!.risk}
-                </div>
-              </div>
-              <div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-2xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-faint)',
-                  }}
-                >
-                  Expected impact
-                </div>
-                <div
-                  style={{
-                    'font-weight': '500',
-                    color: 'var(--fg-muted)',
-                    'margin-top': '2px',
-                    'font-size': 'var(--fs-xs)',
-                    'line-height': '1.5',
-                  }}
-                >
-                  {c()!.expectedImpact}
-                </div>
-              </div>
-              <div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-2xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-faint)',
-                  }}
-                >
-                  Benchmark
-                </div>
-                <div
-                  style={{
-                    'font-weight': '700',
-                    color: 'var(--ok)',
                     'font-family': 'var(--font-mono)',
-                    'font-variant-numeric': 'tabular-nums',
-                    'margin-top': '2px',
-                  }}
-                >
-                  {c()!.benchmark}
-                </div>
-              </div>
-              <div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-2xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-faint)',
-                  }}
-                >
-                  Regression / Security
-                </div>
-                <div
-                  class="meta-inline"
-                  style={{
-                    'margin-top': '2px',
                     'font-size': 'var(--fs-xs)',
-                    'font-weight': '600',
-                    color: 'var(--ok)',
+                    'font-weight': '700',
+                    color:
+                      c()!.status.toLowerCase().includes('verif') ||
+                      c()!.status.toLowerCase().includes('pass')
+                        ? 'var(--ok)'
+                        : c()!.status.toLowerCase().includes('pend')
+                          ? 'var(--warn)'
+                          : 'var(--fg-muted)',
+                    'white-space': 'nowrap',
                   }}
+                  aria-label={`Status ${c()!.status}`}
                 >
-                  <span>reg {c()!.regression}</span>
-                  <span aria-hidden="true" style={{ color: 'var(--fg-faint)' }}>·</span>
-                  <span>{c()!.security}</span>
-                </div>
+                  {c()!.status}
+                </span>
               </div>
-            </div>
 
-            {/* Actions per spec: View Evidence / View Diff / Run Shadow / Approve Canary / Reject */}
-            <div
-              role="group"
-              aria-label="Improvement actions"
-              style={{
-                display: 'flex',
-                gap: '8px',
-                'flex-wrap': 'wrap',
-                'align-items': 'center',
-                'border-top': '1px solid var(--border)',
-                'margin-top': '2px',
-                'padding-top': '10px',
-              }}
-            >
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={() => setEvidenceOpen(!evidenceOpen())}
-                aria-expanded={evidenceOpen() ? 'true' : 'false'}
-                aria-controls="evidence-panel"
+              <div
                 style={{
-                  padding: '7px 12px',
-                  'font-size': 'var(--fs-xs)',
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(auto-fit, minmax(160px, 1fr))',
+                  gap: '12px',
+                  padding: '10px 12px',
+                  background: 'var(--bg-app)',
                   border: '1px solid var(--border)',
                   'border-radius': 'var(--r-md)',
-                  'min-height': '36px',
+                  'font-size': 'var(--fs-sm)',
                 }}
               >
-                {evidenceOpen() ? 'Hide Evidence' : 'View Evidence'}
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={() => setDiffOpen(!diffOpen())}
-                aria-expanded={diffOpen() ? 'true' : 'false'}
-                aria-controls="diff-panel"
+                <div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-faint)',
+                    }}
+                  >
+                    Risk
+                  </div>
+                  <div
+                    style={{
+                      'font-weight': '600',
+                      color: c()!.risk === 'Medium' ? 'var(--warn)' : 'var(--fg)',
+                      'margin-top': '2px',
+                    }}
+                  >
+                    {c()!.risk}
+                  </div>
+                </div>
+                <div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-faint)',
+                    }}
+                  >
+                    Expected impact
+                  </div>
+                  <div
+                    style={{
+                      'font-weight': '500',
+                      color: 'var(--fg-muted)',
+                      'margin-top': '2px',
+                      'font-size': 'var(--fs-xs)',
+                      'line-height': '1.5',
+                    }}
+                  >
+                    {c()!.expectedImpact}
+                  </div>
+                </div>
+                <div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-faint)',
+                    }}
+                  >
+                    Benchmark
+                  </div>
+                  <div
+                    style={{
+                      'font-weight': '700',
+                      color: 'var(--ok)',
+                      'font-family': 'var(--font-mono)',
+                      'font-variant-numeric': 'tabular-nums',
+                      'margin-top': '2px',
+                    }}
+                  >
+                    {c()!.benchmark}
+                  </div>
+                </div>
+                <div>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-faint)',
+                    }}
+                  >
+                    Regression / Security
+                  </div>
+                  <div
+                    class="meta-inline"
+                    style={{
+                      'margin-top': '2px',
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '600',
+                      color: 'var(--ok)',
+                    }}
+                  >
+                    <span>reg {c()!.regression}</span>
+                    <span aria-hidden="true" style={{ color: 'var(--fg-faint)' }}>
+                      ·
+                    </span>
+                    <span>{c()!.security}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions per spec: View Evidence / View Diff / Run Shadow / Approve Canary / Reject */}
+              <div
+                role="group"
+                aria-label="Improvement actions"
                 style={{
-                  padding: '7px 12px',
-                  'font-size': 'var(--fs-xs)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  'min-height': '36px',
+                  display: 'flex',
+                  gap: '8px',
+                  'flex-wrap': 'wrap',
+                  'align-items': 'center',
+                  'border-top': '1px solid var(--border)',
+                  'margin-top': '2px',
+                  'padding-top': '10px',
                 }}
-              >
-                {diffOpen() ? 'Hide Diff' : 'View Diff'}
-              </button>
-              <button
-                type="button"
-                class="btn btn-outline"
-                onClick={() => void runShadow()}
-                disabled={actionBusy() === 'shadow'}
-                aria-busy={actionBusy() === 'shadow' ? 'true' : 'false'}
-                style={{ padding: '7px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
-                title="POST /shadow/start {candidateEngineId:'planning'} — isolated shadow DB, Bus isolated"
-              >
-                {actionBusy() === 'shadow' ? 'Starting…' : 'Run Shadow'}
-              </button>
-              <Show
-                when={!c()!.settled}
-                fallback={
-                  <Show when={c()!.status.toLowerCase().includes('promot')}>
-                    <button
-                      type="button"
-                      class="btn btn-outline"
-                      onClick={() => void rollbackCandidate()}
-                      disabled={actionBusy() === 'rollback'}
-                      aria-busy={actionBusy() === 'rollback' ? 'true' : 'false'}
-                      style={{ padding: '7px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
-                    >
-                      {actionBusy() === 'rollback' ? 'Rolling back…' : 'Rollback'}
-                    </button>
-                  </Show>
-                }
               >
                 <button
                   type="button"
-                  class="btn btn-solid"
-                  onClick={() => void approveCanary()}
-                  disabled={actionBusy() === 'canary'}
-                  aria-busy={actionBusy() === 'canary' ? 'true' : 'false'}
-                  style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
-                  title="Approve candidate and start a 5% canary rollout"
-                >
-                  {actionBusy() === 'canary' ? 'Starting…' : 'Start Canary (5%)'}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-danger-ghost"
-                  onClick={() => void rejectCandidate()}
-                  disabled={actionBusy() === 'reject'}
-                  aria-busy={actionBusy() === 'reject' ? 'true' : 'false'}
+                  class="btn btn-ghost"
+                  onClick={() => setEvidenceOpen(!evidenceOpen())}
+                  aria-expanded={evidenceOpen() ? 'true' : 'false'}
+                  aria-controls="evidence-panel"
                   style={{
                     padding: '7px 12px',
                     'font-size': 'var(--fs-xs)',
-                    'min-height': '36px',
-                    border: '1px solid var(--danger-border)',
-                  }}
-                >
-                  {actionBusy() === 'reject' ? 'Rejecting…' : 'Reject'}
-                </button>
-              </Show>
-              <span
-                style={{
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                  'margin-left': '4px',
-                }}
-              >
-                nvidia primary · colibri opportunistic · 5% canary
-              </span>
-            </div>
-
-            <Show when={evidenceOpen()}>
-              <div
-                id="evidence-panel"
-                role="region"
-                aria-label="Evidence"
-                style={{
-                  padding: '12px',
-                  background: 'var(--bg-app)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  gap: '8px',
-                }}
-              >
-                <div
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-muted)',
-                  }}
-                >
-                  Evidence Chain
-                </div>
-                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Hypothesis
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                      {displayCandidate().title}
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Evidence
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                      {displayCandidate().evidence}
-                    </div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-faint)',
-                        'margin-top': '4px',
-                      }}
-                    >
-                      Sources: Repository evidence · Test failures · Technical documentation ·
-                      Research papers · Benchmarks
-                    </div>
-                  </div>
-                  {(() => {
-                    const cand = displayCandidate()
-                    if (!cand) return null
-                    const statusLower = String(cand.status ?? '').toLowerCase()
-                    const parsedReason = (() => {
-                      try {
-                        const obj = JSON.parse(String(cand.evidence ?? '')) as {
-                          evaluation?: { decision?: string; reason?: string }
-                        }
-                        return typeof obj?.evaluation?.reason === 'string'
-                          ? obj.evaluation.reason
-                          : ''
-                      } catch {
-                        return ''
-                      }
-                    })()
-                    const benchmarkText =
-                      cand.benchmark && cand.benchmark !== '—'
-                        ? cand.benchmark
-                        : parsedReason.match(/success\s+[^\)]+/i)?.[0] || 'No benchmark recorded'
-                    const experimentText = parsedReason
-                      ? /no shadow/i.test(parsedReason)
-                        ? 'No shadow run (direct canary promotion)'
-                        : parsedReason.match(/shadow\s+[a-z]+/i)?.[0] || 'Recorded via canary evaluation'
-                      : 'No shadow run recorded'
-                    const approvalText = statusLower.includes('promoted')
-                      ? 'Approved / promoted'
-                      : statusLower.includes('rollback') || statusLower.includes('rolledback')
-                        ? 'Rolled back'
-                        : statusLower.includes('pending')
-                          ? 'Pending human approval'
-                          : cand.status || 'Unknown'
-                    const deploymentText = statusLower.includes('promoted')
-                      ? 'Promoted to active traffic'
-                      : statusLower.includes('rollback') || statusLower.includes('rolledback')
-                        ? 'Rolled back — not deployed'
-                        : statusLower.includes('canary')
-                          ? 'In canary evaluation'
-                          : 'Not deployed — awaiting canary'
-                    const rollbackText =
-                      statusLower.includes('rollback') || statusLower.includes('rolledback')
-                        ? 'Already rolled back'
-                        : 'Available — one-click rollback'
-                    return (
-                      <>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Benchmark
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg)' }}>
-                            {benchmarkText}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Security Review
-                          </div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-sm)',
-                              color: cand.security === 'Passed' ? 'var(--ok)' : 'var(--fg-subtle)',
-                            }}
-                          >
-                            {cand.security || 'Not recorded'}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Experiment
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                            {experimentText}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Regression Checks
-                          </div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-sm)',
-                              color: cand.regression === 0 ? 'var(--ok)' : 'var(--warn)',
-                            }}
-                          >
-                            {cand.regression} regression{cand.regression === 1 ? '' : 's'}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Approval
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                            {approvalText}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Deployment
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                            {deploymentText}
-                          </div>
-                        </div>
-                        <div>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '700',
-                              color: 'var(--fg-muted)',
-                              'margin-bottom': '4px',
-                            }}
-                          >
-                            Rollback
-                          </div>
-                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                            {rollbackText}
-                          </div>
-                        </div>
-                      </>
-                    )
-                  })()}
-                </div>
-              </div>
-            </Show>
-
-            <Show when={diffOpen()}>
-              <div
-                id="diff-panel"
-                role="region"
-                aria-label="Diff"
-                style={{
-                  padding: '12px',
-                  background: 'var(--bg-app)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  gap: '8px',
-                }}
-              >
-                <div
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-muted)',
-                  }}
-                >
-                  Virtual Diff
-                </div>
-                <pre
-                  style={{
-                    margin: '0',
-                    padding: '10px 12px',
-                    background: 'var(--bg-surface)',
                     border: '1px solid var(--border)',
-                    'border-radius': 'var(--r-sm)',
-                    'font-family': 'var(--font-mono)',
-                    'font-size': 'var(--fs-xs)',
-                    'line-height': '1.6',
-                    color: 'var(--fg-muted)',
-                    overflow: 'auto',
-                    'white-space': 'pre',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '36px',
                   }}
                 >
-                  {c()?.diff || 'No unified diff attached to this candidate or proposal.'}
-                </pre>
+                  {evidenceOpen() ? 'Hide Evidence' : 'View Evidence'}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={() => setDiffOpen(!diffOpen())}
+                  aria-expanded={diffOpen() ? 'true' : 'false'}
+                  aria-controls="diff-panel"
+                  style={{
+                    padding: '7px 12px',
+                    'font-size': 'var(--fs-xs)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    'min-height': '36px',
+                  }}
+                >
+                  {diffOpen() ? 'Hide Diff' : 'View Diff'}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline"
+                  onClick={() => void runShadow()}
+                  disabled={actionBusy() === 'shadow'}
+                  aria-busy={actionBusy() === 'shadow' ? 'true' : 'false'}
+                  style={{ padding: '7px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                  title="POST /shadow/start {candidateEngineId:'planning'} — isolated shadow DB, Bus isolated"
+                >
+                  {actionBusy() === 'shadow' ? 'Starting…' : 'Run Shadow'}
+                </button>
+                <Show
+                  when={!c()!.settled}
+                  fallback={
+                    <Show when={c()!.status.toLowerCase().includes('promot')}>
+                      <button
+                        type="button"
+                        class="btn btn-outline"
+                        onClick={() => void rollbackCandidate()}
+                        disabled={actionBusy() === 'rollback'}
+                        aria-busy={actionBusy() === 'rollback' ? 'true' : 'false'}
+                        style={{
+                          padding: '7px 12px',
+                          'font-size': 'var(--fs-xs)',
+                          'min-height': '36px',
+                        }}
+                      >
+                        {actionBusy() === 'rollback' ? 'Rolling back…' : 'Rollback'}
+                      </button>
+                    </Show>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="btn btn-solid"
+                    onClick={() => void approveCanary()}
+                    disabled={actionBusy() === 'canary'}
+                    aria-busy={actionBusy() === 'canary' ? 'true' : 'false'}
+                    style={{
+                      padding: '7px 14px',
+                      'font-size': 'var(--fs-xs)',
+                      'min-height': '36px',
+                    }}
+                    title="Approve candidate and start a 5% canary rollout"
+                  >
+                    {actionBusy() === 'canary' ? 'Starting…' : 'Start Canary (5%)'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-ghost"
+                    onClick={() => void rejectCandidate()}
+                    disabled={actionBusy() === 'reject'}
+                    aria-busy={actionBusy() === 'reject' ? 'true' : 'false'}
+                    style={{
+                      padding: '7px 12px',
+                      'font-size': 'var(--fs-xs)',
+                      'min-height': '36px',
+                      border: '1px solid var(--danger-border)',
+                    }}
+                  >
+                    {actionBusy() === 'reject' ? 'Rejecting…' : 'Reject'}
+                  </button>
+                </Show>
+                <span
+                  style={{
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-faint)',
+                    'font-family': 'var(--font-mono)',
+                    'margin-left': '4px',
+                  }}
+                >
+                  nvidia primary · colibri opportunistic · 5% canary
+                </span>
+              </div>
+
+              <Show when={evidenceOpen()}>
+                <div
+                  id="evidence-panel"
+                  role="region"
+                  aria-label="Evidence"
+                  style={{
+                    padding: '12px',
+                    background: 'var(--bg-app)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-muted)',
+                    }}
+                  >
+                    Evidence Chain
+                  </div>
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+                    <div>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '700',
+                          color: 'var(--fg-muted)',
+                          'margin-bottom': '4px',
+                        }}
+                      >
+                        Hypothesis
+                      </div>
+                      <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+                        {displayCandidate().title}
+                      </div>
+                    </div>
+                    <div>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '700',
+                          color: 'var(--fg-muted)',
+                          'margin-bottom': '4px',
+                        }}
+                      >
+                        Evidence
+                      </div>
+                      <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+                        {displayCandidate().evidence}
+                      </div>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-faint)',
+                          'margin-top': '4px',
+                        }}
+                      >
+                        Sources: Repository evidence · Test failures · Technical documentation ·
+                        Research papers · Benchmarks
+                      </div>
+                    </div>
+                    {(() => {
+                      const cand = displayCandidate()
+                      if (!cand) return null
+                      const statusLower = String(cand.status ?? '').toLowerCase()
+                      const parsedReason = (() => {
+                        try {
+                          const obj = JSON.parse(String(cand.evidence ?? '')) as {
+                            evaluation?: { decision?: string; reason?: string }
+                          }
+                          return typeof obj?.evaluation?.reason === 'string'
+                            ? obj.evaluation.reason
+                            : ''
+                        } catch {
+                          return ''
+                        }
+                      })()
+                      const benchmarkText =
+                        cand.benchmark && cand.benchmark !== '—'
+                          ? cand.benchmark
+                          : parsedReason.match(/success\s+[^\)]+/i)?.[0] || 'No benchmark recorded'
+                      const experimentText = parsedReason
+                        ? /no shadow/i.test(parsedReason)
+                          ? 'No shadow run (direct canary promotion)'
+                          : parsedReason.match(/shadow\s+[a-z]+/i)?.[0] ||
+                            'Recorded via canary evaluation'
+                        : 'No shadow run recorded'
+                      const approvalText = statusLower.includes('promoted')
+                        ? 'Approved / promoted'
+                        : statusLower.includes('rollback') || statusLower.includes('rolledback')
+                          ? 'Rolled back'
+                          : statusLower.includes('pending')
+                            ? 'Pending human approval'
+                            : cand.status || 'Unknown'
+                      const deploymentText = statusLower.includes('promoted')
+                        ? 'Promoted to active traffic'
+                        : statusLower.includes('rollback') || statusLower.includes('rolledback')
+                          ? 'Rolled back — not deployed'
+                          : statusLower.includes('canary')
+                            ? 'In canary evaluation'
+                            : 'Not deployed — awaiting canary'
+                      const rollbackText =
+                        statusLower.includes('rollback') || statusLower.includes('rolledback')
+                          ? 'Already rolled back'
+                          : 'Available — one-click rollback'
+                      return (
+                        <>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Benchmark
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg)' }}>
+                              {benchmarkText}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Security Review
+                            </div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-sm)',
+                                color:
+                                  cand.security === 'Passed' ? 'var(--ok)' : 'var(--fg-subtle)',
+                              }}
+                            >
+                              {cand.security || 'Not recorded'}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Experiment
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+                              {experimentText}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Regression Checks
+                            </div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-sm)',
+                                color: cand.regression === 0 ? 'var(--ok)' : 'var(--warn)',
+                              }}
+                            >
+                              {cand.regression} regression{cand.regression === 1 ? '' : 's'}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Approval
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                              {approvalText}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Deployment
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                              {deploymentText}
+                            </div>
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                'font-weight': '700',
+                                color: 'var(--fg-muted)',
+                                'margin-bottom': '4px',
+                              }}
+                            >
+                              Rollback
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                              {rollbackText}
+                            </div>
+                          </div>
+                        </>
+                      )
+                    })()}
+                  </div>
+                </div>
+              </Show>
+
+              <Show when={diffOpen()}>
+                <div
+                  id="diff-panel"
+                  role="region"
+                  aria-label="Diff"
+                  style={{
+                    padding: '12px',
+                    background: 'var(--bg-app)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-md)',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      'font-weight': '700',
+                      'letter-spacing': '0.04em',
+                      'text-transform': 'uppercase',
+                      color: 'var(--fg-muted)',
+                    }}
+                  >
+                    Virtual Diff
+                  </div>
+                  <pre
+                    style={{
+                      margin: '0',
+                      padding: '10px 12px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      'border-radius': 'var(--r-sm)',
+                      'font-family': 'var(--font-mono)',
+                      'font-size': 'var(--fs-xs)',
+                      'line-height': '1.6',
+                      color: 'var(--fg-muted)',
+                      overflow: 'auto',
+                      'white-space': 'pre',
+                    }}
+                  >
+                    {c()?.diff || 'No unified diff attached to this candidate or proposal.'}
+                  </pre>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-2xs)',
+                      color: 'var(--fg-faint)',
+                      'line-height': '1.5',
+                    }}
+                  >
+                    Snapshot before mutation — rewind via{' '}
+                    <code style={{ 'font-family': 'var(--font-mono)' }}>
+                      POST /evolution/rollback/:id
+                    </code>{' '}
+                    or timeline.
+                  </div>
+                </div>
+              </Show>
+
+              {/* Evolution History mini per spec §9 */}
+              <div
+                style={{
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  gap: '6px',
+                  'padding-top': '8px',
+                  'border-top': '1px dashed var(--border)',
+                }}
+              >
+                <div
+                  style={{
+                    'font-size': 'var(--fs-xs)',
+                    'font-weight': '700',
+                    'letter-spacing': '0.04em',
+                    'text-transform': 'uppercase',
+                    color: 'var(--fg-muted)',
+                  }}
+                >
+                  Evolution History
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '4px',
+                    'font-size': 'var(--fs-xs)',
+                    'font-family': 'var(--font-mono)',
+                    color: 'var(--fg-subtle)',
+                  }}
+                >
+                  <Show
+                    when={ledger().length > 0}
+                    fallback={
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-subtle)',
+                          'text-align': 'center',
+                          background: 'var(--bg-app)',
+                          'border-radius': 'var(--r-sm)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        No evolution records in ledger yet.
+                      </div>
+                    }
+                  >
+                    <For
+                      each={ledger()
+                        .slice(0, 4)
+                        .map((e) => ({
+                          label: `${e.id}  ${String((e as { title?: string }).title ?? e.id).slice(0, 32)}`,
+                          verdict: String(e.verdict),
+                        }))}
+                    >
+                      {(row) => (
+                        <div
+                          style={{
+                            display: 'flex',
+                            'justify-content': 'space-between',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            'border-radius': 'var(--r-sm)',
+                            background: 'var(--bg-app)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>
+                            {row.label}
+                          </span>
+                          <span
+                            style={{
+                              color: row.verdict.toLowerCase().includes('promot')
+                                ? 'var(--ok)'
+                                : row.verdict.toLowerCase().includes('rollback')
+                                  ? 'var(--danger)'
+                                  : row.verdict.toLowerCase().includes('reject')
+                                    ? 'var(--fg-faint)'
+                                    : 'var(--warn)',
+                              'font-weight': '600',
+                            }}
+                          >
+                            {row.verdict}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </div>
                 <div
                   style={{
                     'font-size': 'var(--fs-2xs)',
@@ -1911,116 +2067,11 @@ export default function EvolutionPage() {
                     'line-height': '1.5',
                   }}
                 >
-                  Snapshot before mutation — rewind via{' '}
-                  <code style={{ 'font-family': 'var(--font-mono)' }}>
-                    POST /evolution/rollback/:id
-                  </code>{' '}
-                  or timeline.
+                  Failed improvements remain visible — failure memory is knowledge.
                 </div>
               </div>
-            </Show>
-
-            {/* Evolution History mini per spec §9 */}
-            <div
-              style={{
-                display: 'flex',
-                'flex-direction': 'column',
-                gap: '6px',
-                'padding-top': '8px',
-                'border-top': '1px dashed var(--border)',
-              }}
-            >
-              <div
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  'letter-spacing': '0.04em',
-                  'text-transform': 'uppercase',
-                  color: 'var(--fg-muted)',
-                }}
-              >
-                Evolution History
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  gap: '4px',
-                  'font-size': 'var(--fs-xs)',
-                  'font-family': 'var(--font-mono)',
-                  color: 'var(--fg-subtle)',
-                }}
-              >
-                <Show
-                  when={ledger().length > 0}
-                  fallback={
-                    <div
-                      style={{
-                        padding: '10px 12px',
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        'text-align': 'center',
-                        background: 'var(--bg-app)',
-                        'border-radius': 'var(--r-sm)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      No evolution records in ledger yet.
-                    </div>
-                  }
-                >
-                  <For
-                    each={ledger()
-                      .slice(0, 4)
-                      .map((e) => ({
-                        label: `${e.id}  ${String((e as { title?: string }).title ?? e.id).slice(0, 32)}`,
-                        verdict: String(e.verdict),
-                      }))}
-                  >
-                    {(row) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          'justify-content': 'space-between',
-                          gap: '8px',
-                          padding: '6px 8px',
-                          'border-radius': 'var(--r-sm)',
-                          background: 'var(--bg-app)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        <span style={{ color: 'var(--fg)', 'font-weight': '600' }}>{row.label}</span>
-                        <span
-                          style={{
-                            color: row.verdict.toLowerCase().includes('promot')
-                              ? 'var(--ok)'
-                              : row.verdict.toLowerCase().includes('rollback')
-                                ? 'var(--danger)'
-                                : row.verdict.toLowerCase().includes('reject')
-                                  ? 'var(--fg-faint)'
-                                  : 'var(--warn)',
-                            'font-weight': '600',
-                          }}
-                        >
-                          {row.verdict}
-                        </span>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'line-height': '1.5',
-                }}
-              >
-                Failed improvements remain visible — failure memory is knowledge.
-              </div>
-            </div>
-          </section>
-        </Show>
+            </section>
+          </Show>
 
           {/* Run Evolution Cycle (Coordinator: Observe → Diagnose → Synthesize → Verify → Governance) */}
           <section
@@ -2028,7 +2079,15 @@ export default function EvolutionPage() {
             aria-labelledby="evolution-cycle-title"
             style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
           >
-            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'baseline', gap: '8px', 'flex-wrap': 'wrap' }}>
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'baseline',
+                gap: '8px',
+                'flex-wrap': 'wrap',
+              }}
+            >
               <div
                 id="evolution-cycle-title"
                 style={{
@@ -2041,11 +2100,19 @@ export default function EvolutionPage() {
               >
                 Run Evolution Cycle
               </div>
-              <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+              <span
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                  'font-family': 'var(--font-mono)',
+                }}
+              >
                 Observe → Diagnose → Synthesize → Verify → Governance
               </span>
             </div>
-            <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+            <div
+              style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
+            >
               <input
                 type="text"
                 aria-label="Failure or optimization goal"
@@ -2087,7 +2154,12 @@ export default function EvolutionPage() {
                 onClick={() => void runCycle()}
                 disabled={actionBusy() === 'cycle'}
                 aria-busy={actionBusy() === 'cycle' ? 'true' : 'false'}
-                style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'font-weight': '600', 'min-height': '36px' }}
+                style={{
+                  padding: '7px 14px',
+                  'font-size': 'var(--fs-xs)',
+                  'font-weight': '600',
+                  'min-height': '36px',
+                }}
               >
                 {actionBusy() === 'cycle' ? 'Running Cycle…' : 'Run Cycle'}
               </button>
@@ -2113,7 +2185,9 @@ export default function EvolutionPage() {
                   <span>state: {cr().state}</span>
                   {cr().verdict ? <span>· verdict: {cr().verdict}</span> : null}
                   {cr().synthesized ? <span>· synthesized</span> : null}
-                  {cr().governanceProposalId ? <span>· proposal: {cr().governanceProposalId}</span> : null}
+                  {cr().governanceProposalId ? (
+                    <span>· proposal: {cr().governanceProposalId}</span>
+                  ) : null}
                   {cr().shadowId ? <span>· shadow: {cr().shadowId}</span> : null}
                   {cr().error ? <span style={{ color: 'var(--warn)' }}>· {cr().error}</span> : null}
                 </div>
@@ -2331,13 +2405,16 @@ export default function EvolutionPage() {
                               </span>
                             </div>
                             <div class="meta-inline">
-                              <span style={{ color: severityTextColor(p.severity), 'font-weight': '600' }}>
+                              <span
+                                style={{
+                                  color: severityTextColor(p.severity),
+                                  'font-weight': '600',
+                                }}
+                              >
                                 {p.severity || '—'}
                               </span>
                               <span aria-hidden="true">·</span>
-                              <span>
-                                score {Number.isFinite(p.score) ? p.score : '—'}
-                              </span>
+                              <span>score {Number.isFinite(p.score) ? p.score : '—'}</span>
                               <span aria-hidden="true">·</span>
                               <span
                                 style={{
@@ -2432,19 +2509,21 @@ export default function EvolutionPage() {
                             {p.reason}
                           </div>
                         </Show>
-                        <Show when={Boolean(p.prUrl)}>
-                          <a
-                            href={p.prUrl}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            style={{
-                              'font-size': 'var(--fs-2xs)',
-                              color: 'var(--accent)',
-                              'font-family': 'var(--font-mono)',
-                            }}
-                          >
-                            {p.prUrl}
-                          </a>
+                        <Show when={safeHttpHref(p.prUrl)}>
+                          {(href) => (
+                            <a
+                              href={href()}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              style={{
+                                'font-size': 'var(--fs-2xs)',
+                                color: 'var(--accent)',
+                                'font-family': 'var(--font-mono)',
+                              }}
+                            >
+                              {p.prUrl}
+                            </a>
+                          )}
                         </Show>
                       </div>
                     )
@@ -2569,9 +2648,21 @@ export default function EvolutionPage() {
                 'box-shadow': 'var(--shadow-pop)',
               }}
             >
-              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-                <div id="rollback-modal-title" style={{ 'font-size': 'var(--fs-md)', 'font-weight': '700', color: 'var(--fg)' }}>
-                  Rollback Proposal <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>{target().id}</span>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  'justify-content': 'space-between',
+                }}
+              >
+                <div
+                  id="rollback-modal-title"
+                  style={{ 'font-size': 'var(--fs-md)', 'font-weight': '700', color: 'var(--fg)' }}
+                >
+                  Rollback Proposal{' '}
+                  <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>
+                    {target().id}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -2583,20 +2674,29 @@ export default function EvolutionPage() {
                   ✕
                 </button>
               </div>
-              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.5' }}>
-                Provide a recorded reason for rolling back this promoted proposal. This is written to the evolution audit ledger.
+              <div
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg-subtle)',
+                  'line-height': '1.5',
+                }}
+              >
+                Provide a recorded reason for rolling back this promoted proposal. This is written
+                to the evolution audit ledger.
               </div>
               <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
-                {['Benchmark regression', 'Elevated error rate', 'Operator precaution'].map((preset) => (
-                  <button
-                    type="button"
-                    class="chip"
-                    onClick={() => setRollbackReason(preset)}
-                    style={{ 'font-size': 'var(--fs-2xs)' }}
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {['Benchmark regression', 'Elevated error rate', 'Operator precaution'].map(
+                  (preset) => (
+                    <button
+                      type="button"
+                      class="chip"
+                      onClick={() => setRollbackReason(preset)}
+                      style={{ 'font-size': 'var(--fs-2xs)' }}
+                    >
+                      {preset}
+                    </button>
+                  ),
+                )}
               </div>
               <input
                 type="text"
@@ -2617,7 +2717,14 @@ export default function EvolutionPage() {
                   'font-size': 'var(--fs-sm)',
                 }}
               />
-              <div style={{ display: 'flex', 'justify-content': 'flex-end', gap: '8px', 'margin-top': '4px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  'justify-content': 'flex-end',
+                  gap: '8px',
+                  'margin-top': '4px',
+                }}
+              >
                 <button
                   type="button"
                   class="btn btn-ghost"

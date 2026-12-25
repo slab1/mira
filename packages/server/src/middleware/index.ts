@@ -139,6 +139,12 @@ export function mountMiddleware(
     c.header('X-Request-Id', requestId)
     c.header('X-Content-Type-Options', 'nosniff')
     c.header('Referrer-Policy', 'no-referrer')
+    c.header('X-Frame-Options', 'DENY')
+    c.header(
+      'Content-Security-Policy',
+      process.env.MIRA_WEB_CSP?.trim() ||
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' https: wss: http: ws:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    )
     return next()
   })
 
