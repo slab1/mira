@@ -21,14 +21,24 @@ export interface WorkspaceNavItem {
 }
 
 export const WORKSPACE_ITEMS: WorkspaceNavItem[] = [
-  { id: 'work', label: 'Work', icon: '◈', desc: 'Chat, workspace files, and tools' },
-  { id: 'missions', label: 'Missions', icon: '⬢', desc: 'Autonomous execution cockpit' },
-  { id: 'playbooks', label: 'Playbooks', icon: '📖', desc: 'Operational procedures & proof' },
-  { id: 'intelligence', label: 'Intelligence', icon: '◎', desc: 'Memory & knowledge graph' },
-  { id: 'changes', label: 'Changes', icon: '⟡', desc: 'File diffs & snapshots' },
-  { id: 'system', label: 'System', icon: '⬣', desc: 'Health, security & config' },
-  { id: 'evolution', label: 'Evolution', icon: '✦', desc: 'Proposals & canary gates' },
-  { id: 'dashboard', label: 'Analytics', icon: '📊', desc: 'Reliability & token spend' },
+  { id: 'work', label: 'Work', icon: 'work', desc: 'Chat, workspace files, and tools' },
+  { id: 'missions', label: 'Missions', icon: 'missions', desc: 'Autonomous execution cockpit' },
+  {
+    id: 'playbooks',
+    label: 'Playbooks',
+    icon: 'playbooks',
+    desc: 'Operational procedures & proof',
+  },
+  {
+    id: 'intelligence',
+    label: 'Intelligence',
+    icon: 'intelligence',
+    desc: 'Memory & knowledge graph',
+  },
+  { id: 'changes', label: 'Changes', icon: 'changes', desc: 'File diffs & snapshots' },
+  { id: 'system', label: 'System', icon: 'system', desc: 'Health, security & config' },
+  { id: 'evolution', label: 'Evolution', icon: 'evolution', desc: 'Proposals & canary gates' },
+  { id: 'dashboard', label: 'Analytics', icon: 'dashboard', desc: 'Reliability & token spend' },
 ]
 
 export const WORK_SUBTAB_ITEMS: Array<{ id: WorkSubTabId; label: string }> = [
@@ -128,8 +138,7 @@ export function resolveRightInspectorState(params: {
       activityOpen: nextWb.open ? false : params.activityOpen,
     }
   }
-  const nextActivity =
-    params.forceOpen !== undefined ? params.forceOpen : !params.activityOpen
+  const nextActivity = params.forceOpen !== undefined ? params.forceOpen : !params.activityOpen
   return {
     workbench: nextActivity ? { ...params.workbench, open: false } : params.workbench,
     activityOpen: nextActivity,

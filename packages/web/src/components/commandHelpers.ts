@@ -1,6 +1,7 @@
 import { api, type AgentEntry, type CommandEntry, type Session, type ToolInfo } from '../api/client'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
+import { UX_MODES, setUxMode, uxMode } from '../stores/uxMode'
 import { toast } from './Toast'
 
 export const CHAT_WORKFLOW_COMMANDS: CommandEntry[] = [
@@ -148,9 +149,7 @@ export function buildPaletteItems(opts: {
   if (!isViewOnly && !isFileOnly) {
     for (const cmd of opts.commands) {
       const cleanName = cmd.name.replace(/^\//, '')
-      const s = q
-        ? Math.max(fuzzyScore(q, cleanName), fuzzyScore(q, cmd.description) * 0.55)
-        : 100
+      const s = q ? Math.max(fuzzyScore(q, cleanName), fuzzyScore(q, cmd.description) * 0.55) : 100
       if (s > 0) {
         candidates.push({
           score: s + (isCmdOnly ? 40 : 10),
@@ -171,7 +170,10 @@ export function buildPaletteItems(opts: {
   if (!isCmdOnly && !isFileOnly && opts.includeViews !== false) {
     for (const v of WORKSPACE_VIEW_SHORTCUTS) {
       const s = q
-        ? Math.max(fuzzyScore(q, v.label), fuzzyScore(q, `${v.description} ${v.keywords ?? ''}`) * 0.65)
+        ? Math.max(
+            fuzzyScore(q, v.label),
+            fuzzyScore(q, `${v.description} ${v.keywords ?? ''}`) * 0.65,
+          )
         : 45
       if (s > 0) {
         candidates.push({
@@ -196,6 +198,13 @@ export function buildPaletteItems(opts: {
       keywords: string
       run?: () => void
     }> = [
+      ...UX_MODES.filter((m) => m.id !== uxMode()).map((m) => ({
+        id: `action:ux-mode-${m.id}`,
+        title: `Interface mode: ${m.label}`,
+        subtitle: m.hint,
+        keywords: 'interface mode switch standard pro expert complexity cockpit',
+        run: () => setUxMode(m.id),
+      })),
       ...(opts.onOpenTrace
         ? [
             {
@@ -248,7 +257,10 @@ export function buildPaletteItems(opts: {
     for (const act of staticActions) {
       if (!act.run) continue
       const s = q
-        ? Math.max(fuzzyScore(q, act.title), fuzzyScore(q, `${act.subtitle} ${act.keywords}`) * 0.65)
+        ? Math.max(
+            fuzzyScore(q, act.title),
+            fuzzyScore(q, `${act.subtitle} ${act.keywords}`) * 0.65,
+          )
         : 35
       if (s > 0) {
         candidates.push({
@@ -733,7 +745,10 @@ export function buildGlobalSearchResults(opts: {
     for (const command of opts.commands ?? []) {
       const nameClean = command.name.replace(/^\//, '')
       const score = cmdQ
-        ? Math.max(fuzzyMatchScore(cmdQ, nameClean), fuzzyMatchScore(cmdQ, command.description) * 0.6)
+        ? Math.max(
+            fuzzyMatchScore(cmdQ, nameClean),
+            fuzzyMatchScore(cmdQ, command.description) * 0.6,
+          )
         : 10
       if (score > 0) {
         cmdHits.push({
@@ -876,9 +891,17 @@ export function dispatchSlashCommand(
     return true
   }
 
-  if (low === '/themes' || low.startsWith('/themes ') || low === '/theme' || low.startsWith('/theme ')) {
+  if (
+    low === '/themes' ||
+    low.startsWith('/themes ') ||
+    low === '/theme' ||
+    low.startsWith('/theme ')
+  ) {
     if (opts.fromComposerSubmit) store.setInput('')
-    const arg = trimmed.replace(/^\/themes?\s*/i, '').trim().toLowerCase()
+    const arg = trimmed
+      .replace(/^\/themes?\s*/i, '')
+      .trim()
+      .toLowerCase()
     const order = ['light', 'dark', 'system'] as const
     const next =
       arg === 'light' || arg === 'dark' || arg === 'system'

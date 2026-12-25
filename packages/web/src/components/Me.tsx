@@ -117,7 +117,7 @@ export function MeModal(props: {
           display: 'grid',
           'place-items': 'center',
           padding: '16px',
-          'z-index': '1300',
+          'z-index': 'var(--z-modal)',
         }}
       >
         <div

@@ -211,7 +211,7 @@ function LaneTooltip(props: {
             'font-size': 'var(--fs-xs)',
             'line-height': '1.5',
             color: 'var(--fg-muted)',
-            'z-index': '60',
+            'z-index': 'var(--z-popup)',
             'white-space': 'normal',
           }}
         >
@@ -775,7 +775,7 @@ export function HeaderModelSelector(props: {
             border: '1px solid var(--border-strong)',
             'border-radius': 'var(--r-md)',
             'box-shadow': 'var(--shadow-pop)',
-            'z-index': '40',
+            'z-index': 'var(--z-popover)',
             padding: '6px',
             display: 'flex',
             'flex-direction': 'column',
@@ -787,7 +787,7 @@ export function HeaderModelSelector(props: {
               position: 'sticky',
               top: '0',
               background: 'var(--bg-canvas)',
-              'z-index': '1',
+              'z-index': 'var(--z-base)',
               padding: '2px 0 6px',
             }}
           >
@@ -1492,7 +1492,7 @@ export function HeaderAgentSelector(props: {
             border: '1px solid var(--border-strong)',
             'border-radius': 'var(--r-md)',
             'box-shadow': 'var(--shadow-pop)',
-            'z-index': '40',
+            'z-index': 'var(--z-popover)',
             padding: '6px',
             display: 'flex',
             'flex-direction': 'column',

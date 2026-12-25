@@ -73,9 +73,7 @@ export function CodingWorkbenchPane(props: {
 
   const selectedChange = createMemo(
     () =>
-      filteredChanges().find((c) => c.id === selectedChangeId()) ??
-      filteredChanges()[0] ??
-      null,
+      filteredChanges().find((c) => c.id === selectedChangeId()) ?? filteredChanges()[0] ?? null,
   )
 
   const handleRevert = async (entry: ChangeEntry) => {
@@ -377,7 +375,10 @@ export function CodingWorkbenchPane(props: {
                             }}
                           >
                             <span>{formatChangeActionText(entry)}</span>
-                            <span class="tabular-nums" style={{ 'font-family': 'var(--font-mono)' }}>
+                            <span
+                              class="tabular-nums"
+                              style={{ 'font-family': 'var(--font-mono)' }}
+                            >
                               {entry.createdAt
                                 ? new Date(entry.createdAt).toLocaleTimeString([], {
                                     hour: '2-digit',
@@ -427,12 +428,23 @@ export function CodingWorkbenchPane(props: {
                         >
                           {cur().path}
                         </span>
-                        <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-shrink': '0' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            gap: '6px',
+                            'flex-shrink': '0',
+                          }}
+                        >
                           <button
                             type="button"
                             class="btn btn-ghost"
                             onClick={() => props.onAttachToChat(cur().path)}
-                            style={{ padding: '3px 7px', 'font-size': '11px', 'min-height': '26px' }}
+                            style={{
+                              padding: '3px 7px',
+                              'font-size': '11px',
+                              'min-height': '26px',
+                            }}
                           >
                             @Attach
                           </button>
@@ -473,7 +485,11 @@ export function CodingWorkbenchPane(props: {
                               type="button"
                               class="btn btn-ghost"
                               onClick={() => setConfirmRevertId(null)}
-                              style={{ padding: '3px 7px', 'font-size': '11px', 'min-height': '26px' }}
+                              style={{
+                                padding: '3px 7px',
+                                'font-size': '11px',
+                                'min-height': '26px',
+                              }}
                             >
                               Cancel
                             </button>
@@ -529,12 +545,16 @@ export function CodingWorkbenchPane(props: {
             position: 'fixed',
             inset: '0',
             background: 'rgba(0, 0, 0, 0.7)',
-            'z-index': '980',
+            'z-index': 'var(--z-modal)',
             display: 'flex',
             'justify-content': 'flex-end',
           }}
         >
-          <div role="presentation" onClick={(e) => e.stopPropagation()} style={{ height: '100%', display: 'flex' }}>
+          <div
+            role="presentation"
+            onClick={(e) => e.stopPropagation()}
+            style={{ height: '100%', display: 'flex' }}
+          >
             {paneContent}
           </div>
         </div>

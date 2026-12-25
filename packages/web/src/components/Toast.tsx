@@ -67,7 +67,7 @@ export function ToastViewport() {
         display: 'flex',
         'flex-direction': 'column',
         gap: '8px',
-        'z-index': '9999',
+        'z-index': 'var(--z-toast)',
         'max-width': '360px',
         'pointer-events': 'none',
       }}

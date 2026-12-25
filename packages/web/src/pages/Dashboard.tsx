@@ -9,6 +9,19 @@ import {
   type AlertItem,
 } from '../components/InfoHierarchy'
 import { ScopeTransparency } from '../components/ScopeTransparency'
+import { DataStateBadge, type OperationalState } from '../components/DataState'
+import { Icon } from '../components/Icon'
+import type { IconName } from '../components/iconNames'
+
+type DashboardTab = 'overview' | 'initiatives' | 'agents' | 'capabilities' | 'memory'
+
+const DASHBOARD_TABS: Array<{ id: DashboardTab; label: string; icon: IconName }> = [
+  { id: 'overview', label: 'Overview', icon: 'dashboard' },
+  { id: 'initiatives', label: 'Initiatives & Governance', icon: 'evolution' },
+  { id: 'agents', label: 'Agents', icon: 'agents' },
+  { id: 'capabilities', label: 'Capabilities', icon: 'system' },
+  { id: 'memory', label: 'Memory', icon: 'intelligence' },
+]
 
 interface DashboardData {
   agents: {
@@ -71,6 +84,8 @@ export default function DashboardPage() {
   const [error, setError] = createSignal<string | null>(null)
 
   const [loading, setLoading] = createSignal(true)
+  const [activeTab, setActiveTab] = createSignal<DashboardTab>('overview')
+  const [lastUpdated, setLastUpdated] = createSignal<number | null>(null)
 
   const loadDashboard = async () => {
     setLoading(true)
@@ -110,6 +125,7 @@ export default function DashboardPage() {
       setError(String(e))
     } finally {
       setLoading(false)
+      setLastUpdated(Date.now())
     }
   }
 
@@ -328,6 +344,15 @@ export default function DashboardPage() {
     'Local-first & cloud inference',
   ]
 
+  const dataState = (): OperationalState =>
+    loading() ? 'loading' : error() ? 'error' : data() ? 'live' : 'unavailable'
+
+  const updatedLabel = () => {
+    const ts = lastUpdated()
+    if (ts === null) return 'not loaded'
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+
   return (
     <div
       style={{
@@ -376,22 +401,19 @@ export default function DashboardPage() {
               style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}
             >
               <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>
-                Mira Analytics & Telemetry
+                Operations Cockpit
               </div>
+              <DataStateBadge state={dataState()} />
               <span
+                class="tabular-nums"
                 style={{
-                  background: 'var(--accent-soft)',
-                  color: 'var(--accent)',
-                  border: '1px solid var(--accent-border)',
-                  'font-size': '11px',
-                  'font-weight': '700',
-                  padding: '2px 8px',
-                  'border-radius': '4px',
-                  'text-transform': 'uppercase',
-                  'letter-spacing': '0.04em',
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                  'font-family': 'var(--font-mono)',
                 }}
+                title="Last refresh time"
               >
-                Live Telemetry
+                as of {updatedLabel()}
               </span>
             </div>
             <div
@@ -401,8 +423,8 @@ export default function DashboardPage() {
                 'margin-top': '2px',
               }}
             >
-              Agent reliability, engine readiness, governance state distribution, memory quality,
-              and token spend.
+              What needs attention now: reliability, engine readiness, governance state, memory
+              quality, and token spend.
             </div>
           </div>
           <button
@@ -429,407 +451,521 @@ export default function DashboardPage() {
           </div>
         </Show>
 
-        <AlertSection alerts={alerts()} />
-        <ScopeTransparency workspace="dashboard" />
-
-        {/* Top Key Metrics */}
-        <KeyMetricsSection metrics={metrics()} maxVisible={7} />
-
-        {/* Important Engineering Initiatives */}
-        <Card padding="16px">
-          <SectionHeader
-            title="Flagship Engineering Initiatives"
-            sub="7 core engineering pillars powering autonomous self-improvement and resilience"
-          />
-          <div
-            style={{
-              display: 'grid',
-              'grid-template-columns': 'repeat(auto-fit, minmax(320px, 1fr))',
-              gap: '10px',
-              'margin-top': '10px',
+        {/* Cockpit views - only the active operational surface renders */}
+        <div
+          role="tablist"
+          aria-label="Operations cockpit views"
+          class="seg"
+          onKeyDown={(e) => {
+            const ids = DASHBOARD_TABS.map((t) => t.id)
+            const idx = ids.indexOf(activeTab())
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault()
+              const nextId =
+                ids[(idx + (e.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length]!
+              setActiveTab(nextId)
+              document.getElementById(`dash-tab-${nextId}`)?.focus()
+            }
+          }}
+          style={{ 'align-self': 'flex-start', 'flex-wrap': 'wrap' }}
+        >
+          <For each={DASHBOARD_TABS}>
+            {(t) => {
+              const selected = () => activeTab() === t.id
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`dash-tab-${t.id}`}
+                  aria-selected={selected() ? 'true' : 'false'}
+                  aria-controls={`dash-panel-${t.id}`}
+                  tabindex={selected() ? 0 : -1}
+                  class="seg-tab"
+                  onClick={() => setActiveTab(t.id)}
+                  style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}
+                >
+                  <Icon name={t.icon} size={13} />
+                  {t.label}
+                </button>
+              )
             }}
+          </For>
+        </div>
+
+        <Show when={activeTab() === 'overview'}>
+          <div
+            id="dash-panel-overview"
+            role="tabpanel"
+            aria-labelledby="dash-tab-overview"
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}
           >
-            <For each={flagshipInitiatives}>
-              {(init) => {
-                const health = () => {
-                  const direct = engineHealth()[init.id]
-                  if (direct) return direct
-                  if (init.id === 'registry') {
-                    const list = engines()
-                    const healthMap = engineHealth()
-                    const total =
-                      list.length || Object.keys(healthMap).filter((k) => k !== 'registry').length
-                    if (total > 0) {
-                      const healthVals = Object.values(healthMap).filter((h) => h.id !== 'registry')
-                      const hasUnhealthy = healthVals.some((h) => h.status === 'unhealthy')
-                      return {
-                        id: 'registry',
-                        status: hasUnhealthy ? 'degraded' : 'healthy',
-                        latencyMs: 0,
-                        message: `${total} engines governed`,
+            <AlertSection alerts={alerts()} />
+            <ScopeTransparency workspace="dashboard" />
+
+            {/* Top Key Metrics */}
+            <KeyMetricsSection metrics={metrics()} maxVisible={7} />
+          </div>
+        </Show>
+
+        <Show when={activeTab() === 'initiatives'}>
+          <div
+            id="dash-panel-initiatives"
+            role="tabpanel"
+            aria-labelledby="dash-tab-initiatives"
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}
+          >
+            {/* Important Engineering Initiatives */}
+            <Card padding="16px">
+              <SectionHeader
+                title="Flagship Engineering Initiatives"
+                sub="7 core engineering pillars powering autonomous self-improvement and resilience"
+              />
+              <div
+                style={{
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(auto-fit, minmax(320px, 1fr))',
+                  gap: '10px',
+                  'margin-top': '10px',
+                }}
+              >
+                <For each={flagshipInitiatives}>
+                  {(init) => {
+                    const health = () => {
+                      const direct = engineHealth()[init.id]
+                      if (direct) return direct
+                      if (init.id === 'registry') {
+                        const list = engines()
+                        const healthMap = engineHealth()
+                        const total =
+                          list.length ||
+                          Object.keys(healthMap).filter((k) => k !== 'registry').length
+                        if (total > 0) {
+                          const healthVals = Object.values(healthMap).filter(
+                            (h) => h.id !== 'registry',
+                          )
+                          const hasUnhealthy = healthVals.some((h) => h.status === 'unhealthy')
+                          return {
+                            id: 'registry',
+                            status: hasUnhealthy ? 'degraded' : 'healthy',
+                            latencyMs: 0,
+                            message: `${total} engines governed`,
+                          }
+                        }
                       }
+                      return undefined
                     }
-                  }
-                  return undefined
-                }
-                const status = () => health()?.status ?? 'unknown'
-                const isHealthy = () => status() === 'healthy'
-                const isDegraded = () => status() === 'degraded'
-                const isUnknown = () => status() === 'unknown'
-                return (
-                  <div
-                    style={{
-                      background: 'var(--bg-surface)',
-                      border: '1px solid var(--border)',
-                      'border-radius': '6px',
-                      padding: '12px 14px',
-                      display: 'flex',
-                      'flex-direction': 'column',
-                      gap: '6px',
-                    }}
+                    const status = () => health()?.status ?? 'unknown'
+                    const isHealthy = () => status() === 'healthy'
+                    const isDegraded = () => status() === 'degraded'
+                    const isUnknown = () => status() === 'unknown'
+                    return (
+                      <div
+                        style={{
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border)',
+                          'border-radius': '6px',
+                          padding: '12px 14px',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            'justify-content': 'space-between',
+                            gap: '8px',
+                          }}
+                        >
+                          <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
+                            {init.name}
+                          </span>
+                          <span
+                            class="tabular-nums"
+                            style={{
+                              'font-size': '11px',
+                              'font-weight': '600',
+                              padding: '2px 6px',
+                              'border-radius': '4px',
+                              background: isHealthy()
+                                ? 'var(--ok-soft)'
+                                : isDegraded()
+                                  ? 'var(--warn-soft)'
+                                  : isUnknown()
+                                    ? 'var(--bg-canvas)'
+                                    : 'var(--danger-soft)',
+                              color: isHealthy()
+                                ? 'var(--ok)'
+                                : isDegraded()
+                                  ? 'var(--warn)'
+                                  : isUnknown()
+                                    ? 'var(--fg-subtle)'
+                                    : 'var(--danger)',
+                              border: isUnknown()
+                                ? '1px solid var(--border)'
+                                : isDegraded()
+                                  ? '1px solid var(--warn-border)'
+                                  : 'none',
+                            }}
+                          >
+                            {status().toUpperCase()}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            'line-height': '1.4',
+                          }}
+                        >
+                          {init.desc}
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'flex-wrap': 'wrap',
+                            gap: '4px',
+                            'margin-top': '4px',
+                          }}
+                        >
+                          <For each={init.capabilities}>
+                            {(cap) => (
+                              <span
+                                style={{
+                                  'font-family': 'var(--font-mono)',
+                                  'font-size': '10px',
+                                  padding: '1px 5px',
+                                  background: 'var(--bg-canvas)',
+                                  border: '1px solid var(--border)',
+                                  'border-radius': '3px',
+                                  color: 'var(--fg-muted)',
+                                }}
+                              >
+                                {cap}
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    )
+                  }}
+                </For>
+              </div>
+            </Card>
+            <Show when={d()}>
+              {(dash) => (
+                <>
+                  {/* Governance Proposals by State */}
+                  <DetailsSection
+                    title="Governance Proposals by State"
+                    sub="Current proposal distribution"
                   >
+                    <Show
+                      when={Object.keys(dash().governance?.byState ?? {}).length > 0}
+                      fallback={
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            padding: '6px 0',
+                          }}
+                        >
+                          No governance proposals recorded yet.
+                        </div>
+                      }
+                    >
+                      <For each={Object.entries(dash().governance?.byState ?? {})}>
+                        {([state, count]) => (
+                          <div
+                            style={{
+                              display: 'flex',
+                              'justify-content': 'space-between',
+                              padding: '4px 0',
+                            }}
+                          >
+                            <span
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                'font-size': 'var(--fs-sm)',
+                              }}
+                            >
+                              {state}
+                            </span>
+                            <span
+                              class="tabular-nums"
+                              style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
+                            >
+                              {count}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </DetailsSection>
+                </>
+              )}
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={activeTab() === 'agents'}>
+          <div
+            id="dash-panel-agents"
+            role="tabpanel"
+            aria-labelledby="dash-tab-agents"
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}
+          >
+            {/* Specialized Agents Showcase */}
+            <Card padding="16px">
+              <SectionHeader
+                title="Specialized Mira Agents"
+                sub="8 purpose-built personas for multi-agent orchestration and precision task delegation"
+              />
+              <div
+                style={{
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(auto-fit, minmax(240px, 1fr))',
+                  gap: '10px',
+                  'margin-top': '10px',
+                }}
+              >
+                <For each={specializedAgents}>
+                  {(agent) => (
+                    <div
+                      style={{
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        'border-radius': '6px',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '4px',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          'justify-content': 'space-between',
+                        }}
+                      >
+                        <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
+                          {agent.name}
+                        </span>
+                        <span
+                          style={{
+                            'font-family': 'var(--font-mono)',
+                            'font-size': '10px',
+                            padding: '1px 5px',
+                            'border-radius': '3px',
+                            background:
+                              agent.posture === 'readonly'
+                                ? 'rgba(59, 130, 246, 0.12)'
+                                : 'rgba(168, 85, 247, 0.12)',
+                            color:
+                              agent.posture === 'readonly'
+                                ? 'var(--accent)'
+                                : 'var(--purple, #a855f7)',
+                          }}
+                        >
+                          {agent.posture}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          'font-size': '11px',
+                          color: 'var(--accent)',
+                          'font-weight': '600',
+                        }}
+                      >
+                        {agent.title}
+                      </div>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-subtle)',
+                          'line-height': '1.35',
+                        }}
+                      >
+                        {agent.desc}
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Card>
+            <Show when={d()}>
+              {(dash) => (
+                <>
+                  {/* Agent Reliability Stats */}
+                  <DetailsSection
+                    title="Agent Reliability & Execution Runs"
+                    sub="Per-agent run counts and reliability scores from telemetry"
+                  >
+                    <Show
+                      when={(dash().agents?.stats ?? []).length > 0}
+                      fallback={
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            padding: '6px 0',
+                          }}
+                        >
+                          No agent execution runs recorded yet.
+                        </div>
+                      }
+                    >
+                      <For each={dash().agents?.stats ?? []}>
+                        {(a) => (
+                          <div
+                            style={{
+                              display: 'flex',
+                              'justify-content': 'space-between',
+                              gap: '8px',
+                              'flex-wrap': 'wrap',
+                              padding: '6px 0',
+                              'border-bottom': '1px solid var(--border)',
+                            }}
+                          >
+                            <span
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                'font-size': 'var(--fs-sm)',
+                              }}
+                            >
+                              {a.agent}
+                            </span>
+                            <span
+                              class="tabular-nums"
+                              style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
+                            >
+                              {a.runs} runs · {(a.reliabilityScore * 100).toFixed(0)}% reliable ·{' '}
+                              {(a.successRate * 100).toFixed(0)}% success
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </DetailsSection>
+                </>
+              )}
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={activeTab() === 'capabilities'}>
+          <div
+            id="dash-panel-capabilities"
+            role="tabpanel"
+            aria-labelledby="dash-tab-capabilities"
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}
+          >
+            {/* Core Capabilities Matrix */}
+            <Card padding="16px">
+              <SectionHeader
+                title="Core Platform Capabilities"
+                sub="Autonomous reasoning, tool execution, long-term memory, and self-healing"
+              />
+              <div
+                style={{
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: '8px',
+                  'margin-top': '10px',
+                }}
+              >
+                <For each={coreCapabilities}>
+                  {(cap) => (
                     <div
                       style={{
                         display: 'flex',
                         'align-items': 'center',
-                        'justify-content': 'space-between',
                         gap: '8px',
-                      }}
-                    >
-                      <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
-                        {init.name}
-                      </span>
-                      <span
-                        class="tabular-nums"
-                        style={{
-                          'font-size': '11px',
-                          'font-weight': '600',
-                          padding: '2px 6px',
-                          'border-radius': '4px',
-                          background: isHealthy()
-                            ? 'var(--ok-soft)'
-                            : isDegraded()
-                              ? 'var(--warn-soft)'
-                              : isUnknown()
-                                ? 'var(--bg-canvas)'
-                                : 'var(--danger-soft)',
-                          color: isHealthy()
-                            ? 'var(--ok)'
-                            : isDegraded()
-                              ? 'var(--warn)'
-                              : isUnknown()
-                                ? 'var(--fg-subtle)'
-                                : 'var(--danger)',
-                          border: isUnknown()
-                            ? '1px solid var(--border)'
-                            : isDegraded()
-                              ? '1px solid var(--warn-border)'
-                              : 'none',
-                        }}
-                      >
-                        {status().toUpperCase()}
-                      </span>
-                    </div>
-                    <div
-                      style={{
+                        padding: '8px 10px',
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        'border-radius': '5px',
                         'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        'line-height': '1.4',
                       }}
                     >
-                      {init.desc}
+                      <span style={{ color: 'var(--ok)', 'font-weight': '700' }}>✓</span>
+                      <span>{cap}</span>
                     </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        'flex-wrap': 'wrap',
-                        gap: '4px',
-                        'margin-top': '4px',
-                      }}
-                    >
-                      <For each={init.capabilities}>
-                        {(cap) => (
-                          <span
-                            style={{
-                              'font-family': 'var(--font-mono)',
-                              'font-size': '10px',
-                              padding: '1px 5px',
-                              background: 'var(--bg-canvas)',
-                              border: '1px solid var(--border)',
-                              'border-radius': '3px',
-                              color: 'var(--fg-muted)',
-                            }}
-                          >
-                            {cap}
-                          </span>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                )
-              }}
-            </For>
+                  )}
+                </For>
+              </div>
+            </Card>
           </div>
-        </Card>
+        </Show>
 
-        {/* Specialized Agents Showcase */}
-        <Card padding="16px">
-          <SectionHeader
-            title="Specialized Mira Agents"
-            sub="8 purpose-built personas for multi-agent orchestration and precision task delegation"
-          />
+        <Show when={activeTab() === 'memory'}>
           <div
-            style={{
-              display: 'grid',
-              'grid-template-columns': 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: '10px',
-              'margin-top': '10px',
-            }}
+            id="dash-panel-memory"
+            role="tabpanel"
+            aria-labelledby="dash-tab-memory"
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '14px' }}
           >
-            <For each={specializedAgents}>
-              {(agent) => (
-                <div
-                  style={{
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    'border-radius': '6px',
-                    padding: '12px 14px',
-                    display: 'flex',
-                    'flex-direction': 'column',
-                    gap: '4px',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      'align-items': 'center',
-                      'justify-content': 'space-between',
-                    }}
-                  >
-                    <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
-                      {agent.name}
-                    </span>
-                    <span
-                      style={{
-                        'font-family': 'var(--font-mono)',
-                        'font-size': '10px',
-                        padding: '1px 5px',
-                        'border-radius': '3px',
-                        background:
-                          agent.posture === 'readonly'
-                            ? 'rgba(59, 130, 246, 0.12)'
-                            : 'rgba(168, 85, 247, 0.12)',
-                        color:
-                          agent.posture === 'readonly' ? 'var(--accent)' : 'var(--purple, #a855f7)',
-                      }}
-                    >
-                      {agent.posture}
-                    </span>
-                  </div>
-                  <div
-                    style={{ 'font-size': '11px', color: 'var(--accent)', 'font-weight': '600' }}
-                  >
-                    {agent.title}
-                  </div>
-                  <div
-                    style={{
-                      'font-size': 'var(--fs-xs)',
-                      color: 'var(--fg-subtle)',
-                      'line-height': '1.35',
-                    }}
-                  >
-                    {agent.desc}
-                  </div>
-                </div>
-              )}
-            </For>
-          </div>
-        </Card>
-
-        {/* Core Capabilities Matrix */}
-        <Card padding="16px">
-          <SectionHeader
-            title="Core Platform Capabilities"
-            sub="Autonomous reasoning, tool execution, long-term memory, and self-healing"
-          />
-          <div
-            style={{
-              display: 'grid',
-              'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))',
-              gap: '8px',
-              'margin-top': '10px',
-            }}
-          >
-            <For each={coreCapabilities}>
-              {(cap) => (
-                <div
-                  style={{
-                    display: 'flex',
-                    'align-items': 'center',
-                    gap: '8px',
-                    padding: '8px 10px',
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    'border-radius': '5px',
-                    'font-size': 'var(--fs-xs)',
-                  }}
-                >
-                  <span style={{ color: 'var(--ok)', 'font-weight': '700' }}>✓</span>
-                  <span>{cap}</span>
-                </div>
-              )}
-            </For>
-          </div>
-        </Card>
-
-        <Show when={d()}>
-          {(dash) => (
-            <>
-              {/* Agent Reliability Stats */}
-              <DetailsSection
-                title="Agent Reliability & Execution Runs"
-                sub="Per-agent run counts and reliability scores from telemetry"
-              >
-                <Show
-                  when={(dash().agents?.stats ?? []).length > 0}
-                  fallback={
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        padding: '6px 0',
-                      }}
-                    >
-                      No agent execution runs recorded yet.
-                    </div>
-                  }
-                >
-                  <For each={dash().agents?.stats ?? []}>
-                    {(a) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          'justify-content': 'space-between',
-                          gap: '8px',
-                          'flex-wrap': 'wrap',
-                          padding: '6px 0',
-                          'border-bottom': '1px solid var(--border)',
-                        }}
-                      >
-                        <span
-                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
-                        >
-                          {a.agent}
-                        </span>
-                        <span
-                          class="tabular-nums"
-                          style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
-                        >
-                          {a.runs} runs · {(a.reliabilityScore * 100).toFixed(0)}% reliable ·{' '}
-                          {(a.successRate * 100).toFixed(0)}% success
-                        </span>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </DetailsSection>
-
-              {/* Governance Proposals by State */}
-              <DetailsSection
-                title="Governance Proposals by State"
-                sub="Current proposal distribution"
-              >
-                <Show
-                  when={Object.keys(dash().governance?.byState ?? {}).length > 0}
-                  fallback={
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        padding: '6px 0',
-                      }}
-                    >
-                      No governance proposals recorded yet.
-                    </div>
-                  }
-                >
-                  <For each={Object.entries(dash().governance?.byState ?? {})}>
-                    {([state, count]) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          'justify-content': 'space-between',
-                          padding: '4px 0',
-                        }}
-                      >
-                        <span
-                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
-                        >
-                          {state}
-                        </span>
-                        <span
-                          class="tabular-nums"
-                          style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
-                        >
-                          {count}
-                        </span>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </DetailsSection>
-
-              {/* Memory Quality */}
-              <DetailsSection title="Memory Quality" sub="Quality scores and recommendations">
-                <Show
-                  when={(dash().learning?.qualityScores ?? []).length > 0}
-                  fallback={
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        color: 'var(--fg-subtle)',
-                        padding: '6px 0',
-                      }}
-                    >
-                      No memory quality scores evaluated yet.
-                    </div>
-                  }
-                >
-                  <For each={(dash().learning?.qualityScores ?? []).slice(0, 10)}>
-                    {(m) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          'justify-content': 'space-between',
-                          padding: '4px 0',
-                        }}
-                      >
-                        <span
-                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
-                        >
-                          {m.memoryId}
-                        </span>
-                        <span
-                          class="tabular-nums"
+            <Show when={d()}>
+              {(dash) => (
+                <>
+                  {/* Memory Quality */}
+                  <DetailsSection title="Memory Quality" sub="Quality scores and recommendations">
+                    <Show
+                      when={(dash().learning?.qualityScores ?? []).length > 0}
+                      fallback={
+                        <div
                           style={{
-                            'font-size': 'var(--fs-sm)',
-                            color:
-                              m.recommendation === 'retire'
-                                ? 'var(--danger)'
-                                : m.recommendation === 'keep'
-                                  ? 'var(--ok)'
-                                  : 'var(--fg-subtle)',
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            padding: '6px 0',
                           }}
                         >
-                          {m.qualityScore.toFixed(2)} · {m.recommendation}
-                        </span>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </DetailsSection>
-            </>
-          )}
+                          No memory quality scores evaluated yet.
+                        </div>
+                      }
+                    >
+                      <For each={(dash().learning?.qualityScores ?? []).slice(0, 10)}>
+                        {(m) => (
+                          <div
+                            style={{
+                              display: 'flex',
+                              'justify-content': 'space-between',
+                              padding: '4px 0',
+                            }}
+                          >
+                            <span
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                'font-size': 'var(--fs-sm)',
+                              }}
+                            >
+                              {m.memoryId}
+                            </span>
+                            <span
+                              class="tabular-nums"
+                              style={{
+                                'font-size': 'var(--fs-sm)',
+                                color:
+                                  m.recommendation === 'retire'
+                                    ? 'var(--danger)'
+                                    : m.recommendation === 'keep'
+                                      ? 'var(--ok)'
+                                      : 'var(--fg-subtle)',
+                              }}
+                            >
+                              {m.qualityScore.toFixed(2)} · {m.recommendation}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </DetailsSection>
+                </>
+              )}
+            </Show>
+          </div>
         </Show>
       </div>
     </div>

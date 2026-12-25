@@ -244,9 +244,7 @@ export function TraceViewer(props: {
     const gt = selectedGenAiTrace()
     if (gt && gt.spans.length > 0) {
       const start = Math.min(...gt.spans.map((sp) => sp.startMs))
-      const end = Math.max(
-        ...gt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
-      )
+      const end = Math.max(...gt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)))
       return {
         start,
         totalMs: Math.max(1, end - start),
@@ -255,18 +253,17 @@ export function TraceViewer(props: {
           status: sp.status,
           startMs: sp.startMs,
           durationMs: sp.durationMs ?? Math.max(0, (sp.endMs ?? sp.startMs) - sp.startMs),
-          model: typeof sp.attributes?.['gen_ai.request.model'] === 'string'
-            ? String(sp.attributes['gen_ai.request.model'])
-            : undefined,
+          model:
+            typeof sp.attributes?.['gen_ai.request.model'] === 'string'
+              ? String(sp.attributes['gen_ai.request.model'])
+              : undefined,
         })),
       }
     }
     const lt = trace()
     if (!lt || lt.spans.length === 0) return { start: 0, totalMs: 1, spans: [] }
     const start = Math.min(...lt.spans.map((sp) => sp.startMs))
-    const end = Math.max(
-      ...lt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
-    )
+    const end = Math.max(...lt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)))
     return {
       start,
       totalMs: Math.max(1, end - start),
@@ -318,7 +315,7 @@ export function TraceViewer(props: {
           position: 'fixed',
           inset: '0',
           background: 'rgba(0,0,0,0.45)',
-          'z-index': '50',
+          'z-index': 'var(--z-scrim)',
         }}
         aria-hidden="true"
       />
@@ -336,7 +333,7 @@ export function TraceViewer(props: {
           background: 'var(--bg-surface)',
           'border-left': '1px solid var(--border)',
           'box-shadow': 'var(--shadow-pop)',
-          'z-index': '51',
+          'z-index': 'var(--z-drawer)',
           display: 'flex',
           'flex-direction': 'column',
           overflow: 'hidden',
@@ -353,14 +350,27 @@ export function TraceViewer(props: {
           }}
         >
           <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-            <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-md)' }}>Trace & Replay</span>
+            <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-md)' }}>
+              Trace & Replay
+            </span>
             <Show when={props.sessionID}>
-              <span class="mira-meta-inline" style={{ 'max-width': '16ch', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+              <span
+                class="mira-meta-inline"
+                style={{
+                  'max-width': '16ch',
+                  overflow: 'hidden',
+                  'text-overflow': 'ellipsis',
+                  'white-space': 'nowrap',
+                }}
+              >
                 {props.sessionID}
               </span>
             </Show>
             <Show when={selectedGenAiTrace()?.scrubbed}>
-              <span class="mira-trace-status-tag mira-trace-status-tag-ok" title="PII & credentials redacted before persistence">
+              <span
+                class="mira-trace-status-tag mira-trace-status-tag-ok"
+                title="PII & credentials redacted before persistence"
+              >
                 PII scrubbed
               </span>
             </Show>
@@ -827,7 +837,14 @@ export function TraceViewer(props: {
                     </select>
                   </Show>
                 </div>
-                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '8px',
+                    'align-items': 'center',
+                    'flex-wrap': 'wrap',
+                  }}
+                >
                   <input
                     type="text"
                     value={overrideModel()}
@@ -858,7 +875,8 @@ export function TraceViewer(props: {
                 </div>
                 <Show when={!gt().hasReplaySnapshot}>
                   <div class="mira-meta-inline">
-                    Snapshot not captured for this trace — send a turn to capture a deterministic replay bundle.
+                    Snapshot not captured for this trace — send a turn to capture a deterministic
+                    replay bundle.
                   </div>
                 </Show>
                 <Show when={replayReport()}>
@@ -873,7 +891,14 @@ export function TraceViewer(props: {
                         'border-top': '1px solid var(--border)',
                       }}
                     >
-                      <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          'align-items': 'center',
+                          gap: '8px',
+                          'flex-wrap': 'wrap',
+                        }}
+                      >
                         <span
                           class={
                             rep().deterministicMatch
@@ -887,15 +912,27 @@ export function TraceViewer(props: {
                           {rep().originalModel} → {rep().replayModel}
                         </span>
                         <span class="mira-meta-inline">
-                          ${rep().originalCostUSD.toFixed(4)} → ${rep().projectedCostUSD.toFixed(4)} (
-                          {rep().costDeltaUSD >= 0 ? '+' : ''}${rep().costDeltaUSD.toFixed(4)})
+                          ${rep().originalCostUSD.toFixed(4)} → ${rep().projectedCostUSD.toFixed(4)}{' '}
+                          ({rep().costDeltaUSD >= 0 ? '+' : ''}${rep().costDeltaUSD.toFixed(4)})
                         </span>
                       </div>
                       <For each={rep().steps.slice(0, 8)}>
                         {(st) => (
-                          <div class={st.isError ? 'mira-row-hairline mira-row-hairline-error' : 'mira-row-hairline'}>
+                          <div
+                            class={
+                              st.isError
+                                ? 'mira-row-hairline mira-row-hairline-error'
+                                : 'mira-row-hairline'
+                            }
+                          >
                             <span class="mira-meta-inline">#{st.step}</span>
-                            <span style={{ 'font-family': 'var(--font-mono)', 'font-weight': '600', flex: '1' }}>
+                            <span
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                'font-weight': '600',
+                                flex: '1',
+                              }}
+                            >
                               {st.tool}
                             </span>
                             <span class="mira-meta-inline">{st.durationMs}ms</span>

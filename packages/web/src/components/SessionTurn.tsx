@@ -599,6 +599,20 @@ function AssistantTurnActions(props: {
       style={{ position: 'relative', visibility: props.isStreamingLatest ? 'hidden' : 'visible' }}
     >
       <CopyButton text={props.msgText} onCopy={props.onCopy} />
+      <button
+        type="button"
+        class="msg-action-btn"
+        data-slot="turn-trace-chip"
+        onClick={() => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('mira:open-trace'))
+          }
+        }}
+        aria-label="Open trace — why this answer?"
+        title="Why this answer? Inspect trace, spans, and deterministic replay for this session"
+      >
+        Why?
+      </button>
       <Show when={textForSpeech(props.msgText)}>
         <SpeakButton text={props.msgText} disabled={props.isStreamingLatest} />
       </Show>
@@ -1331,7 +1345,8 @@ export function TurnList(props: {
     const items = (props.todos ?? []).filter((t) => t.status !== 'cancelled')
     if (items.length === 0) return null
     const completed = items.filter((t) => t.status === 'completed').length
-    const active = items.find((t) => t.status === 'in_progress') ?? items.find((t) => t.status === 'pending')
+    const active =
+      items.find((t) => t.status === 'in_progress') ?? items.find((t) => t.status === 'pending')
     const pct = Math.round((completed / items.length) * 100)
     return { total: items.length, completed, active, pct }
   })
@@ -1378,7 +1393,15 @@ export function TurnList(props: {
         {(plan) => (
           <div class="mira-plan-strip tabular-nums" aria-label="Execution plan progress">
             <div class="mira-plan-strip-head">
-              <span style={{ 'font-weight': '600', color: 'var(--fg)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+              <span
+                style={{
+                  'font-weight': '600',
+                  color: 'var(--fg)',
+                  overflow: 'hidden',
+                  'text-overflow': 'ellipsis',
+                  'white-space': 'nowrap',
+                }}
+              >
                 {plan().active ? `Plan · ${plan().active!.content}` : 'Plan completed'}
               </span>
               <span class="mira-meta-inline" style={{ 'flex-shrink': '0' }}>

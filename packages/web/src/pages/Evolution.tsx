@@ -2629,7 +2629,7 @@ export default function EvolutionPage() {
               display: 'grid',
               'place-items': 'center',
               padding: '16px',
-              'z-index': '1200',
+              'z-index': 'var(--z-modal)',
             }}
           >
             <form

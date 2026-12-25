@@ -1,6 +1,7 @@
 import { For } from 'solid-js'
 import type { JSX } from 'solid-js'
 
+import { Icon } from './Icon'
 import { WORKSPACE_ITEMS, type WorkspaceId } from './workspaceHelpers'
 
 export type { WorkspaceId }
@@ -133,12 +134,7 @@ export function TopNav(props: {
                     'background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease)',
                 }}
               >
-                <span
-                  aria-hidden="true"
-                  style={{ 'font-size': '12px', opacity: active() ? '1' : '0.7' }}
-                >
-                  {w.icon}
-                </span>
+                <Icon name={w.icon} size={13} />
                 <span>{w.label}</span>
                 <ShowWhenActive active={active()} id={w.id} />
               </button>

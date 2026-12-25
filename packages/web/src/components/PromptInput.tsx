@@ -148,7 +148,7 @@ function AtMentionAutocomplete(props: {
           'border-radius': 'var(--r-md)',
           'box-shadow': 'var(--shadow-pop)',
           overflow: 'hidden',
-          'z-index': '10',
+          'z-index': 'var(--z-popover)',
           'max-height': '200px',
           display: 'flex',
           'flex-direction': 'column',
@@ -402,7 +402,7 @@ function ModelSelector(props: {
             'border-radius': 'var(--r-md)',
             'box-shadow': 'var(--shadow-pop)',
             overflow: 'hidden',
-            'z-index': '20',
+            'z-index': 'var(--z-popover)',
             display: 'flex',
             'flex-direction': 'column',
             'max-height': '320px',
@@ -659,7 +659,7 @@ function AgentSelector(props: { value?: string; onSelect?: (agent: string) => vo
             'border-radius': 'var(--r-md)',
             'box-shadow': 'var(--shadow-pop)',
             overflow: 'hidden',
-            'z-index': '20',
+            'z-index': 'var(--z-popover)',
             display: 'flex',
             'flex-direction': 'column',
             padding: '4px',
@@ -1733,7 +1733,7 @@ export function PromptInput(props: {
                     display: 'flex',
                     'flex-direction': 'column',
                     gap: '3px',
-                    'z-index': '40',
+                    'z-index': 'var(--z-menu)',
                   }}
                 >
                   {(

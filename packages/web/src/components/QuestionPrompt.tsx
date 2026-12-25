@@ -64,7 +64,7 @@ export function QuestionPrompt(props: { store: AppStore }) {
             'border-radius': 'var(--r-lg)',
             padding: 'var(--sp-4)',
             'box-shadow': 'var(--shadow-pop)',
-            'z-index': '100',
+            'z-index': 'var(--z-prompt)',
             display: 'flex',
             'flex-direction': 'column',
             gap: 'var(--sp-4)',

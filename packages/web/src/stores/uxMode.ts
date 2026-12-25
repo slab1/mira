@@ -9,6 +9,7 @@
 
 import { createSignal } from 'solid-js'
 import type { WorkspaceId } from '../components/TopNav'
+import type { IconName } from '../components/iconNames'
 
 export type UXMode = 'beginner' | 'professional' | 'expert'
 export type WorkSubTabKey = 'chat' | 'brio' | 'terminal' | 'agents' | 'tools' | 'files'
@@ -18,7 +19,16 @@ const UX_MODE_KEY = 'mira_ux_mode'
 const MODE_WORKSPACES: Record<UXMode, WorkspaceId[]> = {
   beginner: ['work', 'changes'],
   professional: ['work', 'missions', 'playbooks', 'intelligence', 'changes', 'system'],
-  expert: ['work', 'missions', 'playbooks', 'intelligence', 'changes', 'system', 'evolution', 'dashboard'],
+  expert: [
+    'work',
+    'missions',
+    'playbooks',
+    'intelligence',
+    'changes',
+    'system',
+    'evolution',
+    'dashboard',
+  ],
 }
 
 const MODE_WORK_SUBTABS: Record<UXMode, WorkSubTabKey[]> = {
@@ -27,28 +37,60 @@ const MODE_WORK_SUBTABS: Record<UXMode, WorkSubTabKey[]> = {
   expert: ['chat', 'brio', 'terminal', 'agents', 'tools', 'files'],
 }
 
-export const UX_MODES: Array<{ id: UXMode; label: string; hint: string }> = [
-  { id: 'beginner', label: 'Standard', hint: 'Chat, workspace files, and changes — clean by default' },
-  { id: 'professional', label: 'Pro', hint: 'Adds missions, intelligence, terminal, agents, tools, and system config' },
+export const UX_MODES: Array<{ id: UXMode; label: string; hint: string; icon: IconName }> = [
+  {
+    id: 'beginner',
+    label: 'Standard',
+    hint: 'Chat, workspace files, and changes - clean by default',
+    icon: 'work',
+  },
+  {
+    id: 'professional',
+    label: 'Pro',
+    hint: 'Adds missions, intelligence, terminal, agents, tools, and system config',
+    icon: 'missions',
+  },
   {
     id: 'expert',
     label: 'Expert',
     hint: 'Full operator visibility: evolution, Brio scoring, analytics, and system telemetry',
+    icon: 'evolution',
   },
 ]
 
-function getInitialMode(): UXMode {
+const UX_MODE_CHOSEN_KEY = 'mira_ux_mode_chosen'
+
+function readStorage(key: string): string | null {
   try {
-    const v = localStorage.getItem(UX_MODE_KEY)
-    if (v === 'beginner' || v === 'professional' || v === 'expert') return v
-  } catch {}
-  return 'beginner'
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function getStoredMode(): UXMode | null {
+  const v = readStorage(UX_MODE_KEY)
+  if (v === 'beginner' || v === 'professional' || v === 'expert') return v
+  return null
+}
+
+function getInitialMode(): UXMode {
+  return getStoredMode() ?? 'beginner'
 }
 
 function persist(mode: UXMode): void {
   try {
     localStorage.setItem(UX_MODE_KEY, mode)
+    localStorage.setItem(UX_MODE_CHOSEN_KEY, '1')
   } catch {}
+}
+
+/**
+ * True when the user has never picked a mode and we have no stored choice.
+ * Existing users with a persisted `mira_ux_mode` are treated as already chosen.
+ */
+export function isFirstRunUxMode(): boolean {
+  return readStorage(UX_MODE_CHOSEN_KEY) !== '1' && getStoredMode() === null
 }
 
 const [mode, setMode] = createSignal<UXMode>(getInitialMode())
@@ -60,6 +102,13 @@ export function uxMode(): UXMode {
 export function setUxMode(next: UXMode): void {
   setMode(next)
   persist(next)
+}
+
+/** Mark the first-run chooser as completed without changing the current mode. */
+export function markUxModeChosen(): void {
+  try {
+    localStorage.setItem(UX_MODE_CHOSEN_KEY, '1')
+  } catch {}
 }
 
 /** Workspaces visible in the given (or current) mode. */

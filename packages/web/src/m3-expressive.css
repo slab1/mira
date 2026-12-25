@@ -51,7 +51,7 @@
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-chrome);
 }
 
 .m3-rail-item {
@@ -65,7 +65,9 @@
   color: var(--m3-on-surface-variant);
   text-decoration: none;
   min-height: 64px;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .m3-rail-item:hover {
@@ -102,7 +104,9 @@
   border: 1px solid var(--border);
   border-radius: var(--m3-shape-corner-medium);
   padding: 16px;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 
 .m3-card:hover {
@@ -139,7 +143,9 @@
   font-size: 13.5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .m3-outlined-button:hover:not(:disabled) {

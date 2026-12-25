@@ -23,6 +23,9 @@ import { ActivityPanel } from './ActivityPanel'
 import { initialsForName, displayNameForMe } from './Me'
 import { toast } from './Toast'
 import { UXModeSwitcher } from './UXModeSwitcher'
+import { ModeOnboarding } from './ModeOnboarding'
+import { NeedsYouInbox } from './NeedsYouInbox'
+import { Icon } from './Icon'
 import { WorkspaceExplorer } from './WorkspaceExplorer'
 import {
   WORKSPACE_VIEW_SHORTCUTS,
@@ -31,6 +34,8 @@ import {
   type GlobalSearchResultItem,
 } from './commandHelpers'
 import {
+  isFirstRunUxMode,
+  setUxMode,
   uxMode,
   UX_MODES,
   visibleWorkspaces,
@@ -51,249 +56,6 @@ import {
   type WorkbenchTab,
 } from './workspaceHelpers'
 const BrioPage = lazyWithRetry(() => import('../pages/Brio'))
-
-function NavIcon(props: { name: string; size?: number }) {
-  const s = () => props.size ?? 16
-  switch (props.name) {
-    case 'work':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-        </svg>
-      )
-    case 'missions':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
-        </svg>
-      )
-    case 'playbooks':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
-          <path d="M9 10l2 2 4-4" />
-        </svg>
-      )
-    case 'intelligence':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="5" r="2.5" />
-          <circle cx="5" cy="18" r="2.5" />
-          <circle cx="19" cy="18" r="2.5" />
-          <path d="M10.5 7 6.5 15.8M13.5 7l4 8.8M7.5 18h9" />
-        </svg>
-      )
-    case 'changes':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="18" cy="18" r="3" />
-          <circle cx="6" cy="6" r="3" />
-          <path d="M6 9v12M13 6h3a2 2 0 0 1 2 2v7" />
-        </svg>
-      )
-    case 'evolution':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />
-        </svg>
-      )
-    case 'system':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-        </svg>
-      )
-    case 'dashboard':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M3 3v18h18" />
-          <path d="M7 15v-3M12 15V8M17 15v-5" />
-        </svg>
-      )
-    case 'brio':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <polygon points="12 2 22 12 12 22 2 12 12 2" />
-        </svg>
-      )
-    case 'terminal':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <polyline points="4 17 10 11 4 5" />
-          <line x1="12" x2="20" y1="19" y2="19" />
-        </svg>
-      )
-    case 'agents':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="4" y="4" width="16" height="16" rx="2" />
-          <path d="M9 9h6v6H9z" />
-        </svg>
-      )
-    case 'tools':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-        </svg>
-      )
-    case 'files':
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-        </svg>
-      )
-    default:
-      return (
-        <svg
-          width={s()}
-          height={s()}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <line x1="4" x2="20" y1="6" y2="6" />
-          <line x1="4" x2="20" y1="12" y2="12" />
-          <line x1="4" x2="20" y1="18" y2="18" />
-        </svg>
-      )
-  }
-}
 
 export function MiraGoldLayout(props: {
   store: AppStore
@@ -418,6 +180,7 @@ export function MiraGoldLayout(props: {
 
   // Interactive Modal States
   const [showCheckGuardrailModal, setShowCheckGuardrailModal] = createSignal<boolean>(false)
+  const [showModeOnboarding, setShowModeOnboarding] = createSignal<boolean>(isFirstRunUxMode())
   const [guardrailToolInput, setGuardrailToolInput] = createSignal<string>('bash')
   const [guardrailResult, setGuardrailResult] = createSignal<string>('')
 
@@ -1147,7 +910,7 @@ export function MiraGoldLayout(props: {
                   position: 'fixed',
                   inset: '0',
                   background: 'rgba(0, 0, 0, 0.7)',
-                  'z-index': '980',
+                  'z-index': 'var(--z-modal)',
                   display: 'flex',
                 }}
               >
@@ -1268,7 +1031,7 @@ export function MiraGoldLayout(props: {
                       position: 'fixed',
                       inset: '0',
                       background: 'rgba(0, 0, 0, 0.7)',
-                      'z-index': '980',
+                      'z-index': 'var(--z-modal)',
                       display: 'flex',
                       'justify-content': 'flex-end',
                     }}
@@ -1670,7 +1433,7 @@ export function MiraGoldLayout(props: {
             inset: '0',
             background: 'rgba(0, 0, 0, 0.72)',
             'backdrop-filter': 'blur(4px)',
-            'z-index': '1000',
+            'z-index': 'var(--z-modal)',
             display: 'flex',
           }}
         >
@@ -1771,7 +1534,7 @@ export function MiraGoldLayout(props: {
                       }}
                     >
                       <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-                        <NavIcon name={item.id} size={17} />
+                        <Icon name={item.id} size={17} />
                         <span>{item.label}</span>
                       </div>
                       <Show
@@ -2099,7 +1862,7 @@ export function MiraGoldLayout(props: {
                         'justify-content': navCollapsed() ? 'center' : 'flex-start',
                       }}
                     >
-                      <NavIcon name={item.id} size={17} />
+                      <Icon name={item.id} size={17} />
                       <Show when={!navCollapsed()}>
                         <span>{item.label}</span>
                       </Show>
@@ -2220,7 +1983,7 @@ export function MiraGoldLayout(props: {
                 'flex-shrink': '0',
               }}
             >
-              <NavIcon name="menu" size={18} />
+              <Icon name="menu" size={18} />
             </button>
           </Show>
 
@@ -2381,7 +2144,7 @@ export function MiraGoldLayout(props: {
                   border: '1px solid var(--border-strong)',
                   'border-radius': 'var(--r-lg)',
                   'box-shadow': 'var(--shadow-pop)',
-                  'z-index': '400',
+                  'z-index': 'var(--z-popover)',
                   'max-height': 'min(400px, 65vh)',
                   display: 'flex',
                   'flex-direction': 'column',
@@ -2632,59 +2395,20 @@ export function MiraGoldLayout(props: {
               </button>
             </Show>
 
-            {/* Evolution Proposals Bell (Expert mode only) */}
-            <Show when={visibleWorkspaces(uxMode()).includes('evolution')}>
-              <button
-                type="button"
-                class="mira-header-icon-btn"
-                data-active={currentWorkspace() === 'evolution' ? 'true' : 'false'}
-                onClick={() => selectWorkspace('evolution')}
-                aria-label={`View evolution proposals (${pendingProposalsCount()} pending)`}
-                title="Evolution proposals & approvals"
-                style={{
-                  position: 'relative',
-                  color: 'var(--accent)',
-                }}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-                </svg>
-                <Show when={pendingProposalsCount() > 0}>
-                  <span
-                    class="tabular-nums"
-                    style={{
-                      position: 'absolute',
-                      top: '-4px',
-                      right: '-4px',
-                      background: 'var(--danger)',
-                      color: '#ffffff',
-                      'font-size': '10px',
-                      'font-weight': '800',
-                      'min-width': '16px',
-                      height: '16px',
-                      padding: '0 4px',
-                      'border-radius': '5px',
-                      display: 'grid',
-                      'place-items': 'center',
-                      border: '2px solid var(--bg-app)',
-                    }}
-                  >
-                    {pendingProposalsCount()}
-                  </span>
-                </Show>
-              </button>
-            </Show>
+            {/* Unified Needs-You inbox (approvals + proposals + live prompts) */}
+            <NeedsYouInbox
+              proposals={() => proposals()}
+              pendingInteractionCount={() =>
+                (props.store.state.pendingQuestion ? 1 : 0) +
+                (props.store.state.pendingPermissions?.length ?? 0)
+              }
+              evolutionVisible={() => visibleWorkspaces(uxMode()).includes('evolution')}
+              onOpenEvolution={() => {
+                if (!visibleWorkspaces(uxMode()).includes('evolution')) setUxMode('expert')
+                selectWorkspace('evolution')
+              }}
+              onOpenWork={() => selectWorkspace('work', 'chat')}
+            />
 
             {/* System Overview Drawer Toggle (Expert mode only) */}
             <Show when={telemetryDrawerEnabled(uxMode())}>
@@ -2789,7 +2513,7 @@ export function MiraGoldLayout(props: {
                     display: 'flex',
                     'flex-direction': 'column',
                     gap: '4px',
-                    'z-index': '1100',
+                    'z-index': 'var(--z-menu)',
                   }}
                 >
                   <div
@@ -3031,7 +2755,7 @@ export function MiraGoldLayout(props: {
                   position: 'fixed',
                   inset: '0',
                   background: 'rgba(0, 0, 0, 0.65)',
-                  'z-index': '890',
+                  'z-index': 'var(--z-modal)',
                 }}
               />
             </Show>
@@ -3484,7 +3208,7 @@ export function MiraGoldLayout(props: {
               display: 'flex',
               'align-items': 'center',
               'justify-content': 'space-around',
-              'z-index': '950',
+              'z-index': 'var(--z-floating)',
               padding: '0 4px',
             }}
           >
@@ -3520,7 +3244,7 @@ export function MiraGoldLayout(props: {
                     }}
                   >
                     <span style={{ position: 'relative', display: 'inline-flex' }}>
-                      <NavIcon name={item.id} size={18} />
+                      <Icon name={item.id} size={18} />
                       <Show when={item.id === 'evolution' && pendingProposalsCount() > 0}>
                         <span
                           class="tabular-nums"
@@ -3568,7 +3292,7 @@ export function MiraGoldLayout(props: {
             'backdrop-filter': 'blur(4px)',
             display: 'grid',
             'place-items': 'center',
-            'z-index': '1000',
+            'z-index': 'var(--z-modal)',
             padding: '16px',
           }}
         >
@@ -3699,6 +3423,9 @@ export function MiraGoldLayout(props: {
           </div>
         </div>
       </Show>
+
+      {/* FIRST-RUN MODE CHOOSER */}
+      <ModeOnboarding open={showModeOnboarding()} onClose={() => setShowModeOnboarding(false)} />
     </div>
   )
 }

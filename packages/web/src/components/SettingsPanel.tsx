@@ -10,6 +10,8 @@ import { ModelBenchmarkView } from './ModelBenchmarkView'
 import { AutopilotPanel } from './AutopilotPanel'
 import { toast } from './Toast'
 import { useFocusTrap } from '../hooks/useFocusTrap'
+import { Icon } from './Icon'
+import type { IconName } from './iconNames'
 
 // ── ModelSelector ────────────────────────────────────────────────────
 
@@ -393,7 +395,7 @@ function ModelSelector(props: {
               border: '1px solid var(--border-strong)',
               'border-radius': 'var(--r-md)',
               'box-shadow': 'var(--shadow-pop)',
-              'z-index': '30',
+              'z-index': 'var(--z-popover)',
               padding: '6px',
               display: 'flex',
               'flex-direction': 'column',
@@ -705,17 +707,17 @@ export type SettingsTabId =
 
 type TabId = SettingsTabId
 
-const TABS: Array<{ id: TabId; label: string; icon: string; desc: string }> = [
-  { id: 'general', label: 'General', icon: '⚙', desc: 'Model & appearance' },
-  { id: 'providers', label: 'Providers', icon: '🔑', desc: 'API keys' },
-  { id: 'benchmark', label: 'Benchmarks', icon: '⇄', desc: 'Speed & cost' },
-  { id: 'autopilot', label: 'Autopilot', icon: '✦', desc: 'Scheduler, leases & canary' },
-  { id: 'permissions', label: 'Permissions', icon: '🛡', desc: 'Tool access' },
-  { id: 'connectors', label: 'Connectors', icon: '🔌', desc: 'MCP servers' },
-  { id: 'agents', label: 'Agents', icon: '🤖', desc: 'Lane personas' },
-  { id: 'commands', label: 'Commands', icon: '⌘', desc: 'Slash & skills' },
-  { id: 'community', label: 'Community', icon: '🌐', desc: 'Shareable packs' },
-  { id: 'terminal', label: 'Terminal', icon: '▣', desc: 'PTY & sandbox' },
+const TABS: Array<{ id: TabId; label: string; icon: IconName; desc: string }> = [
+  { id: 'general', label: 'General', icon: 'settings', desc: 'Model & appearance' },
+  { id: 'providers', label: 'Providers', icon: 'key', desc: 'API keys' },
+  { id: 'benchmark', label: 'Benchmarks', icon: 'benchmark', desc: 'Speed & cost' },
+  { id: 'autopilot', label: 'Autopilot', icon: 'autopilot', desc: 'Scheduler, leases & canary' },
+  { id: 'permissions', label: 'Permissions', icon: 'permissions', desc: 'Tool access' },
+  { id: 'connectors', label: 'Connectors', icon: 'connectors', desc: 'MCP servers' },
+  { id: 'agents', label: 'Agents', icon: 'agents', desc: 'Lane personas' },
+  { id: 'commands', label: 'Commands', icon: 'commands', desc: 'Slash & skills' },
+  { id: 'community', label: 'Community', icon: 'community', desc: 'Shareable packs' },
+  { id: 'terminal', label: 'Terminal', icon: 'terminal', desc: 'PTY & sandbox' },
 ]
 
 export function SettingsPanel(props: {
@@ -1574,9 +1576,16 @@ export function SettingsPanel(props: {
                   >
                     <span
                       aria-hidden="true"
-                      style={{ 'font-size': '13px', width: '16px', 'text-align': 'center' }}
+                      style={{
+                        width: '16px',
+                        'text-align': 'center',
+                        display: 'inline-flex',
+                        'align-items': 'center',
+                        'justify-content': 'center',
+                        color: tab() === t.id ? 'var(--accent)' : 'var(--fg-muted)',
+                      }}
                     >
-                      {t.icon}
+                      <Icon name={t.icon} size={15} />
                     </span>
                     <span
                       style={{
