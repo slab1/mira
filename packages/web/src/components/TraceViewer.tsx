@@ -1,14 +1,19 @@
-// @ts-nocheck
 /**
- * TraceViewer — per-session trace drawer (H2-2 Mira Score GA)
+ * TraceViewer — per-session trace drawer (GenAI telemetry, spans waterfall & deterministic replay)
  *
- * Shows: score, cost, doomLoops, toolErrors, memoryHits, traceId, spanId,
- * durationMs, model, toolCalls, plus OTel spans + tool metrics timeline.
- * Simple table/timeline, not full OTel UI. Opened by clicking the score pill.
+ * Shows: Mira Score hero, cost/tokens/latency grid, trace IDs, GenAI telemetry replay panel
+ * (with model override cost delta projection), proportional OTel/tool span waterfall,
+ * subagent DAG runs, and tool metrics table.
  */
 
-import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
-import { api, type Job } from '../api/client'
+import { createSignal, createEffect, createMemo, Show, For, onCleanup } from 'solid-js'
+import {
+  api,
+  type GenAITraceSummary,
+  type Job,
+  type JsonValue,
+  type TraceReplayReport,
+} from '../api/client'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { toast } from './Toast'
 
@@ -57,7 +62,7 @@ type TraceData = {
     endMs?: number
     durationMs?: number
     status: string
-    attributes: Record<string, unknown>
+    attributes: Record<string, JsonValue>
   }>
   toolMetrics: Array<{
     tool: string
@@ -73,7 +78,6 @@ type TraceData = {
 function scoreColor(score: number): string {
   if (score >= 80) return 'var(--ok)'
   if (score >= 60) return 'var(--warn)'
-  if (score >= 40) return 'var(--danger)'
   return 'var(--danger)'
 }
 
@@ -84,9 +88,15 @@ export function TraceViewer(props: {
 }) {
   const [score, setScore] = createSignal<ScoreData | null>(null)
   const [trace, setTrace] = createSignal<TraceData | null>(null)
+  const [genAiTraces, setGenAiTraces] = createSignal<GenAITraceSummary[]>([])
+  const [selectedGenAiId, setSelectedGenAiId] = createSignal<string>('')
+  const [overrideModel, setOverrideModel] = createSignal<string>('')
+  const [replaying, setReplaying] = createSignal(false)
+  const [replayReport, setReplayReport] = createSignal<TraceReplayReport | null>(null)
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const [copied, setCopied] = createSignal<string | null>(null)
+
   let drawerRef: HTMLDivElement | undefined
   useFocusTrap(
     () => props.open,
@@ -94,10 +104,6 @@ export function TraceViewer(props: {
     props.onClose,
   )
 
-  // ── DAG / wave timeline (orchestrate jobs) ──────────────────────────
-  // Same routes the task UI polls (ChatView + ToolView): listJobs per
-  // session, cancelJob per node. Polls while any node is running, stops
-  // when every node reaches a terminal status.
   const [jobs, setJobs] = createSignal<Job[] | null>(null)
   const [jobsLoaded, setJobsLoaded] = createSignal(false)
   const [cancelling, setCancelling] = createSignal<string | null>(null)
@@ -113,7 +119,7 @@ export function TraceViewer(props: {
     let timer: number | undefined
     const fetchJobs = async () => {
       try {
-        const list = await api.listJobs(id)
+        const list: Job[] = await api.listJobs(id)
         if (stopped) return
         setJobs(list)
         setJobsLoaded(true)
@@ -135,7 +141,6 @@ export function TraceViewer(props: {
 
   const runningJobs = () => (jobs() ?? []).filter((j) => j.status === 'running')
 
-  /** Orchestrate job prompts are `[goal :: taskID] …` — recover the node id. */
   function taskIDOf(job: Job): string {
     const m = /\[.*::\s*([^\]]+)\]/.exec(job.prompt ?? '')
     return m?.[1]?.trim() || job.id.slice(0, 8)
@@ -158,11 +163,11 @@ export function TraceViewer(props: {
     return 'var(--fg-faint)'
   }
 
-  function dagPill(status: Job['status']): string {
-    if (status === 'running') return 'pill pill-warn'
-    if (status === 'completed') return 'pill pill-ok'
-    if (status === 'failed') return 'pill pill-danger'
-    return 'pill'
+  function dagTagClass(status: Job['status']): string {
+    if (status === 'running') return 'mira-trace-status-tag mira-trace-status-tag-warn'
+    if (status === 'completed') return 'mira-trace-status-tag mira-trace-status-tag-ok'
+    if (status === 'failed') return 'mira-trace-status-tag mira-trace-status-tag-err'
+    return 'mira-trace-status-tag'
   }
 
   async function cancelOne(jobID: string) {
@@ -200,24 +205,100 @@ export function TraceViewer(props: {
     if (!isOpen || !id) {
       setScore(null)
       setTrace(null)
+      setGenAiTraces([])
+      setSelectedGenAiId('')
+      setReplayReport(null)
       setError(null)
       return
     }
     setLoading(true)
     setError(null)
+    setReplayReport(null)
     Promise.all([
       api.getScore(id).catch((e) => {
         throw new Error(`score: ${String((e as Error).message)}`)
       }),
       api.getTrace(id).catch(() => null),
+      api.listTelemetryTraces(id, 10).catch(() => ({ traces: [], count: 0 })),
     ])
-      .then(([s, t]) => {
+      .then(([s, t, tel]) => {
         setScore(s as ScoreData)
         if (t) setTrace(t as TraceData)
+        const list = tel?.traces ?? []
+        setGenAiTraces(list)
+        if (list.length > 0) {
+          setSelectedGenAiId(list[0]!.traceId)
+        }
       })
       .catch((e) => setError(String((e as Error).message)))
       .finally(() => setLoading(false))
   })
+
+  const selectedGenAiTrace = createMemo(() => {
+    const list = genAiTraces()
+    const id = selectedGenAiId()
+    return list.find((tr) => tr.traceId === id) ?? list[0] ?? null
+  })
+
+  const waterfallBounds = createMemo(() => {
+    const gt = selectedGenAiTrace()
+    if (gt && gt.spans.length > 0) {
+      const start = Math.min(...gt.spans.map((sp) => sp.startMs))
+      const end = Math.max(
+        ...gt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
+      )
+      return {
+        start,
+        totalMs: Math.max(1, end - start),
+        spans: gt.spans.map((sp) => ({
+          name: sp.name,
+          status: sp.status,
+          startMs: sp.startMs,
+          durationMs: sp.durationMs ?? Math.max(0, (sp.endMs ?? sp.startMs) - sp.startMs),
+          model: typeof sp.attributes?.['gen_ai.request.model'] === 'string'
+            ? String(sp.attributes['gen_ai.request.model'])
+            : undefined,
+        })),
+      }
+    }
+    const lt = trace()
+    if (!lt || lt.spans.length === 0) return { start: 0, totalMs: 1, spans: [] }
+    const start = Math.min(...lt.spans.map((sp) => sp.startMs))
+    const end = Math.max(
+      ...lt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
+    )
+    return {
+      start,
+      totalMs: Math.max(1, end - start),
+      spans: lt.spans.map((sp) => ({
+        name: sp.name,
+        status: sp.status,
+        startMs: sp.startMs,
+        durationMs: sp.durationMs ?? Math.max(0, (sp.endMs ?? sp.startMs) - sp.startMs),
+        model: undefined,
+      })),
+    }
+  })
+
+  async function runReplay() {
+    const gt = selectedGenAiTrace()
+    if (!gt) return
+    setReplaying(true)
+    try {
+      const modelArg = overrideModel().trim() || undefined
+      const report = await api.replayTrace(gt.traceId, modelArg)
+      setReplayReport(report)
+      toast.success(
+        report.deterministicMatch
+          ? `Replay verified (${report.totalSteps} steps)`
+          : 'Replay completed with divergence',
+      )
+    } catch (e) {
+      toast.error(`Replay failed: ${(e as Error).message}`)
+    } finally {
+      setReplaying(false)
+    }
+  }
 
   function copy(text: string, label: string) {
     navigator.clipboard
@@ -231,18 +312,16 @@ export function TraceViewer(props: {
 
   return (
     <Show when={props.open}>
-      {/* scrim */}
       <div
         onClick={props.onClose}
         style={{
           position: 'fixed',
           inset: '0',
-          background: 'rgba(0,0,0,0.35)',
+          background: 'rgba(0,0,0,0.45)',
           'z-index': '50',
         }}
         aria-hidden="true"
       />
-      {/* drawer */}
       <div
         ref={drawerRef}
         role="dialog"
@@ -253,7 +332,7 @@ export function TraceViewer(props: {
           top: '0',
           right: '0',
           bottom: '0',
-          width: 'min(560px, 92vw)',
+          width: 'min(580px, 92vw)',
           background: 'var(--bg-surface)',
           'border-left': '1px solid var(--border)',
           'box-shadow': 'var(--shadow-pop)',
@@ -263,7 +342,6 @@ export function TraceViewer(props: {
           overflow: 'hidden',
         }}
       >
-        {/* header */}
         <div
           style={{
             display: 'flex',
@@ -275,20 +353,15 @@ export function TraceViewer(props: {
           }}
         >
           <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-            <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-md)' }}>Trace</span>
+            <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-md)' }}>Trace & Replay</span>
             <Show when={props.sessionID}>
-              <span
-                style={{
-                  'font-family': 'var(--font-mono)',
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'max-width': '14ch',
-                  overflow: 'hidden',
-                  'text-overflow': 'ellipsis',
-                  'white-space': 'nowrap',
-                }}
-              >
+              <span class="mira-meta-inline" style={{ 'max-width': '16ch', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
                 {props.sessionID}
+              </span>
+            </Show>
+            <Show when={selectedGenAiTrace()?.scrubbed}>
+              <span class="mira-trace-status-tag mira-trace-status-tag-ok" title="PII & credentials redacted before persistence">
+                PII scrubbed
               </span>
             </Show>
           </div>
@@ -300,14 +373,13 @@ export function TraceViewer(props: {
             style={{
               padding: '4px 8px',
               border: '1px solid var(--border)',
-              'border-radius': 'var(--r-md)',
+              'border-radius': 'var(--r-sm)',
             }}
           >
             ✕
           </button>
         </div>
 
-        {/* body */}
         <div
           style={{
             flex: '1',
@@ -342,7 +414,6 @@ export function TraceViewer(props: {
           <Show when={score()}>
             {(s) => (
               <>
-                {/* score hero */}
                 <div
                   style={{
                     display: 'flex',
@@ -355,15 +426,17 @@ export function TraceViewer(props: {
                   }}
                 >
                   <div
+                    class="tabular-nums"
                     style={{
-                      width: '56px',
-                      height: '56px',
-                      'border-radius': '50%',
+                      width: '52px',
+                      height: '52px',
+                      'border-radius': 'var(--r-md)',
                       display: 'flex',
                       'align-items': 'center',
                       'justify-content': 'center',
                       'font-weight': '800',
                       'font-size': '18px',
+                      'font-family': 'var(--font-mono)',
                       color: 'var(--on-accent)',
                       background: scoreColor(s().score),
                       'flex-shrink': '0',
@@ -376,6 +449,7 @@ export function TraceViewer(props: {
                       Mira Score — {s().score}/100
                     </div>
                     <div
+                      class="tabular-nums"
                       style={{
                         'font-size': 'var(--fs-xs)',
                         color: 'var(--fg-muted)',
@@ -386,14 +460,13 @@ export function TraceViewer(props: {
                       {s().toolErrors} errors · {s().doomLoops} doom loops · {s().memoryHits} memory
                       hits
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-faint)' }}>
+                    <div class="mira-meta-inline">
                       ${Number(s().costUSD ?? s().cost ?? 0).toFixed(4)} · {s().model} ·{' '}
                       {s().durationMs}ms · {s().steps} steps
                     </div>
                   </div>
                 </div>
 
-                {/* meta grid */}
                 <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
                   <div
                     style={{
@@ -414,6 +487,7 @@ export function TraceViewer(props: {
                       Cost
                     </div>
                     <div
+                      class="tabular-nums"
                       style={{
                         'font-family': 'var(--font-mono)',
                         'font-size': 'var(--fs-sm)',
@@ -422,7 +496,7 @@ export function TraceViewer(props: {
                     >
                       ${Number(s().costUSD ?? s().cost ?? 0).toFixed(4)}
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
+                    <div class="mira-meta-inline">
                       {s().totalTokensIn} in / {s().totalTokensOut} out
                     </div>
                   </div>
@@ -445,6 +519,7 @@ export function TraceViewer(props: {
                       Latency
                     </div>
                     <div
+                      class="tabular-nums"
                       style={{
                         'font-family': 'var(--font-mono)',
                         'font-size': 'var(--fs-sm)',
@@ -453,9 +528,7 @@ export function TraceViewer(props: {
                     >
                       {s().durationMs}ms
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
-                      {s().model}
-                    </div>
+                    <div class="mira-meta-inline">{s().model}</div>
                   </div>
                   <div
                     style={{
@@ -476,6 +549,7 @@ export function TraceViewer(props: {
                       Tool calls
                     </div>
                     <div
+                      class="tabular-nums"
                       style={{
                         'font-family': 'var(--font-mono)',
                         'font-size': 'var(--fs-sm)',
@@ -492,9 +566,7 @@ export function TraceViewer(props: {
                         ({s().toolErrors} errors)
                       </span>
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
-                      {s().doomLoops} doom loops
-                    </div>
+                    <div class="mira-meta-inline">{s().doomLoops} doom loops</div>
                   </div>
                   <div
                     style={{
@@ -515,6 +587,7 @@ export function TraceViewer(props: {
                       Memory
                     </div>
                     <div
+                      class="tabular-nums"
                       style={{
                         'font-family': 'var(--font-mono)',
                         'font-size': 'var(--fs-sm)',
@@ -523,13 +596,10 @@ export function TraceViewer(props: {
                     >
                       {s().memoryHits} hits
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
-                      knowledge graph
-                    </div>
+                    <div class="mira-meta-inline">knowledge graph</div>
                   </div>
                 </div>
 
-                {/* IDs */}
                 <div
                   style={{
                     display: 'flex',
@@ -563,12 +633,12 @@ export function TraceViewer(props: {
                         border: '1px solid var(--border)',
                       }}
                     >
-                      {s().traceId}
+                      {selectedGenAiTrace()?.traceId ?? s().traceId}
                     </code>
                     <button
                       type="button"
                       class="btn btn-ghost"
-                      onClick={() => copy(s().traceId, 'traceId')}
+                      onClick={() => copy(selectedGenAiTrace()?.traceId ?? s().traceId, 'traceId')}
                       style={{
                         padding: '2px 6px',
                         'font-size': 'var(--fs-2xs)',
@@ -661,7 +731,6 @@ export function TraceViewer(props: {
                   </div>
                 </div>
 
-                {/* badge */}
                 <div
                   style={{
                     display: 'flex',
@@ -714,67 +783,196 @@ export function TraceViewer(props: {
             )}
           </Show>
 
-          {/* spans timeline */}
-          <Show when={trace()}>
-            {(t) => (
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                <div style={{ 'font-weight': '600', 'font-size': 'var(--fs-sm)' }}>
-                  Spans · {t().spans.length}{' '}
-                  <span
-                    style={{
-                      color: 'var(--fg-faint)',
-                      'font-weight': '400',
-                      'font-size': 'var(--fs-xs)',
-                    }}
-                  >
-                    (OTel + tool timeline)
-                  </span>
-                </div>
-                <Show when={t().spans.length === 0}>
-                  <div
-                    style={{
-                      color: 'var(--fg-muted)',
-                      'font-size': 'var(--fs-xs)',
-                      padding: '8px',
-                      border: '1px dashed var(--border)',
-                      'border-radius': 'var(--r-md)',
-                    }}
-                  >
-                    No spans yet — run a prompt to generate a trace.
-                  </div>
-                </Show>
+          {/* Deterministic Trace Replay & Cost Projection */}
+          <Show when={selectedGenAiTrace()}>
+            {(gt) => (
+              <div class="mira-replay-panel">
                 <div
                   style={{
                     display: 'flex',
-                    'flex-direction': 'column',
-                    gap: '6px',
-                    'max-height': '220px',
-                    overflow: 'auto',
-                    padding: '2px',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                    gap: '8px',
+                    'flex-wrap': 'wrap',
                   }}
                 >
-                  <For each={t().spans.slice(0, 50)}>
-                    {(sp) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          gap: '8px',
-                          'align-items': 'center',
-                          padding: '6px 8px',
-                          border: '1px solid var(--border)',
-                          'border-radius': 'var(--r-md)',
-                          background:
-                            sp.status === 'error'
-                              ? 'color-mix(in srgb, var(--danger) 6%, var(--bg-app))'
-                              : 'var(--bg-app)',
-                          'font-size': 'var(--fs-xs)',
-                        }}
-                      >
+                  <span style={{ 'font-weight': '700', color: 'var(--fg)' }}>
+                    GenAI Trace Replay
+                  </span>
+                  <Show when={genAiTraces().length > 1}>
+                    <select
+                      value={gt().traceId}
+                      onChange={(e) => {
+                        setSelectedGenAiId(e.currentTarget.value)
+                        setReplayReport(null)
+                      }}
+                      aria-label="Select recorded GenAI trace"
+                      style={{
+                        padding: '3px 7px',
+                        'border-radius': 'var(--r-sm)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-surface)',
+                        color: 'var(--fg)',
+                        'font-size': 'var(--fs-2xs)',
+                        'font-family': 'var(--font-mono)',
+                      }}
+                    >
+                      <For each={genAiTraces()}>
+                        {(tr) => (
+                          <option value={tr.traceId}>
+                            {tr.traceId.slice(0, 12)} · {tr.model} · ${tr.costUSD.toFixed(4)}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                  <input
+                    type="text"
+                    value={overrideModel()}
+                    onInput={(e) => setOverrideModel(e.currentTarget.value)}
+                    placeholder={`Override model (default: ${gt().model})`}
+                    aria-label="Replay model override"
+                    style={{
+                      flex: '1',
+                      'min-width': '180px',
+                      padding: '5px 8px',
+                      'border-radius': 'var(--r-sm)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--fg)',
+                      'font-size': 'var(--fs-xs)',
+                      'font-family': 'var(--font-mono)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-solid"
+                    disabled={replaying() || !gt().hasReplaySnapshot}
+                    onClick={() => void runReplay()}
+                    style={{ padding: '5px 12px', 'font-size': 'var(--fs-xs)' }}
+                  >
+                    {replaying() ? 'Replaying…' : 'Replay Trace'}
+                  </button>
+                </div>
+                <Show when={!gt().hasReplaySnapshot}>
+                  <div class="mira-meta-inline">
+                    Snapshot not captured for this trace — send a turn to capture a deterministic replay bundle.
+                  </div>
+                </Show>
+                <Show when={replayReport()}>
+                  {(rep) => (
+                    <div
+                      class="tabular-nums"
+                      style={{
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '6px',
+                        'padding-top': '6px',
+                        'border-top': '1px solid var(--border)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                        <span
+                          class={
+                            rep().deterministicMatch
+                              ? 'mira-trace-status-tag mira-trace-status-tag-ok'
+                              : 'mira-trace-status-tag mira-trace-status-tag-warn'
+                          }
+                        >
+                          {rep().deterministicMatch ? 'deterministic match' : 'diverged'}
+                        </span>
+                        <span class="mira-meta-inline">
+                          {rep().originalModel} → {rep().replayModel}
+                        </span>
+                        <span class="mira-meta-inline">
+                          ${rep().originalCostUSD.toFixed(4)} → ${rep().projectedCostUSD.toFixed(4)} (
+                          {rep().costDeltaUSD >= 0 ? '+' : ''}${rep().costDeltaUSD.toFixed(4)})
+                        </span>
+                      </div>
+                      <For each={rep().steps.slice(0, 8)}>
+                        {(st) => (
+                          <div class={st.isError ? 'mira-row-hairline mira-row-hairline-error' : 'mira-row-hairline'}>
+                            <span class="mira-meta-inline">#{st.step}</span>
+                            <span style={{ 'font-family': 'var(--font-mono)', 'font-weight': '600', flex: '1' }}>
+                              {st.tool}
+                            </span>
+                            <span class="mira-meta-inline">{st.durationMs}ms</span>
+                            <span
+                              class={
+                                st.isError
+                                  ? 'mira-trace-status-tag mira-trace-status-tag-err'
+                                  : 'mira-trace-status-tag mira-trace-status-tag-ok'
+                              }
+                            >
+                              {st.isError ? 'error' : 'matched'}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            )}
+          </Show>
+
+          {/* Proportional OTel + GenAI span waterfall */}
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+            <div style={{ 'font-weight': '600', 'font-size': 'var(--fs-sm)' }}>
+              Spans · {waterfallBounds().spans.length}{' '}
+              <span class="mira-meta-inline">(GenAI & tool waterfall)</span>
+            </div>
+            <Show when={waterfallBounds().spans.length === 0}>
+              <div
+                style={{
+                  color: 'var(--fg-muted)',
+                  'font-size': 'var(--fs-xs)',
+                  padding: '8px',
+                  border: '1px dashed var(--border)',
+                  'border-radius': 'var(--r-md)',
+                }}
+              >
+                No spans yet — run a prompt to generate a trace.
+              </div>
+            </Show>
+            <div
+              style={{
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '6px',
+                'max-height': '240px',
+                overflow: 'auto',
+                padding: '2px',
+              }}
+            >
+              <For each={waterfallBounds().spans.slice(0, 50)}>
+                {(sp) => {
+                  const bounds = waterfallBounds()
+                  const leftPct = Math.max(
+                    0,
+                    Math.min(96, ((sp.startMs - bounds.start) / bounds.totalMs) * 100),
+                  )
+                  const widthPct = Math.max(
+                    3,
+                    Math.min(100 - leftPct, (sp.durationMs / bounds.totalMs) * 100),
+                  )
+                  return (
+                    <div
+                      class={
+                        sp.status === 'error'
+                          ? 'mira-row-hairline mira-row-hairline-error'
+                          : 'mira-row-hairline'
+                      }
+                      style={{ 'flex-direction': 'column', 'align-items': 'stretch', gap: '2px' }}
+                    >
+                      <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
                         <span
                           style={{
-                            width: '8px',
-                            height: '8px',
-                            'border-radius': '50%',
+                            width: '7px',
+                            height: '7px',
+                            'border-radius': '2px',
                             background: sp.status === 'error' ? 'var(--danger)' : 'var(--ok)',
                             'flex-shrink': '0',
                           }}
@@ -792,32 +990,38 @@ export function TraceViewer(props: {
                         >
                           {sp.name}
                         </span>
+                        <Show when={sp.model}>
+                          <span class="mira-meta-inline">{sp.model}</span>
+                        </Show>
+                        <span class="mira-meta-inline">{sp.durationMs}ms</span>
                         <span
-                          style={{
-                            color: 'var(--fg-muted)',
-                            'font-family': 'var(--font-mono)',
-                            'font-size': 'var(--fs-2xs)',
-                          }}
-                        >
-                          {sp.durationMs ?? (sp.endMs && sp.startMs ? sp.endMs - sp.startMs : 0)}ms
-                        </span>
-                        <span
-                          style={{
-                            color: sp.status === 'error' ? 'var(--danger)' : 'var(--fg-faint)',
-                            'font-size': 'var(--fs-2xs)',
-                          }}
+                          class={
+                            sp.status === 'error'
+                              ? 'mira-trace-status-tag mira-trace-status-tag-err'
+                              : 'mira-trace-status-tag'
+                          }
                         >
                           {sp.status}
                         </span>
                       </div>
-                    )}
-                  </For>
-                </div>
-              </div>
-            )}
-          </Show>
+                      <div class="mira-trace-waterfall-track" aria-hidden="true">
+                        <div
+                          class={
+                            sp.status === 'error'
+                              ? 'mira-trace-waterfall-fill mira-trace-waterfall-fill-error'
+                              : 'mira-trace-waterfall-fill'
+                          }
+                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )
+                }}
+              </For>
+            </div>
+          </div>
 
-          {/* DAG / wave timeline (orchestrate jobs) — reuses the spans row UI */}
+          {/* DAG / wave timeline */}
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
             <div
               style={{
@@ -829,15 +1033,7 @@ export function TraceViewer(props: {
             >
               <div style={{ 'font-weight': '600', 'font-size': 'var(--fs-sm)' }}>
                 DAG runs · {(jobs() ?? []).length}{' '}
-                <span
-                  style={{
-                    color: 'var(--fg-faint)',
-                    'font-weight': '400',
-                    'font-size': 'var(--fs-xs)',
-                  }}
-                >
-                  (waves + nodes)
-                </span>
+                <span class="mira-meta-inline">(waves + nodes)</span>
               </div>
               <Show when={runningJobs().length > 0}>
                 <button
@@ -850,7 +1046,7 @@ export function TraceViewer(props: {
                     padding: '4px 10px',
                     'font-size': 'var(--fs-xs)',
                     border: '1px solid var(--danger-border)',
-                    'border-radius': 'var(--r-full)',
+                    'border-radius': 'var(--r-sm)',
                   }}
                 >
                   {cancelling() === 'all' ? 'Cancelling…' : `Cancel all (${runningJobs().length})`}
@@ -886,19 +1082,11 @@ export function TraceViewer(props: {
                 {(job) => (
                   <div
                     role="listitem"
-                    style={{
-                      display: 'flex',
-                      gap: '8px',
-                      'align-items': 'center',
-                      padding: '6px 8px',
-                      border: '1px solid var(--border)',
-                      'border-radius': 'var(--r-md)',
-                      background:
-                        job.status === 'failed'
-                          ? 'color-mix(in srgb, var(--danger) 6%, var(--bg-app))'
-                          : 'var(--bg-app)',
-                      'font-size': 'var(--fs-xs)',
-                    }}
+                    class={
+                      job.status === 'failed'
+                        ? 'mira-row-hairline mira-row-hairline-error'
+                        : 'mira-row-hairline'
+                    }
                   >
                     <span
                       class={job.status === 'running' ? 'dot dot-pulse' : 'dot'}
@@ -931,16 +1119,10 @@ export function TraceViewer(props: {
                         >
                           {taskIDOf(job)}
                         </span>
-                        <span
-                          style={{
-                            color: 'var(--fg-faint)',
-                            'font-size': 'var(--fs-2xs)',
-                            'flex-shrink': '0',
-                          }}
-                        >
+                        <span class="mira-meta-inline" style={{ 'flex-shrink': '0' }}>
                           {job.agent ?? 'general'}
                         </span>
-                        <span class={dagPill(job.status)} style={{ 'flex-shrink': '0' }}>
+                        <span class={dagTagClass(job.status)} style={{ 'flex-shrink': '0' }}>
                           {job.status}
                         </span>
                       </span>
@@ -969,7 +1151,7 @@ export function TraceViewer(props: {
                           padding: '4px 8px',
                           'font-size': 'var(--fs-xs)',
                           border: '1px solid var(--danger-border)',
-                          'border-radius': 'var(--r-full)',
+                          'border-radius': 'var(--r-sm)',
                           'flex-shrink': '0',
                         }}
                       >
@@ -998,6 +1180,7 @@ export function TraceViewer(props: {
                 }}
               >
                 <table
+                  class="tabular-nums"
                   style={{
                     width: '100%',
                     'border-collapse': 'collapse',
@@ -1050,17 +1233,11 @@ export function TraceViewer(props: {
                           </td>
                           <td style={{ padding: '6px 8px' }}>
                             <span
-                              style={{
-                                padding: '1px 6px',
-                                'border-radius': '999px',
-                                'font-size': 'var(--fs-2xs)',
-                                'font-weight': '600',
-                                background: m.isError
-                                  ? 'color-mix(in srgb, var(--danger) 12%, transparent)'
-                                  : 'color-mix(in srgb, var(--ok) 12%, transparent)',
-                                color: m.isError ? 'var(--danger)' : 'var(--ok)',
-                                border: `1px solid ${m.isError ? 'var(--danger)' : 'var(--ok)'}`,
-                              }}
+                              class={
+                                m.isError
+                                  ? 'mira-trace-status-tag mira-trace-status-tag-err'
+                                  : 'mira-trace-status-tag mira-trace-status-tag-ok'
+                              }
                             >
                               {m.isError ? `error${m.errorKind ? `: ${m.errorKind}` : ''}` : 'ok'}
                             </span>
@@ -1090,7 +1267,6 @@ export function TraceViewer(props: {
           </Show>
         </div>
 
-        {/* footer */}
         <div
           style={{
             padding: '10px 16px',

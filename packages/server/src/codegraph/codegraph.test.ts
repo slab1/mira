@@ -359,3 +359,82 @@ describe('analyzeRemovalSafety', () => {
     expect(r.checked).toContain('entry-point naming heuristic')
   })
 })
+
+// ── TS Compiler AST, PageRank Repo Map & Blast Radius ───────────────
+
+describe('Precision Code Brain — AST v2, PageRank Repo Map & Impact Analysis', () => {
+  test('extracts class methods, template-expression calls, JSX components, and dynamic imports', () => {
+    const pf = parseFile(
+      'src/panel.tsx',
+      `import { Badge } from './badge'
+export class Widget {
+  renderLabel(x: number) {
+    return \`val:\${formatVal(x)}\`
+  }
+}
+export function Panel() {
+  void import('./lazy')
+  return <Badge />
+}
+`,
+    )
+    expect(pf.symbols.map((s) => `${s.kind}:${s.name}`)).toContain('method:Widget.renderLabel')
+    expect(pf.imports.some((i) => i.specifier === './lazy')).toBe(true)
+    expect(pf.calls.some((c) => c.name === 'formatVal')).toBe(true)
+    expect(pf.calls.some((c) => c.name === 'Badge')).toBe(true)
+  })
+
+  test('generateRepoMap ranks focusFiles higher within token budget', async () => {
+    const { graph } = makeGraph()
+    await graph.buildGraph()
+    const map = graph.generateRepoMap({ focusFiles: ['src/b.ts'], maxTokens: 800 })
+    expect(map.totalFiles).toBe(3)
+    expect(map.includedFiles).toBe(3)
+    expect(map.estimatedTokens).toBeLessThanOrEqual(800)
+    expect(map.files[0]!.file).toBe('src/b.ts')
+    expect(map.rendered).toContain('src/b.ts')
+  })
+
+  test('analyzeImpact separates production files from impacted test suites', async () => {
+    writeFileSync(
+      join(dir, 'src/a.test.ts'),
+      `import { helper } from './a'\nhelper(2)\n`,
+    )
+    const { graph } = makeGraph()
+    await graph.buildGraph()
+    const impact = graph.analyzeImpact('src/a.ts')
+    expect(impact.impactedProdFiles.map((e) => e.file)).toEqual(['src/b.ts', 'src/c.ts'])
+    expect(impact.impactedTestFiles.map((e) => e.file)).toEqual(['src/a.test.ts'])
+    expect(impact.riskTier).toBe('medium')
+    expect(impact.recommendedTestCommand).toContain('src/a.test.ts')
+  })
+
+  test('getRepoMap and analyzeImpact tools execute cleanly via registry', async () => {
+    const { tools: impactTools } = await import('../tools/codegraph-impact.js')
+    const db = createDatabase(':memory:')
+    const deps = {
+      db,
+      bus: { subscribe: () => {}, publish: () => {} } as unknown as RegistryDeps['bus'],
+      permissions: {} as RegistryDeps['permissions'],
+      gateway: {} as RegistryDeps['gateway'],
+    } as RegistryDeps
+    const reg = new ToolRegistry(deps)
+    for (const t of impactTools as ToolDef[]) reg.register(t)
+
+    const mapOut = (await reg.execute(
+      'getRepoMap',
+      { focusFiles: ['src/a.ts'], maxTokens: 600 },
+      ctx(db, dir),
+    )) as { includedFiles: number; rendered: string }
+    expect(mapOut.includedFiles).toBe(3)
+    expect(mapOut.rendered).toContain('helper')
+
+    const impactOut = (await reg.execute(
+      'analyzeImpact',
+      { filePath: 'src/a.ts' },
+      ctx(db, dir),
+    )) as { impactedProdFiles: Array<{ file: string }> }
+    expect(impactOut.impactedProdFiles.map((e) => e.file)).toEqual(['src/b.ts', 'src/c.ts'])
+  })
+})
+

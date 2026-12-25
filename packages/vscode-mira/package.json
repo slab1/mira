@@ -76,6 +76,14 @@
       {
         "command": "mira.l5Leases",
         "title": "Mira: Inspect / Revoke L5 Leases"
+      },
+      {
+        "command": "mira.impactAnalysis",
+        "title": "Mira: Analyze File Blast Radius"
+      },
+      {
+        "command": "mira.replayTrace",
+        "title": "Mira: Replay Trace"
       }
     ],
     "configuration": {

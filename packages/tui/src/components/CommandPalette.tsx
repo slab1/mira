@@ -1,17 +1,15 @@
-// @ts-nocheck
 /**
- * CommandPalette — TUI command mode (keyboard-first rebuild)
+ * CommandPalette — TUI Command OS (keyboard-first rebuild)
  *
  * - Fuzzy search, arrow keys, Enter to execute, Esc to close
  * - Focus trap, Tab navigation within palette
- * - Triggered by : or Ctrl+P
- * - Respects NO_COLOR / TERM=dumb
+ * - Triggered by :, Ctrl+K, or Ctrl+P
+ * - Obsidian & Metallic Gold styling
  */
 
 import { createSignal, createMemo, createEffect, onCleanup, For, Show } from 'solid-js'
-import type { SettingsStore } from '../stores/settings'
+import type { SettingsStore, CommandEntry } from '../stores/settings'
 import { rpc } from '../rpc/client'
-import type { CommandEntry } from '../stores/settings'
 
 type Props = {
   open: boolean
@@ -19,8 +17,6 @@ type Props = {
   onExecute: (cmd: string) => void
   settings?: SettingsStore
 }
-
-// ── Fuzzy ──────────────────────────────────────────────────────────
 
 export function fuzzyScore(query: string, target: string): number {
   const q = query.toLowerCase()
@@ -164,7 +160,6 @@ export default function CommandPalette(props: Props) {
     props.onClose()
   }
 
-  // ── Keyboard: focus trap + nav ──────────────────────────────────
   const onKeyDown = (e: KeyboardEvent) => {
     const items = filtered()
     if (e.key === 'Escape') {
@@ -181,17 +176,15 @@ export default function CommandPalette(props: Props) {
         const last = focusable[focusable.length - 1]
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault()
-          last.focus()
+          last?.focus()
         } else if (!e.shiftKey && document.activeElement === last) {
           e.preventDefault()
-          first.focus()
+          first?.focus()
         }
         return
       }
     }
-    // Arrow nav — also handle j/k
     if (e.key === 'ArrowDown' || e.key === 'j') {
-      // Only if not typing in input with cursor movement
       if (e.target === inputRef && e.key === 'j') return
       e.preventDefault()
       setIndex((i) => (items.length === 0 ? 0 : (i + 1) % items.length))
@@ -219,7 +212,6 @@ export default function CommandPalette(props: Props) {
     }
   }
 
-  // Attach/detach listener when open changes
   createEffect(() => {
     if (props.open) {
       setQuery('')
@@ -227,7 +219,6 @@ export default function CommandPalette(props: Props) {
       queueMicrotask(() => inputRef?.focus())
       window.addEventListener('keydown', onKeyDown)
       void ensureCommands()
-      // Prevent body scroll
       const prev = document.body.style.overflow
       document.body.style.overflow = 'hidden'
       onCleanup(() => {
@@ -240,16 +231,15 @@ export default function CommandPalette(props: Props) {
 
   onCleanup(() => window.removeEventListener('keydown', onKeyDown))
 
-  // Global Ctrl+P / Cmd+P + : listener
   createEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const isModP = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p'
-      if (isModP) {
+      const key = e.key.toLowerCase()
+      const isModShortcut = (e.ctrlKey || e.metaKey) && (key === 'p' || key === 'k')
+      if (isModShortcut) {
         e.preventDefault()
         if (props.open) props.onClose()
         else window.dispatchEvent(new CustomEvent('mira:open-palette'))
       }
-      // : opens palette when not typing
       if (!props.open && e.key === ':' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const tag = (e.target as HTMLElement)?.tagName?.toLowerCase()
         const isTyping =
@@ -273,7 +263,7 @@ export default function CommandPalette(props: Props) {
         style={{
           position: 'fixed',
           inset: '0',
-          background: 'rgba(0,0,0,0.7)',
+          background: 'rgba(0,0,0,0.72)',
           display: 'flex',
           'align-items': 'flex-start',
           'justify-content': 'center',
@@ -291,10 +281,10 @@ export default function CommandPalette(props: Props) {
           tabindex={-1}
           style={{
             width: 'min(560px, 92vw)',
-            'border-radius': '12px',
-            background: '#0f1117',
+            'border-radius': '10px',
+            background: '#07090e',
             border: '1px solid rgba(255,255,255,0.12)',
-            'box-shadow': '0 16px 48px rgba(0,0,0,0.55)',
+            'box-shadow': '0 16px 48px rgba(0,0,0,0.6)',
             overflow: 'hidden',
             color: '#e5e7eb',
           }}
@@ -306,13 +296,11 @@ export default function CommandPalette(props: Props) {
               'align-items': 'center',
               gap: '10px',
               padding: '12px 14px',
-              border: '1px solid rgba(255,255,255,0.08)',
-              'border-left': 'none',
-              'border-right': 'none',
-              background: 'rgba(255,255,255,0.02)',
+              'border-bottom': '1px solid rgba(255,255,255,0.08)',
+              background: '#0d1118',
             }}
           >
-            <span style={{ 'font-size': '16px' }} aria-hidden="true">
+            <span style={{ 'font-size': '15px', color: '#e5b842' }} aria-hidden="true">
               ⌘
             </span>
             <input
@@ -335,7 +323,18 @@ export default function CommandPalette(props: Props) {
                 'font-size': '14px',
               }}
             />
-            <span style={{ 'font-size': '11px', opacity: '0.5' }}>ESC to close</span>
+            <span
+              style={{
+                'font-size': '10px',
+                'font-family': 'ui-monospace, monospace',
+                padding: '2px 6px',
+                'border-radius': '4px',
+                border: '1px solid rgba(255,255,255,0.14)',
+                color: '#9ca3af',
+              }}
+            >
+              ESC
+            </span>
           </div>
 
           <div
@@ -359,7 +358,7 @@ export default function CommandPalette(props: Props) {
                       }}
                     >
                       No commands match “{query()}” — try{' '}
-                      <code style={{ 'font-family': 'ui-monospace' }}>/</code> to see all.
+                      <code style={{ 'font-family': 'ui-monospace, monospace' }}>/</code> to see all.
                     </div>
                   }
                 >
@@ -392,11 +391,11 @@ export default function CommandPalette(props: Props) {
                         'align-items': 'center',
                         gap: '10px',
                         padding: '10px 12px',
-                        'border-radius': '8px',
+                        'border-radius': '6px',
                         cursor: 'pointer',
-                        background: active() ? 'rgba(99,102,241,0.18)' : 'transparent',
+                        background: active() ? 'rgba(229,184,66,0.16)' : 'transparent',
                         border: active()
-                          ? '1px solid rgba(99,102,241,0.35)'
+                          ? '1px solid rgba(229,184,66,0.40)'
                           : '1px solid transparent',
                         outline: 'none',
                       }}
@@ -414,7 +413,7 @@ export default function CommandPalette(props: Props) {
                           style={{
                             'font-family': 'ui-monospace, monospace',
                             'font-weight': '700',
-                            color: '#a5b4fc',
+                            color: '#f5d77f',
                           }}
                         >
                           {cmd.name}
@@ -428,11 +427,12 @@ export default function CommandPalette(props: Props) {
                       <span
                         style={{
                           'font-size': '10px',
+                          'font-family': 'ui-monospace, monospace',
                           padding: '2px 6px',
-                          'border-radius': '999px',
-                          background: 'rgba(255,255,255,0.08)',
+                          'border-radius': '4px',
+                          background: 'rgba(255,255,255,0.05)',
                           border: '1px solid rgba(255,255,255,0.12)',
-                          opacity: '0.7',
+                          color: '#9ca3af',
                         }}
                       >
                         {cmd.source}
@@ -441,7 +441,7 @@ export default function CommandPalette(props: Props) {
                         style={{
                           'font-size': '11px',
                           opacity: '0.45',
-                          'font-family': 'ui-monospace',
+                          'font-family': 'ui-monospace, monospace',
                         }}
                       >
                         {i() + 1}
@@ -458,21 +458,19 @@ export default function CommandPalette(props: Props) {
               padding: '8px 12px',
               'border-top': '1px solid rgba(255,255,255,0.06)',
               'font-size': '11px',
-              opacity: '0.55',
+              opacity: '0.6',
               display: 'flex',
               'justify-content': 'space-between',
             }}
           >
             <span>↑↓ / j/k navigate · Enter execute · 1-9 quick pick · Esc close</span>
-            <span>{filtered().length} results · : or ⌘P to open</span>
+            <span>{filtered().length} results · :, ⌘K or ⌘P</span>
           </div>
         </div>
       </div>
     </Show>
   )
 }
-
-// ── Inline slash autocomplete (for App.tsx composer) ──────────────
 
 export function SlashAutocomplete(props: {
   query: string
@@ -496,10 +494,10 @@ export function SlashAutocomplete(props: {
           left: '0',
           right: '0',
           'margin-bottom': '8px',
-          background: '#0f1117',
+          background: '#07090e',
           border: '1px solid rgba(255,255,255,0.12)',
-          'border-radius': '10px',
-          'box-shadow': '0 12px 32px rgba(0,0,0,0.45)',
+          'border-radius': '8px',
+          'box-shadow': '0 12px 32px rgba(0,0,0,0.55)',
           overflow: 'hidden',
           'z-index': '20',
         }}
@@ -541,12 +539,12 @@ export function SlashAutocomplete(props: {
                     'align-items': 'center',
                     gap: '10px',
                     padding: '8px 10px',
-                    'border-radius': '8px',
+                    'border-radius': '6px',
                     border:
                       selected() === i()
-                        ? '1px solid rgba(99,102,241,0.35)'
+                        ? '1px solid rgba(229,184,66,0.40)'
                         : '1px solid transparent',
-                    background: selected() === i() ? 'rgba(99,102,241,0.18)' : 'transparent',
+                    background: selected() === i() ? 'rgba(229,184,66,0.16)' : 'transparent',
                     cursor: 'pointer',
                     'text-align': 'left',
                     width: '100%',
@@ -567,7 +565,7 @@ export function SlashAutocomplete(props: {
                         'font-family': 'ui-monospace, monospace',
                         'font-size': '13px',
                         'font-weight': '600',
-                        color: '#a5b4fc',
+                        color: '#f5d77f',
                       }}
                     >
                       {cmd.name}
@@ -590,9 +588,10 @@ export function SlashAutocomplete(props: {
                   <span
                     style={{
                       'font-size': '10px',
+                      'font-family': 'ui-monospace, monospace',
                       padding: '2px 6px',
-                      'border-radius': '999px',
-                      background: 'rgba(255,255,255,0.08)',
+                      'border-radius': '4px',
+                      background: 'rgba(255,255,255,0.05)',
                       border: '1px solid rgba(255,255,255,0.12)',
                       color: 'rgba(229,231,235,0.7)',
                       'flex-shrink': '0',

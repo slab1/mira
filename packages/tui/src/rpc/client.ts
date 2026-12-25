@@ -344,6 +344,76 @@ export type TraceData = {
   } | null
 }
 
+export type GenAITraceSummary = {
+  traceId: string
+  sessionId?: string
+  agent?: string
+  model: string
+  operationName: string
+  startMs: number
+  endMs?: number
+  durationMs?: number
+  inputTokens: number
+  outputTokens: number
+  costUSD: number
+  status: 'ok' | 'error' | 'running'
+  scrubbed: boolean
+  captureContent: boolean
+  hasReplaySnapshot: boolean
+  spans: Array<{
+    spanId: string
+    traceId: string
+    parentSpanId?: string
+    name: string
+    operationName: string
+    startMs: number
+    endMs?: number
+    durationMs?: number
+    status: 'ok' | 'error'
+    error?: string
+    attributes: Record<string, JsonValue>
+  }>
+}
+
+export type TraceReplayReport = {
+  traceId: string
+  sessionId: string
+  originalModel: string
+  replayModel: string
+  deterministicMatch: boolean
+  originalCostUSD: number
+  projectedCostUSD: number
+  costDeltaUSD: number
+  inputTokens: number
+  outputTokens: number
+  totalSteps: number
+  errorSteps: number
+  gitHead?: string | null
+  retrievedMemoryIds: string[]
+  steps: Array<{
+    step: number
+    tool: string
+    matchedOriginal: boolean
+    isError: boolean
+    durationMs: number
+    argsSummary: JsonValue
+    outputPreview?: JsonValue
+  }>
+  replayedAt: number
+  mode: 'deterministic-dry-run' | 'model-projection'
+}
+
+export type BlastRadiusResponse = {
+  cwd: string
+  file: string
+  targets: string[]
+  riskTier: 'low' | 'medium' | 'high'
+  impactedProdFiles: Array<{ file: string; distance: number; isTest: boolean }>
+  impactedTestFiles: Array<{ file: string; distance: number; isTest: boolean }>
+  exportedSymbolCallers: Array<{ symbol: string; definedIn: string; callers: string[] }>
+  recommendedTestCommand: string | null
+}
+
 export type ModelEval = {
   model: string
   score: number
@@ -1248,6 +1318,29 @@ export const rpc = {
   },
   getTrace: (sessionID: string) =>
     req<TraceData>(`/learning/trace?sessionID=${encodeURIComponent(sessionID)}`),
+  listTelemetryTraces: (sessionID?: string, limit = 25) => {
+    const q = new URLSearchParams()
+    if (sessionID) q.set('sessionID', sessionID)
+    q.set('limit', String(limit))
+    return req<{ traces: GenAITraceSummary[]; count: number }>(`/telemetry/traces?${q.toString()}`)
+  },
+  replayTrace: (traceId: string, overrideModel?: string) =>
+    req<TraceReplayReport>(`/telemetry/traces/${encodeURIComponent(traceId)}/replay`, {
+      method: 'POST',
+      body: JSON.stringify(overrideModel ? { overrideModel } : {}),
+    }),
+  getWorkspaceImpact: (file: string, cwd?: string) => {
+    const q = new URLSearchParams({ file })
+    if (cwd) q.set('cwd', cwd)
+    return req<BlastRadiusResponse>(`/workspace/impact?${q.toString()}`)
+  },
+  getRepoMap: (cwd?: string, maxTokens = 1800) => {
+    const q = new URLSearchParams({ maxTokens: String(maxTokens) })
+    if (cwd) q.set('cwd', cwd)
+    return req<{ cwd: string; totalFiles: number; includedFiles: number; rendered: string }>(
+      `/workspace/repo-map?${q.toString()}`,
+    )
+  },
 
   // ── Eval Badge (P1-4) — per-model eval (GET /eval/model/:model) ──
   getModelEval: (model: string): Promise<ModelEval> =>

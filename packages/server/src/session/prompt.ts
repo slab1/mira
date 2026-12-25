@@ -78,6 +78,8 @@ import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
+import type { ReplayToolCallEntry } from '../telemetry/genai-tracer.js'
+import { getCostTracker } from '../cost/tracker.js'
 import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
@@ -2959,8 +2961,13 @@ export class SessionPrompt {
       string,
       { reason: string; tool: string; pattern?: string[] }
     >()
-    const lf = initLangfuse()
-    const trace = lf?.trace?.('session') ?? { update: () => {}, end: () => {} }
+    const lf = initLangfuse(this.deps.db)
+    const trace = lf.trace('agent.turn', {
+      sessionId: sessionID,
+      agent: opts.agent ?? null,
+      model,
+    })
+    const replayToolCalls: ReplayToolCallEntry[] = []
     // usage-learning counters for recordSession at finalize
     const t0 = Date.now()
     let toolCallCount = 0,
@@ -4241,6 +4248,19 @@ export class SessionPrompt {
           let isError = false
           toolCallCount++
           const tTool = Date.now()
+          const spanKind = tc.name.startsWith('mcp__')
+            ? 'mcp.request'
+            : tc.name.includes('codegraph') || tc.name.includes('findCallers') || tc.name.includes('analyze')
+              ? 'codegraph.query'
+              : tc.name === 'bash'
+                ? 'sandbox.exec'
+                : 'tool.call'
+          const toolSpan = trace.span(spanKind, {
+            'gen_ai.operation.name': 'execute_tool',
+            'gen_ai.tool.name': tc.name,
+            'gen_ai.tool.call.id': tc.id,
+            'mira.step': step,
+          })
           try {
             if (this.deps.workspaceManager && sessionWorkspaceId) {
               const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
@@ -4291,11 +4311,31 @@ export class SessionPrompt {
               send('tool_result', { toolCallID: tc.id, name: tc.name, result, isError: true })
             }
           }
+          const toolDurationMs = Date.now() - tTool
+          trace.endSpan(toolSpan, {
+            status: isError ? 'error' : 'ok',
+            ...(isError
+              ? {
+                  error:
+                    typeof (result as Record<string, unknown> | null)?.error === 'string'
+                      ? String((result as Record<string, unknown>).error)
+                      : 'Tool execution failed',
+                }
+              : {}),
+          })
+          replayToolCalls.push({
+            step,
+            tool: tc.name,
+            args: tc.args as JsonValue,
+            result,
+            isError,
+            durationMs: toolDurationMs,
+          })
           if (this.deps.usage) {
             this.deps.usage
               .recordTool({
                 tool: tc.name,
-                durationMs: Date.now() - tTool,
+                durationMs: toolDurationMs,
                 isError,
                 errorKind: isError ? (loopSignal.aborted ? 'aborted' : 'execution') : undefined,
                 sessionID,
@@ -4786,12 +4826,46 @@ export class SessionPrompt {
           (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true),
         playbookProofSettlement,
       )
-      trace.update({ steps: step })
-      trace.end()
-      // Persist per-session spend (tokens observed from provider usage chunks)
+      const turnCostUSD =
+        totalTokensIn || totalTokensOut
+          ? estimateCostUSD(model, totalTokensIn, totalTokensOut)
+          : 0
+      try {
+        lf.tracer.saveReplaySnapshot({
+          traceId: trace.traceId,
+          sessionId: sessionID,
+          model,
+          agent: opts.agent ?? null,
+          systemPrompt,
+          userPrompt: opts.userText,
+          retrievedMemoryIds: [],
+          toolCalls: replayToolCalls,
+          finalOutputPreview: accumulatedText.slice(0, 1200),
+          inputTokens: totalTokensIn,
+          outputTokens: totalTokensOut,
+          costUSD: turnCostUSD,
+        })
+      } catch {}
+      trace.end({
+        inputTokens: totalTokensIn,
+        outputTokens: totalTokensOut,
+        costUSD: turnCostUSD,
+        status: turnHadError ? 'error' : 'ok',
+      })
+      // Persist per-session spend & cost attribution (tokens observed from provider usage chunks)
       if (totalTokensIn || totalTokensOut) {
         try {
-          const costDelta = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+          const costDelta = turnCostUSD
+          try {
+            getCostTracker().attributeModelCost({
+              tenantId: sessionWorkspaceContext?.orgId ?? 'default',
+              model,
+              agent: opts.agent ?? 'default',
+              sessionId: sessionID,
+              inputTokens: totalTokensIn,
+              outputTokens: totalTokensOut,
+            })
+          } catch {}
           this.deps.db.sqlite
             .prepare(
               `UPDATE sessions SET tokens_in = COALESCE(tokens_in, 0) + ?, tokens_out = COALESCE(tokens_out, 0) + ?, cost_usd = COALESCE(cost_usd, 0) + ?, updated_at = ? WHERE id = ?`,

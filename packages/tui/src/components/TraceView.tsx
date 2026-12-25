@@ -1,27 +1,31 @@
-// @ts-nocheck
 /**
- * TraceView — TUI port of web/src/components/TraceViewer.tsx (1119 lines)
+ * TraceView — TUI Trace & GenAI Replay drawer
  *
- * Modal drawer showing: score hero, meta grid, IDs, badge, spans timeline,
- * DAG runs (jobs), tool metrics. Fetches via rpc.getScore / getTrace / listJobs.
- * Dark TUI styling (rgba, no CSS vars) to match Inspector/SettingsView.
+ * Modal drawer showing: Mira Score hero, cost/latency/tool metrics, GenAI trace replay
+ * with model cost delta projection, proportional span waterfall, DAG runs, and tool calls.
+ * Styled in Obsidian & Metallic Gold with hairline borders and tabular numerals.
  */
 
-import { createSignal, createEffect, Show, For, onCleanup } from 'solid-js'
-import { rpc, type Job } from '../rpc/client'
-import type { ScoreData, TraceData } from '../rpc/client'
+import { createSignal, createEffect, createMemo, Show, For, onCleanup } from 'solid-js'
+import {
+  rpc,
+  type GenAITraceSummary,
+  type Job,
+  type ScoreData,
+  type TraceData,
+  type TraceReplayReport,
+} from '../rpc/client'
 
 function scoreColor(score: number): string {
   if (score >= 80) return '#34d399'
-  if (score >= 60) return '#fbbf24'
-  if (score >= 40) return '#f87171'
+  if (score >= 60) return '#e5b842'
   return '#f87171'
 }
 
 function scoreBg(score: number): string {
-  if (score >= 80) return 'rgba(52,211,153,0.15)'
-  if (score >= 60) return 'rgba(251,191,36,0.15)'
-  return 'rgba(248,113,113,0.15)'
+  if (score >= 80) return 'rgba(52,211,153,0.12)'
+  if (score >= 60) return 'rgba(229,184,66,0.14)'
+  return 'rgba(248,113,113,0.12)'
 }
 
 export default function TraceView(props: {
@@ -31,18 +35,21 @@ export default function TraceView(props: {
 }) {
   const [score, setScore] = createSignal<ScoreData | null>(null)
   const [trace, setTrace] = createSignal<TraceData | null>(null)
+  const [genAiTraces, setGenAiTraces] = createSignal<GenAITraceSummary[]>([])
+  const [selectedGenAiId, setSelectedGenAiId] = createSignal('')
+  const [overrideModel, setOverrideModel] = createSignal('')
+  const [replaying, setReplaying] = createSignal(false)
+  const [replayReport, setReplayReport] = createSignal<TraceReplayReport | null>(null)
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const [copied, setCopied] = createSignal<string | null>(null)
 
-  // DAG / jobs
   const [jobs, setJobs] = createSignal<Job[] | null>(null)
   const [jobsLoaded, setJobsLoaded] = createSignal(false)
   const [cancelling, setCancelling] = createSignal<string | null>(null)
 
   let drawerRef: HTMLDivElement | undefined
 
-  // Focus trap + Escape
   createEffect(() => {
     if (!props.open) return
     queueMicrotask(() => drawerRef?.focus())
@@ -51,7 +58,6 @@ export default function TraceView(props: {
         e.preventDefault()
         props.onClose()
       }
-      // Tab trap
       if (e.key === 'Tab' && drawerRef) {
         const focusable = drawerRef.querySelectorAll<HTMLElement>(
           'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
@@ -61,10 +67,10 @@ export default function TraceView(props: {
         const last = focusable[focusable.length - 1]
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault()
-          last.focus()
+          last?.focus()
         } else if (!e.shiftKey && document.activeElement === last) {
           e.preventDefault()
-          first.focus()
+          first?.focus()
         }
       }
     }
@@ -77,7 +83,6 @@ export default function TraceView(props: {
     })
   })
 
-  // Fetch jobs while open
   createEffect(() => {
     const id = props.sessionID
     if (!props.open || !id) {
@@ -86,7 +91,7 @@ export default function TraceView(props: {
       return
     }
     let stopped = false
-    let timer: number | undefined
+    let timer: ReturnType<typeof setInterval> | undefined
     const fetchJobs = async () => {
       try {
         const list = await rpc.listJobs(id)
@@ -102,7 +107,9 @@ export default function TraceView(props: {
       }
     }
     void fetchJobs()
-    timer = window.setInterval(fetchJobs, 3000)
+    timer = setInterval(() => {
+      void fetchJobs()
+    }, 3000)
     onCleanup(() => {
       stopped = true
       if (timer !== undefined) clearInterval(timer)
@@ -127,7 +134,7 @@ export default function TraceView(props: {
   }
 
   function dagDot(status: Job['status']): string {
-    if (status === 'running') return '#fbbf24'
+    if (status === 'running') return '#e5b842'
     if (status === 'completed') return '#34d399'
     if (status === 'failed') return '#f87171'
     return '#6b7280'
@@ -161,31 +168,94 @@ export default function TraceView(props: {
     }
   }
 
-  // Fetch score + trace
   createEffect(() => {
     const id = props.sessionID
     const isOpen = props.open
     if (!isOpen || !id) {
       setScore(null)
       setTrace(null)
+      setGenAiTraces([])
+      setSelectedGenAiId('')
+      setReplayReport(null)
       setError(null)
       return
     }
     setLoading(true)
     setError(null)
+    setReplayReport(null)
     Promise.all([
       rpc.getScore(id).catch((e) => {
         throw new Error(`score: ${String((e as Error).message)}`)
       }),
       rpc.getTrace(id).catch(() => null),
+      rpc.listTelemetryTraces(id, 10).catch(() => ({ traces: [], count: 0 })),
     ])
-      .then(([s, t]) => {
-        setScore(s as ScoreData)
-        if (t) setTrace(t as TraceData)
+      .then(([s, t, tel]) => {
+        setScore(s)
+        if (t) setTrace(t)
+        const list = tel?.traces ?? []
+        setGenAiTraces(list)
+        if (list.length > 0) setSelectedGenAiId(list[0]!.traceId)
       })
       .catch((e) => setError(String((e as Error).message)))
       .finally(() => setLoading(false))
   })
+
+  const selectedGenAiTrace = createMemo(() => {
+    const list = genAiTraces()
+    const id = selectedGenAiId()
+    return list.find((tr) => tr.traceId === id) ?? list[0] ?? null
+  })
+
+  const waterfallBounds = createMemo(() => {
+    const gt = selectedGenAiTrace()
+    if (gt && gt.spans.length > 0) {
+      const start = Math.min(...gt.spans.map((sp) => sp.startMs))
+      const end = Math.max(
+        ...gt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
+      )
+      return {
+        start,
+        totalMs: Math.max(1, end - start),
+        spans: gt.spans.map((sp) => ({
+          name: sp.name,
+          status: sp.status,
+          startMs: sp.startMs,
+          durationMs: sp.durationMs ?? Math.max(0, (sp.endMs ?? sp.startMs) - sp.startMs),
+        })),
+      }
+    }
+    const lt = trace()
+    if (!lt || lt.spans.length === 0) return { start: 0, totalMs: 1, spans: [] }
+    const start = Math.min(...lt.spans.map((sp) => sp.startMs))
+    const end = Math.max(
+      ...lt.spans.map((sp) => sp.endMs ?? sp.startMs + (sp.durationMs ?? 1)),
+    )
+    return {
+      start,
+      totalMs: Math.max(1, end - start),
+      spans: lt.spans.map((sp) => ({
+        name: sp.name,
+        status: sp.status,
+        startMs: sp.startMs,
+        durationMs: sp.durationMs ?? Math.max(0, (sp.endMs ?? sp.startMs) - sp.startMs),
+      })),
+    }
+  })
+
+  async function runReplay() {
+    const gt = selectedGenAiTrace()
+    if (!gt) return
+    setReplaying(true)
+    try {
+      const report = await rpc.replayTrace(gt.traceId, overrideModel().trim() || undefined)
+      setReplayReport(report)
+    } catch (e) {
+      setError(`Replay failed: ${(e as Error).message}`)
+    } finally {
+      setReplaying(false)
+    }
+  }
 
   function copy(text: string, label: string) {
     try {
@@ -201,18 +271,16 @@ export default function TraceView(props: {
 
   return (
     <Show when={props.open}>
-      {/* scrim */}
       <div
         onClick={props.onClose}
         style={{
           position: 'fixed',
           inset: '0',
-          background: 'rgba(0,0,0,0.55)',
+          background: 'rgba(0,0,0,0.65)',
           'z-index': '50',
         }}
         aria-hidden="true"
       />
-      {/* drawer */}
       <div
         ref={drawerRef}
         role="dialog"
@@ -224,10 +292,10 @@ export default function TraceView(props: {
           top: '0',
           right: '0',
           bottom: '0',
-          width: 'min(560px, 92vw)',
-          background: '#0f1117',
+          width: 'min(580px, 92vw)',
+          background: '#07090e',
           'border-left': '1px solid rgba(255,255,255,0.12)',
-          'box-shadow': '-8px 0 32px rgba(0,0,0,0.45)',
+          'box-shadow': '-8px 0 32px rgba(0,0,0,0.55)',
           'z-index': '51',
           display: 'flex',
           'flex-direction': 'column',
@@ -236,7 +304,6 @@ export default function TraceView(props: {
           outline: 'none',
         }}
       >
-        {/* header */}
         <div
           style={{
             display: 'flex',
@@ -248,7 +315,7 @@ export default function TraceView(props: {
           }}
         >
           <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-            <span style={{ 'font-weight': '700', 'font-size': '14px' }}>Trace</span>
+            <span style={{ 'font-weight': '700', 'font-size': '14px' }}>Trace & Replay</span>
             <Show when={props.sessionID}>
               <span
                 style={{
@@ -264,6 +331,21 @@ export default function TraceView(props: {
                 {props.sessionID}
               </span>
             </Show>
+            <Show when={selectedGenAiTrace()?.scrubbed}>
+              <span
+                style={{
+                  padding: '2px 6px',
+                  'border-radius': '4px',
+                  'font-size': '10px',
+                  'font-family': 'ui-monospace, monospace',
+                  border: '1px solid rgba(52,211,153,0.35)',
+                  color: '#6ee7b7',
+                  background: 'rgba(52,211,153,0.10)',
+                }}
+              >
+                PII scrubbed
+              </span>
+            </Show>
           </div>
           <button
             type="button"
@@ -272,8 +354,8 @@ export default function TraceView(props: {
             style={{
               padding: '4px 8px',
               border: '1px solid rgba(255,255,255,0.12)',
-              'border-radius': '6px',
-              background: 'rgba(255,255,255,0.06)',
+              'border-radius': '4px',
+              background: 'rgba(255,255,255,0.05)',
               color: '#9ca3af',
               cursor: 'pointer',
             }}
@@ -282,7 +364,6 @@ export default function TraceView(props: {
           </button>
         </div>
 
-        {/* body */}
         <div
           style={{
             flex: '1',
@@ -315,7 +396,6 @@ export default function TraceView(props: {
           <Show when={score()}>
             {(s) => (
               <>
-                {/* score hero */}
                 <div
                   style={{
                     display: 'flex',
@@ -323,21 +403,22 @@ export default function TraceView(props: {
                     'align-items': 'center',
                     padding: '12px',
                     border: '1px solid rgba(255,255,255,0.08)',
-                    'border-radius': '10px',
+                    'border-radius': '8px',
                     background: scoreBg(s().score),
                   }}
                 >
                   <div
                     style={{
-                      width: '56px',
-                      height: '56px',
-                      'border-radius': '50%',
+                      width: '52px',
+                      height: '52px',
+                      'border-radius': '6px',
                       display: 'flex',
                       'align-items': 'center',
                       'justify-content': 'center',
                       'font-weight': '800',
                       'font-size': '18px',
-                      color: 'white',
+                      'font-family': 'ui-monospace, monospace',
+                      color: '#07090e',
                       background: scoreColor(s().score),
                       'flex-shrink': '0',
                     }}
@@ -359,21 +440,20 @@ export default function TraceView(props: {
                       {s().toolErrors} errors · {s().doomLoops} doom loops · {s().memoryHits} memory
                       hits
                     </div>
-                    <div style={{ 'font-size': '11px', color: '#6b7280' }}>
+                    <div style={{ 'font-size': '11px', color: '#6b7280', 'font-family': 'ui-monospace, monospace' }}>
                       ${Number(s().costUSD ?? s().cost ?? 0).toFixed(4)} · {s().model} ·{' '}
                       {s().durationMs}ms · {s().steps} steps
                     </div>
                   </div>
                 </div>
 
-                {/* meta grid */}
                 <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
                   <div
                     style={{
                       padding: '8px 10px',
                       border: '1px solid rgba(255,255,255,0.08)',
-                      'border-radius': '8px',
-                      background: 'rgba(255,255,255,0.03)',
+                      'border-radius': '6px',
+                      background: '#0d1118',
                     }}
                   >
                     <div
@@ -395,7 +475,7 @@ export default function TraceView(props: {
                     >
                       ${Number(s().costUSD ?? s().cost ?? 0).toFixed(4)}
                     </div>
-                    <div style={{ 'font-size': '10px', color: '#9ca3af' }}>
+                    <div style={{ 'font-size': '10px', color: '#9ca3af', 'font-family': 'ui-monospace, monospace' }}>
                       {s().totalTokensIn} in / {s().totalTokensOut} out
                     </div>
                   </div>
@@ -403,8 +483,8 @@ export default function TraceView(props: {
                     style={{
                       padding: '8px 10px',
                       border: '1px solid rgba(255,255,255,0.08)',
-                      'border-radius': '8px',
-                      background: 'rgba(255,255,255,0.03)',
+                      'border-radius': '6px',
+                      background: '#0d1118',
                     }}
                   >
                     <div
@@ -432,8 +512,8 @@ export default function TraceView(props: {
                     style={{
                       padding: '8px 10px',
                       border: '1px solid rgba(255,255,255,0.08)',
-                      'border-radius': '8px',
-                      background: 'rgba(255,255,255,0.03)',
+                      'border-radius': '6px',
+                      background: '#0d1118',
                     }}
                   >
                     <div
@@ -471,8 +551,8 @@ export default function TraceView(props: {
                     style={{
                       padding: '8px 10px',
                       border: '1px solid rgba(255,255,255,0.08)',
-                      'border-radius': '8px',
-                      background: 'rgba(255,255,255,0.03)',
+                      'border-radius': '6px',
+                      background: '#0d1118',
                     }}
                   >
                     <div
@@ -498,7 +578,6 @@ export default function TraceView(props: {
                   </div>
                 </div>
 
-                {/* IDs */}
                 <div
                   style={{
                     display: 'flex',
@@ -506,8 +585,8 @@ export default function TraceView(props: {
                     gap: '6px',
                     padding: '10px',
                     border: '1px solid rgba(255,255,255,0.08)',
-                    'border-radius': '8px',
-                    background: 'rgba(255,255,255,0.03)',
+                    'border-radius': '6px',
+                    background: '#0d1118',
                   }}
                 >
                   <div
@@ -526,17 +605,17 @@ export default function TraceView(props: {
                         'text-overflow': 'ellipsis',
                         'white-space': 'nowrap',
                         'font-size': '10px',
-                        background: 'rgba(0,0,0,0.25)',
+                        background: 'rgba(0,0,0,0.35)',
                         padding: '2px 6px',
                         'border-radius': '4px',
                         border: '1px solid rgba(255,255,255,0.08)',
                       }}
                     >
-                      {s().traceId}
+                      {selectedGenAiTrace()?.traceId ?? s().traceId}
                     </code>
                     <button
                       type="button"
-                      onClick={() => copy(s().traceId, 'traceId')}
+                      onClick={() => copy(selectedGenAiTrace()?.traceId ?? s().traceId, 'traceId')}
                       style={{
                         padding: '2px 6px',
                         'font-size': '10px',
@@ -566,7 +645,7 @@ export default function TraceView(props: {
                         'text-overflow': 'ellipsis',
                         'white-space': 'nowrap',
                         'font-size': '10px',
-                        background: 'rgba(0,0,0,0.25)',
+                        background: 'rgba(0,0,0,0.35)',
                         padding: '2px 6px',
                         'border-radius': '4px',
                         border: '1px solid rgba(255,255,255,0.08)',
@@ -606,7 +685,7 @@ export default function TraceView(props: {
                         'text-overflow': 'ellipsis',
                         'white-space': 'nowrap',
                         'font-size': '10px',
-                        background: 'rgba(0,0,0,0.25)',
+                        background: 'rgba(0,0,0,0.35)',
                         padding: '2px 6px',
                         'border-radius': '4px',
                         border: '1px solid rgba(255,255,255,0.08)',
@@ -633,105 +712,162 @@ export default function TraceView(props: {
                     </Show>
                   </div>
                 </div>
-
-                {/* badge */}
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: '8px',
-                    'align-items': 'center',
-                    'flex-wrap': 'wrap',
-                  }}
-                >
-                  <span style={{ 'font-size': '11px', color: '#9ca3af' }}>PR badge:</span>
-                  <img
-                    src={rpc.getScoreBadgeUrl(s().sessionID)}
-                    alt={`Mira Score ${s().score}/100`}
-                    style={{ height: '20px', 'border-radius': '3px' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copy(`![Mira Score](${rpc.getScoreBadgeUrl(s().sessionID)})`, 'badge')
-                    }
-                    style={{
-                      padding: '2px 6px',
-                      'font-size': '10px',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      'border-radius': '4px',
-                      background: 'rgba(255,255,255,0.06)',
-                      color: '#9ca3af',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {copied() === 'badge' ? '✓ copied' : 'copy markdown'}
-                  </button>
-                </div>
               </>
             )}
           </Show>
 
-          {/* spans timeline */}
-          <Show when={trace()}>
-            {(t) => (
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                <div style={{ 'font-weight': '600', 'font-size': '12px' }}>
-                  Spans · {t().spans.length}{' '}
-                  <span
-                    style={{
-                      color: '#6b7280',
-                      'font-weight': '400',
-                      'font-size': '11px',
-                    }}
-                  >
-                    (OTel + tool timeline)
-                  </span>
+          <Show when={selectedGenAiTrace()}>
+            {(gt) => (
+              <div
+                style={{
+                  display: 'flex',
+                  'flex-direction': 'column',
+                  gap: '8px',
+                  padding: '10px 12px',
+                  border: '1px solid rgba(229,184,66,0.35)',
+                  'border-radius': '6px',
+                  background: '#0d1118',
+                  'font-size': '11px',
+                }}
+              >
+                <div style={{ 'font-weight': '700', color: '#f5d77f' }}>
+                  GenAI Deterministic Replay
                 </div>
-                <Show when={t().spans.length === 0}>
-                  <div
+                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                  <input
+                    type="text"
+                    value={overrideModel()}
+                    onInput={(e) => setOverrideModel(e.currentTarget.value)}
+                    placeholder={`Override model (default: ${gt().model})`}
+                    aria-label="Replay model override"
                     style={{
-                      color: '#9ca3af',
+                      flex: '1',
+                      'min-width': '180px',
+                      padding: '5px 8px',
+                      'border-radius': '4px',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: '#07090e',
+                      color: '#e5e7eb',
                       'font-size': '11px',
-                      padding: '8px',
-                      border: '1px dashed rgba(255,255,255,0.12)',
-                      'border-radius': '6px',
+                      'font-family': 'ui-monospace, monospace',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={replaying() || !gt().hasReplaySnapshot}
+                    onClick={() => void runReplay()}
+                    style={{
+                      padding: '5px 12px',
+                      'border-radius': '4px',
+                      border: '1px solid rgba(229,184,66,0.5)',
+                      background: 'rgba(229,184,66,0.16)',
+                      color: '#f5d77f',
+                      'font-weight': '600',
+                      cursor: replaying() ? 'wait' : 'pointer',
                     }}
                   >
-                    No spans yet — run a prompt to generate a trace.
-                  </div>
+                    {replaying() ? 'Replaying…' : 'Replay Trace'}
+                  </button>
+                </div>
+                <Show when={replayReport()}>
+                  {(rep) => (
+                    <div
+                      style={{
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '4px',
+                        'padding-top': '6px',
+                        'border-top': '1px solid rgba(255,255,255,0.08)',
+                        'font-family': 'ui-monospace, monospace',
+                      }}
+                    >
+                      <div style={{ color: rep().deterministicMatch ? '#6ee7b7' : '#fbbf24' }}>
+                        {rep().deterministicMatch ? '✓ deterministic match' : '⚠ diverged'} ·{' '}
+                        {rep().originalModel} → {rep().replayModel} · $
+                        {rep().originalCostUSD.toFixed(4)} → ${rep().projectedCostUSD.toFixed(4)}
+                      </div>
+                      <For each={rep().steps.slice(0, 6)}>
+                        {(st) => (
+                          <div style={{ display: 'flex', 'justify-content': 'space-between', color: '#9ca3af' }}>
+                            <span>
+                              #{st.step} {st.tool}
+                            </span>
+                            <span>
+                              {st.durationMs}ms · {st.isError ? 'err' : 'ok'}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  )}
                 </Show>
-                <div
-                  style={{
-                    display: 'flex',
-                    'flex-direction': 'column',
-                    gap: '6px',
-                    'max-height': '220px',
-                    overflow: 'auto',
-                    padding: '2px',
-                  }}
-                >
-                  <For each={t().spans.slice(0, 50)}>
-                    {(sp) => (
-                      <div
-                        style={{
-                          display: 'flex',
-                          gap: '8px',
-                          'align-items': 'center',
-                          padding: '6px 8px',
-                          border: '1px solid rgba(255,255,255,0.08)',
-                          'border-radius': '6px',
-                          background:
-                            sp.status === 'error'
-                              ? 'rgba(248,113,113,0.08)'
-                              : 'rgba(255,255,255,0.03)',
-                          'font-size': '11px',
-                        }}
-                      >
+              </div>
+            )}
+          </Show>
+
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+            <div style={{ 'font-weight': '600', 'font-size': '12px' }}>
+              Spans · {waterfallBounds().spans.length}{' '}
+              <span style={{ color: '#6b7280', 'font-weight': '400', 'font-size': '11px' }}>
+                (GenAI & tool waterfall)
+              </span>
+            </div>
+            <Show when={waterfallBounds().spans.length === 0}>
+              <div
+                style={{
+                  color: '#9ca3af',
+                  'font-size': '11px',
+                  padding: '8px',
+                  border: '1px dashed rgba(255,255,255,0.12)',
+                  'border-radius': '6px',
+                }}
+              >
+                No spans yet — run a prompt to generate a trace.
+              </div>
+            </Show>
+            <div
+              style={{
+                display: 'flex',
+                'flex-direction': 'column',
+                gap: '6px',
+                'max-height': '220px',
+                overflow: 'auto',
+                padding: '2px',
+              }}
+            >
+              <For each={waterfallBounds().spans.slice(0, 50)}>
+                {(sp) => {
+                  const bounds = waterfallBounds()
+                  const leftPct = Math.max(
+                    0,
+                    Math.min(96, ((sp.startMs - bounds.start) / bounds.totalMs) * 100),
+                  )
+                  const widthPct = Math.max(
+                    3,
+                    Math.min(100 - leftPct, (sp.durationMs / bounds.totalMs) * 100),
+                  )
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        'flex-direction': 'column',
+                        gap: '4px',
+                        padding: '6px 8px',
+                        border: '1px solid rgba(255,255,255,0.08)',
+                        'border-radius': '6px',
+                        background:
+                          sp.status === 'error'
+                            ? 'rgba(248,113,113,0.08)'
+                            : '#0d1118',
+                        'font-size': '11px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
                         <span
                           style={{
-                            width: '8px',
-                            height: '8px',
-                            'border-radius': '50%',
+                            width: '7px',
+                            height: '7px',
+                            'border-radius': '2px',
                             background: sp.status === 'error' ? '#f87171' : '#34d399',
                             'flex-shrink': '0',
                           }}
@@ -756,7 +892,7 @@ export default function TraceView(props: {
                             'font-size': '10px',
                           }}
                         >
-                          {sp.durationMs ?? (sp.endMs && sp.startMs ? sp.endMs - sp.startMs : 0)}ms
+                          {sp.durationMs}ms
                         </span>
                         <span
                           style={{
@@ -767,14 +903,34 @@ export default function TraceView(props: {
                           {sp.status}
                         </span>
                       </div>
-                    )}
-                  </For>
-                </div>
-              </div>
-            )}
-          </Show>
+                      <div
+                        style={{
+                          position: 'relative',
+                          height: '4px',
+                          background: 'rgba(255,255,255,0.06)',
+                          'border-radius': '2px',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: '0',
+                            bottom: '0',
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            background: sp.status === 'error' ? '#f87171' : '#e5b842',
+                            'border-radius': '2px',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )
+                }}
+              </For>
+            </div>
+          </div>
 
-          {/* DAG / wave timeline */}
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
             <div
               style={{
@@ -786,13 +942,7 @@ export default function TraceView(props: {
             >
               <div style={{ 'font-weight': '600', 'font-size': '12px' }}>
                 DAG runs · {(jobs() ?? []).length}{' '}
-                <span
-                  style={{
-                    color: '#6b7280',
-                    'font-weight': '400',
-                    'font-size': '11px',
-                  }}
-                >
+                <span style={{ color: '#6b7280', 'font-weight': '400', 'font-size': '11px' }}>
                   (waves + nodes)
                 </span>
               </div>
@@ -805,8 +955,8 @@ export default function TraceView(props: {
                   style={{
                     padding: '4px 10px',
                     'font-size': '11px',
-                    border: '1px solid rgba(248,113,113,0.25)',
-                    'border-radius': '999px',
+                    border: '1px solid rgba(248,113,113,0.35)',
+                    'border-radius': '4px',
                     background: 'rgba(248,113,113,0.10)',
                     color: '#fca5a5',
                     cursor: cancelling() === 'all' ? 'not-allowed' : 'pointer',
@@ -855,15 +1005,15 @@ export default function TraceView(props: {
                       background:
                         job.status === 'failed'
                           ? 'rgba(248,113,113,0.08)'
-                          : 'rgba(255,255,255,0.03)',
+                          : '#0d1118',
                       'font-size': '11px',
                     }}
                   >
                     <span
                       style={{
-                        width: '8px',
-                        height: '8px',
-                        'border-radius': '50%',
+                        width: '7px',
+                        height: '7px',
+                        'border-radius': '2px',
                         background: dagDot(job.status),
                         'flex-shrink': '0',
                       }}
@@ -901,12 +1051,12 @@ export default function TraceView(props: {
                         <span
                           style={{
                             padding: '1px 6px',
-                            'border-radius': '999px',
+                            'border-radius': '4px',
                             'font-size': '10px',
                             'font-weight': '600',
                             background:
                               job.status === 'running'
-                                ? 'rgba(251,191,36,0.15)'
+                                ? 'rgba(229,184,66,0.15)'
                                 : job.status === 'completed'
                                   ? 'rgba(52,211,153,0.15)'
                                   : job.status === 'failed'
@@ -914,13 +1064,13 @@ export default function TraceView(props: {
                                     : 'rgba(255,255,255,0.06)',
                             color:
                               job.status === 'running'
-                                ? '#fbbf24'
+                                ? '#f5d77f'
                                 : job.status === 'completed'
                                   ? '#6ee7b7'
                                   : job.status === 'failed'
                                     ? '#fca5a5'
                                     : '#9ca3af',
-                            border: `1px solid ${job.status === 'running' ? 'rgba(251,191,36,0.25)' : job.status === 'completed' ? 'rgba(52,211,153,0.25)' : 'rgba(255,255,255,0.08)'}`,
+                            border: `1px solid ${job.status === 'running' ? 'rgba(229,184,66,0.35)' : job.status === 'completed' ? 'rgba(52,211,153,0.25)' : 'rgba(255,255,255,0.08)'}`,
                             'flex-shrink': '0',
                           }}
                         >
@@ -950,8 +1100,8 @@ export default function TraceView(props: {
                         style={{
                           padding: '4px 8px',
                           'font-size': '11px',
-                          border: '1px solid rgba(248,113,113,0.25)',
-                          'border-radius': '999px',
+                          border: '1px solid rgba(248,113,113,0.35)',
+                          'border-radius': '4px',
                           background: 'rgba(248,113,113,0.10)',
                           color: '#fca5a5',
                           cursor: cancelling() === job.id ? 'not-allowed' : 'pointer',
@@ -967,7 +1117,6 @@ export default function TraceView(props: {
             </div>
           </div>
 
-          {/* tool metrics table */}
           <Show
             when={
               (score()?.toolMetrics?.length ?? 0) > 0 || (trace()?.toolMetrics?.length ?? 0) > 0
@@ -990,7 +1139,7 @@ export default function TraceView(props: {
                   }}
                 >
                   <thead>
-                    <tr style={{ background: 'rgba(255,255,255,0.03)', 'text-align': 'left' }}>
+                    <tr style={{ background: '#0d1118', 'text-align': 'left' }}>
                       <th
                         style={{
                           padding: '6px 8px',
@@ -1027,28 +1176,25 @@ export default function TraceView(props: {
                     <For each={(score()?.toolMetrics ?? trace()?.toolMetrics ?? []).slice(0, 20)}>
                       {(m) => (
                         <tr style={{ 'border-bottom': '1px solid rgba(255,255,255,0.06)' }}>
-                          <td
-                            style={{ padding: '6px 8px', 'font-family': 'ui-monospace, monospace' }}
-                          >
+                          <td style={{ padding: '6px 8px', 'font-family': 'ui-monospace, monospace' }}>
                             {m.tool}
                           </td>
-                          <td
-                            style={{ padding: '6px 8px', 'font-family': 'ui-monospace, monospace' }}
-                          >
+                          <td style={{ padding: '6px 8px', 'font-family': 'ui-monospace, monospace' }}>
                             {m.durationMs}ms
                           </td>
                           <td style={{ padding: '6px 8px' }}>
                             <span
                               style={{
                                 padding: '1px 6px',
-                                'border-radius': '999px',
+                                'border-radius': '4px',
                                 'font-size': '10px',
                                 'font-weight': '600',
+                                'font-family': 'ui-monospace, monospace',
                                 background: m.isError
                                   ? 'rgba(248,113,113,0.15)'
                                   : 'rgba(52,211,153,0.15)',
                                 color: m.isError ? '#fca5a5' : '#6ee7b7',
-                                border: `1px solid ${m.isError ? 'rgba(248,113,113,0.25)' : 'rgba(52,211,153,0.25)'}`,
+                                border: `1px solid ${m.isError ? 'rgba(248,113,113,0.35)' : 'rgba(52,211,153,0.35)'}`,
                               }}
                             >
                               {m.isError ? `error${m.errorKind ? `: ${m.errorKind}` : ''}` : 'ok'}
@@ -1079,7 +1225,6 @@ export default function TraceView(props: {
           </Show>
         </div>
 
-        {/* footer */}
         <div
           style={{
             padding: '10px 16px',
@@ -1096,7 +1241,7 @@ export default function TraceView(props: {
             style={{
               padding: '6px 12px',
               border: '1px solid rgba(255,255,255,0.12)',
-              'border-radius': '6px',
+              'border-radius': '4px',
               background: 'rgba(255,255,255,0.06)',
               color: '#e5e7eb',
               cursor: 'pointer',

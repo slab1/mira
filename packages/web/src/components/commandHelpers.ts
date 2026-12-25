@@ -200,9 +200,9 @@ export function buildPaletteItems(opts: {
         ? [
             {
               id: 'action:trace',
-              title: 'Open Trace Viewer',
-              subtitle: 'Inspect live subagent job DAG and execution traces',
-              keywords: 'trace dag jobs inspect',
+              title: 'Open Trace & Replay Drawer',
+              subtitle: 'Inspect GenAI spans, subagent DAGs, and deterministic trace replay',
+              keywords: 'trace replay dag jobs inspect genai otel',
               run: opts.onOpenTrace,
             },
           ]
@@ -568,9 +568,9 @@ export function buildGlobalSearchResults(opts: {
         ? [
             {
               id: 'action:trace',
-              title: 'Open Trace Viewer',
-              subtitle: 'Inspect live subagent job DAG and execution traces',
-              keywords: 'trace dag jobs inspect',
+              title: 'Open Trace & Replay Drawer',
+              subtitle: 'Inspect GenAI spans, subagent DAGs, and deterministic trace replay',
+              keywords: 'trace replay dag jobs inspect genai otel',
               run: opts.onOpenTrace,
             },
           ]

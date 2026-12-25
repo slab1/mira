@@ -19,7 +19,7 @@ import { analyzeRemovalSafety } from '../codegraph/analysis.js'
 
 const buildCache = new WeakMap<CodeGraph, Promise<unknown>>()
 
-async function ensureBuilt(graph: CodeGraph, cwd?: string): Promise<void> {
+export async function ensureCodeGraphBuilt(graph: CodeGraph, cwd?: string): Promise<void> {
   if (graph.stats().files > 0) return
   let p = buildCache.get(graph)
   if (!p) {
@@ -61,7 +61,7 @@ const findCallersTool = {
         callers: [],
         warning: 'code graph unavailable (no database)',
       }
-    await ensureBuilt(graph, ctx.cwd)
+    await ensureCodeGraphBuilt(graph, ctx.cwd)
     const callers = graph.findCallers(functionName, limit)
     return { functionName, count: callers.length, callers }
   },
@@ -96,7 +96,7 @@ const findDependenciesTool = {
         dependencies: [],
         warning: 'code graph unavailable (no database)',
       }
-    await ensureBuilt(graph, ctx.cwd)
+    await ensureCodeGraphBuilt(graph, ctx.cwd)
     const dependencies = graph.findDependencies(filePath, limit)
     return { filePath, count: dependencies.length, dependencies }
   },
@@ -132,7 +132,7 @@ const findDependentsTool = {
         dependents: [],
         warning: 'code graph unavailable (no database)',
       }
-    await ensureBuilt(graph, ctx.cwd)
+    await ensureCodeGraphBuilt(graph, ctx.cwd)
     const dependents = graph.findDependents(filePath, limit)
     return { filePath, count: dependents.length, dependents }
   },
@@ -167,7 +167,7 @@ const analyzeRemovalTool = {
         verdict: 'unknown',
         warning: 'code graph unavailable (no database)',
       }
-    await ensureBuilt(graph, ctx.cwd)
+    await ensureCodeGraphBuilt(graph, ctx.cwd)
     return analyzeRemovalSafety(graph, filePath) as unknown as JsonValue
   },
 } satisfies ToolDef<typeof analyzeRemovalSchema>

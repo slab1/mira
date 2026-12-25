@@ -1,5 +1,4 @@
 packages/tui/src/App.tsx
-packages/tui/src/components/CommandPalette.tsx
 packages/tui/src/components/ExportView.tsx
 packages/tui/src/components/FindingsView.tsx
 packages/tui/src/components/HistoryView.tsx
@@ -16,9 +15,7 @@ packages/tui/src/components/SessionView.tsx
 packages/tui/src/components/SettingsView.tsx
 packages/tui/src/components/SkillSelector.tsx
 packages/tui/src/components/TerminalView.tsx
-packages/tui/src/components/Toast.tsx
 packages/tui/src/components/ToolCallView.tsx
-packages/tui/src/components/TraceView.tsx
 packages/web/src/__tests__/a11y.test.ts
 packages/web/src/__tests__/api-url-host.test.ts
 packages/web/src/__tests__/app-session-races.test.ts
@@ -40,7 +37,6 @@ packages/web/src/__tests__/stream-start-layout.test.ts
 packages/web/src/__tests__/workspace-consolidation.test.ts
 packages/web/src/components/AuditTrail.tsx
 packages/web/src/components/AutonomyDial.tsx
-packages/web/src/components/AutopilotPanel.tsx
 packages/web/src/components/BranchExplorerDrawer.tsx
 packages/web/src/components/CommunityPanel.tsx
 packages/web/src/components/ConnectModal.tsx
@@ -67,7 +63,6 @@ packages/web/src/components/SessionList.tsx
 packages/web/src/components/SettingsPanel.tsx
 packages/web/src/components/SkillSelector.tsx
 packages/web/src/components/ToolView.tsx
-packages/web/src/components/TraceViewer.tsx
 packages/web/src/pages/Brio.tsx
 packages/web/src/pages/Dashboard.tsx
 packages/web/src/pages/Evolution.tsx

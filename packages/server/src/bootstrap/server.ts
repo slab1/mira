@@ -26,6 +26,7 @@ import { mountVoiceRoutes } from '../routes/voice.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
 import { mountWorkspacesRoutes } from '../routes/workspaces.js'
 import { mountSymbolRoutes } from '../routes/symbol.js'
+import { mountTelemetryRoutes } from '../routes/telemetry.js'
 import { mountDashboardRoutes } from '../routes/dashboard.js'
 import { mountStaticRoutes } from '../routes/static.js'
 import { mountEvolutionRoutes } from '../routes/evolution.js'
@@ -432,6 +433,15 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
   })
   mountSymbolRoutes(app, { workspaceManager })
+  mountTelemetryRoutes(app, {
+    db,
+    bus,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+    orgOfOwner,
+    OWNERSHIP_ENABLED: () => apiKeys.size > 0,
+  })
   mountDashboardRoutes(app, {
     db,
     bus,

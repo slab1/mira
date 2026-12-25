@@ -2561,6 +2561,7 @@ export function ChatView(props: {
                   messages={s().messages}
                   streaming={s().streaming}
                   liveStreamEvents={s().liveStreamEvents}
+                  todos={s().todos}
                   error={s().error}
                   pinnedIds={pinnedIds()}
                   onCopy={() => toast.success('Copied')}

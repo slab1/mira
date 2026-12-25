@@ -1,6 +1,7 @@
 import { createMemo, createSignal, onCleanup, onMount, Show, For } from 'solid-js'
 import {
   api,
+  type BlastRadiusResponse,
   type ChangeEntry,
   type ReviewCoverageManifest,
   type ReviewDisposition,
@@ -58,6 +59,20 @@ export default function ChangesPage(props: { store?: AppStore }) {
 
   const changesStore = createChangesFeatureStore(initialChangeId)
   const [confirmRevertId, setConfirmRevertId] = createSignal<string | null>(null)
+  const [impactByPath, setImpactByPath] = createSignal<Record<string, BlastRadiusResponse>>({})
+  const [impactLoadingPath, setImpactLoadingPath] = createSignal<string | null>(null)
+
+  const analyzeImpact = async (filePath: string) => {
+    setImpactLoadingPath(filePath)
+    try {
+      const res = await api.getWorkspaceImpact(filePath)
+      setImpactByPath((prev) => ({ ...prev, [filePath]: res }))
+    } catch (e) {
+      toast.error(`Blast-radius analysis failed: ${(e as Error).message}`)
+    } finally {
+      setImpactLoadingPath(null)
+    }
+  }
 
   // Review Completeness Manifest state
   const [sessions, setSessions] = createSignal<Session[]>([])
@@ -635,8 +650,25 @@ export default function ChangesPage(props: { store?: AppStore }) {
                             <span>{new Date(c.createdAt).toLocaleString()}</span>
                           </div>
 
-                          <Show when={c.rollback === 'available'}>
-                            <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
+                          <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+                            <button
+                              type="button"
+                              class="btn btn-ghost"
+                              disabled={impactLoadingPath() === c.path}
+                              onClick={() => void analyzeImpact(c.path)}
+                              style={{
+                                padding: '4px 10px',
+                                'font-size': 'var(--fs-xs)',
+                                border: '1px solid var(--border-strong)',
+                                'border-radius': 'var(--r-sm)',
+                                color: 'var(--accent)',
+                              }}
+                            >
+                              {impactLoadingPath() === c.path ? 'Analyzing…' : 'Analyze Blast Radius'}
+                            </button>
+
+                            <Show when={c.rollback === 'available'}>
+                              <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
                               <Show
                                 when={isConfirming()}
                                 fallback={
@@ -693,10 +725,61 @@ export default function ChangesPage(props: { store?: AppStore }) {
                                 >
                                   Cancel
                                 </button>
+                                </Show>
+                              </div>
+                            </Show>
+                          </div>
+                        </div>
+
+                        <Show when={impactByPath()[c.path]}>
+                          {(imp) => (
+                            <div class="mira-impact-panel tabular-nums">
+                              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px', 'flex-wrap': 'wrap' }}>
+                                <span style={{ 'font-weight': '700', color: 'var(--fg)' }}>
+                                  CodeGraph Blast Radius · risk:{' '}
+                                  <span
+                                    style={{
+                                      color:
+                                        imp().riskTier === 'high'
+                                          ? 'var(--danger)'
+                                          : imp().riskTier === 'medium'
+                                            ? 'var(--warn)'
+                                            : 'var(--ok)',
+                                    }}
+                                  >
+                                    {imp().riskTier.toUpperCase()}
+                                  </span>
+                                </span>
+                                <span class="mira-meta-inline">
+                                  {imp().impactedProdFiles.length} prod dependents · {imp().impactedTestFiles.length} test suites
+                                </span>
+                              </div>
+                              <Show when={imp().impactedProdFiles.length > 0}>
+                                <div class="mira-meta-inline">
+                                  Impacted files:{' '}
+                                  {imp()
+                                    .impactedProdFiles.slice(0, 6)
+                                    .map((f) => `${f.file} (d=${f.distance})`)
+                                    .join(', ')}
+                                </div>
+                              </Show>
+                              <Show when={imp().impactedTestFiles.length > 0}>
+                                <div class="mira-meta-inline">
+                                  Impacted tests:{' '}
+                                  {imp()
+                                    .impactedTestFiles.slice(0, 5)
+                                    .map((f) => f.file)
+                                    .join(', ')}
+                                </div>
+                              </Show>
+                              <Show when={imp().recommendedTestCommand}>
+                                <div style={{ 'font-family': 'var(--font-mono)', color: 'var(--fg-muted)' }}>
+                                  Suggested check: <code>{imp().recommendedTestCommand}</code>
+                                </div>
                               </Show>
                             </div>
-                          </Show>
-                        </div>
+                          )}
+                        </Show>
                       </div>
                     </ProgressiveDisclosure>
                   )

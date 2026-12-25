@@ -11,7 +11,11 @@
 import { Database } from 'bun:sqlite'
 import { getLogger } from '../logger'
 
+import { estimateCostUSD } from '../session/helpers.js'
+
 const logger = getLogger('cost')
+
+export const PRICING_CATALOG_VERSION = '2026.12.1'
 
 // ============================================================================
 // Types
@@ -61,6 +65,27 @@ export interface CostReport {
   totalReserved: number
   operations: Record<string, { count: number; total: number }>
   topOperations: Array<{ operation: string; count: number; total: number }>
+}
+
+export interface CostAttributionBreakdown {
+  pricingVersion: string
+  tenantId: string
+  period: string
+  totalUSD: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  byModel: Record<string, { runs: number; usd: number; inputTokens: number; outputTokens: number }>
+  byAgent: Record<string, { runs: number; usd: number }>
+  bySession: Record<string, { runs: number; usd: number }>
+}
+
+export interface BudgetCircuitBreakerStatus {
+  tenantId: string
+  tripped: boolean
+  status: 'healthy' | 'warning' | 'critical' | 'exhausted'
+  usagePercent: number
+  available: number
+  reason?: string
 }
 
 export interface BudgetStatus {
@@ -258,6 +283,40 @@ export class CostTracker {
   }
 
   /**
+   * Attribute model token usage using Mira's versioned pricing catalog and record it
+   * across org/user/session/agent/model/tool dimensions. Amount is stored in micro-cents
+   * (1 USD = 100_000 units) or token units so integer accounting stays exact.
+   */
+  attributeModelCost(input: {
+    tenantId?: string
+    orgId?: string
+    userId?: string
+    sessionId?: string
+    agent?: string
+    model: string
+    tool?: string
+    inputTokens: number
+    outputTokens: number
+  }): { record: CostRecord; costUSD: number; pricingVersion: string } {
+    const tenantId = input.tenantId ?? input.orgId ?? input.userId ?? 'default'
+    const costUSD = estimateCostUSD(input.model, input.inputTokens, input.outputTokens)
+    const microUnits = Math.max(1, Math.round(costUSD * 100_000))
+    const record = this.recordCost(tenantId, input.tool ? `tool:${input.tool}` : `model:${input.model}`, microUnits, {
+      pricingVersion: PRICING_CATALOG_VERSION,
+      orgId: input.orgId ?? null,
+      userId: input.userId ?? null,
+      sessionId: input.sessionId ?? null,
+      agent: input.agent ?? 'default',
+      model: input.model,
+      tool: input.tool ?? null,
+      inputTokens: input.inputTokens,
+      outputTokens: input.outputTokens,
+      costUSD,
+    })
+    return { record, costUSD, pricingVersion: PRICING_CATALOG_VERSION }
+  }
+
+  /**
    * Reserve budget for a tenant
    * Returns true if reservation was successful, false if budget exhausted
    */
@@ -413,7 +472,7 @@ export class CostTracker {
    */
   getBudgetStatus(tenantId: string): BudgetStatus {
     const budget = this.getTenantBudget(tenantId)
-    const usagePercent = ((budget.used + budget.reserved) / budget.allocated) * 100
+    const usagePercent = budget.allocated > 0 ? ((budget.used + budget.reserved) / budget.allocated) * 100 : 100
 
     let status: 'healthy' | 'warning' | 'critical' | 'exhausted'
     const suggestions: string[] = []
@@ -453,43 +512,65 @@ export class CostTracker {
     }
   }
 
+  checkBudgetCircuitBreaker(tenantId = 'default'): BudgetCircuitBreakerStatus {
+    const st = this.getBudgetStatus(tenantId)
+    const tripped = st.status === 'exhausted' || st.available <= 0
+    return {
+      tenantId,
+      tripped,
+      status: st.status,
+      usagePercent: Number(st.usagePercent.toFixed(2)),
+      available: st.available,
+      ...(tripped
+        ? {
+            reason: `Budget circuit breaker tripped for "${tenantId}" (${st.usagePercent.toFixed(1)}% utilized, ${st.available} remaining)`,
+          }
+        : {}),
+    }
+  }
+
+  private periodCutoffIso(period: 'day' | 'week' | 'month' | 'all'): string | null {
+    if (period === 'all') return null
+    const now = new Date()
+    let startDate: Date
+    switch (period) {
+      case 'day':
+        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+        break
+      case 'week':
+        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+        break
+      case 'month':
+        startDate = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate())
+        break
+    }
+    return startDate.toISOString()
+  }
+
   /**
    * Generate cost report for a tenant
    */
   getCostReport(tenantId: string, period: 'day' | 'week' | 'month' | 'all' = 'all'): CostReport {
     this.ensureTenant(tenantId)
 
-    let dateCondition = ''
-    if (period !== 'all') {
-      const now = new Date()
-      let startDate: Date
-
-      switch (period) {
-        case 'day':
-          startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-          break
-        case 'week':
-          startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-          break
-        case 'month':
-          startDate = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate())
-          break
-        default:
-          startDate = new Date(0)
-      }
-
-      dateCondition = ` AND timestamp >= datetime('${startDate.toISOString()}')`
-    }
-
-    const rows = this.db
-      .query(
-        `
-      SELECT operation, amount, metadata FROM cost_records 
-      WHERE tenant_id = ?${dateCondition}
-      ORDER BY timestamp DESC
-    `,
-      )
-      .all(tenantId) as Array<{ operation: string; amount: number; metadata: string }>
+    const cutoff = this.periodCutoffIso(period)
+    const rows = (
+      cutoff
+        ? this.db
+            .query(
+              `SELECT operation, amount, metadata FROM cost_records
+               WHERE tenant_id = ? AND timestamp >= datetime(?)
+               ORDER BY timestamp DESC`,
+            )
+            .all(tenantId, cutoff)
+        : this.db
+            .query(
+              `SELECT operation, amount, metadata FROM cost_records
+               WHERE tenant_id = ?
+               ORDER BY timestamp DESC`,
+            )
+            .all(tenantId)
+    ) as Array<{ operation: string; amount: number; metadata: string }>
 
     const operations: Record<string, { count: number; total: number }> = {}
     for (const row of rows) {
@@ -515,6 +596,81 @@ export class CostTracker {
       totalReserved,
       operations,
       topOperations: sortedOperations,
+    }
+  }
+
+  getAttributionBreakdown(
+    tenantId: string,
+    period: 'day' | 'week' | 'month' | 'all' = 'all',
+  ): CostAttributionBreakdown {
+    this.ensureTenant(tenantId)
+    const cutoff = this.periodCutoffIso(period)
+    const rows = (
+      cutoff
+        ? this.db
+            .query(
+              `SELECT operation, amount, metadata FROM cost_records
+               WHERE tenant_id = ? AND timestamp >= datetime(?)
+               ORDER BY timestamp DESC LIMIT 1000`,
+            )
+            .all(tenantId, cutoff)
+        : this.db
+            .query(
+              `SELECT operation, amount, metadata FROM cost_records
+               WHERE tenant_id = ?
+               ORDER BY timestamp DESC LIMIT 1000`,
+            )
+            .all(tenantId)
+    ) as Array<{ operation: string; amount: number; metadata: string }>
+
+    let totalUSD = 0
+    let totalInputTokens = 0
+    let totalOutputTokens = 0
+    const byModel: CostAttributionBreakdown['byModel'] = {}
+    const byAgent: CostAttributionBreakdown['byAgent'] = {}
+    const bySession: CostAttributionBreakdown['bySession'] = {}
+
+    for (const row of rows) {
+      let meta: Record<string, unknown> = {}
+      try {
+        meta = JSON.parse(row.metadata) as Record<string, unknown>
+      } catch {}
+      const usd = typeof meta.costUSD === 'number' ? meta.costUSD : row.amount / 100_000
+      const inTok = typeof meta.inputTokens === 'number' ? meta.inputTokens : 0
+      const outTok = typeof meta.outputTokens === 'number' ? meta.outputTokens : 0
+      const model = typeof meta.model === 'string' && meta.model ? meta.model : row.operation
+      const agent = typeof meta.agent === 'string' && meta.agent ? meta.agent : 'default'
+      const sessionId = typeof meta.sessionId === 'string' && meta.sessionId ? meta.sessionId : 'unscoped'
+
+      totalUSD += usd
+      totalInputTokens += inTok
+      totalOutputTokens += outTok
+
+      byModel[model] ??= { runs: 0, usd: 0, inputTokens: 0, outputTokens: 0 }
+      byModel[model].runs++
+      byModel[model].usd += usd
+      byModel[model].inputTokens += inTok
+      byModel[model].outputTokens += outTok
+
+      byAgent[agent] ??= { runs: 0, usd: 0 }
+      byAgent[agent].runs++
+      byAgent[agent].usd += usd
+
+      bySession[sessionId] ??= { runs: 0, usd: 0 }
+      bySession[sessionId].runs++
+      bySession[sessionId].usd += usd
+    }
+
+    return {
+      pricingVersion: PRICING_CATALOG_VERSION,
+      tenantId,
+      period,
+      totalUSD: Number(totalUSD.toFixed(6)),
+      totalInputTokens,
+      totalOutputTokens,
+      byModel,
+      byAgent,
+      bySession,
     }
   }
 

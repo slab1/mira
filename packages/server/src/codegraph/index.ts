@@ -19,6 +19,12 @@ import { existsSync } from 'node:fs'
 import type { MiraDB } from '../storage/db.js'
 import { parseFile } from './parser.js'
 import { CodeGraphStore, type CodeGraphStats } from './graph.js'
+import {
+  analyzeBlastRadius,
+  generateRepoMap,
+  type BlastRadiusResult,
+  type RepoMapResult,
+} from './repo-map.js'
 
 export interface CodeGraphDeps {
   db?: MiraDB
@@ -145,6 +151,34 @@ export class CodeGraph {
     return this.store.findDeclarationsInFile(this.normalizePath(filePath), limit)
   }
 
+  listFiles(limit = 5000): string[] {
+    return this.store.listFiles(limit)
+  }
+
+  listAllImports(limit = 20000): Array<{ fromFile: string; toFile: string }> {
+    return this.store.listAllImports(limit)
+  }
+
+  listAllSymbols(limit = 20000) {
+    return this.store.listAllSymbols(limit)
+  }
+
+  generateRepoMap(opts?: {
+    focusFiles?: string[]
+    failedTests?: string[]
+    maxTokens?: number
+  }): RepoMapResult {
+    return generateRepoMap(this, opts)
+  }
+
+  analyzeImpact(targetFiles: string | string[]): BlastRadiusResult {
+    return analyzeBlastRadius(this, targetFiles)
+  }
+
+  normalizeRelative(filePath: string): string {
+    return this.normalizePath(filePath)
+  }
+
   stats(): CodeGraphStats {
     return this.store.stats()
   }
@@ -208,3 +242,10 @@ export { parseFile } from './parser.js'
 export type { ParsedFile, SymbolDecl, ImportDecl, CallSite, SymbolKind } from './parser.js'
 export { CodeGraphStore } from './graph.js'
 export type { CallerRef, CodeGraphStats, SymbolRow } from './graph.js'
+export { generateRepoMap, analyzeBlastRadius, isTestFile } from './repo-map.js'
+export type {
+  RankedRepoFile,
+  RepoMapResult,
+  ImpactedFileEntry,
+  BlastRadiusResult,
+} from './repo-map.js'

@@ -2670,6 +2670,47 @@ export const api = {
       } | null
     }>(`/learning/trace?sessionID=${encodeURIComponent(sessionID)}`),
 
+  listTelemetryTraces: (sessionID?: string, limit = 25) => {
+    const q = new URLSearchParams()
+    if (sessionID) q.set('sessionID', sessionID)
+    q.set('limit', String(limit))
+    return req<{ traces: GenAITraceSummary[]; count: number }>(`/telemetry/traces?${q.toString()}`)
+  },
+  getTelemetryTrace: (traceId: string) =>
+    req<{
+      trace: GenAITraceSummary
+      hasReplaySnapshot: boolean
+      snapshotSummary: {
+        systemPromptHash: string
+        gitHead: string | null
+        toolCallsCount: number
+        retrievedMemoryCount: number
+        capturedAt: number
+      } | null
+    }>(`/telemetry/traces/${encodeURIComponent(traceId)}`),
+  replayTrace: (traceId: string, overrideModel?: string) =>
+    req<TraceReplayReport>(`/telemetry/traces/${encodeURIComponent(traceId)}/replay`, {
+      method: 'POST',
+      body: JSON.stringify(overrideModel ? { overrideModel } : {}),
+    }),
+  getTelemetryCost: (tenantId = 'default', period: 'day' | 'week' | 'month' | 'all' = 'all') =>
+    req<TelemetryCostResponse>(
+      `/telemetry/cost?tenantId=${encodeURIComponent(tenantId)}&period=${encodeURIComponent(period)}`,
+    ),
+  getRepoMap: (opts?: { cwd?: string; focus?: string[]; maxTokens?: number }) => {
+    const q = new URLSearchParams()
+    if (opts?.cwd) q.set('cwd', opts.cwd)
+    if (opts?.focus?.length) q.set('focus', opts.focus.join(','))
+    if (opts?.maxTokens) q.set('maxTokens', String(opts.maxTokens))
+    const qs = q.toString()
+    return req<RepoMapResponse>(qs ? `/workspace/repo-map?${qs}` : '/workspace/repo-map')
+  },
+  getWorkspaceImpact: (file: string, cwd?: string) => {
+    const q = new URLSearchParams({ file })
+    if (cwd) q.set('cwd', cwd)
+    return req<BlastRadiusResponse>(`/workspace/impact?${q.toString()}`)
+  },
+
   /**
    * Stream prompt response via SSE (POST /session/:id/prompt) with idempotency keys,
    * automatic transient-drop resumption against GET /session/:id/stream using Last-Event-ID,
@@ -4343,3 +4384,128 @@ export type SandboxStatusReport = {
   diagnostics: string[]
   remediation: string[]
 }
+
+export type GenAISpanSummary = {
+  spanId: string
+  traceId: string
+  parentSpanId?: string
+  name: string
+  operationName: string
+  startMs: number
+  endMs?: number
+  durationMs?: number
+  status: 'ok' | 'error'
+  error?: string
+  attributes: Record<string, JsonValue>
+}
+
+export type GenAITraceSummary = {
+  traceId: string
+  sessionId?: string
+  orgId?: string
+  ownerId?: string
+  agent?: string
+  model: string
+  operationName: string
+  startMs: number
+  endMs?: number
+  durationMs?: number
+  inputTokens: number
+  outputTokens: number
+  costUSD: number
+  status: 'ok' | 'error' | 'running'
+  scrubbed: boolean
+  captureContent: boolean
+  hasReplaySnapshot: boolean
+  spans: GenAISpanSummary[]
+}
+
+export type TraceReplayStepResult = {
+  step: number
+  tool: string
+  matchedOriginal: boolean
+  isError: boolean
+  durationMs: number
+  argsSummary: JsonValue
+  outputPreview?: JsonValue
+}
+
+export type TraceReplayReport = {
+  traceId: string
+  sessionId: string
+  originalModel: string
+  replayModel: string
+  deterministicMatch: boolean
+  originalCostUSD: number
+  projectedCostUSD: number
+  costDeltaUSD: number
+  inputTokens: number
+  outputTokens: number
+  totalSteps: number
+  errorSteps: number
+  gitHead?: string | null
+  retrievedMemoryIds: string[]
+  steps: TraceReplayStepResult[]
+  replayedAt: number
+  mode: 'deterministic-dry-run' | 'model-projection'
+}
+
+export type TelemetryCostResponse = {
+  pricingVersion: string
+  report: {
+    tenantId: string
+    period: string
+    totalUsed: number
+    totalReserved: number
+    operations: Record<string, { count: number; total: number }>
+    topOperations: Array<{ operation: string; count: number; total: number }>
+  }
+  attribution: {
+    pricingVersion: string
+    tenantId: string
+    period: string
+    totalUSD: number
+    totalInputTokens: number
+    totalOutputTokens: number
+    byModel: Record<string, { runs: number; usd: number; inputTokens: number; outputTokens: number }>
+    byAgent: Record<string, { runs: number; usd: number }>
+    bySession: Record<string, { runs: number; usd: number }>
+  }
+  circuitBreaker: {
+    tenantId: string
+    tripped: boolean
+    status: 'healthy' | 'warning' | 'critical' | 'exhausted'
+    usagePercent: number
+    available: number
+    reason?: string
+  }
+}
+
+export type RepoMapResponse = {
+  cwd: string
+  totalFiles: number
+  includedFiles: number
+  focusFiles: string[]
+  maxTokens: number
+  estimatedTokens: number
+  files: Array<{
+    file: string
+    score: number
+    dependentsCount: number
+    dependenciesCount: number
+    topSymbols: Array<{ name: string; kind: string; line: number; signature: string }>
+  }>
+  rendered: string
+}
+
+export type BlastRadiusResponse = {
+  cwd: string
+  file: string
+  targets: string[]
+  riskTier: 'low' | 'medium' | 'high'
+  impactedProdFiles: Array<{ file: string; distance: number; isTest: boolean }>
+  impactedTestFiles: Array<{ file: string; distance: number; isTest: boolean }>
+  exportedSymbolCallers: Array<{ symbol: string; definedIn: string; callers: string[] }>
+  recommendedTestCommand: string | null
+}
+

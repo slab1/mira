@@ -155,6 +155,8 @@ export type BusEventType =
   | 'engine.benchmark'
   | 'engine.upgrade'
   | 'engine.rollback'
+  | 'telemetry.trace.replayed'
+  | 'guardrail.taint.flagged'
 
 export interface BusEvent<T = JsonValue> {
   type: BusEventType

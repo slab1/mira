@@ -899,6 +899,116 @@ export function activate(context: vscode.ExtensionContext) {
     }
   })
 
+  const impactCmd = vscode.commands.registerCommand('mira.impactAnalysis', async () => {
+    try {
+      const editor = vscode.window.activeTextEditor
+      const folders = vscode.workspace.workspaceFolders
+      const rawPath = editor?.document.uri.fsPath
+      if (!rawPath) {
+        vscode.window.showWarningMessage('Mira: open a source file to analyze its blast radius')
+        return
+      }
+      const rootFolder = folders?.[0]?.uri.fsPath
+      const rel = rootFolder && rawPath.startsWith(rootFolder)
+        ? rawPath.slice(rootFolder.length + 1).replace(/\\/g, '/')
+        : rawPath
+      const q = new URLSearchParams({ file: rel })
+      if (rootFolder) q.set('cwd', rootFolder)
+      const res = await miraFetch(context, `/workspace/impact?${q.toString()}`)
+      if (!res.ok) {
+        throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
+      }
+      const data = (await res.json()) as {
+        file: string
+        riskTier: string
+        impactedProdFiles: Array<{ file: string; distance: number }>
+        impactedTestFiles: Array<{ file: string; distance: number }>
+        recommendedTestCommand?: string | null
+      }
+      outputChannel.clear()
+      outputChannel.appendLine(`Mira Blast Radius — ${data.file} (risk: ${data.riskTier})`)
+      outputChannel.appendLine(`Production dependents (${data.impactedProdFiles.length}):`)
+      for (const f of data.impactedProdFiles) outputChannel.appendLine(`  [d=${f.distance}] ${f.file}`)
+      outputChannel.appendLine(`Impacted tests (${data.impactedTestFiles.length}):`)
+      for (const f of data.impactedTestFiles) outputChannel.appendLine(`  [d=${f.distance}] ${f.file}`)
+      if (data.recommendedTestCommand) {
+        outputChannel.appendLine(`\nRecommended test run:\n  ${data.recommendedTestCommand}`)
+      }
+      outputChannel.show(true)
+      vscode.window.showInformationMessage(
+        `Mira Impact (${data.riskTier}): ${data.impactedProdFiles.length} prod files, ${data.impactedTestFiles.length} tests`,
+      )
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira impact analysis failed: ${String(e)}`)
+    }
+  })
+
+  const replayTraceCmd = vscode.commands.registerCommand('mira.replayTrace', async () => {
+    try {
+      const listRes = await miraFetch(context, '/telemetry/traces?limit=20')
+      if (!listRes.ok) {
+        throw new Error(formatHttpErrorMessage(listRes.status, listRes.statusText, await listRes.text()))
+      }
+      const listData = (await listRes.json()) as {
+        traces?: Array<{
+          traceId: string
+          model: string
+          costUSD: number
+          durationMs?: number
+          hasReplaySnapshot: boolean
+        }>
+      }
+      const replayable = (listData.traces ?? []).filter((t) => t.hasReplaySnapshot)
+      if (replayable.length === 0) {
+        vscode.window.showInformationMessage('Mira: no replayable telemetry traces recorded yet')
+        return
+      }
+      const pick = await vscode.window.showQuickPick(
+        replayable.map((t) => ({
+          label: t.traceId,
+          description: `${t.model} · $${t.costUSD.toFixed(4)} · ${t.durationMs ?? 0}ms`,
+          traceId: t.traceId,
+        })),
+        { placeHolder: 'Select a trace to deterministically replay' },
+      )
+      if (!pick) return
+      const overrideModel = await vscode.window.showInputBox({
+        prompt: 'Optional override model for cost comparison (leave empty for exact replay)',
+        value: '',
+      })
+      if (overrideModel === undefined) return
+      const res = await miraFetch(
+        context,
+        `/telemetry/traces/${encodeURIComponent(pick.traceId)}/replay`,
+        {
+          method: 'POST',
+          body: JSON.stringify(overrideModel.trim() ? { overrideModel: overrideModel.trim() } : {}),
+        },
+      )
+      if (!res.ok) {
+        throw new Error(formatHttpErrorMessage(res.status, res.statusText, await res.text()))
+      }
+      const report = (await res.json()) as {
+        traceId: string
+        originalModel: string
+        replayModel: string
+        deterministicMatch: boolean
+        totalSteps: number
+        originalCostUSD: number
+        projectedCostUSD: number
+        costDeltaUSD: number
+      }
+      outputChannel.clear()
+      outputChannel.appendLine(JSON.stringify(report, null, 2))
+      outputChannel.show(true)
+      vscode.window.showInformationMessage(
+        `Mira Replay ${report.traceId}: ${report.totalSteps} steps (${report.originalModel} -> ${report.replayModel}, Δ $${report.costDeltaUSD.toFixed(4)})`,
+      )
+    } catch (e) {
+      vscode.window.showErrorMessage(`Mira trace replay failed: ${String(e)}`)
+    }
+  })
+
   context.subscriptions.push(
     hello,
     openWeb,
@@ -910,6 +1020,8 @@ export function activate(context: vscode.ExtensionContext) {
     doctorCmd,
     approvalsCmd,
     l5LeasesCmd,
+    impactCmd,
+    replayTraceCmd,
   )
 
   // Inline autocomplete (Kilo K4) — ghost-text via POST /complete
@@ -987,15 +1099,23 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.languages.registerInlineCompletionItemProvider(selector, provider),
   )
 
-  // Status bar
+  // Status bar with live health probe
   const sb = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
   sb.text = '$(hubot) Mira'
-  sb.tooltip = getApiUrl()
-  sb.command = 'mira.hello'
+  sb.tooltip = `Mira (${getApiUrl()}) — click to run Doctor`
+  sb.command = 'mira.checkDoctor'
   sb.show()
   context.subscriptions.push(sb)
-
-  // status bar already wired
+  void miraFetch(context, '/health')
+    .then(async (res) => {
+      if (!res.ok) return
+      const h = (await res.json()) as { status?: string; tools?: number; model?: string }
+      sb.text = `$(hubot) Mira · ${h.status ?? 'ok'}`
+      sb.tooltip = `Mira ${h.status ?? 'ok'} (${h.tools ?? 0} tools${h.model ? ` · ${h.model}` : ''}) — ${getApiUrl()}`
+    })
+    .catch(() => {
+      sb.text = '$(hubot) Mira (offline)'
+    })
 }
 
 export function deactivate() {}

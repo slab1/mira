@@ -1331,6 +1331,23 @@ export function mountLearningRoutes(
       attributes: Record<string, unknown>
     }> = []
     try {
+      const { getGenAITracer } = await import('../telemetry/genai-tracer.js')
+      const tracer = getGenAITracer(system.db)
+      const sessionTraces = tracer.listTraces({ sessionId: sessionID, limit: 10 })
+      for (const t of sessionTraces) {
+        for (const s of t.spans) {
+          otelSpans.push({
+            name: s.name,
+            traceId: s.traceId,
+            spanId: s.spanId,
+            startMs: s.startMs,
+            endMs: s.endMs,
+            durationMs: s.durationMs ?? (s.endMs ? s.endMs - s.startMs : undefined),
+            status: s.status,
+            attributes: s.attributes as Record<string, unknown>,
+          })
+        }
+      }
       const { listTraces } = await import('../eval/tracing.js')
       const traces = listTraces()
       for (const t of traces) {
@@ -1369,15 +1386,28 @@ export function mountLearningRoutes(
       }))
     }
 
+    let latestGenAiTrace: ReturnType<
+      ReturnType<typeof import('../telemetry/genai-tracer.js').getGenAITracer>['listTraces']
+    >[number] | null = null
+    try {
+      const { getGenAITracer } = await import('../telemetry/genai-tracer.js')
+      latestGenAiTrace = getGenAITracer(system.db).listTraces({ sessionId: sessionID, limit: 1 })[0] ?? null
+    } catch {}
+
     return c.json({
       sessionID,
       requestId,
-      traceId: metric
-        ? `trace_${sessionID.slice(0, 8)}_${metric.createdAt.toString(36)}`
-        : `trace_${sessionID.slice(0, 8)}`,
+      traceId:
+        latestGenAiTrace?.traceId ??
+        (metric
+          ? `trace_${sessionID.slice(0, 8)}_${metric.createdAt.toString(36)}`
+          : `trace_${sessionID.slice(0, 8)}`),
+      genAiTraceId: latestGenAiTrace?.traceId ?? null,
+      hasReplaySnapshot: latestGenAiTrace?.hasReplaySnapshot ?? false,
+      scrubbed: latestGenAiTrace?.scrubbed ?? true,
       spanId: `span_${sessionID.slice(0, 8)}`,
-      durationMs: metric?.latencyMs ?? 0,
-      model: metric?.model ?? 'unknown',
+      durationMs: metric?.latencyMs ?? latestGenAiTrace?.durationMs ?? 0,
+      model: metric?.model ?? latestGenAiTrace?.model ?? 'unknown',
       toolCalls: metric?.toolCalls ?? tools.length,
       toolErrors: metric?.toolErrors ?? tools.filter((t) => t.isError).length,
       doomLoops: metric?.doomLoops ?? 0,

@@ -18,6 +18,10 @@ import { getJob, cancelJobsForParent, taskTool } from '../tools/task.js'
 import { cancelOrchestrateJobsForParent } from '../tools/orchestrate.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
 import type { ToolContext } from '../tools/registry.js'
+import { codeGraphFor } from '../codegraph/index.js'
+import { ensureCodeGraphBuilt } from '../tools/codegraph.js'
+import { sanitizePath } from '../guardrails/index.js'
+import { resolveWorkspaceCwd } from '../workspace/permissions.js'
 
 export interface InboundMcpDeps {
   db: MiraDB
@@ -82,6 +86,17 @@ const dispatchTaskArgsSchema = z.object({
 
 const abortSessionArgsSchema = z.object({
   sessionID: z.string().min(1).max(120),
+})
+
+const repoMapArgsSchema = z.object({
+  projectId: z.string().min(1).max(120).optional(),
+  focusFiles: z.array(z.string().min(1).max(240)).max(20).optional(),
+  maxTokens: z.number().int().min(200).max(8000).default(1800),
+})
+
+const impactArgsSchema = z.object({
+  file: z.string().min(1).max(240),
+  projectId: z.string().min(1).max(120).optional(),
 })
 
 export const INBOUND_MCP_TOOLS = [
@@ -149,6 +164,32 @@ export const INBOUND_MCP_TOOLS = [
         sessionID: { type: 'string' },
       },
       required: ['sessionID'],
+    },
+  },
+  {
+    name: 'mira_codegraph_repo_map',
+    description: 'Return Personalized PageRank Repository Map ranked by structural centrality and focus files.',
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        focusFiles: { type: 'array', items: { type: 'string' } },
+        maxTokens: { type: 'integer', minimum: 200, maximum: 8000, default: 1800 },
+      },
+    },
+  },
+  {
+    name: 'mira_codegraph_impact',
+    description: 'Analyze transitive production and test blast radius for a target file.',
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string' },
+        projectId: { type: 'string' },
+      },
+      required: ['file'],
     },
   },
 ] as const
@@ -367,6 +408,41 @@ export async function handleInboundMcpRequest(
         }),
       ),
     }
+  }
+
+  if (name === 'mira_codegraph_repo_map') {
+    const args = repoMapArgsSchema.safeParse(rawArgs ?? {})
+    if (!args.success) return { status: 200, body: rpcErr(id, -32602, 'Invalid arguments') }
+    const resolved = resolveWorkspaceCwd(undefined, args.data.projectId, {
+      workspaceManager: deps.workspaceManager,
+    })
+    if (!resolved.ok) {
+      return { status: resolved.status === 404 ? 404 : 400, body: rpcErr(id, -32004, resolved.error) }
+    }
+    const graph = codeGraphFor(deps.db)
+    await ensureCodeGraphBuilt(graph, resolved.cwdReal)
+    const map = graph.generateRepoMap({
+      focusFiles: args.data.focusFiles,
+      maxTokens: args.data.maxTokens,
+    })
+    return { status: 200, body: rpcOk(id, wrapToolResult(map)) }
+  }
+
+  if (name === 'mira_codegraph_impact') {
+    const args = impactArgsSchema.safeParse(rawArgs ?? {})
+    if (!args.success) return { status: 200, body: rpcErr(id, -32602, 'Invalid arguments') }
+    const san = sanitizePath(args.data.file)
+    if (!san.ok) return { status: 200, body: rpcErr(id, -32602, `Invalid file path: ${san.reason}`) }
+    const resolved = resolveWorkspaceCwd(undefined, args.data.projectId, {
+      workspaceManager: deps.workspaceManager,
+    })
+    if (!resolved.ok) {
+      return { status: resolved.status === 404 ? 404 : 400, body: rpcErr(id, -32004, resolved.error) }
+    }
+    const graph = codeGraphFor(deps.db)
+    await ensureCodeGraphBuilt(graph, resolved.cwdReal)
+    const impact = graph.analyzeImpact(args.data.file)
+    return { status: 200, body: rpcOk(id, wrapToolResult(impact)) }
   }
 
   return { status: 200, body: rpcErr(id, -32602, `Unknown tool: ${name}`) }

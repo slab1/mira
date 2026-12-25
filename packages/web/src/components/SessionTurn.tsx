@@ -1313,6 +1313,7 @@ export function TurnList(props: {
   messages: Message[]
   streaming: boolean
   liveStreamEvents?: LiveStreamEvent[]
+  todos?: Array<{ id: string; content: string; status: string }>
   error?: string | null
   onCopy?: (text: string) => void
   onBranch?: (msg: Message) => void
@@ -1325,6 +1326,15 @@ export function TurnList(props: {
   onClearError?: () => void
 }) {
   const turns = createMemo(() => groupIntoTurns(props.messages, props.streaming))
+
+  const planSummary = createMemo(() => {
+    const items = (props.todos ?? []).filter((t) => t.status !== 'cancelled')
+    if (items.length === 0) return null
+    const completed = items.filter((t) => t.status === 'completed').length
+    const active = items.find((t) => t.status === 'in_progress') ?? items.find((t) => t.status === 'pending')
+    const pct = Math.round((completed / items.length) * 100)
+    return { total: items.length, completed, active, pct }
+  })
 
   // Attach error to last turn if present
   const turnsWithError = createMemo(() => {
@@ -1364,6 +1374,23 @@ export function TurnList(props: {
       data-slot="turn-list"
       style={{ display: 'flex', 'flex-direction': 'column', gap: 'var(--sp-5)' }}
     >
+      <Show when={planSummary()}>
+        {(plan) => (
+          <div class="mira-plan-strip tabular-nums" aria-label="Execution plan progress">
+            <div class="mira-plan-strip-head">
+              <span style={{ 'font-weight': '600', color: 'var(--fg)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+                {plan().active ? `Plan · ${plan().active!.content}` : 'Plan completed'}
+              </span>
+              <span class="mira-meta-inline" style={{ 'flex-shrink': '0' }}>
+                {plan().completed}/{plan().total} ({plan().pct}%)
+              </span>
+            </div>
+            <div class="mira-plan-progress-track" aria-hidden="true">
+              <div class="mira-plan-progress-fill" style={{ width: `${plan().pct}%` }} />
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={hiddenTurnCount() > 0}>
         <div style={{ display: 'flex', 'justify-content': 'center' }}>
           <button

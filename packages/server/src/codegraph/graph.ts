@@ -195,6 +195,29 @@ export class CodeGraphStore {
     return (rows ?? []).map((r) => this.rowToSymbol(r))
   }
 
+  listFiles(limit = 5000): string[] {
+    const rows = this.sqlite
+      ?.prepare(`SELECT path FROM codegraph_files ORDER BY path LIMIT ?`)
+      .all(limit) as { path: string }[] | undefined
+    return (rows ?? []).map((r) => r.path)
+  }
+
+  listAllImports(limit = 20000): Array<{ fromFile: string; toFile: string }> {
+    const rows = this.sqlite
+      ?.prepare(`SELECT DISTINCT from_file, to_file FROM codegraph_imports LIMIT ?`)
+      .all(limit) as { from_file: string; to_file: string }[] | undefined
+    return (rows ?? []).map((r) => ({ fromFile: r.from_file, toFile: r.to_file }))
+  }
+
+  listAllSymbols(limit = 20000): SymbolRow[] {
+    const rows = this.sqlite
+      ?.prepare(
+        `SELECT file, name, kind, line, signature, is_exported FROM codegraph_symbols ORDER BY file, line LIMIT ?`,
+      )
+      .all(limit) as unknown[] | undefined
+    return (rows ?? []).map((r) => this.rowToSymbol(r))
+  }
+
   private rowToSymbol(r: unknown): SymbolRow {
     const row = r as Record<string, unknown>
     return {

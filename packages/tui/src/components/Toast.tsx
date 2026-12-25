@@ -1,10 +1,8 @@
-// @ts-nocheck
 /**
- * Toast — TUI toast stack, auto-dismiss 3s, Box/Text styling
- * Ported from web/src/components/Toast.tsx — dark TUI styling, same API.
+ * Toast — TUI toast stack, auto-dismiss 3s, Obsidian & Metallic Gold theme
  */
 
-import { createSignal, For, Show, onCleanup } from 'solid-js'
+import { createSignal, For, Show, onCleanup, type JSX } from 'solid-js'
 
 export type ToastKind = 'info' | 'success' | 'warn' | 'error'
 export interface Toast {
@@ -70,7 +68,7 @@ function kindIcon(kind: ToastKind): string {
   }
 }
 
-function kindStyle(kind: ToastKind): Record<string, string> {
+function kindStyle(kind: ToastKind): JSX.CSSProperties {
   switch (kind) {
     case 'success':
       return {
@@ -92,9 +90,9 @@ function kindStyle(kind: ToastKind): Record<string, string> {
       }
     default:
       return {
-        background: 'rgba(99,102,241,0.12)',
-        border: '1px solid rgba(99,102,241,0.25)',
-        color: '#c4b5fd',
+        background: 'rgba(229,184,66,0.14)',
+        border: '1px solid rgba(229,184,66,0.32)',
+        color: '#f5d77f',
       }
   }
 }
@@ -154,10 +152,10 @@ export function ToastViewport() {
                   padding: '3px 10px',
                   'font-size': '11px',
                   'font-weight': '600',
-                  color: '#a5b4fc',
-                  background: 'rgba(255,255,255,0.08)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  'border-radius': '6px',
+                  color: '#f5d77f',
+                  background: 'rgba(229,184,66,0.12)',
+                  border: '1px solid rgba(229,184,66,0.32)',
+                  'border-radius': '4px',
                   cursor: 'pointer',
                   flex: 'none',
                 }}

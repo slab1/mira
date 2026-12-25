@@ -106,6 +106,7 @@ import { WorkspaceManager } from '../workspace/manager.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { mountWorkspacesRoutes } from '../routes/workspaces.js'
 import { mountSymbolRoutes } from '../routes/symbol.js'
+import { mountTelemetryRoutes } from '../routes/telemetry.js'
 import { mountDashboardRoutes } from '../routes/dashboard.js'
 import { mountStaticRoutes } from '../routes/static.js'
 import { mountEvolutionRoutes } from '../routes/evolution.js'
@@ -1068,6 +1069,15 @@ async function main() {
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
   })
   mountSymbolRoutes(app, { workspaceManager })
+  mountTelemetryRoutes(app, {
+    db: db as unknown as import('../storage/db.js').MiraDB,
+    bus,
+    resolveOwner,
+    resolveRole,
+    bearerOf,
+    orgOfOwner,
+    OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
+  })
   mountDashboardRoutes(app, {
     db,
     bus,

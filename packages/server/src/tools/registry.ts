@@ -36,6 +36,11 @@ import {
 import { getConfig } from '../config/index.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GuardrailsManager } from '../guardrails/index.js'
+import {
+  evaluateTaintDecision,
+  isTaintSourceTool,
+  markSessionTainted,
+} from '../guardrails/taint.js'
 import { isDeferredName, rankTools, TOOL_SEARCH_NAME } from './tool-search.js'
 
 const WORKFLOW_TOOL_NAME = 'run_workflow'
@@ -545,6 +550,7 @@ export class ToolRegistry {
       () => import('./glob.js'),
       () => import('./grep.js'),
       () => import('./codegraph.js'),
+      () => import('./codegraph-impact.js'),
       () => import('./websearch.js'),
       () => import('./webfetch.js'),
       () => import('./todowrite.js'),
@@ -959,6 +965,8 @@ export class ToolRegistry {
     if (opts.autonomyMode) {
       perm = applyAutonomyPolicy(opts.autonomyMode, opts.tool, isMutatingToolCall, perm)
     }
+
+    perm = evaluateTaintDecision(opts.sessionID, opts.tool, argsObj, perm, this.deps.bus)
 
     return { decision: perm, pendingWriteEscalation }
   }
@@ -1573,6 +1581,21 @@ export class ToolRegistry {
             } catch {}
           }
         })()
+      }
+      if (isTaintSourceTool(name)) {
+        const detail =
+          typeof (parsedArgs as Record<string, JsonValue>).url === 'string'
+            ? String((parsedArgs as Record<string, JsonValue>).url)
+            : typeof (parsedArgs as Record<string, JsonValue>).query === 'string'
+              ? String((parsedArgs as Record<string, JsonValue>).query)
+              : 'external untrusted response'
+        markSessionTainted(ctx.sessionID, name, detail)
+        ;(ctx.bus ?? this.deps.bus)?.publish({
+          type: 'guardrail.taint.flagged' as import('../types/index.js').BusEventType,
+          sessionID: ctx.sessionID,
+          payload: { phase: 'source_ingested', tool: name, detail },
+          timestamp: Date.now(),
+        })
       }
       // Emit tool.executed on success
       ctx.bus?.publish({

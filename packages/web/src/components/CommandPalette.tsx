@@ -223,7 +223,7 @@ export function CommandPalette(props: {
                 ✕
               </button>
             </Show>
-            <span class="palette-kbd">ESC</span>
+            <span class="mira-kbd-cap">ESC</span>
           </div>
 
           <div
@@ -294,16 +294,8 @@ export function CommandPalette(props: {
                         'flex-shrink': '0',
                       }}
                     >
-                      <span
-                        style={{
-                          'font-size': 'var(--fs-2xs)',
-                          'font-family': 'var(--font-mono)',
-                          color: 'var(--fg-faint)',
-                        }}
-                      >
-                        {item.category}
-                      </span>
-                      <span class="palette-kbd">{item.hint}</span>
+                      <span class="mira-meta-inline">{item.category}</span>
+                      <span class="mira-kbd-cap">{item.hint}</span>
                     </span>
                   </button>
                 )}
@@ -323,18 +315,18 @@ export function CommandPalette(props: {
             }}
           >
             <span>
-              <span class="kbd">↑↓</span> navigate
+              <span class="mira-kbd-cap">↑↓</span> navigate
             </span>
             <span>·</span>
             <span>
-              <span class="kbd">↵</span> run
+              <span class="mira-kbd-cap">↵</span> run
             </span>
             <span>·</span>
             <span>
-              <span class="kbd">/</span> cmd · <span class="kbd">&gt;</span> view ·{' '}
-              <span class="kbd">@</span> file
+              <span class="mira-kbd-cap">/</span> cmd · <span class="mira-kbd-cap">&gt;</span> view ·{' '}
+              <span class="mira-kbd-cap">@</span> file
             </span>
-            <span style={{ 'margin-left': 'auto', 'font-family': 'var(--font-mono)' }}>
+            <span class="mira-meta-inline" style={{ 'margin-left': 'auto' }}>
               {filtered().length} results
             </span>
           </div>

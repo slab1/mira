@@ -1,22 +1,28 @@
 /**
- * Code Graph Parser — lightweight regex-based TypeScript/JavaScript parser (v1).
+ * Code Graph Parser — TypeScript Compiler API AST parser (v2).
  *
- * Tree-sitter can replace this later; for v1 we extract just enough structure
- * for a call graph:
- *   - Symbol declarations (function / class / const / interface / …) + signature
- *   - Import / export-from / require dependency edges (raw specifiers)
- *   - Call sites (`name(` occurrences, filtered to known names at build time)
+ * Replaces regex v1 with full TypeScript/JavaScript/JSX/TSX AST parsing via
+ * `ts.createSourceFile` (zero extra native dependencies — uses installed `typescript`).
  *
- * Limitations (accepted for v1):
- *   - No scope resolution — a call site matches on identifier name only
- *   - Class methods are not indexed (regex cannot track class bodies reliably)
- *   - Template-literal contents are treated as string literals
+ * Extracts:
+ *   - Symbol declarations (function, class, Class.method, const/let/var, interface, type, enum)
+ *   - Import / export-from / dynamic import() / CommonJS require() edges + bound local names
+ *   - Call sites, constructor `new` sites, scoped `obj.method()` calls, template `${fn()}`,
+ *     and JSX component tag references `<Component />`
  */
 
-// ── Types ────────────────────────────────────────────────────────────
+import ts from 'typescript'
 
 export type SymbolKind =
-  'function' | 'class' | 'const' | 'let' | 'var' | 'interface' | 'type' | 'enum'
+  | 'function'
+  | 'class'
+  | 'method'
+  | 'const'
+  | 'let'
+  | 'var'
+  | 'interface'
+  | 'type'
+  | 'enum'
 
 export interface SymbolDecl {
   name: string
@@ -45,107 +51,6 @@ export interface ParsedFile {
   calls: CallSite[]
 }
 
-// ── Comment stripping (preserves line numbers + string contents) ──────
-// Import specifiers live inside strings, so strings are kept verbatim;
-// comments are dropped but newlines are preserved to keep line numbers stable.
-
-function stripComments(text: string): string {
-  let out = ''
-  let i = 0
-  const n = text.length
-  let state: 'code' | 'line' | 'block' | 'sq' | 'dq' | 'tpl' = 'code'
-  while (i < n) {
-    const c = text[i]!
-    const next = text[i + 1]
-    if (state === 'code') {
-      if (c === '/' && next === '/') {
-        state = 'line'
-        i += 2
-        continue
-      }
-      if (c === '/' && next === '*') {
-        state = 'block'
-        i += 2
-        continue
-      }
-      if (c === "'") {
-        state = 'sq'
-        out += c
-        i++
-        continue
-      }
-      if (c === '"') {
-        state = 'dq'
-        out += c
-        i++
-        continue
-      }
-      if (c === '`') {
-        state = 'tpl'
-        out += c
-        i++
-        continue
-      }
-      out += c
-      i++
-      continue
-    }
-    if (state === 'line') {
-      if (c === '\n') {
-        state = 'code'
-        out += c
-      }
-      i++
-      continue
-    }
-    if (state === 'block') {
-      if (c === '*' && next === '/') {
-        state = 'code'
-        i += 2
-        continue
-      }
-      if (c === '\n') out += '\n' // keep line numbering intact
-      i++
-      continue
-    }
-    // string states: preserve content (imports need it), honor escapes
-    const quote = state === 'sq' ? "'" : state === 'dq' ? '"' : '`'
-    if (c === '\\') {
-      out += c + (next ?? '')
-      i += 2
-      continue
-    }
-    if (c === quote) {
-      state = 'code'
-      out += c
-      i++
-      continue
-    }
-    out += c
-    i++
-  }
-  return out
-}
-
-// ── Regexes ──────────────────────────────────────────────────────────
-
-// `import … from 'x'` / `export … from 'x'` — clause may contain default
-// name, `{ a, b as c }`, `* as ns`, and the `type` modifier.
-const IMPORT_FROM_RE = /(?:^|[;\n])\s*(import|export)\s+([^;'"]*?)\s+from\s*(['"])([^'"]+)\3/g
-// Side-effect imports: `import 'x'`
-const BARE_IMPORT_RE = /^[ \t]*import\s*(['"])([^'"]+)\1/gm
-// CommonJS: `require('x')`
-const REQUIRE_RE = /\brequire\s*\(\s*(['"])([^'"]+)\1\s*\)/g
-
-const FN_DECL_RE =
-  /(?:^|[;\n])\s*(export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g
-const CLASS_DECL_RE = /(?:^|[;\n])\s*(export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/g
-const VAR_DECL_RE = /(?:^|[;\n])\s*(export\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)/g
-const TYPE_DECL_RE = /(?:^|[;\n])\s*(export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/g
-
-const CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(/g
-
-// Keywords that look like calls but never are project symbols
 const CALL_KEYWORDS = new Set([
   'if',
   'for',
@@ -171,16 +76,23 @@ const CALL_KEYWORDS = new Set([
   'async',
   'import',
   'require',
+  'super',
 ])
 
 const SIGNATURE_MAX = 140
 
-// ── Helpers ──────────────────────────────────────────────────────────
+function scriptKindFor(filePath: string): ts.ScriptKind {
+  const lower = filePath.toLowerCase()
+  if (lower.endsWith('.tsx')) return ts.ScriptKind.TSX
+  if (lower.endsWith('.jsx')) return ts.ScriptKind.JSX
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return ts.ScriptKind.JS
+  }
+  return ts.ScriptKind.TS
+}
 
-function lineOf(text: string, index: number): number {
-  let line = 1
-  for (let i = 0; i < index; i++) if (text[i] === '\n') line++
-  return line
+function lineAt(sf: ts.SourceFile, pos: number): number {
+  return sf.getLineAndCharacterOfPosition(pos).line + 1
 }
 
 function signatureAt(text: string, pos: number): string {
@@ -191,102 +103,224 @@ function signatureAt(text: string, pos: number): string {
   return trimmed.length > SIGNATURE_MAX ? trimmed.slice(0, SIGNATURE_MAX) : trimmed
 }
 
-/** Parse an import clause into bound names: default, `{ a, b as c }`, `* as ns`. */
-function parseImportClause(clause: string): string[] {
-  const names: string[] = []
-  let c = clause.trim()
-  if (c.startsWith('type ')) c = c.slice(5).trim()
-  // namespace: * as ns
-  const nsMatch = c.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/)
-  if (nsMatch) names.push(nsMatch[1]!)
-  // named: { a, b as c }
-  const braceMatch = c.match(/\{([^}]*)\}/)
-  if (braceMatch) {
-    for (const part of braceMatch[1]!.split(',')) {
-      const p = part.trim()
-      if (!p) continue
-      const asMatch = p.match(/^(?:type\s+)?([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/)
-      // record the *local* binding name (after `as`)
-      names.push(asMatch ? asMatch[2]! : p.replace(/^type\s+/, ''))
-    }
-  }
-  // default: leading identifier not part of the above
-  const defaultMatch = c.match(/^([A-Za-z_$][\w$]*)\s*(?:,|$)/)
-  if (defaultMatch && !c.startsWith('{') && !c.startsWith('*')) names.push(defaultMatch[1]!)
-  return [...new Set(names)]
+function hasExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false
+  const mods = ts.getModifiers(node)
+  if (!mods) return false
+  return mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
 }
 
-// ── Main entry ───────────────────────────────────────────────────────
+function collectBindingNames(binding: ts.BindingName | undefined): string[] {
+  if (!binding) return []
+  if (ts.isIdentifier(binding)) return [binding.text]
+  const out: string[] = []
+  if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
+    for (const el of binding.elements) {
+      if (ts.isBindingElement(el)) {
+        out.push(...collectBindingNames(el.name))
+      }
+    }
+  }
+  return out
+}
 
 export function parseFile(path: string, rawText: string): ParsedFile {
-  const text = stripComments(rawText)
+  const sf = ts.createSourceFile(
+    path,
+    rawText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(path),
+  )
+
   const symbols: SymbolDecl[] = []
   const imports: ImportDecl[] = []
   const calls: CallSite[] = []
+  const seenCalls = new Set<string>()
+  const seenDecls = new Set<string>()
 
-  // Matches anchored at `[;\n]` start on the newline that ENDS the previous
-  // line — anchor line/signature to the keyword or name position instead.
-  const keywordPos = (m: RegExpMatchArray, group: string | number) =>
-    (m.index ?? 0) + m[0].indexOf(typeof group === 'number' ? m[group]! : group)
-
-  for (const m of text.matchAll(IMPORT_FROM_RE)) {
-    const isExport = m[1] === 'export'
-    const clause = m[2] ?? ''
-    const specifier = m[4] ?? ''
-    if (!specifier) continue
-    imports.push({
-      specifier,
-      line: lineOf(text, keywordPos(m, m[1]!)),
-      names: parseImportClause(clause),
-      isReexport: isExport,
-    })
-  }
-  for (const m of text.matchAll(BARE_IMPORT_RE)) {
-    imports.push({
-      specifier: m[2] ?? '',
-      line: lineOf(text, m.index),
-      names: [],
-      isReexport: false,
-    })
-  }
-  for (const m of text.matchAll(REQUIRE_RE)) {
-    imports.push({
-      specifier: m[2] ?? '',
-      line: lineOf(text, m.index),
-      names: [],
-      isReexport: false,
-    })
-  }
-
-  const pushSymbol = (name: string, kind: SymbolKind, m: RegExpMatchArray, isExported: boolean) => {
-    const namePos = (m.index ?? 0) + m[0].indexOf(name)
+  const pushSymbol = (name: string, kind: SymbolKind, pos: number, isExported: boolean) => {
+    if (!name) return
+    const line = lineAt(sf, pos)
+    const key = `${name}:${line}:${kind}`
+    if (seenDecls.has(key)) return
+    seenDecls.add(key)
     symbols.push({
       name,
       kind,
-      line: lineOf(text, namePos),
-      signature: signatureAt(text, namePos),
+      line,
+      signature: signatureAt(rawText, pos),
       isExported,
     })
   }
-  for (const m of text.matchAll(FN_DECL_RE)) pushSymbol(m[2]!, 'function', m, !!m[1])
-  for (const m of text.matchAll(CLASS_DECL_RE)) pushSymbol(m[2]!, 'class', m, !!m[1])
-  for (const m of text.matchAll(VAR_DECL_RE)) pushSymbol(m[3]!, m[2] as SymbolKind, m, !!m[1])
-  for (const m of text.matchAll(TYPE_DECL_RE)) pushSymbol(m[2]!, 'type', m, !!m[1])
 
-  // Declaration name positions — `function helper(` would otherwise be
-  // recorded as a call to `helper` (the declaration is not a call site).
-  const declNameIndexes = new Set<number>()
-  for (const m of text.matchAll(FN_DECL_RE)) declNameIndexes.add(m.index + m[0].indexOf(m[2]!))
-  for (const m of text.matchAll(CLASS_DECL_RE)) declNameIndexes.add(m.index + m[0].indexOf(m[2]!))
-  for (const m of text.matchAll(VAR_DECL_RE)) declNameIndexes.add(m.index + m[0].indexOf(m[3]!))
-  for (const m of text.matchAll(TYPE_DECL_RE)) declNameIndexes.add(m.index + m[0].indexOf(m[2]!))
-
-  for (const m of text.matchAll(CALL_RE)) {
-    const name = m[1]!
-    if (CALL_KEYWORDS.has(name)) continue
-    if (declNameIndexes.has(m.index ?? 0)) continue
-    calls.push({ name, line: lineOf(text, m.index ?? 0) })
+  const pushCall = (name: string, pos: number) => {
+    if (!name || CALL_KEYWORDS.has(name)) return
+    const line = lineAt(sf, pos)
+    const key = `${name}:${line}`
+    if (seenCalls.has(key)) return
+    seenCalls.add(key)
+    calls.push({ name, line })
   }
 
+  const classStack: string[] = []
+
+  const visit = (node: ts.Node) => {
+    // ── Imports & Re-exports ──
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const names: string[] = []
+      const clause = node.importClause
+      if (clause) {
+        if (clause.name) names.push(clause.name.text)
+        const bindings = clause.namedBindings
+        if (bindings) {
+          if (ts.isNamespaceImport(bindings)) {
+            names.push(bindings.name.text)
+          } else if (ts.isNamedImports(bindings)) {
+            for (const spec of bindings.elements) {
+              names.push(spec.name.text)
+            }
+          }
+        }
+      }
+      imports.push({
+        specifier: node.moduleSpecifier.text,
+        line: lineAt(sf, node.getStart(sf)),
+        names: [...new Set(names)],
+        isReexport: false,
+      })
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      const names: string[] = []
+      if (node.exportClause) {
+        if (ts.isNamedExports(node.exportClause)) {
+          for (const spec of node.exportClause.elements) {
+            names.push(spec.name.text)
+          }
+        } else if (ts.isNamespaceExport(node.exportClause)) {
+          names.push(node.exportClause.name.text)
+        }
+      }
+      imports.push({
+        specifier: node.moduleSpecifier.text,
+        line: lineAt(sf, node.getStart(sf)),
+        names: [...new Set(names)],
+        isReexport: true,
+      })
+    }
+
+    // ── Declarations ──
+    else if (ts.isFunctionDeclaration(node) && node.name) {
+      pushSymbol(node.name.text, 'function', node.name.getStart(sf), hasExportModifier(node))
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      const className = node.name.text
+      const classExported = hasExportModifier(node)
+      pushSymbol(className, 'class', node.name.getStart(sf), classExported)
+      classStack.push(className)
+      ts.forEachChild(node, visit)
+      classStack.pop()
+      return
+    } else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+      const currentClass = classStack[classStack.length - 1]
+      const methodName = currentClass ? `${currentClass}.${node.name.text}` : node.name.text
+      pushSymbol(methodName, 'method', node.name.getStart(sf), Boolean(currentClass))
+    } else if (ts.isInterfaceDeclaration(node)) {
+      pushSymbol(node.name.text, 'interface', node.name.getStart(sf), hasExportModifier(node))
+    } else if (ts.isTypeAliasDeclaration(node)) {
+      pushSymbol(node.name.text, 'type', node.name.getStart(sf), hasExportModifier(node))
+    } else if (ts.isEnumDeclaration(node)) {
+      pushSymbol(node.name.text, 'enum', node.name.getStart(sf), hasExportModifier(node))
+    } else if (ts.isVariableStatement(node)) {
+      const isExported = hasExportModifier(node)
+      const flags = node.declarationList.flags
+      const kind: SymbolKind =
+        (flags & ts.NodeFlags.Const) !== 0
+          ? 'const'
+          : (flags & ts.NodeFlags.Let) !== 0
+            ? 'let'
+            : 'var'
+      for (const decl of node.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) {
+          pushSymbol(decl.name.text, kind, decl.name.getStart(sf), isExported)
+        }
+        // Extract CommonJS require() bound names
+        if (
+          decl.initializer &&
+          ts.isCallExpression(decl.initializer) &&
+          ts.isIdentifier(decl.initializer.expression) &&
+          decl.initializer.expression.text === 'require' &&
+          decl.initializer.arguments.length >= 1 &&
+          ts.isStringLiteral(decl.initializer.arguments[0]!)
+        ) {
+          imports.push({
+            specifier: decl.initializer.arguments[0]!.text,
+            line: lineAt(sf, decl.initializer.getStart(sf)),
+            names: collectBindingNames(decl.name),
+            isReexport: false,
+          })
+        }
+      }
+    }
+
+    // ── Calls, Dynamic Imports, Requires, and JSX Components ──
+    if (ts.isCallExpression(node)) {
+      const expr = node.expression
+      if (expr.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg0 = node.arguments[0]
+        if (arg0 && ts.isStringLiteral(arg0)) {
+          imports.push({
+            specifier: arg0.text,
+            line: lineAt(sf, node.getStart(sf)),
+            names: [],
+            isReexport: false,
+          })
+        }
+      } else if (ts.isIdentifier(expr)) {
+        if (expr.text === 'require') {
+          // Top-level / non-var-decl require('...') fallback
+          const arg0 = node.arguments[0]
+          if (arg0 && ts.isStringLiteral(arg0)) {
+            const line = lineAt(sf, node.getStart(sf))
+            if (!imports.some((i) => i.specifier === arg0.text && i.line === line)) {
+              imports.push({
+                specifier: arg0.text,
+                line,
+                names: [],
+                isReexport: false,
+              })
+            }
+          }
+        } else {
+          pushCall(expr.text, expr.getStart(sf))
+        }
+      } else if (ts.isPropertyAccessExpression(expr)) {
+        const propName = expr.name.text
+        pushCall(propName, expr.name.getStart(sf))
+        if (ts.isIdentifier(expr.expression)) {
+          pushCall(`${expr.expression.text}.${propName}`, expr.getStart(sf))
+        }
+      }
+    } else if (ts.isNewExpression(node)) {
+      if (ts.isIdentifier(node.expression)) {
+        pushCall(node.expression.text, node.expression.getStart(sf))
+      } else if (ts.isPropertyAccessExpression(node.expression)) {
+        pushCall(node.expression.name.text, node.expression.name.getStart(sf))
+      }
+    } else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName
+      if (ts.isIdentifier(tag) && /^[A-Z]/.test(tag.text)) {
+        pushCall(tag.text, tag.getStart(sf))
+      } else if (ts.isPropertyAccessExpression(tag)) {
+        pushCall(tag.name.text, tag.name.getStart(sf))
+      }
+    }
+
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sf)
   return { path, symbols, imports, calls }
 }

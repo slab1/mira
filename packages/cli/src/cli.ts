@@ -296,6 +296,10 @@ Usage:
   mira evolution approvals | approve <id> [--hash <sha>] | deny <id> | export <id> [--json] | rollback <id> [--idempotency-key <key>]  Govern evolution
   mira l5 list [--all] [--json] | revoke <workspaceId> [--reason "..."]  Inspect or revoke L5 leases
   mira doctor [--json] [--strict] [--offline]             Adaptive machine & server readiness check
+  mira trace list [--session <id>]                        List recent GenAI telemetry traces
+  mira trace replay <traceId> [--model <model>]           Deterministically replay trace & cost delta
+  mira repo-map [--focus <file>] [--tokens <n>]           Generate PageRank Repository Map
+  mira impact <file>                                      Analyze transitive blast radius & tests
   mira manager                                            Active jobs + recent sessions
   mira health                                             Liveness (/healthz)
   mira login --token <token>                              Persist bearer token to ~/.mira/mira.env
@@ -1535,6 +1539,105 @@ async function cmdCheckpointDelete(opts: Record<string, string | boolean>): Prom
   console.log(JSON.stringify(await res.json(), null, 2))
 }
 
+async function cmdTraceList(opts: Record<string, string | boolean>): Promise<void> {
+  const session = typeof opts.session === 'string' ? opts.session.trim() : ''
+  const q = session ? `?sessionID=${encodeURIComponent(session)}&limit=25` : '?limit=25'
+  const res = await apiFetch(`/telemetry/traces${q}`)
+  if (!res.ok) {
+    console.error(`trace list failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    traces?: Array<{
+      traceId: string
+      sessionId?: string
+      model: string
+      durationMs?: number
+      inputTokens: number
+      outputTokens: number
+      costUSD: number
+      status: string
+      hasReplaySnapshot: boolean
+    }>
+  }
+  const list = data.traces ?? []
+  if (list.length === 0) {
+    console.log('No GenAI traces recorded yet')
+    return
+  }
+  for (const t of list) {
+    const snap = t.hasReplaySnapshot ? '[replay]' : '[no-snap]'
+    console.log(
+      `${t.traceId}  ${t.status.padEnd(7)}  ${t.model.padEnd(28)}  $${t.costUSD.toFixed(4)}  ${t.durationMs ?? 0}ms  ${snap}`,
+    )
+  }
+}
+
+async function cmdTraceReplay(opts: Record<string, string | boolean>): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const traceId = String(opts.id ?? positional[1] ?? positional[0] ?? '').trim()
+  if (!traceId || traceId === 'replay') {
+    console.error('trace replay requires <traceId> — e.g. mira trace replay tr_abc123')
+    process.exit(1)
+  }
+  const overrideModel = typeof opts.model === 'string' ? opts.model.trim() : undefined
+  const res = await apiFetch(`/telemetry/traces/${encodeURIComponent(traceId)}/replay`, {
+    method: 'POST',
+    body: JSON.stringify(overrideModel ? { overrideModel } : {}),
+  })
+  if (!res.ok) {
+    console.error(`trace replay failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+async function cmdRepoMap(opts: Record<string, string | boolean>): Promise<void> {
+  const params = new URLSearchParams()
+  if (typeof opts.focus === 'string' && opts.focus.trim()) params.set('focus', opts.focus.trim())
+  if (typeof opts.tokens === 'string' && opts.tokens.trim()) {
+    params.set('maxTokens', opts.tokens.trim())
+  }
+  if (typeof opts.cwd === 'string' && opts.cwd.trim()) params.set('cwd', opts.cwd.trim())
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  const res = await apiFetch(`/workspace/repo-map${qs}`)
+  if (!res.ok) {
+    console.error(`repo-map failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    totalFiles?: number
+    includedFiles?: number
+    estimatedTokens?: number
+    rendered?: string
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  console.log(
+    `Repo Map (${data.includedFiles ?? 0}/${data.totalFiles ?? 0} files, ~${data.estimatedTokens ?? 0} tokens)\n`,
+  )
+  console.log(data.rendered ?? '')
+}
+
+async function cmdImpact(opts: Record<string, string | boolean>): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const file = String(opts.file ?? opts['0'] ?? positional[0] ?? '').trim()
+  if (!file) {
+    console.error('impact requires <file> — e.g. mira impact packages/server/src/index.ts')
+    process.exit(1)
+  }
+  const params = new URLSearchParams({ file })
+  if (typeof opts.cwd === 'string' && opts.cwd.trim()) params.set('cwd', opts.cwd.trim())
+  const res = await apiFetch(`/workspace/impact?${params.toString()}`)
+  if (!res.ok) {
+    console.error(`impact failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}
+
 async function main(): Promise<void> {
   const rawCmd = Bun.argv[2] ?? 'help'
   // handle direct slash alias: mira /new etc. or mira help
@@ -1767,6 +1870,21 @@ async function main(): Promise<void> {
       return
     case 'doctor':
       await cmdDoctor(opts, { apiFetch, apiUrl, hasToken: () => Boolean(token()) })
+      return
+    case 'trace':
+      if (sub === 'list' || sub === 'ls' || sub === null) await cmdTraceList(opts)
+      else if (sub === 'replay') await cmdTraceReplay(opts)
+      else {
+        console.error(`unknown trace subcommand: ${sub ?? ''} — try: list, replay <traceId>`)
+        process.exit(1)
+      }
+      return
+    case 'repo-map':
+    case 'repomap':
+      await cmdRepoMap(opts)
+      return
+    case 'impact':
+      await cmdImpact(opts)
       return
     case 'health':
       await cmdHealth()
