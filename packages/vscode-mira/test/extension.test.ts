@@ -285,6 +285,9 @@ describe('vscode-mira extension commands', () => {
     }) as unknown as typeof fetch
 
     activate(makeContext() as any)
+    // Wait for the activation status-bar /health probe to finish before measuring checkDoctor
+    await new Promise((r) => setTimeout(r, 0))
+    requests.length = 0
     await registeredCommands.get('mira.checkDoctor')!()
 
     expect(requests.map((r) => r.url)).toEqual([

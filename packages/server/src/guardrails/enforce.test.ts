@@ -62,13 +62,14 @@ describe('guardrails prod-default enforcement (P0-3)', () => {
     expect(d.decision).toBe('warn')
   })
 
-  test('dev unchanged: fail-open with warn when not production', async () => {
+  test('dev enforces by default unless explicitly opted out', async () => {
     process.env.NODE_ENV = 'development'
     expect(isProductionEnvironment()).toBe(false)
     expect(isEnforceEnabled()).toBe(false)
+    expect(getEffectiveEnforce()).toBe(true)
     const g = new GuardrailsManager({ auditLogPath: auditPath })
-    const d = await g.check('read', { path: '../evil' }, { sessionID: 'dev-open' })
-    expect(d.decision).toBe('warn')
+    const d = await g.check('read', { path: '../evil' }, { sessionID: 'dev-default' })
+    expect(d.decision).toBe('deny')
   })
 
   test('boot warns (never silent) when enforcement is off in production', () => {
