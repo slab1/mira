@@ -1,10 +1,5 @@
-// @ts-nocheck
 import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
-import {
-  api,
-  type ResearchPlanTrack,
-  type ResearchRunDTO,
-} from '../api/client'
+import { api, type ResearchPlanTrack, type ResearchRunDTO } from '../api/client'
 import { toast } from './Toast'
 
 import {
@@ -32,10 +27,7 @@ function statusColor(status: string): string {
   return 'var(--fg-subtle)'
 }
 
-function renderInlineWithCitations(
-  text: string,
-  onCitationClick: (idx: number) => void,
-) {
+function renderInlineWithCitations(text: string, onCitationClick: (idx: number) => void) {
   const parts = tokenizeInline(text)
   return (
     <For each={parts}>
@@ -107,7 +99,6 @@ function renderInlineWithCitations(
     </For>
   )
 }
-
 
 export function ResearchReportMarkdown(props: {
   markdown: string
@@ -201,7 +192,12 @@ export function ResearchReportMarkdown(props: {
                   }}
                 >
                   <thead>
-                    <tr style={{ background: 'var(--bg-surface)', 'border-bottom': '1px solid var(--border)' }}>
+                    <tr
+                      style={{
+                        background: 'var(--bg-surface)',
+                        'border-bottom': '1px solid var(--border)',
+                      }}
+                    >
                       <For each={b.headers}>
                         {(h) => (
                           <th
@@ -254,7 +250,13 @@ export function ResearchReportMarkdown(props: {
                   color: 'var(--fg-muted)',
                 }}
               >
-                <span style={{ color: 'var(--accent)', 'flex-shrink': '0', 'font-family': b.bullet !== '•' ? 'var(--font-mono)' : undefined }}>
+                <span
+                  style={{
+                    color: 'var(--accent)',
+                    'flex-shrink': '0',
+                    'font-family': b.bullet !== '•' ? 'var(--font-mono)' : undefined,
+                  }}
+                >
                   {b.bullet}
                 </span>
                 <div style={{ flex: '1', 'min-width': '0' }}>
@@ -318,9 +320,7 @@ export function ResearchTimeline(props: {
   })
 
   const handleUpdateTrack = (idx: number, field: keyof ResearchPlanTrack, value: string) => {
-    setEditablePlan((prev) =>
-      prev.map((t, i) => (i === idx ? { ...t, [field]: value } : t)),
-    )
+    setEditablePlan((prev) => prev.map((t, i) => (i === idx ? { ...t, [field]: value } : t)))
   }
 
   const handleAddTrack = () => {
@@ -342,13 +342,12 @@ export function ResearchTimeline(props: {
   }
 
   const handleApprove = async () => {
-    const cleaned = editablePlan()
-      .map((t, i) => ({
-        id: t.id || `track_${i + 1}`,
-        title: t.title.trim() || `Track ${i + 1}`,
-        query: t.query.trim() || props.run.query,
-        focus: t.focus.trim(),
-      }))
+    const cleaned = editablePlan().map((t, i) => ({
+      id: t.id || `track_${i + 1}`,
+      title: t.title.trim() || `Track ${i + 1}`,
+      query: t.query.trim() || props.run.query,
+      focus: t.focus.trim(),
+    }))
     setApproving(true)
     try {
       const updated = await api.approveResearchRun(props.run.id, cleaned)
@@ -377,10 +376,7 @@ export function ResearchTimeline(props: {
   const handlePromote = async () => {
     setPromoting(true)
     try {
-      const res = await api.promoteResearchToMemory(
-        props.run.id,
-        memoryTitle().trim() || undefined,
-      )
+      const res = await api.promoteResearchToMemory(props.run.id, memoryTitle().trim() || undefined)
       props.onUpdated?.({ ...props.run, promotedMemoryId: res.entry.id })
       props.onPromoted?.(res.entry.id)
       toast.success('Saved research brief & citations to Semantic Memory')
@@ -425,8 +421,24 @@ export function ResearchTimeline(props: {
       }}
     >
       {/* Header & flat metadata strip */}
-      <div style={{ display: 'flex', 'justify-content': 'space-between', gap: '12px', 'flex-wrap': 'wrap', 'align-items': 'flex-start' }}>
-        <div style={{ flex: '1', 'min-width': '220px', display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+      <div
+        style={{
+          display: 'flex',
+          'justify-content': 'space-between',
+          gap: '12px',
+          'flex-wrap': 'wrap',
+          'align-items': 'flex-start',
+        }}
+      >
+        <div
+          style={{
+            flex: '1',
+            'min-width': '220px',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '4px',
+          }}
+        >
           <div style={{ 'font-size': 'var(--fs-md)', 'font-weight': '600', color: 'var(--fg)' }}>
             {props.run.query}
           </div>
@@ -478,7 +490,13 @@ export function ResearchTimeline(props: {
               ⎇ Open Branch in Work
             </button>
           </Show>
-          <Show when={props.run.status === 'running' || props.run.status === 'planning' || props.run.status === 'awaiting_approval'}>
+          <Show
+            when={
+              props.run.status === 'running' ||
+              props.run.status === 'planning' ||
+              props.run.status === 'awaiting_approval'
+            }
+          >
             <button
               type="button"
               class="btn btn-danger-ghost"
@@ -493,7 +511,11 @@ export function ResearchTimeline(props: {
               {cancelling() ? 'Cancelling…' : '■ Cancel'}
             </button>
           </Show>
-          <Show when={(props.run.status === 'failed' || props.run.status === 'cancelled') && props.onRetry}>
+          <Show
+            when={
+              (props.run.status === 'failed' || props.run.status === 'cancelled') && props.onRetry
+            }
+          >
             <button
               type="button"
               class="btn btn-outline"
@@ -572,9 +594,19 @@ export function ResearchTimeline(props: {
             gap: '10px',
           }}
         >
-          <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+          <div
+            style={{
+              display: 'flex',
+              'justify-content': 'space-between',
+              'align-items': 'center',
+              gap: '8px',
+              'flex-wrap': 'wrap',
+            }}
+          >
             <div>
-              <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>
+              <div
+                style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}
+              >
                 Review Investigation Plan
               </div>
               <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
@@ -633,7 +665,11 @@ export function ResearchTimeline(props: {
                       class="btn btn-ghost"
                       onClick={() => handleRemoveTrack(idx())}
                       aria-label="Remove track"
-                      style={{ padding: '4px 8px', 'font-size': 'var(--fs-xs)', color: 'var(--danger)' }}
+                      style={{
+                        padding: '4px 8px',
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--danger)',
+                      }}
                     >
                       ✕
                     </button>
@@ -839,13 +875,29 @@ export function ResearchTimeline(props: {
                     style={{
                       padding: '8px 10px',
                       background: isHit() ? 'var(--accent-soft)' : 'var(--bg-app)',
-                      border: isHit() ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                      border: isHit()
+                        ? '1px solid var(--accent-border)'
+                        : '1px solid var(--border)',
                       'border-radius': 'var(--r-sm)',
                       'font-size': 'var(--fs-xs)',
                     }}
                   >
-                    <div style={{ display: 'flex', gap: '8px', 'align-items': 'baseline', 'flex-wrap': 'wrap' }}>
-                      <span class="tabular-nums" style={{ 'font-family': 'var(--font-mono)', color: 'var(--accent)', 'font-weight': '600' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: '8px',
+                        'align-items': 'baseline',
+                        'flex-wrap': 'wrap',
+                      }}
+                    >
+                      <span
+                        class="tabular-nums"
+                        style={{
+                          'font-family': 'var(--font-mono)',
+                          color: 'var(--accent)',
+                          'font-weight': '600',
+                        }}
+                      >
                         [{cite.index}]
                       </span>
                       <Show
@@ -861,7 +913,11 @@ export function ResearchTimeline(props: {
                             href={href()}
                             target="_blank"
                             rel="noopener noreferrer"
-                            style={{ color: 'var(--fg)', 'font-weight': '600', 'text-decoration': 'none' }}
+                            style={{
+                              color: 'var(--fg)',
+                              'font-weight': '600',
+                              'text-decoration': 'none',
+                            }}
                           >
                             {cite.title || cite.url}
                           </a>
@@ -872,7 +928,13 @@ export function ResearchTimeline(props: {
                       </span>
                     </div>
                     <Show when={cite.snippet}>
-                      <div style={{ color: 'var(--fg-subtle)', 'margin-top': '3px', 'line-height': '1.45' }}>
+                      <div
+                        style={{
+                          color: 'var(--fg-subtle)',
+                          'margin-top': '3px',
+                          'line-height': '1.45',
+                        }}
+                      >
                         {cite.snippet}
                       </div>
                     </Show>
@@ -899,7 +961,9 @@ export function ResearchTimeline(props: {
           <Show
             when={!props.run.promotedMemoryId}
             fallback={
-              <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ok)', 'font-weight': '600' }}>
+              <span
+                style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ok)', 'font-weight': '600' }}
+              >
                 ✓ Saved to Semantic Memory ({props.run.promotedMemoryId?.slice(0, 12)})
               </span>
             }

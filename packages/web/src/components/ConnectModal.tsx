@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createEffect, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import { api } from '../api/client'
@@ -15,13 +14,62 @@ type ProviderPreset = {
 }
 
 const PRESETS: ProviderPreset[] = [
-  { id: 'openrouter', label: 'OpenRouter', desc: 'Unified API — Claude, GPT, Gemini, DeepSeek', baseURL: 'https://openrouter.ai/api/v1', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-or-v1-…' },
-  { id: 'anthropic', label: 'Anthropic', desc: 'Claude direct', baseURL: 'https://api.anthropic.com', npm: '@ai-sdk/anthropic', placeholder: 'sk-ant-…' },
-  { id: 'openai', label: 'OpenAI', desc: 'GPT-4o, o1, etc.', baseURL: 'https://api.openai.com/v1', npm: '@ai-sdk/openai', placeholder: 'sk-…' },
-  { id: 'google', label: 'Google', desc: 'Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', npm: '@ai-sdk/google', placeholder: 'AIza…' },
-  { id: 'deepseek', label: 'DeepSeek', desc: 'DeepSeek Chat / Reasoner', baseURL: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-…' },
-  { id: 'nvidia', label: 'NVIDIA', desc: 'NIM API', baseURL: 'https://integrate.api.nvidia.com/v1', npm: '@ai-sdk/openai-compatible', placeholder: 'nvapi-…' },
-  { id: 'custom', label: 'Custom', desc: 'Any OpenAI-compatible endpoint', baseURL: '', npm: '@ai-sdk/openai-compatible', placeholder: 'sk-…' },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    desc: 'Unified API — Claude, GPT, Gemini, DeepSeek',
+    baseURL: 'https://openrouter.ai/api/v1',
+    npm: '@ai-sdk/openai-compatible',
+    placeholder: 'sk-or-v1-…',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    desc: 'Claude direct',
+    baseURL: 'https://api.anthropic.com',
+    npm: '@ai-sdk/anthropic',
+    placeholder: 'sk-ant-…',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    desc: 'GPT-4o, o1, etc.',
+    baseURL: 'https://api.openai.com/v1',
+    npm: '@ai-sdk/openai',
+    placeholder: 'sk-…',
+  },
+  {
+    id: 'google',
+    label: 'Google',
+    desc: 'Gemini',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+    npm: '@ai-sdk/google',
+    placeholder: 'AIza…',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    desc: 'DeepSeek Chat / Reasoner',
+    baseURL: 'https://api.deepseek.com',
+    npm: '@ai-sdk/openai-compatible',
+    placeholder: 'sk-…',
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA',
+    desc: 'NIM API',
+    baseURL: 'https://integrate.api.nvidia.com/v1',
+    npm: '@ai-sdk/openai-compatible',
+    placeholder: 'nvapi-…',
+  },
+  {
+    id: 'custom',
+    label: 'Custom',
+    desc: 'Any OpenAI-compatible endpoint',
+    baseURL: '',
+    npm: '@ai-sdk/openai-compatible',
+    placeholder: 'sk-…',
+  },
 ]
 
 function findPreset(id: string): ProviderPreset | undefined {
@@ -249,14 +297,30 @@ export function ConnectModal(props: {
               tabIndex={-1}
               style={{ outline: 'none' }}
             >
-              {step() === 'pick' ? 'Connect provider' : `Connect ${selected()?.label ?? providerId()}`}
+              {step() === 'pick'
+                ? 'Connect provider'
+                : `Connect ${selected()?.label ?? providerId()}`}
             </div>
-            <button type="button" class="modal-close" onClick={() => props.onClose()} aria-label="Close">
+            <button
+              type="button"
+              class="modal-close"
+              onClick={() => props.onClose()}
+              aria-label="Close"
+            >
               ✕
             </button>
           </div>
 
-          <div class="scroll" style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '14px', overflow: 'auto' }}>
+          <div
+            class="scroll"
+            style={{
+              padding: '16px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '14px',
+              overflow: 'auto',
+            }}
+          >
             <Show
               when={step() === 'pick'}
               fallback={
@@ -281,7 +345,9 @@ export function ConnectModal(props: {
                         spellcheck={false}
                         autocomplete="off"
                       />
-                      <span class="settings-hint">Lowercase, alphanumeric + dash/underscore. Used as provider/model prefix.</span>
+                      <span class="settings-hint">
+                        Lowercase, alphanumeric + dash/underscore. Used as provider/model prefix.
+                      </span>
                     </div>
                   </Show>
 
@@ -325,12 +391,18 @@ export function ConnectModal(props: {
                         {showKey() ? 'Hide' : 'Show'}
                       </button>
                     </div>
-                    <span class="settings-hint">Stored via PATCH /config → provider.{providerId()}.options.apiKey. Never logged.</span>
+                    <span class="settings-hint">
+                      Stored via PATCH /config → provider.{providerId()}.options.apiKey. Never
+                      logged.
+                    </span>
                   </div>
 
                   <div class="settings-field">
                     <label for="connect-base-url" class="settings-label">
-                      Base URL <span style={{ 'font-weight': '400', color: 'var(--fg-faint)' }}>(optional)</span>
+                      Base URL{' '}
+                      <span style={{ 'font-weight': '400', color: 'var(--fg-faint)' }}>
+                        (optional)
+                      </span>
                     </label>
                     <input
                       id="connect-base-url"
@@ -345,7 +417,9 @@ export function ConnectModal(props: {
                       spellcheck={false}
                       autocomplete="off"
                     />
-                    <span class="settings-hint">Override for proxies or custom endpoints. Leave blank for default.</span>
+                    <span class="settings-hint">
+                      Override for proxies or custom endpoints. Leave blank for default.
+                    </span>
                   </div>
 
                   <Show when={testResult()}>
@@ -370,8 +444,26 @@ export function ConnectModal(props: {
                     )}
                   </Show>
 
-                  <div style={{ display: 'flex', gap: '8px', 'justify-content': 'space-between', 'align-items': 'center', 'margin-top': '4px' }}>
-                    <button type="button" class="btn btn-ghost" onClick={() => setStep('pick')} style={{ padding: '7px 12px', 'font-size': 'var(--fs-sm)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '8px',
+                      'justify-content': 'space-between',
+                      'align-items': 'center',
+                      'margin-top': '4px',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      onClick={() => setStep('pick')}
+                      style={{
+                        padding: '7px 12px',
+                        'font-size': 'var(--fs-sm)',
+                        border: '1px solid var(--border)',
+                        'border-radius': 'var(--r-md)',
+                      }}
+                    >
                       ← Back
                     </button>
                     <div style={{ display: 'flex', gap: '8px' }}>
@@ -380,11 +472,25 @@ export function ConnectModal(props: {
                         class="btn btn-ghost"
                         disabled={testing() || !apiKey().trim()}
                         onClick={handleTest}
-                        style={{ padding: '7px 12px', 'font-size': 'var(--fs-sm)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)' }}
+                        style={{
+                          padding: '7px 12px',
+                          'font-size': 'var(--fs-sm)',
+                          border: '1px solid var(--border)',
+                          'border-radius': 'var(--r-md)',
+                        }}
                       >
                         {testing() ? 'Testing…' : 'Test Key'}
                       </button>
-                      <button type="submit" class="btn btn-solid" disabled={saving() || !apiKey().trim()} style={{ padding: '7px 14px', 'font-size': 'var(--fs-sm)', opacity: saving() ? '0.7' : '1' }}>
+                      <button
+                        type="submit"
+                        class="btn btn-solid"
+                        disabled={saving() || !apiKey().trim()}
+                        style={{
+                          padding: '7px 14px',
+                          'font-size': 'var(--fs-sm)',
+                          opacity: saving() ? '0.7' : '1',
+                        }}
+                      >
                         {saving() ? 'Saving…' : 'Connect →'}
                       </button>
                     </div>
@@ -392,8 +498,18 @@ export function ConnectModal(props: {
                 </form>
               }
             >
-              <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-muted)', 'line-height': '1.5' }}>
-                Pick a provider to add its API key. Keys are saved to your Mira server via <code style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-xs)' }}>PATCH /config</code>.
+              <div
+                style={{
+                  'font-size': 'var(--fs-sm)',
+                  color: 'var(--fg-muted)',
+                  'line-height': '1.5',
+                }}
+              >
+                Pick a provider to add its API key. Keys are saved to your Mira server via{' '}
+                <code style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-xs)' }}>
+                  PATCH /config
+                </code>
+                .
               </div>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                 <For each={PRESETS}>
@@ -412,9 +528,12 @@ export function ConnectModal(props: {
                         cursor: 'pointer',
                         'text-align': 'left',
                         width: '100%',
-                        transition: 'border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease)',
+                        transition:
+                          'border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease)',
                       }}
-                      onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--accent-border)')}
+                      onMouseEnter={(e) =>
+                        (e.currentTarget.style.borderColor = 'var(--accent-border)')
+                      }
                       onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--border)')}
                     >
                       <span
@@ -430,19 +549,72 @@ export function ConnectModal(props: {
                           flex: 'none',
                         }}
                       >
-                        {preset.id === 'openrouter' ? '◈' : preset.id === 'anthropic' ? '✦' : preset.id === 'openai' ? '○' : preset.id === 'google' ? '◎' : preset.id === 'deepseek' ? '⬢' : preset.id === 'nvidia' ? '⬣' : '＋'}
+                        {preset.id === 'openrouter'
+                          ? '◈'
+                          : preset.id === 'anthropic'
+                            ? '✦'
+                            : preset.id === 'openai'
+                              ? '○'
+                              : preset.id === 'google'
+                                ? '◎'
+                                : preset.id === 'deepseek'
+                                  ? '⬢'
+                                  : preset.id === 'nvidia'
+                                    ? '⬣'
+                                    : '＋'}
                       </span>
-                      <span style={{ display: 'flex', 'flex-direction': 'column', gap: '2px', 'min-width': '0', flex: '1' }}>
-                        <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>{preset.label}</span>
-                        <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }}>{preset.desc}</span>
+                      <span
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '2px',
+                          'min-width': '0',
+                          flex: '1',
+                        }}
+                      >
+                        <span
+                          style={{
+                            'font-size': 'var(--fs-sm)',
+                            'font-weight': '600',
+                            color: 'var(--fg)',
+                          }}
+                        >
+                          {preset.label}
+                        </span>
+                        <span
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            'white-space': 'nowrap',
+                            overflow: 'hidden',
+                            'text-overflow': 'ellipsis',
+                          }}
+                        >
+                          {preset.desc}
+                        </span>
                       </span>
-                      <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-faint)', flex: 'none' }}>→</span>
+                      <span
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-faint)',
+                          flex: 'none',
+                        }}
+                      >
+                        →
+                      </span>
                     </button>
                   )}
                 </For>
               </div>
-              <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'text-align': 'center' }}>
-                Tip: type <code style={{ 'font-family': 'var(--font-mono)' }}>/connect openai</code> to jump straight to a provider.
+              <div
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                  'text-align': 'center',
+                }}
+              >
+                Tip: type <code style={{ 'font-family': 'var(--font-mono)' }}>/connect openai</code>{' '}
+                to jump straight to a provider.
               </div>
             </Show>
           </div>

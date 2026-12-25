@@ -1,6 +1,5 @@
-// @ts-nocheck
 import { describe, expect, test } from 'bun:test'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const WEB_ROOT = resolve(import.meta.dir, '../..')
@@ -82,5 +81,30 @@ describe('web security baseline', () => {
     const evolution = read('packages/web/src/pages/Evolution.tsx')
     expect(evolution).toContain('safeHttpHref(p.prUrl)')
     expect(evolution).not.toContain('href={p.prUrl}')
+  })
+
+  test('production web source has no @ts-nocheck suppressions', () => {
+    const files = webSourceFiles(join(WEB_ROOT, 'src'))
+    expect(files.length).toBeGreaterThan(0)
+    const suppressed = files.filter((f) => readFileSync(f, 'utf-8').includes('@ts-nocheck'))
+    expect(suppressed).toEqual([])
+  })
+
+  test('PWA manifest references real icon files, not data: placeholders', () => {
+    const manifest = JSON.parse(read('packages/web/public/manifest.json')) as {
+      icons?: Array<{ src?: string; sizes?: string; purpose?: string; type?: string }>
+    }
+    const icons = manifest.icons ?? []
+    expect(icons.length).toBeGreaterThanOrEqual(3)
+    for (const icon of icons) {
+      expect(typeof icon.src).toBe('string')
+      expect(String(icon.src)).not.toContain('data:')
+      expect(existsSync(join(WEB_ROOT, 'public', String(icon.src)))).toBe(true)
+    }
+    expect(icons.some((i) => i.purpose === 'maskable' && i.src?.endsWith('.png'))).toBe(true)
+    expect(icons.some((i) => i.sizes === '192x192')).toBe(true)
+    expect(icons.some((i) => i.sizes === '512x512')).toBe(true)
+    const sw = read('packages/web/public/sw.js')
+    expect(sw).toContain('./icons/icon-192.png')
   })
 })

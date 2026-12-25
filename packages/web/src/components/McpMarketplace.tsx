@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, For, Show } from 'solid-js'
 import { api, type MarketplaceServer } from '../api/client'
 import { toast } from './Toast'
@@ -53,22 +52,16 @@ export function McpMarketplace(props: { onAdded?: () => void }) {
   }
 
   return (
-    <div
-      class="settings-card"
-      style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}
-    >
+    <div class="settings-card" style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
       <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>
         MCP Marketplace — discover &amp; add
       </div>
-      <form
-        onSubmit={doSearch}
-        style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}
-      >
+      <form onSubmit={doSearch} style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
         <input
           class="input"
           value={query()}
           onInput={(e) => setQuery(e.currentTarget.value)}
-          placeholder='Search — e.g. postgres, github, browser'
+          placeholder="Search — e.g. postgres, github, browser"
           aria-label="Search MCP marketplace"
           autocomplete="off"
           spellcheck={false}
@@ -93,10 +86,7 @@ export function McpMarketplace(props: { onAdded?: () => void }) {
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
           <For each={results()}>
             {(srv) => (
-              <div
-                class="mcp-row"
-                style={{ 'align-items': 'flex-start' }}
-              >
+              <div class="mcp-row" style={{ 'align-items': 'flex-start' }}>
                 <div
                   style={{
                     display: 'flex',

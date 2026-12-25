@@ -1,10 +1,10 @@
-// @ts-nocheck
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   clearApiUrl,
   getApiUrl,
   getTerminalWsUrl,
   getToken,
+  getWsUrl,
   hasUnconfirmedApiUrl,
   isValidApiUrl,
   normalizeApiUrl,
@@ -187,5 +187,33 @@ describe('terminal WebSocket auth', () => {
     expect(url).not.toContain('token=')
     expect(url).not.toContain('operator-secret-token')
     expect(url).toContain('cwd=%2Fworkspace')
+  })
+
+  test('WS URLs preserve any path prefix in the API base URL', () => {
+    globalThis.window = makeWindow()
+    setApiUrl('https://api.example.com/mira')
+    expect(getWsUrl()).toBe('wss://api.example.com/mira/ws')
+    expect(getTerminalWsUrl()).toBe('wss://api.example.com/mira/terminal')
+
+    setApiUrl('/api')
+    expect(getWsUrl()).toBe('wss://app.example/api/ws')
+    expect(getTerminalWsUrl({ projectId: 'p1' })).toBe(
+      'wss://app.example/api/terminal?projectId=p1',
+    )
+
+    // Relative base on a plain-http loopback page selects ws: and the page host.
+    globalThis.window = {
+      ...makeWindow(),
+      location: {
+        protocol: 'http:',
+        host: '127.0.0.1:3000',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:3000',
+        href: 'http://127.0.0.1:3000/',
+        search: '',
+      },
+    } as any
+    setApiUrl('/api')
+    expect(getWsUrl()).toBe('ws://127.0.0.1:3000/api/ws')
   })
 })

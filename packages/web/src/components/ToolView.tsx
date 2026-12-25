@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { For, Show, createSignal, createResource } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import { api, type ToolInfo, type Snapshot, type Finding, type Job } from '../api/client'
@@ -18,22 +17,27 @@ const TABS: { id: Tab; label: string }[] = [
 
 export function ToolView(props: { store: AppStore }) {
   const s = () => props.store.state
-  const [tools] = createResource(() => api.listToolsCached().catch(() => [] as ToolInfo[]), { initialValue: [] })
+  const [tools] = createResource(() => api.listToolsCached().catch(() => [] as ToolInfo[]), {
+    initialValue: [],
+  })
   const [tab, setTab] = createSignal<Tab>('todos')
   const [collapsed, setCollapsed] = createSignal(false)
   const snapshotsSource = () => (tab() === 'history' ? (s().currentId ?? null) : null)
-  const [snapshots, { refetch: refetchSnaps }] = createResource(snapshotsSource, (id) =>
-    api.listSnapshots(id).catch(() => [] as Snapshot[]),
+  const [snapshots, { refetch: refetchSnaps }] = createResource(
+    snapshotsSource,
+    (id) => api.listSnapshots(id).catch(() => [] as Snapshot[]),
     { initialValue: [] },
   )
   const findingsSource = () => (tab() === 'findings' ? 'open' : null)
-  const [findings, { refetch: refetchFindings }] = createResource(findingsSource, () =>
-    api.listFindings({ status: 'open', limit: 50 }).catch(() => [] as Finding[]),
+  const [findings, { refetch: refetchFindings }] = createResource(
+    findingsSource,
+    () => api.listFindings({ status: 'open', limit: 50 }).catch(() => [] as Finding[]),
     { initialValue: [] },
   )
   const jobsSource = () => (tab() === 'jobs' ? (s().currentId ?? null) : null)
-  const [jobs, { refetch: refetchJobs }] = createResource(jobsSource, (id) =>
-    api.listJobs(id).catch(() => [] as Job[]),
+  const [jobs, { refetch: refetchJobs }] = createResource(
+    jobsSource,
+    (id) => api.listJobs(id).catch(() => [] as Job[]),
     { initialValue: [] },
   )
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import type { AgentEntry } from '../api/client'
@@ -99,15 +98,45 @@ type HealthSnapshot = {
     lanes?: Record<string, string>
     subgateways?: Record<string, { model?: string | null; enabled?: boolean }>
   }
-  lanes: Record<string, { lane: string; circuit: string; state: string; failureCount: number; latencyMs: number; cooldownUntil: number | null; stats: { avgLatencyMs: number; costUSD: number } }>
-  providers: Record<string, { providerKey: string; state: string; status: string; latencyMs: number; failureCount: number; consecutiveFailures: number; cooldownUntil: number | null }>
+  lanes: Record<
+    string,
+    {
+      lane: string
+      circuit: string
+      state: string
+      failureCount: number
+      latencyMs: number
+      cooldownUntil: number | null
+      stats: { avgLatencyMs: number; costUSD: number }
+    }
+  >
+  providers: Record<
+    string,
+    {
+      providerKey: string
+      state: string
+      status: string
+      latencyMs: number
+      failureCount: number
+      consecutiveFailures: number
+      cooldownUntil: number | null
+    }
+  >
   laneStats: Record<string, { avgLatencyMs: number; costUSD: number }>
   timestamp: number
 }
 
-function formatLaneBindings(health: HealthSnapshot | null, config?: Record<string, unknown> | null): string[] {
-  const routingCfg = (health?.routing ?? (config?.routing as HealthSnapshot['routing'] | undefined)) ?? {}
-  const subgateways = routingCfg.subgateways ?? (config?.subgateways as Record<string, { model?: string | null; enabled?: boolean }> | undefined) ?? {}
+function formatLaneBindings(
+  health: HealthSnapshot | null,
+  config?: Record<string, unknown> | null,
+): string[] {
+  const routingCfg =
+    health?.routing ?? (config?.routing as HealthSnapshot['routing'] | undefined) ?? {}
+  const subgateways =
+    routingCfg.subgateways ??
+    (config?.subgateways as
+      Record<string, { model?: string | null; enabled?: boolean }> | undefined) ??
+    {}
   const laneOverrides = routingCfg.lanes ?? {}
   const lines: string[] = []
   for (const [task, lane] of Object.entries(laneOverrides)) {
@@ -186,11 +215,26 @@ function LaneTooltip(props: {
             'white-space': 'normal',
           }}
         >
-          <span style={{ 'font-weight': '700', color: 'var(--fg)', display: 'block', 'margin-bottom': '4px' }}>
+          <span
+            style={{
+              'font-weight': '700',
+              color: 'var(--fg)',
+              display: 'block',
+              'margin-bottom': '4px',
+            }}
+          >
             Gateway routing (live)
           </span>
           {bindings().join(' · ')}
-          <span style={{ display: 'block', 'margin-top': '6px', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-2xs)' }}>
+          <span
+            style={{
+              display: 'block',
+              'margin-top': '6px',
+              color: 'var(--fg-faint)',
+              'font-family': 'var(--font-mono)',
+              'font-size': 'var(--fs-2xs)',
+            }}
+          >
             auto target: {props.resolvedAuto || 'auto'}
           </span>
         </span>
@@ -217,7 +261,9 @@ export function HeaderModelSelector(props: {
   let triggerRef!: HTMLButtonElement
 
   const currentModel = () =>
-    (props.activeSessionModel?.trim() ? props.activeSessionModel : props.settings.state.config?.model) ?? ''
+    (props.activeSessionModel?.trim()
+      ? props.activeSessionModel
+      : props.settings.state.config?.model) ?? ''
   const isAuto = () => currentModel().trim().toLowerCase() === AUTO_ID
   const providers = () => props.settings.state.providers ?? []
 
@@ -261,7 +307,9 @@ export function HeaderModelSelector(props: {
       routing?: { defaultModel?: string; defaultProvider?: string }
     } | null
     if (cfg?.routing?.defaultModel) return cfg.routing.defaultModel
-    const configured = providers().find((p) => isProviderConfigured(p) && (p.models?.length ?? 0) > 0)
+    const configured = providers().find(
+      (p) => isProviderConfigured(p) && (p.models?.length ?? 0) > 0,
+    )
     if (configured?.models?.[0]) {
       return providerModelId(configured.models[0])
     }
@@ -272,7 +320,8 @@ export function HeaderModelSelector(props: {
     const h = health()
     if (!h) return null
     // Prefer nvidia provider status, then default lane circuit
-    const prov = h.providers?.['nvidia'] ?? h.providers?.['NVIDIA'] ?? Object.values(h.providers ?? {})[0]
+    const prov =
+      h.providers?.['nvidia'] ?? h.providers?.['NVIDIA'] ?? Object.values(h.providers ?? {})[0]
     const lane = h.lanes?.['default']
     const circuit = lane?.circuit ?? prov?.status ?? lane?.state ?? ''
     const status = prov?.status ?? lane?.circuit ?? ''
@@ -281,7 +330,15 @@ export function HeaderModelSelector(props: {
     const failures = lane?.failureCount ?? prov?.failureCount ?? 0
     const cooldownUntil = lane?.cooldownUntil ?? prov?.cooldownUntil ?? null
     const variant = healthPillVariant(String(circuit), String(status))
-    return { circuit: String(circuit), status: String(status), latency, cost, failures, cooldownUntil, variant }
+    return {
+      circuit: String(circuit),
+      status: String(status),
+      latency,
+      cost,
+      failures,
+      cooldownUntil,
+      variant,
+    }
   })
 
   const allModels = createMemo(() => {
@@ -506,7 +563,13 @@ export function HeaderModelSelector(props: {
     const lat = h.latency > 0 ? `${Math.round(h.latency)}ms` : ''
     const state =
       h.variant === 'danger' ? 'down' : h.variant === 'warn' ? 'degraded' : lat ? '' : 'ready'
-    return { text: lat || state, state: lat && state ? state : '', variant: h.variant, cost: h.cost, failures: h.failures }
+    return {
+      text: lat || state,
+      state: lat && state ? state : '',
+      variant: h.variant,
+      cost: h.cost,
+      failures: h.failures,
+    }
   }
 
   const degradedCount = createMemo(() => {
@@ -514,11 +577,22 @@ export function HeaderModelSelector(props: {
     if (!h) return 0
     let c = 0
     for (const p of Object.values(h.providers ?? {})) {
-      const s = String((p as { status: string }).status ?? (p as { state: string }).state ?? '').toLowerCase()
-      if (s === 'degraded' || s === 'down' || s === 'open' || s === 'half_open' || s === 'half-open') c++
+      const s = String(
+        (p as { status: string }).status ?? (p as { state: string }).state ?? '',
+      ).toLowerCase()
+      if (
+        s === 'degraded' ||
+        s === 'down' ||
+        s === 'open' ||
+        s === 'half_open' ||
+        s === 'half-open'
+      )
+        c++
     }
     for (const l of Object.values(h.lanes ?? {})) {
-      const s = String((l as { circuit: string }).circuit ?? (l as { state: string }).state ?? '').toLowerCase()
+      const s = String(
+        (l as { circuit: string }).circuit ?? (l as { state: string }).state ?? '',
+      ).toLowerCase()
       if (s === 'open' || s === 'half-open') c++
     }
     return c
@@ -562,9 +636,7 @@ export function HeaderModelSelector(props: {
         style={{
           padding: '4px 8px',
           'font-size': 'var(--fs-xs)',
-          border: currentMissingKey()
-            ? '1px solid var(--warn-border)'
-            : '1px solid var(--border)',
+          border: currentMissingKey() ? '1px solid var(--warn-border)' : '1px solid var(--border)',
           'border-radius': 'var(--r-md)',
           background: open()
             ? 'var(--bg-active)'
@@ -651,7 +723,9 @@ export function HeaderModelSelector(props: {
             />
             <span class="mira-health-pill__latency-text">{hl().text}</span>
             <Show when={hl().state}>
-              <span style={{ 'font-size': '9px', 'text-transform': 'lowercase', opacity: '0.9' }}>{hl().state}</span>
+              <span style={{ 'font-size': '9px', 'text-transform': 'lowercase', opacity: '0.9' }}>
+                {hl().state}
+              </span>
             </Show>
           </span>
         )}
@@ -783,16 +857,38 @@ export function HeaderModelSelector(props: {
                 gap: '4px',
                 padding: '8px 10px',
                 'border-radius': 'var(--r-sm)',
-                border: highlight() === 0 ? '1px solid var(--accent-border)' : '1px solid transparent',
-                background: highlight() === 0 ? 'var(--accent-soft)' : isAuto() ? 'var(--bg-surface)' : 'transparent',
+                border:
+                  highlight() === 0 ? '1px solid var(--accent-border)' : '1px solid transparent',
+                background:
+                  highlight() === 0
+                    ? 'var(--accent-soft)'
+                    : isAuto()
+                      ? 'var(--bg-surface)'
+                      : 'transparent',
                 cursor: 'pointer',
                 'text-align': 'left',
                 width: '100%',
               }}
             >
-              <span style={{ display: 'flex', gap: '6px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+              <span
+                style={{
+                  display: 'flex',
+                  gap: '6px',
+                  'align-items': 'center',
+                  'flex-wrap': 'wrap',
+                }}
+              >
                 <span style={{ 'font-size': '11px' }}>⚡</span>
-                <span style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-xs)', 'font-weight': '700', color: 'var(--fg)' }}>auto</span>
+                <span
+                  style={{
+                    'font-family': 'var(--font-mono)',
+                    'font-size': 'var(--fs-xs)',
+                    'font-weight': '700',
+                    color: 'var(--fg)',
+                  }}
+                >
+                  auto
+                </span>
                 <span
                   style={{
                     'font-size': 'var(--fs-2xs)',
@@ -810,12 +906,23 @@ export function HeaderModelSelector(props: {
                   <span style={{ color: 'var(--ok)', 'font-size': '11px' }}>✓</span>
                 </Show>
               </span>
-              <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'line-height': '1.4' }}>
-                {resolvedAuto() !== AUTO_ID ? `${resolvedAuto().split('/')[0] ?? 'router'} • ${shortModelId(resolvedAuto())}` : 'router default'}{' '}
+              <span
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg-muted)',
+                  'line-height': '1.4',
+                }}
+              >
+                {resolvedAuto() !== AUTO_ID
+                  ? `${resolvedAuto().split('/')[0] ?? 'router'} • ${shortModelId(resolvedAuto())}`
+                  : 'router default'}{' '}
                 <span style={{ color: 'var(--fg-faint)' }}>(GatewayRouter picks per lane)</span>
               </span>
               <span class="mira-auto-chain">
-                {formatLaneBindings(health(), props.settings.state.config as unknown as Record<string, unknown> | null).join(' · ')}
+                {formatLaneBindings(
+                  health(),
+                  props.settings.state.config as unknown as Record<string, unknown> | null,
+                ).join(' · ')}
               </span>
               <span class="mira-auto-chain" style={{ opacity: '0.9' }}>
                 health-aware circuit & latency fallback
@@ -842,182 +949,182 @@ export function HeaderModelSelector(props: {
               {([provider, models]) => {
                 const groupHasKey = () => models.some((m) => m.hasKey)
                 return (
-                <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      'align-items': 'center',
-                      'justify-content': 'space-between',
-                      gap: '6px',
-                      'font-size': 'var(--fs-2xs)',
-                      'font-weight': '700',
-                      'letter-spacing': '0.06em',
-                      'text-transform': 'uppercase',
-                      color: 'var(--fg-faint)',
-                      padding: '4px 8px 2px',
-                    }}
-                  >
-                    <span>{provider}</span>
-                    <Show when={!groupHasKey()}>
-                      <span
-                        style={{
-                          'font-size': '9px',
-                          'font-weight': '600',
-                          'text-transform': 'none',
-                          padding: '0 5px',
-                          'border-radius': 'var(--r-full)',
-                          background: 'var(--warn-soft)',
-                          border: '1px solid var(--warn-border)',
-                          color: 'var(--warn)',
-                        }}
-                      >
-                        no key
-                      </span>
-                    </Show>
-                  </div>
-                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
-                    <For each={models}>
-                      {(m) => {
-                        const idx = () => flatList().indexOf(m)
-                        const isSelected = () => currentModel() === m.id
-                        const isHighlighted = () => highlight() === idx()
-                        return (
-                          <button
-                            type="button"
-                            role="option"
-                            id={`${props.id ?? 'header-model'}-opt-${idx()}`}
-                            data-idx={idx()}
-                            aria-selected={isSelected() ? 'true' : 'false'}
-                            onClick={() => void selectModel(m.id)}
-                            onMouseEnter={() => setHighlight(idx())}
-                            style={{
-                              display: 'flex',
-                              'flex-direction': 'column',
-                              gap: '3px',
-                              padding: '7px 10px',
-                              'border-radius': 'var(--r-sm)',
-                              border: isHighlighted()
-                                ? '1px solid var(--accent-border)'
-                                : '1px solid transparent',
-                              background: isHighlighted()
-                                ? 'var(--accent-soft)'
-                                : isSelected()
-                                  ? 'var(--bg-surface)'
-                                  : 'transparent',
-                              cursor: 'pointer',
-                              'text-align': 'left',
-                              width: '100%',
-                              opacity: m.hasKey ? '1' : '0.78',
-                            }}
-                          >
-                            <div
+                  <div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                        gap: '6px',
+                        'font-size': 'var(--fs-2xs)',
+                        'font-weight': '700',
+                        'letter-spacing': '0.06em',
+                        'text-transform': 'uppercase',
+                        color: 'var(--fg-faint)',
+                        padding: '4px 8px 2px',
+                      }}
+                    >
+                      <span>{provider}</span>
+                      <Show when={!groupHasKey()}>
+                        <span
+                          style={{
+                            'font-size': '9px',
+                            'font-weight': '600',
+                            'text-transform': 'none',
+                            padding: '0 5px',
+                            'border-radius': 'var(--r-full)',
+                            background: 'var(--warn-soft)',
+                            border: '1px solid var(--warn-border)',
+                            color: 'var(--warn)',
+                          }}
+                        >
+                          no key
+                        </span>
+                      </Show>
+                    </div>
+                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                      <For each={models}>
+                        {(m) => {
+                          const idx = () => flatList().indexOf(m)
+                          const isSelected = () => currentModel() === m.id
+                          const isHighlighted = () => highlight() === idx()
+                          return (
+                            <button
+                              type="button"
+                              role="option"
+                              id={`${props.id ?? 'header-model'}-opt-${idx()}`}
+                              data-idx={idx()}
+                              aria-selected={isSelected() ? 'true' : 'false'}
+                              onClick={() => void selectModel(m.id)}
+                              onMouseEnter={() => setHighlight(idx())}
                               style={{
                                 display: 'flex',
-                                'align-items': 'center',
-                                gap: '6px',
-                                'flex-wrap': 'wrap',
+                                'flex-direction': 'column',
+                                gap: '3px',
+                                padding: '7px 10px',
+                                'border-radius': 'var(--r-sm)',
+                                border: isHighlighted()
+                                  ? '1px solid var(--accent-border)'
+                                  : '1px solid transparent',
+                                background: isHighlighted()
+                                  ? 'var(--accent-soft)'
+                                  : isSelected()
+                                    ? 'var(--bg-surface)'
+                                    : 'transparent',
+                                cursor: 'pointer',
+                                'text-align': 'left',
+                                width: '100%',
+                                opacity: m.hasKey ? '1' : '0.78',
                               }}
                             >
-                              <span
+                              <div
                                 style={{
-                                  'font-family': 'var(--font-mono)',
-                                  'font-size': 'var(--fs-xs)',
-                                  'font-weight': '600',
-                                  color: m.hasKey ? 'var(--fg)' : 'var(--fg-muted)',
-                                  'word-break': 'break-all',
+                                  display: 'flex',
+                                  'align-items': 'center',
+                                  gap: '6px',
+                                  'flex-wrap': 'wrap',
                                 }}
                               >
-                                {m.id}
-                              </span>
-                              <Show when={isSelected()}>
-                                <span style={{ color: 'var(--ok)', 'font-size': '11px' }}>✓</span>
-                              </Show>
-                              <Show when={!m.hasKey}>
                                 <span
                                   style={{
-                                    'font-size': '9px',
-                                    padding: '1px 5px',
-                                    'border-radius': 'var(--r-full)',
-                                    background: 'var(--warn-soft)',
-                                    border: '1px solid var(--warn-border)',
-                                    color: 'var(--warn)',
+                                    'font-family': 'var(--font-mono)',
+                                    'font-size': 'var(--fs-xs)',
+                                    'font-weight': '600',
+                                    color: m.hasKey ? 'var(--fg)' : 'var(--fg-muted)',
+                                    'word-break': 'break-all',
                                   }}
                                 >
-                                  no key
+                                  {m.id}
                                 </span>
-                              </Show>
-                            </div>
-                            <div
-                              style={{
-                                display: 'flex',
-                                gap: '6px',
-                                'align-items': 'center',
-                                'flex-wrap': 'wrap',
-                              }}
-                            >
-                              <span
-                                style={{
-                                  'font-size': 'var(--fs-2xs)',
-                                  color: 'var(--fg-faint)',
-                                  'font-family': 'var(--font-mono)',
-                                }}
-                              >
-                                {m.context} ctx
-                              </span>
-                              <span
-                                style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}
-                              >
-                                ·
-                              </span>
-                              <span
-                                style={{
-                                  'font-size': 'var(--fs-2xs)',
-                                  color: 'var(--fg-faint)',
-                                  'font-family': 'var(--font-mono)',
-                                }}
-                              >
-                                {m.pricing} /1k
-                              </span>
-                              <For each={m.capabilities}>
-                                {(cap) => (
+                                <Show when={isSelected()}>
+                                  <span style={{ color: 'var(--ok)', 'font-size': '11px' }}>✓</span>
+                                </Show>
+                                <Show when={!m.hasKey}>
                                   <span
                                     style={{
                                       'font-size': '9px',
                                       padding: '1px 5px',
                                       'border-radius': 'var(--r-full)',
-                                      background:
-                                        cap === 'coding'
-                                          ? 'var(--ok-soft)'
-                                          : cap === 'reasoning'
-                                            ? 'var(--accent-soft)'
-                                            : cap === 'vision'
-                                              ? 'var(--warn-soft)'
-                                              : 'var(--bg-active)',
-                                      border: `1px solid ${cap === 'coding' ? 'var(--ok-border)' : cap === 'reasoning' ? 'var(--accent-border)' : cap === 'vision' ? 'var(--warn-border)' : 'var(--border)'}`,
-                                      color:
-                                        cap === 'coding'
-                                          ? 'var(--ok)'
-                                          : cap === 'reasoning'
-                                            ? 'var(--accent)'
-                                            : cap === 'vision'
-                                              ? 'var(--warn)'
-                                              : 'var(--fg-subtle)',
-                                      'font-weight': '600',
-                                      'text-transform': 'uppercase',
-                                      'letter-spacing': '0.04em',
+                                      background: 'var(--warn-soft)',
+                                      border: '1px solid var(--warn-border)',
+                                      color: 'var(--warn)',
                                     }}
                                   >
-                                    {cap}
+                                    no key
                                   </span>
-                                )}
-                              </For>
-                            </div>
-                          </button>
-                        )
-                      }}
-                    </For>
+                                </Show>
+                              </div>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  gap: '6px',
+                                  'align-items': 'center',
+                                  'flex-wrap': 'wrap',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    'font-size': 'var(--fs-2xs)',
+                                    color: 'var(--fg-faint)',
+                                    'font-family': 'var(--font-mono)',
+                                  }}
+                                >
+                                  {m.context} ctx
+                                </span>
+                                <span
+                                  style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}
+                                >
+                                  ·
+                                </span>
+                                <span
+                                  style={{
+                                    'font-size': 'var(--fs-2xs)',
+                                    color: 'var(--fg-faint)',
+                                    'font-family': 'var(--font-mono)',
+                                  }}
+                                >
+                                  {m.pricing} /1k
+                                </span>
+                                <For each={m.capabilities}>
+                                  {(cap) => (
+                                    <span
+                                      style={{
+                                        'font-size': '9px',
+                                        padding: '1px 5px',
+                                        'border-radius': 'var(--r-full)',
+                                        background:
+                                          cap === 'coding'
+                                            ? 'var(--ok-soft)'
+                                            : cap === 'reasoning'
+                                              ? 'var(--accent-soft)'
+                                              : cap === 'vision'
+                                                ? 'var(--warn-soft)'
+                                                : 'var(--bg-active)',
+                                        border: `1px solid ${cap === 'coding' ? 'var(--ok-border)' : cap === 'reasoning' ? 'var(--accent-border)' : cap === 'vision' ? 'var(--warn-border)' : 'var(--border)'}`,
+                                        color:
+                                          cap === 'coding'
+                                            ? 'var(--ok)'
+                                            : cap === 'reasoning'
+                                              ? 'var(--accent)'
+                                              : cap === 'vision'
+                                                ? 'var(--warn)'
+                                                : 'var(--fg-subtle)',
+                                        'font-weight': '600',
+                                        'text-transform': 'uppercase',
+                                        'letter-spacing': '0.04em',
+                                      }}
+                                    >
+                                      {cap}
+                                    </span>
+                                  )}
+                                </For>
+                              </div>
+                            </button>
+                          )
+                        }}
+                      </For>
+                    </div>
                   </div>
-                </div>
                 )
               }}
             </For>
@@ -1037,25 +1144,52 @@ export function HeaderModelSelector(props: {
             <Show
               when={health()}
               fallback={
-                <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', padding: '0 6px' }}>
+                <span
+                  style={{
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-faint)',
+                    padding: '0 6px',
+                  }}
+                >
                   health: probing /provider/health…
                 </span>
               }
             >
               {(h) => (
                 <>
-                  <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', padding: '0 4px', 'align-items': 'center' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '6px',
+                      'flex-wrap': 'wrap',
+                      padding: '0 4px',
+                      'align-items': 'center',
+                    }}
+                  >
                     <For each={Object.entries(h().providers ?? {}).slice(0, 4)}>
                       {([key, pv]) => {
-                        const st = String((pv as { status: string }).status ?? (pv as { state: string }).state ?? '').toLowerCase()
+                        const st = String(
+                          (pv as { status: string }).status ??
+                            (pv as { state: string }).state ??
+                            '',
+                        ).toLowerCase()
                         const v = healthPillVariant('', st)
                         return (
-                          <span class={pillClass(v)} style={{ 'font-size': '10px', padding: '1px 6px' }}>
+                          <span
+                            class={pillClass(v)}
+                            style={{ 'font-size': '10px', padding: '1px 6px' }}
+                          >
                             <span
                               class="dot"
                               style={{
                                 background:
-                                  v === 'ok' ? 'var(--ok)' : v === 'warn' ? 'var(--warn)' : v === 'danger' ? 'var(--danger)' : 'var(--fg-faint)',
+                                  v === 'ok'
+                                    ? 'var(--ok)'
+                                    : v === 'warn'
+                                      ? 'var(--warn)'
+                                      : v === 'danger'
+                                        ? 'var(--danger)'
+                                        : 'var(--fg-faint)',
                               }}
                             />
                             {key} · {st || 'unknown'}
@@ -1064,18 +1198,50 @@ export function HeaderModelSelector(props: {
                       }}
                     </For>
                     <Show when={Object.keys(h().providers ?? {}).length === 0}>
-                      <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>no provider health yet</span>
+                      <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                        no provider health yet
+                      </span>
                     </Show>
                   </div>
-                  <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', padding: '0 4px', 'align-items': 'center' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '6px',
+                      'flex-wrap': 'wrap',
+                      padding: '0 4px',
+                      'align-items': 'center',
+                    }}
+                  >
                     <For each={Object.entries(h().lanes ?? {}).slice(0, 4)}>
                       {([lane, lv]) => {
-                        const c = String((lv as { circuit: string }).circuit ?? (lv as { state: string }).state ?? '').toLowerCase()
+                        const c = String(
+                          (lv as { circuit: string }).circuit ??
+                            (lv as { state: string }).state ??
+                            '',
+                        ).toLowerCase()
                         const v = healthPillVariant(c, '')
-                        const lat = (lv as { latencyMs: number }).latencyMs ?? (lv as { stats: { avgLatencyMs: number } }).stats?.avgLatencyMs ?? 0
+                        const lat =
+                          (lv as { latencyMs: number }).latencyMs ??
+                          (lv as { stats: { avgLatencyMs: number } }).stats?.avgLatencyMs ??
+                          0
                         return (
-                          <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
-                            <span class={pillClass(v)} style={{ 'font-size': '10px', padding: '1px 5px', 'margin-right': '4px' }}>{lane}</span>
+                          <span
+                            style={{
+                              'font-size': 'var(--fs-2xs)',
+                              color: 'var(--fg-faint)',
+                              'font-family': 'var(--font-mono)',
+                            }}
+                          >
+                            <span
+                              class={pillClass(v)}
+                              style={{
+                                'font-size': '10px',
+                                padding: '1px 5px',
+                                'margin-right': '4px',
+                              }}
+                            >
+                              {lane}
+                            </span>
                             {lat ? `${Math.round(lat)}ms` : '—'} · {c || 'closed'}
                           </span>
                         )
@@ -1083,14 +1249,28 @@ export function HeaderModelSelector(props: {
                     </For>
                   </div>
                   <Show when={degradedCount() > 0}>
-                    <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--warn)', padding: '0 6px' }}>
-                      ⚠ {degradedCount()} lane/provider degraded — auto will skip to next in fallback
+                    <span
+                      style={{
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--warn)',
+                        padding: '0 6px',
+                      }}
+                    >
+                      ⚠ {degradedCount()} lane/provider degraded — auto will skip to next in
+                      fallback
                     </span>
                   </Show>
                 </>
               )}
             </Show>
-            <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', padding: '0 6px', 'font-family': 'var(--font-mono)' }}>
+            <span
+              style={{
+                'font-size': 'var(--fs-2xs)',
+                color: 'var(--fg-faint)',
+                padding: '0 6px',
+                'font-family': 'var(--font-mono)',
+              }}
+            >
               GET /provider/health ↺30s · model='auto' lets GatewayRouter pick healthiest cheapest
             </span>
           </div>
@@ -1128,7 +1308,11 @@ export function HeaderAgentSelector(props: {
           : []
     for (const a of agentsList) {
       if (a && typeof a === 'object') {
-        list.push({ name: a.name ?? '', description: a.description || '', custom: Boolean(a.custom) })
+        list.push({
+          name: a.name ?? '',
+          description: a.description || '',
+          custom: Boolean(a.custom),
+        })
       }
     }
     return list

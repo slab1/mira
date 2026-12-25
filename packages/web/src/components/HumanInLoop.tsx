@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * HumanInLoop — correction, undo, editing, and behavior adjustment patterns.
  *
@@ -376,75 +375,110 @@ export function ApprovalGateCard(props: {
       }}
     >
       <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'margin-bottom': '8px' }}>
-        <span class="mira-tag pill-warn" style={{ 'font-size': '10px' }}>Approval Required</span>
-        <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>{props.title}</span>
+        <span class="mira-tag pill-warn" style={{ 'font-size': '10px' }}>
+          Approval Required
+        </span>
+        <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+          {props.title}
+        </span>
       </div>
 
-      <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'margin-bottom': '10px', 'line-height': '1.5' }}>
+      <div
+        style={{
+          'font-size': 'var(--fs-xs)',
+          color: 'var(--fg-muted)',
+          'margin-bottom': '10px',
+          'line-height': '1.5',
+        }}
+      >
         {props.actionSummary}
       </div>
 
       <Show when={props.targetFiles && props.targetFiles.length > 0}>
         <div style={{ 'margin-bottom': '10px' }}>
-          <div style={{ 'font-size': '10px', 'font-weight': '600', color: 'var(--fg-faint)', 'text-transform': 'uppercase', 'margin-bottom': '4px' }}>Target Files</div>
+          <div
+            style={{
+              'font-size': '10px',
+              'font-weight': '600',
+              color: 'var(--fg-faint)',
+              'text-transform': 'uppercase',
+              'margin-bottom': '4px',
+            }}
+          >
+            Target Files
+          </div>
           <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px' }}>
             {props.targetFiles?.map((f) => (
-              <span class="mira-tag" style={{ 'font-family': 'var(--font-mono)', 'font-size': '11px', background: 'var(--bg-app)' }}>{f}</span>
+              <span
+                class="mira-tag"
+                style={{
+                  'font-family': 'var(--font-mono)',
+                  'font-size': '11px',
+                  background: 'var(--bg-app)',
+                }}
+              >
+                {f}
+              </span>
             ))}
           </div>
         </div>
       </Show>
 
       <Show when={props.diffPreview}>
-        <pre style={{
-          background: 'var(--bg-app)',
-          padding: '8px 10px',
-          'border-radius': 'var(--r-md)',
-          'font-family': 'var(--font-mono)',
-          'font-size': '11px',
-          overflow: 'auto',
-          'max-height': '140px',
-          'margin-bottom': '12px',
-          border: '1px solid var(--border)',
-          color: 'var(--fg-muted)',
-        }}>
+        <pre
+          style={{
+            background: 'var(--bg-app)',
+            padding: '8px 10px',
+            'border-radius': 'var(--r-md)',
+            'font-family': 'var(--font-mono)',
+            'font-size': '11px',
+            overflow: 'auto',
+            'max-height': '140px',
+            'margin-bottom': '12px',
+            border: '1px solid var(--border)',
+            color: 'var(--fg-muted)',
+          }}
+        >
           <code>{props.diffPreview}</code>
         </pre>
       </Show>
 
-      <Show when={!showRejectForm()} fallback={
-        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-          <input
-            type="text"
-            class="input"
-            placeholder="Feedback / Reason for rejection..."
-            value={rejectReason()}
-            onInput={(e) => setRejectReason(e.currentTarget.value)}
-            style={{
-              'font-size': 'var(--fs-xs)',
-              background: 'var(--bg-app)',
-            }}
-          />
-          <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
-            <button
-              type="button"
-              class="btn btn-ghost btn-touch"
-              onClick={() => setShowRejectForm(false)}
-              style={{ padding: '4px 10px', 'font-size': '11px' }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="btn btn-danger-ghost btn-touch"
-              onClick={() => props.onReject(rejectReason())}
-              style={{ padding: '4px 10px', 'font-size': '11px' }}
-            >
-              Confirm Rejection
-            </button>
+      <Show
+        when={!showRejectForm()}
+        fallback={
+          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+            <input
+              type="text"
+              class="input"
+              placeholder="Feedback / Reason for rejection..."
+              value={rejectReason()}
+              onInput={(e) => setRejectReason(e.currentTarget.value)}
+              style={{
+                'font-size': 'var(--fs-xs)',
+                background: 'var(--bg-app)',
+              }}
+            />
+            <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
+              <button
+                type="button"
+                class="btn btn-ghost btn-touch"
+                onClick={() => setShowRejectForm(false)}
+                style={{ padding: '4px 10px', 'font-size': '11px' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn btn-danger-ghost btn-touch"
+                onClick={() => props.onReject(rejectReason())}
+                style={{ padding: '4px 10px', 'font-size': '11px' }}
+              >
+                Confirm Rejection
+              </button>
+            </div>
           </div>
-        </div>
-      }>
+        }
+      >
         <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
           <button
             type="button"
@@ -467,4 +501,3 @@ export function ApprovalGateCard(props: {
     </div>
   )
 }
-

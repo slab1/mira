@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createResource, For, Show, createEffect, createMemo } from 'solid-js'
 import { api, type GraphNode, type GraphEdge, type KnowledgeGraph } from '../api/client'
 import { toast } from './Toast'

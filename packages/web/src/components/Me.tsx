@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createEffect, Show, onCleanup } from 'solid-js'
 import { api, type MeProfile } from '../api/client'
 import { toast } from './Toast'
@@ -140,7 +139,14 @@ export function MeModal(props: {
           }}
         >
           {/* Header */}
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px' }}>
+          <div
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'space-between',
+              gap: '12px',
+            }}
+          >
             <div style={{ display: 'flex', 'align-items': 'center', gap: '12px' }}>
               <div
                 aria-hidden="true"
@@ -163,7 +169,12 @@ export function MeModal(props: {
               <div>
                 <h2
                   id="mira-me-title"
-                  style={{ margin: '0', 'font-size': '16px', 'font-weight': '700', color: '#F1F3FA' }}
+                  style={{
+                    margin: '0',
+                    'font-size': '16px',
+                    'font-weight': '700',
+                    color: '#F1F3FA',
+                  }}
                 >
                   Your Identity (Me)
                 </h2>
@@ -245,7 +256,10 @@ export function MeModal(props: {
             )}
           </Show>
 
-          <form onSubmit={handleSave} style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
+          <form
+            onSubmit={handleSave}
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}
+          >
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
               <label
                 for="mira-me-name"
@@ -276,7 +290,8 @@ export function MeModal(props: {
                 }}
               />
               <span style={{ 'font-size': '11px', color: '#7A859E' }}>
-                {name().trim().length}/50 characters · You can also tell Mira “My name is …” in chat.
+                {name().trim().length}/50 characters · You can also tell Mira “My name is …” in
+                chat.
               </span>
             </div>
 
@@ -285,7 +300,8 @@ export function MeModal(props: {
                 for="mira-me-bio"
                 style={{ 'font-size': '12px', 'font-weight': '600', color: '#D1D5DB' }}
               >
-                Role & Preferences <span style={{ color: '#7A859E', 'font-weight': '400' }}>(optional)</span>
+                Role & Preferences{' '}
+                <span style={{ color: '#7A859E', 'font-weight': '400' }}>(optional)</span>
               </label>
               <textarea
                 id="mira-me-bio"
@@ -325,7 +341,14 @@ export function MeModal(props: {
               </div>
             </Show>
 
-            <div style={{ display: 'flex', 'justify-content': 'flex-end', gap: '8px', 'margin-top': '4px' }}>
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'flex-end',
+                gap: '8px',
+                'margin-top': '4px',
+              }}
+            >
               <button
                 type="button"
                 onClick={() => props.onClose()}

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Phase 2 — Mission Control (MIRA_UI_IMPLEMENTATION_ROADMAP.md)
  *
@@ -1456,13 +1455,22 @@ export default function MissionsPage(props: {
                           >
                             {meta()}
                             <Show when={missionProof() || missionPreflight()}>
-                              {' · '}playbook:{(missionProof() ?? missionPreflight())?.playbookId}@{(missionProof() ?? missionPreflight())?.playbookVersion}
+                              {' · '}playbook:{(missionProof() ?? missionPreflight())?.playbookId}@
+                              {(missionProof() ?? missionPreflight())?.playbookVersion}
                               <Show when={missionPreflight()}>
                                 {' · '}Preflight L{missionPreflight().gateLevel}
                               </Show>
                               <Show when={missionProof()}>
                                 {' · '}
-                                <span style={{ color: missionProof().verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)', 'font-weight': 700 }}>
+                                <span
+                                  style={{
+                                    color:
+                                      missionProof().verdict === 'VERIFIED'
+                                        ? 'var(--ok)'
+                                        : 'var(--danger)',
+                                    'font-weight': 700,
+                                  }}
+                                >
                                   {missionProof().verdict}
                                 </span>
                               </Show>
@@ -2341,9 +2349,29 @@ export default function MissionsPage(props: {
                           >
                             <Show when={(missionProof() ?? missionPreflight())?.playbookId}>
                               {(pid) => (
-                                <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', 'flex-wrap': 'wrap', gap: '8px', padding: '8px 10px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', background: 'var(--bg-surface)' }}>
-                                  <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
-                                    Bound Playbook: <strong style={{ color: 'var(--fg)' }}>{pid()}</strong>@{(missionProof() ?? missionPreflight())?.playbookVersion}
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    'justify-content': 'space-between',
+                                    'align-items': 'center',
+                                    'flex-wrap': 'wrap',
+                                    gap: '8px',
+                                    padding: '8px 10px',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-sm)',
+                                    background: 'var(--bg-surface)',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      'font-size': 'var(--fs-2xs)',
+                                      'font-family': 'var(--font-mono)',
+                                      color: 'var(--fg-subtle)',
+                                    }}
+                                  >
+                                    Bound Playbook:{' '}
+                                    <strong style={{ color: 'var(--fg)' }}>{pid()}</strong>@
+                                    {(missionProof() ?? missionPreflight())?.playbookVersion}
                                   </span>
                                   <button
                                     type="button"
@@ -2357,7 +2385,12 @@ export default function MissionsPage(props: {
                                         }),
                                       )
                                     }}
-                                    style={{ padding: '4px 10px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}
+                                    style={{
+                                      padding: '4px 10px',
+                                      'font-size': 'var(--fs-xs)',
+                                      border: '1px solid var(--accent-border)',
+                                      color: 'var(--accent)',
+                                    }}
                                   >
                                     Inspect Playbook →
                                   </button>
@@ -2374,29 +2407,89 @@ export default function MissionsPage(props: {
                                   }
                                 }
                                 return (
-                                  <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                                    <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-                                      <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
-                                        Pre-flight Gate Assessment · {pf().playbookId}@{pf().playbookVersion}
+                                  <div
+                                    style={{
+                                      padding: '12px',
+                                      border: '1px solid var(--border)',
+                                      'border-radius': 'var(--r-md)',
+                                      background: 'var(--bg-app)',
+                                      display: 'flex',
+                                      'flex-direction': 'column',
+                                      gap: '8px',
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'justify-content': 'space-between',
+                                        'align-items': 'center',
+                                      }}
+                                    >
+                                      <span
+                                        style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}
+                                      >
+                                        Pre-flight Gate Assessment · {pf().playbookId}@
+                                        {pf().playbookVersion}
                                       </span>
-                                      <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: pf().gateLevel === 0 ? 'var(--ok)' : 'var(--warn)', 'font-weight': 700 }}>
+                                      <span
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                          color: pf().gateLevel === 0 ? 'var(--ok)' : 'var(--warn)',
+                                          'font-weight': 700,
+                                        }}
+                                      >
                                         Gate Level L{pf().gateLevel}
                                       </span>
                                     </div>
                                     <Show when={pf().stopExplanation}>
-                                      <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--warn)', padding: '8px', border: '1px solid var(--warn-border)', 'border-radius': 'var(--r-sm)' }}>
+                                      <div
+                                        style={{
+                                          'font-size': 'var(--fs-xs)',
+                                          color: 'var(--warn)',
+                                          padding: '8px',
+                                          border: '1px solid var(--warn-border)',
+                                          'border-radius': 'var(--r-sm)',
+                                        }}
+                                      >
                                         {pf().stopExplanation}
                                       </div>
                                     </Show>
                                     <Show when={parsed()?.factors}>
-                                      <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))', gap: '6px' }}>
+                                      <div
+                                        style={{
+                                          display: 'grid',
+                                          'grid-template-columns':
+                                            'repeat(auto-fit, minmax(220px, 1fr))',
+                                          gap: '6px',
+                                        }}
+                                      >
                                         <For each={parsed().factors}>
                                           {(f: any) => (
-                                            <div style={{ padding: '6px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)' }}>
-                                              <span style={{ 'font-weight': 700, color: f.satisfied ? 'var(--ok)' : 'var(--warn)' }}>
+                                            <div
+                                              style={{
+                                                padding: '6px 8px',
+                                                border: '1px solid var(--border)',
+                                                'border-radius': 'var(--r-sm)',
+                                                'font-size': 'var(--fs-2xs)',
+                                              }}
+                                            >
+                                              <span
+                                                style={{
+                                                  'font-weight': 700,
+                                                  color: f.satisfied ? 'var(--ok)' : 'var(--warn)',
+                                                }}
+                                              >
                                                 {f.satisfied ? '✓' : '○'} {f.dimension}
                                               </span>
-                                              <div style={{ color: 'var(--fg-subtle)', 'margin-top': '2px' }}>{f.summary}</div>
+                                              <div
+                                                style={{
+                                                  color: 'var(--fg-subtle)',
+                                                  'margin-top': '2px',
+                                                }}
+                                              >
+                                                {f.summary}
+                                              </div>
                                             </div>
                                           )}
                                         </For>
@@ -2411,7 +2504,9 @@ export default function MissionsPage(props: {
                               {(pr) => {
                                 const checks = () => {
                                   try {
-                                    return Object.entries(JSON.parse(pr().checksJson) as Record<string, boolean>)
+                                    return Object.entries(
+                                      JSON.parse(pr().checksJson) as Record<string, boolean>,
+                                    )
                                   } catch {
                                     return []
                                   }
@@ -2425,30 +2520,92 @@ export default function MissionsPage(props: {
                                 }
                                 const compliance = () => {
                                   try {
-                                    return JSON.parse(pr().toolComplianceJson) as { mutatingCount?: number; snapshotCount?: number; gitDiffEmpty?: boolean }
+                                    return JSON.parse(pr().toolComplianceJson) as {
+                                      mutatingCount?: number
+                                      snapshotCount?: number
+                                      gitDiffEmpty?: boolean
+                                    }
                                   } catch {
                                     return {}
                                   }
                                 }
                                 return (
-                                  <div style={{ padding: '12px', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', background: 'var(--bg-app)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                                    <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-                                      <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}>
-                                        Independent Proof Bundle · sha:{pr().playbookHash?.slice(0, 12)}
+                                  <div
+                                    style={{
+                                      padding: '12px',
+                                      border: '1px solid var(--border)',
+                                      'border-radius': 'var(--r-md)',
+                                      background: 'var(--bg-app)',
+                                      display: 'flex',
+                                      'flex-direction': 'column',
+                                      gap: '8px',
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'justify-content': 'space-between',
+                                        'align-items': 'center',
+                                      }}
+                                    >
+                                      <span
+                                        style={{ 'font-size': 'var(--fs-xs)', 'font-weight': 700 }}
+                                      >
+                                        Independent Proof Bundle · sha:
+                                        {pr().playbookHash?.slice(0, 12)}
                                       </span>
-                                      <span style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', 'font-weight': 700, color: pr().verdict === 'VERIFIED' ? 'var(--ok)' : 'var(--danger)' }}>
+                                      <span
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          'font-family': 'var(--font-mono)',
+                                          'font-weight': 700,
+                                          color:
+                                            pr().verdict === 'VERIFIED'
+                                              ? 'var(--ok)'
+                                              : 'var(--danger)',
+                                        }}
+                                      >
                                         {pr().verdict}
                                       </span>
                                     </div>
-                                    <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
-                                      mutatingCalls:{compliance().mutatingCount ?? 0} · snapshots:{compliance().snapshotCount ?? 0} · gitClean:{String(compliance().gitDiffEmpty ?? true)}
+                                    <div
+                                      style={{
+                                        'font-size': 'var(--fs-2xs)',
+                                        'font-family': 'var(--font-mono)',
+                                        color: 'var(--fg-subtle)',
+                                      }}
+                                    >
+                                      mutatingCalls:{compliance().mutatingCount ?? 0} · snapshots:
+                                      {compliance().snapshotCount ?? 0} · gitClean:
+                                      {String(compliance().gitDiffEmpty ?? true)}
                                     </div>
-                                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'flex-direction': 'column',
+                                        gap: '4px',
+                                      }}
+                                    >
                                       <For each={checks()}>
                                         {([name, passed]) => (
-                                          <div style={{ display: 'flex', 'justify-content': 'space-between', padding: '5px 8px', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)', 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)' }}>
+                                          <div
+                                            style={{
+                                              display: 'flex',
+                                              'justify-content': 'space-between',
+                                              padding: '5px 8px',
+                                              border: '1px solid var(--border)',
+                                              'border-radius': 'var(--r-sm)',
+                                              'font-size': 'var(--fs-2xs)',
+                                              'font-family': 'var(--font-mono)',
+                                            }}
+                                          >
                                             <span>{name}</span>
-                                            <span style={{ color: passed ? 'var(--ok)' : 'var(--danger)', 'font-weight': 700 }}>
+                                            <span
+                                              style={{
+                                                color: passed ? 'var(--ok)' : 'var(--danger)',
+                                                'font-weight': 700,
+                                              }}
+                                            >
                                               {passed ? 'PASS' : 'FAIL'}
                                             </span>
                                           </div>
@@ -2456,7 +2613,15 @@ export default function MissionsPage(props: {
                                       </For>
                                     </div>
                                     <Show when={risks().length > 0}>
-                                      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--danger)', padding: '6px 8px', border: '1px solid var(--danger-border)', 'border-radius': 'var(--r-sm)' }}>
+                                      <div
+                                        style={{
+                                          'font-size': 'var(--fs-2xs)',
+                                          color: 'var(--danger)',
+                                          padding: '6px 8px',
+                                          border: '1px solid var(--danger-border)',
+                                          'border-radius': 'var(--r-sm)',
+                                        }}
+                                      >
                                         {risks().join(' · ')}
                                       </div>
                                     </Show>

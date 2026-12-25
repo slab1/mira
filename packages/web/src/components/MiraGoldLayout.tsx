@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import type { SettingsStore } from '../stores/settings'
@@ -329,13 +328,15 @@ export function MiraGoldLayout(props: {
   const [addWorkspaceOpen, setAddWorkspaceOpen] = createSignal<boolean>(false)
   const [workspacePathDraft, setWorkspacePathDraft] = createSignal<string>('')
   let sessionsBackdropPointerDown = false
-  const [navCollapsed, setNavCollapsed] = createSignal<boolean>((() => {
-    try {
-      return localStorage.getItem('mira.navCollapsed') === '1'
-    } catch {
-      return false
-    }
-  })())
+  const [navCollapsed, setNavCollapsed] = createSignal<boolean>(
+    (() => {
+      try {
+        return localStorage.getItem('mira.navCollapsed') === '1'
+      } catch {
+        return false
+      }
+    })(),
+  )
   const toggleNavCollapsed = () => {
     setNavCollapsed((prev) => {
       const next = !prev
@@ -830,7 +831,10 @@ export function MiraGoldLayout(props: {
   const activateSearchResult = (item: GlobalSearchResultItem) => {
     setSearchOpen(false)
     if (item.kind === 'view') {
-      selectWorkspace(item.view.workspace as WorkspaceId, item.view.subTab as WorkSubTabId | undefined)
+      selectWorkspace(
+        item.view.workspace as WorkspaceId,
+        item.view.subTab as WorkSubTabId | undefined,
+      )
       return
     }
     if (item.kind === 'action') {
@@ -883,7 +887,8 @@ export function MiraGoldLayout(props: {
           if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-help'))
         },
         openTrace: () => {
-          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mira:open-trace'))
+          if (typeof window !== 'undefined')
+            window.dispatchEvent(new CustomEvent('mira:open-trace'))
         },
         navigateToChat: () => selectWorkspace('work', 'chat'),
         focusComposer: () => {
@@ -1195,7 +1200,9 @@ export function MiraGoldLayout(props: {
                       ✕
                     </button>
                   </div>
-                  <div style={{ flex: '1', 'min-height': '0', display: 'flex', overflow: 'hidden' }}>
+                  <div
+                    style={{ flex: '1', 'min-height': '0', display: 'flex', overflow: 'hidden' }}
+                  >
                     <SessionList
                       store={props.store}
                       open={true}
@@ -1232,7 +1239,9 @@ export function MiraGoldLayout(props: {
                 onClose={() => toggleWorkbench(undefined, false)}
                 onOpenFullChanges={() => selectWorkspace('changes')}
                 cwd={activeWorkspaceCwd()}
-                projectId={activeSession()?.projectId || props.store.selectedProjectId() || undefined}
+                projectId={
+                  activeSession()?.projectId || props.store.selectedProjectId() || undefined
+                }
                 sessionId={props.store.state.currentId ?? undefined}
                 globalSearch={searchQuery()}
                 requestedPath={requestedExplorerPath()}
@@ -2069,15 +2078,14 @@ export function MiraGoldLayout(props: {
                       'justify-content': navCollapsed() ? 'center' : 'space-between',
                       padding: navCollapsed() ? '9px' : '8px 11px',
                       'border-radius': '9px',
-                      border: active()
-                        ? '1px solid var(--accent-border)'
-                        : '1px solid transparent',
+                      border: active() ? '1px solid var(--accent-border)' : '1px solid transparent',
                       background: active() ? 'var(--accent-soft)' : 'transparent',
                       color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                       'font-size': '13px',
                       'font-weight': active() ? '700' : '500',
                       cursor: 'pointer',
-                      transition: 'background 0.14s ease, color 0.14s ease, border-color 0.14s ease',
+                      transition:
+                        'background 0.14s ease, color 0.14s ease, border-color 0.14s ease',
                       'text-align': 'left',
                       'min-height': '38px',
                       position: 'relative',
@@ -2235,9 +2243,10 @@ export function MiraGoldLayout(props: {
                 'align-items': 'center',
                 gap: '8px',
                 background: 'var(--bg-surface)',
-                border: searchOpen() && searchQuery().trim()
-                  ? '1px solid var(--accent-border)'
-                  : '1px solid var(--border-strong)',
+                border:
+                  searchOpen() && searchQuery().trim()
+                    ? '1px solid var(--accent-border)'
+                    : '1px solid var(--border-strong)',
                 'border-radius': '9px',
                 padding: '4px 6px 4px 10px',
                 flex: '1',
@@ -2275,9 +2284,7 @@ export function MiraGoldLayout(props: {
                     : undefined
                 }
                 placeholder={
-                  isMobileScreen()
-                    ? 'Search Mira…'
-                    : 'Search sessions, files, /cmds, >views… (/)'
+                  isMobileScreen() ? 'Search Mira…' : 'Search sessions, files, /cmds, >views… (/)'
                 }
                 value={searchQuery()}
                 onFocus={() => {

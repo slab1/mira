@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { For, Show, createSignal, type JSX } from 'solid-js'
 import type { Part, JsonValue } from '../api/client'
 import { extractFilePartMeta, formatAttachmentSize } from './promptHelpers'
@@ -91,7 +90,13 @@ export function BasicTool(props: {
         <span style={{ flex: '1', 'min-width': '0' }}>
           <span
             data-slot="tool-title"
-            style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg)', display: 'block', 'line-height': '1.3' }}
+            style={{
+              'font-size': 'var(--fs-xs)',
+              'font-weight': '600',
+              color: 'var(--fg)',
+              display: 'block',
+              'line-height': '1.3',
+            }}
           >
             {props.trigger.title}
           </span>
@@ -114,7 +119,10 @@ export function BasicTool(props: {
           </Show>
         </span>
         <Show when={props.status === 'running'}>
-          <span class="dot dot-pulse" style={{ background: 'var(--warn)', width: '6px', height: '6px', flex: 'none' }} />
+          <span
+            class="dot dot-pulse"
+            style={{ background: 'var(--warn)', width: '6px', height: '6px', flex: 'none' }}
+          />
         </Show>
         <span
           data-slot="tool-chevron"
@@ -186,7 +194,12 @@ function parseDiffStats(diff: string): { added: number; removed: number } {
   return { added, removed }
 }
 
-export function DiffViewer(props: { diff?: string; path?: string; before?: string; after?: string }) {
+export function DiffViewer(props: {
+  diff?: string
+  path?: string
+  before?: string
+  after?: string
+}) {
   const [open, setOpen] = createSignal(true)
   const diffText = () => props.diff ?? ''
   const stats = () => parseDiffStats(diffText())
@@ -240,15 +253,45 @@ export function DiffViewer(props: { diff?: string; path?: string; before?: strin
           >
             {props.path ?? 'diff'}
           </span>
-          <span style={{ display: 'inline-flex', gap: '6px', 'align-items': 'center', flex: 'none' }}>
+          <span
+            style={{ display: 'inline-flex', gap: '6px', 'align-items': 'center', flex: 'none' }}
+          >
             <Show when={stats().added > 0}>
-              <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--ok)', 'font-family': 'var(--font-mono)', 'font-weight': '600' }}>+{stats().added}</span>
+              <span
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--ok)',
+                  'font-family': 'var(--font-mono)',
+                  'font-weight': '600',
+                }}
+              >
+                +{stats().added}
+              </span>
             </Show>
             <Show when={stats().removed > 0}>
-              <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--danger)', 'font-family': 'var(--font-mono)', 'font-weight': '600' }}>-{stats().removed}</span>
+              <span
+                style={{
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--danger)',
+                  'font-family': 'var(--font-mono)',
+                  'font-weight': '600',
+                }}
+              >
+                -{stats().removed}
+              </span>
             </Show>
           </span>
-          <span style={{ 'font-size': '9px', color: 'var(--fg-faint)', transform: open() ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur-fast) var(--ease)', flex: 'none' }}>▶</span>
+          <span
+            style={{
+              'font-size': '9px',
+              color: 'var(--fg-faint)',
+              transform: open() ? 'rotate(90deg)' : 'none',
+              transition: 'transform var(--dur-fast) var(--ease)',
+              flex: 'none',
+            }}
+          >
+            ▶
+          </span>
         </button>
         <Show when={open()}>
           <Show
@@ -257,12 +300,72 @@ export function DiffViewer(props: { diff?: string; path?: string; before?: strin
               <Show when={props.before !== undefined || props.after !== undefined}>
                 <div style={{ display: 'flex', 'flex-direction': 'column', gap: '0' }}>
                   <Show when={props.before !== undefined}>
-                    <div style={{ padding: '6px 10px', 'font-size': 'var(--fs-2xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', background: 'var(--danger-soft)', 'border-bottom': '1px solid var(--border)' }}>Before</div>
-                    <pre style={{ margin: '0', padding: '8px 10px', 'font-family': 'var(--font-mono)', 'font-size': '11px', 'line-height': '1.5', color: 'var(--fg-muted)', 'white-space': 'pre-wrap', 'word-break': 'break-word', 'max-height': '200px', overflow: 'auto', background: 'var(--bg-app)' }}>{props.before ?? '(empty)'}</pre>
+                    <div
+                      style={{
+                        padding: '6px 10px',
+                        'font-size': 'var(--fs-2xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-muted)',
+                        'letter-spacing': '0.04em',
+                        'text-transform': 'uppercase',
+                        background: 'var(--danger-soft)',
+                        'border-bottom': '1px solid var(--border)',
+                      }}
+                    >
+                      Before
+                    </div>
+                    <pre
+                      style={{
+                        margin: '0',
+                        padding: '8px 10px',
+                        'font-family': 'var(--font-mono)',
+                        'font-size': '11px',
+                        'line-height': '1.5',
+                        color: 'var(--fg-muted)',
+                        'white-space': 'pre-wrap',
+                        'word-break': 'break-word',
+                        'max-height': '200px',
+                        overflow: 'auto',
+                        background: 'var(--bg-app)',
+                      }}
+                    >
+                      {props.before ?? '(empty)'}
+                    </pre>
                   </Show>
                   <Show when={props.after !== undefined}>
-                    <div style={{ padding: '6px 10px', 'font-size': 'var(--fs-2xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', background: 'var(--ok-soft)', 'border-bottom': '1px solid var(--border)', 'border-top': props.before !== undefined ? '1px solid var(--border)' : 'none' }}>After</div>
-                    <pre style={{ margin: '0', padding: '8px 10px', 'font-family': 'var(--font-mono)', 'font-size': '11px', 'line-height': '1.5', color: 'var(--fg-muted)', 'white-space': 'pre-wrap', 'word-break': 'break-word', 'max-height': '200px', overflow: 'auto', background: 'var(--bg-app)' }}>{props.after ?? '(empty)'}</pre>
+                    <div
+                      style={{
+                        padding: '6px 10px',
+                        'font-size': 'var(--fs-2xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-muted)',
+                        'letter-spacing': '0.04em',
+                        'text-transform': 'uppercase',
+                        background: 'var(--ok-soft)',
+                        'border-bottom': '1px solid var(--border)',
+                        'border-top':
+                          props.before !== undefined ? '1px solid var(--border)' : 'none',
+                      }}
+                    >
+                      After
+                    </div>
+                    <pre
+                      style={{
+                        margin: '0',
+                        padding: '8px 10px',
+                        'font-family': 'var(--font-mono)',
+                        'font-size': '11px',
+                        'line-height': '1.5',
+                        color: 'var(--fg-muted)',
+                        'white-space': 'pre-wrap',
+                        'word-break': 'break-word',
+                        'max-height': '200px',
+                        overflow: 'auto',
+                        background: 'var(--bg-app)',
+                      }}
+                    >
+                      {props.after ?? '(empty)'}
+                    </pre>
                   </Show>
                 </div>
               </Show>
@@ -292,8 +395,20 @@ export function DiffViewer(props: { diff?: string; path?: string; before?: strin
                     <span
                       style={{
                         display: 'block',
-                        background: isAdd ? 'var(--ok-soft)' : isDel ? 'var(--danger-soft)' : isHunk ? 'var(--accent-soft)' : 'transparent',
-                        color: isAdd ? 'var(--ok)' : isDel ? 'var(--danger)' : isHunk ? 'var(--accent)' : 'var(--fg-muted)',
+                        background: isAdd
+                          ? 'var(--ok-soft)'
+                          : isDel
+                            ? 'var(--danger-soft)'
+                            : isHunk
+                              ? 'var(--accent-soft)'
+                              : 'transparent',
+                        color: isAdd
+                          ? 'var(--ok)'
+                          : isDel
+                            ? 'var(--danger)'
+                            : isHunk
+                              ? 'var(--accent)'
+                              : 'var(--fg-muted)',
                         'border-radius': '2px',
                         padding: '0 2px',
                       }}
@@ -363,7 +478,11 @@ ToolRegistry.register({
   render(props) {
     const path = strVal((props.input as Record<string, JsonValue>).path)
     return (
-      <BasicTool icon={toolIcon('read')} trigger={{ title: 'Read', subtitle: path }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('read')}
+        trigger={{ title: 'Read', subtitle: path }}
+        status={props.status}
+      >
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
         </Show>
@@ -382,7 +501,11 @@ ToolRegistry.register({
     const content = strVal((props.input as Record<string, JsonValue>).content)
     const diff = strVal((props.input as Record<string, JsonValue>).diff ?? props.output)
     return (
-      <BasicTool icon={toolIcon('write')} trigger={{ title: 'Write', subtitle: `${path} · ${content.length} chars` }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('write')}
+        trigger={{ title: 'Write', subtitle: `${path} · ${content.length} chars` }}
+        status={props.status}
+      >
         <DiffViewer path={path} diff={diff} after={content} />
         <Show when={!diff}>
           <MarkdownBlock text={content.slice(0, 3000)} />
@@ -400,15 +523,39 @@ ToolRegistry.register({
     const newStr = strVal((props.input as Record<string, JsonValue>).newString)
     const diff = strVal((props.input as Record<string, JsonValue>).diff ?? props.output)
     return (
-      <BasicTool icon={toolIcon('edit')} trigger={{ title: 'Edit', subtitle: path }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('edit')}
+        trigger={{ title: 'Edit', subtitle: path }}
+        status={props.status}
+      >
         <Show when={diff}>
           <DiffViewer path={path} diff={diff} />
         </Show>
         <Show when={!diff}>
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-            <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'letter-spacing': '0.04em', 'text-transform': 'uppercase' }}>Before</div>
+            <div
+              style={{
+                'font-size': 'var(--fs-2xs)',
+                'font-weight': '600',
+                color: 'var(--fg-muted)',
+                'letter-spacing': '0.04em',
+                'text-transform': 'uppercase',
+              }}
+            >
+              Before
+            </div>
             <MarkdownBlock text={oldStr.slice(0, 2000) || '(empty)'} />
-            <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '600', color: 'var(--fg-muted)', 'letter-spacing': '0.04em', 'text-transform': 'uppercase' }}>After</div>
+            <div
+              style={{
+                'font-size': 'var(--fs-2xs)',
+                'font-weight': '600',
+                color: 'var(--fg-muted)',
+                'letter-spacing': '0.04em',
+                'text-transform': 'uppercase',
+              }}
+            >
+              After
+            </div>
             <MarkdownBlock text={newStr.slice(0, 2000) || '(empty)'} />
           </div>
         </Show>
@@ -421,9 +568,17 @@ ToolRegistry.register({
   name: 'patch',
   render(props) {
     const path = strVal((props.input as Record<string, JsonValue>).path)
-    const diff = strVal((props.input as Record<string, JsonValue>).diff ?? (props.input as Record<string, JsonValue>).patch ?? props.output)
+    const diff = strVal(
+      (props.input as Record<string, JsonValue>).diff ??
+        (props.input as Record<string, JsonValue>).patch ??
+        props.output,
+    )
     return (
-      <BasicTool icon={toolIcon('patch')} trigger={{ title: 'Patch', subtitle: path }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('patch')}
+        trigger={{ title: 'Patch', subtitle: path }}
+        status={props.status}
+      >
         <DiffViewer path={path} diff={diff} />
       </BasicTool>
     )
@@ -436,7 +591,11 @@ ToolRegistry.register({
     const cmd = strVal((props.input as Record<string, JsonValue>).command)
     const desc = strVal((props.input as Record<string, JsonValue>).description)
     return (
-      <BasicTool icon={toolIcon('bash')} trigger={{ title: desc || 'Shell', subtitle: cmd.slice(0, 100) }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('bash')}
+        trigger={{ title: desc || 'Shell', subtitle: cmd.slice(0, 100) }}
+        status={props.status}
+      >
         <MarkdownBlock text={`$ ${cmd}`} />
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
@@ -452,7 +611,14 @@ ToolRegistry.register({
     const pattern = strVal((props.input as Record<string, JsonValue>).pattern)
     const path = strVal((props.input as Record<string, JsonValue>).path)
     return (
-      <BasicTool icon={toolIcon('grep')} trigger={{ title: 'Grep', subtitle: `/${pattern.slice(0, 60)}/ ${path ? `in ${path}` : ''}` }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('grep')}
+        trigger={{
+          title: 'Grep',
+          subtitle: `/${pattern.slice(0, 60)}/ ${path ? `in ${path}` : ''}`,
+        }}
+        status={props.status}
+      >
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
         </Show>
@@ -469,7 +635,11 @@ ToolRegistry.register({
   render(props) {
     const pattern = strVal((props.input as Record<string, JsonValue>).pattern)
     return (
-      <BasicTool icon={toolIcon('glob')} trigger={{ title: 'Glob', subtitle: pattern }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('glob')}
+        trigger={{ title: 'Glob', subtitle: pattern }}
+        status={props.status}
+      >
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
         </Show>
@@ -486,7 +656,11 @@ ToolRegistry.register({
   render(props) {
     const path = strVal((props.input as Record<string, JsonValue>).path)
     return (
-      <BasicTool icon={toolIcon('glob')} trigger={{ title: 'List', subtitle: path || '/' }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('glob')}
+        trigger={{ title: 'List', subtitle: path || '/' }}
+        status={props.status}
+      >
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
         </Show>
@@ -500,7 +674,11 @@ ToolRegistry.register({
   render(props) {
     const url = strVal((props.input as Record<string, JsonValue>).url)
     return (
-      <BasicTool icon={toolIcon('webfetch')} trigger={{ title: 'Fetch', subtitle: url.slice(0, 100) }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('webfetch')}
+        trigger={{ title: 'Fetch', subtitle: url.slice(0, 100) }}
+        status={props.status}
+      >
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
         </Show>
@@ -515,7 +693,11 @@ ToolRegistry.register({
     const prompt = strVal((props.input as Record<string, JsonValue>).prompt)
     const agent = strVal((props.input as Record<string, JsonValue>).agent)
     return (
-      <BasicTool icon={toolIcon('task')} trigger={{ title: agent ? `Task · ${agent}` : 'Task', subtitle: prompt.slice(0, 100) }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('task')}
+        trigger={{ title: agent ? `Task · ${agent}` : 'Task', subtitle: prompt.slice(0, 100) }}
+        status={props.status}
+      >
         <MarkdownBlock text={prompt.slice(0, 3000)} />
         <Show when={props.output !== undefined}>
           <MarkdownBlock text={strVal(props.output).slice(0, 4000)} />
@@ -530,7 +712,11 @@ ToolRegistry.register({
   render(props) {
     const todos = (props.input as Record<string, JsonValue>).todos
     return (
-      <BasicTool icon={toolIcon('todowrite')} trigger={{ title: 'Todos', subtitle: Array.isArray(todos) ? `${todos.length} items` : '' }} status={props.status}>
+      <BasicTool
+        icon={toolIcon('todowrite')}
+        trigger={{ title: 'Todos', subtitle: Array.isArray(todos) ? `${todos.length} items` : '' }}
+        status={props.status}
+      >
         <pre class="activity-entry-json">{jsonStr(props.input)}</pre>
       </BasicTool>
     )
@@ -553,14 +739,32 @@ export function MessagePartView(props: { part: Part }) {
           class="btn btn-ghost"
           onClick={() => setOpen(!open())}
           aria-expanded={open() ? 'true' : 'false'}
-          style={{ padding: '4px 8px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', color: 'var(--fg-subtle)', gap: '6px' }}
+          style={{
+            padding: '4px 8px',
+            'font-size': 'var(--fs-xs)',
+            border: '1px solid var(--border)',
+            'border-radius': 'var(--r-md)',
+            color: 'var(--fg-subtle)',
+            gap: '6px',
+          }}
         >
           <span style={{ 'font-size': '10px' }}>{open() ? '▼' : '▶'}</span> Reasoning
         </button>
         <Show when={open()}>
           <div
             data-slot="reasoning-content"
-            style={{ margin: '6px 0 0', padding: '10px 12px', background: 'var(--bg-surface)', border: '1px solid var(--border)', 'border-radius': 'var(--r-md)', 'font-size': 'var(--fs-sm)', 'line-height': '1.6', color: 'var(--fg-muted)', 'white-space': 'pre-wrap', 'word-break': 'break-word' }}
+            style={{
+              margin: '6px 0 0',
+              padding: '10px 12px',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-md)',
+              'font-size': 'var(--fs-sm)',
+              'line-height': '1.6',
+              color: 'var(--fg-muted)',
+              'white-space': 'pre-wrap',
+              'word-break': 'break-word',
+            }}
           >
             {p().text ?? ''}
           </div>
@@ -581,11 +785,20 @@ export function MessagePartView(props: { part: Part }) {
     }
 
     return (
-      <div data-slot="part" data-part-type={p().type} data-tool={toolName()} style={{ margin: '6px 0' }}>
+      <div
+        data-slot="part"
+        data-part-type={p().type}
+        data-tool={toolName()}
+        style={{ margin: '6px 0' }}
+      >
         <Show
           when={reg()}
           fallback={
-            <BasicTool icon={toolIcon(toolName())} trigger={{ title: toolName(), subtitle: JSON.stringify(input()).slice(0, 80) }} status={status()}>
+            <BasicTool
+              icon={toolIcon(toolName())}
+              trigger={{ title: toolName(), subtitle: JSON.stringify(input()).slice(0, 80) }}
+              status={status()}
+            >
               <pre class="activity-entry-json">{jsonStr(input())}</pre>
               <Show when={output() !== undefined}>
                 <pre class="activity-entry-json">{jsonStr(output()!)}</pre>
@@ -650,7 +863,17 @@ export function MessagePartView(props: { part: Part }) {
   // Text part — rendered by parent FencedContent, but handle here for completeness
   if (p().type === 'text' && p().text) {
     return (
-      <div data-slot="part" data-part-type="text" style={{ 'white-space': 'pre-wrap', 'word-break': 'break-word', 'font-size': 'var(--fs-md)', 'line-height': '1.65', color: 'var(--fg)' }}>
+      <div
+        data-slot="part"
+        data-part-type="text"
+        style={{
+          'white-space': 'pre-wrap',
+          'word-break': 'break-word',
+          'font-size': 'var(--fs-md)',
+          'line-height': '1.65',
+          color: 'var(--fg)',
+        }}
+      >
         {p().text}
       </div>
     )

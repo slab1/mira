@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, onCleanup, onMount, Show, For, createMemo } from 'solid-js'
 import {
   api,
@@ -1713,7 +1712,7 @@ export default function EvolutionPage() {
                         Hypothesis
                       </div>
                       <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                        {displayCandidate().title}
+                        {displayCandidate()?.title ?? '—'}
                       </div>
                     </div>
                     <div>
@@ -1728,7 +1727,7 @@ export default function EvolutionPage() {
                         Evidence
                       </div>
                       <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                        {displayCandidate().evidence}
+                        {displayCandidate()?.evidence ?? 'No evidence recorded.'}
                       </div>
                       <div
                         style={{

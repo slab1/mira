@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, onMount, Show, For } from 'solid-js'
 import { req, type EngineHealthReport, type SandboxStatusReport } from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
@@ -64,31 +63,56 @@ export default function SystemPage() {
         req<HealthStatus>('/health').catch(() => null),
         req<SystemConfig>('/config').catch(() => null),
         req<DashboardData>('/dashboard').catch(() => null),
-        req<{ ok: boolean; engines: EngineEntry[] }>('/engines').catch(() => ({ ok: false, engines: [] })),
-        req<EngineHealthMap>('/engines/health').catch(() => ({ ok: false, count: 0, health: {} })),
+        req<{ ok: boolean; engines: EngineEntry[] }>('/engines').catch(() => ({
+          ok: false,
+          engines: [],
+        })),
+        req<EngineHealthMap>('/engines/health').catch((): EngineHealthMap => ({
+          ok: false,
+          count: 0,
+          health: {},
+        })),
         req<SandboxStatusReport>('/sandbox/status').catch(() => null),
       ])
-      setHealth(h && typeof h === 'object' && ('status' in h || 'ok' in h || 'healthy' in h) ? h : null)
+      setHealth(
+        h && typeof h === 'object' && ('status' in h || 'ok' in h || 'healthy' in h) ? h : null,
+      )
       setConfig(c && typeof c === 'object' && ('model' in c || 'provider' in c) ? c : null)
       setDashboard(
-        d && typeof d === 'object' && d.agents && d.governance && d.learning && d.workspace && d.repo && d.cost
+        d &&
+          typeof d === 'object' &&
+          d.agents &&
+          d.governance &&
+          d.learning &&
+          d.workspace &&
+          d.repo &&
+          d.cost
           ? d
           : null,
       )
       setSandboxStatus(
-        sandboxRes && typeof sandboxRes === 'object' && typeof sandboxRes.preferredProvider === 'string'
+        sandboxRes &&
+          typeof sandboxRes === 'object' &&
+          typeof sandboxRes.preferredProvider === 'string'
           ? {
               ...sandboxRes,
-              activeSessions: Array.isArray(sandboxRes.activeSessions) ? sandboxRes.activeSessions : [],
+              activeSessions: Array.isArray(sandboxRes.activeSessions)
+                ? sandboxRes.activeSessions
+                : [],
               diagnostics: Array.isArray(sandboxRes.diagnostics) ? sandboxRes.diagnostics : [],
               remediation: Array.isArray(sandboxRes.remediation) ? sandboxRes.remediation : [],
-              egressProxies: Array.isArray(sandboxRes.egressProxies) ? sandboxRes.egressProxies : [],
+              egressProxies: Array.isArray(sandboxRes.egressProxies)
+                ? sandboxRes.egressProxies
+                : [],
               presets: Array.isArray(sandboxRes.presets) ? sandboxRes.presets : [],
             }
           : null,
       )
       if (Array.isArray(engRes?.engines)) setEngines(engRes.engines)
-      if (healthRes?.health && typeof healthRes.health === 'object') setEngineHealth(healthRes.health)
+      const healthMap = healthRes?.health
+      if (healthMap && typeof healthMap === 'object' && !Array.isArray(healthMap)) {
+        setEngineHealth(healthMap)
+      }
       setState(
         (h && ('status' in h || 'ok' in h || 'healthy' in h)) ||
           (c && ('model' in c || 'provider' in c)) ||
@@ -128,7 +152,10 @@ export default function SystemPage() {
           gap: '14px',
         }}
       >
-        <Card padding="14px 16px" style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-wrap': 'wrap' }}>
+        <Card
+          padding="14px 16px"
+          style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-wrap': 'wrap' }}
+        >
           <div
             style={{
               width: '28px',
@@ -146,7 +173,9 @@ export default function SystemPage() {
             S
           </div>
           <div style={{ flex: '1', 'min-width': '160px' }}>
-            <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>System Control Center</div>
+            <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>
+              System Control Center
+            </div>
             <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
               Operational governance, modular engines, runtime health, and security audit trail
             </div>
@@ -181,8 +210,15 @@ export default function SystemPage() {
         <Show when={health()}>
           {(h) => (
             <Card padding="16px">
-              <SectionHeader title="Server Health & Runtime" sub="Core server daemon status and resource allocation" />
-              <StatusRow label="Status" value={h().status || (h().ok ? 'healthy' : 'degraded')} ok={h().healthy ?? h().ok} />
+              <SectionHeader
+                title="Server Health & Runtime"
+                sub="Core server daemon status and resource allocation"
+              />
+              <StatusRow
+                label="Status"
+                value={h().status || (h().ok ? 'healthy' : 'degraded')}
+                ok={h().healthy ?? h().ok}
+              />
               <Show when={h().version}>
                 <StatusRow label="Version" value={h().version!} />
               </Show>
@@ -231,7 +267,10 @@ export default function SystemPage() {
         <Show when={dashboard()}>
           {(d) => (
             <Card padding="16px">
-              <SectionHeader title="Operations Summary" sub="Operational metrics aggregated across all agents and sessions" />
+              <SectionHeader
+                title="Operations Summary"
+                sub="Operational metrics aggregated across all agents and sessions"
+              />
               <StatusRow label="Agents" value={String(d().agents.total)} />
               <StatusRow label="Proposals" value={String(d().governance.totalProposals)} />
               <StatusRow label="Memories" value={String(d().learning.totalMemories)} />
@@ -260,14 +299,18 @@ export default function SystemPage() {
               />
               <StatusRow
                 label="Untrusted Workloads"
-                value={sb().compliantForUntrusted ? 'Compliant (OS/Container boundary ready)' : 'Degraded (no OS boundary — fails closed)'}
+                value={
+                  sb().compliantForUntrusted
+                    ? 'Compliant (OS/Container boundary ready)'
+                    : 'Degraded (no OS boundary — fails closed)'
+                }
                 ok={sb().compliantForUntrusted}
               />
               <StatusRow
                 label="Container Runtime"
                 value={
                   sb().containerRuntime
-                    ? `${sb().containerRuntime} (${sb().containerHealthy ? 'healthy' : sb().containerDetail ?? 'unhealthy'})`
+                    ? `${sb().containerRuntime} (${sb().containerHealthy ? 'healthy' : (sb().containerDetail ?? 'unhealthy')})`
                     : 'Not installed'
                 }
                 ok={sb().containerHealthy}
@@ -297,15 +340,21 @@ export default function SystemPage() {
                 value={`${(sb().egressProxies ?? []).length} active`}
               />
               <Show when={(sb().diagnostics ?? []).length > 0}>
-                <div style={{ 'margin-top': '10px', 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-                  <div style={{ 'font-weight': '600', 'margin-bottom': '4px' }}>Diagnostics & Remediation</div>
+                <div
+                  style={{
+                    'margin-top': '10px',
+                    'font-size': 'var(--fs-xs)',
+                    color: 'var(--fg-subtle)',
+                  }}
+                >
+                  <div style={{ 'font-weight': '600', 'margin-bottom': '4px' }}>
+                    Diagnostics & Remediation
+                  </div>
                   <For each={sb().diagnostics ?? []}>
                     {(diag, idx) => (
                       <div style={{ padding: '2px 0' }}>
                         • {diag}
-                        <Show when={sb().remediation?.[idx()]}>
-                          {' '}— {sb().remediation?.[idx()]}
-                        </Show>
+                        <Show when={sb().remediation?.[idx()]}> — {sb().remediation?.[idx()]}</Show>
                       </div>
                     )}
                   </For>

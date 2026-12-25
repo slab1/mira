@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { api } from '../api/client'
 import { toast } from './Toast'

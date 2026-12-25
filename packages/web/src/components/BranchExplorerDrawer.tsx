@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import {
   api,
@@ -122,7 +121,9 @@ export function BranchExplorerDrawer(props: {
         setLeftId(child.id)
       }
       if (!rightId() && nodes.length >= 2) {
-        const alt = nodes.find((n) => n.id !== leftId() && n.id !== res.rootId) ?? nodes.find((n) => n.id !== leftId())
+        const alt =
+          nodes.find((n) => n.id !== leftId() && n.id !== res.rootId) ??
+          nodes.find((n) => n.id !== leftId())
         if (alt) setRightId(alt.id)
       }
     } catch (e) {
@@ -143,8 +144,8 @@ export function BranchExplorerDrawer(props: {
     return buildTreeLayout(t.nodes, t.rootId)
   })
 
-  const activeNode = createMemo(() =>
-    (tree()?.nodes ?? []).find((n) => n.id === props.sessionId) ?? null,
+  const activeNode = createMemo(
+    () => (tree()?.nodes ?? []).find((n) => n.id === props.sessionId) ?? null,
   )
 
   const runCompare = async (l = leftId(), r = rightId()) => {
@@ -284,7 +285,12 @@ export function BranchExplorerDrawer(props: {
             class="btn btn-ghost"
             onClick={() => void loadTree()}
             disabled={loading()}
-            style={{ padding: '4px 9px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)' }}
+            style={{
+              padding: '4px 9px',
+              'font-size': 'var(--fs-xs)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-sm)',
+            }}
           >
             {loading() ? 'Loading…' : '↻ Refresh'}
           </button>
@@ -293,7 +299,12 @@ export function BranchExplorerDrawer(props: {
             class="btn btn-ghost"
             onClick={() => props.onClose()}
             aria-label="Close branch explorer"
-            style={{ padding: '4px 9px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)', 'border-radius': 'var(--r-sm)' }}
+            style={{
+              padding: '4px 9px',
+              'font-size': 'var(--fs-xs)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-sm)',
+            }}
           >
             ✕ Close
           </button>
@@ -308,7 +319,9 @@ export function BranchExplorerDrawer(props: {
             when={layout()}
             fallback={
               <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-                {loading() ? 'Building session branch graph…' : 'No branches in this tree yet. Use Fan-Out or turn Branch buttons to explore parallel paths.'}
+                {loading()
+                  ? 'Building session branch graph…'
+                  : 'No branches in this tree yet. Use Fan-Out or turn Branch buttons to explore parallel paths.'}
               </div>
             }
           >
@@ -352,7 +365,11 @@ export function BranchExplorerDrawer(props: {
                       {(node) => {
                         const active = node.id === props.sessionId
                         const color = kindColor(node.branchKind, node.mergedAt)
-                        const label = (node.hypothesisLabel || node.title || `Session ${node.id.slice(0, 6)}`).slice(0, 20)
+                        const label = (
+                          node.hypothesisLabel ||
+                          node.title ||
+                          `Session ${node.id.slice(0, 6)}`
+                        ).slice(0, 20)
                         return (
                           <g
                             transform={`translate(${node.x}, ${node.y - 22})`}
@@ -406,14 +423,26 @@ export function BranchExplorerDrawer(props: {
                           'justify-content': 'space-between',
                           gap: '10px',
                           padding: '7px 10px',
-                          background: n.id === props.sessionId ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                          border: n.id === props.sessionId ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                          background:
+                            n.id === props.sessionId ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          border:
+                            n.id === props.sessionId
+                              ? '1px solid var(--accent-border)'
+                              : '1px solid var(--border)',
                           'border-radius': 'var(--r-sm)',
                           'font-size': 'var(--fs-xs)',
                           'flex-wrap': 'wrap',
                         }}
                       >
-                        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0', flex: '1' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            gap: '8px',
+                            'min-width': '0',
+                            flex: '1',
+                          }}
+                        >
                           <span style={{ color: kindColor(n.branchKind, n.mergedAt) }}>●</span>
                           <button
                             type="button"
@@ -430,9 +459,14 @@ export function BranchExplorerDrawer(props: {
                           >
                             {n.hypothesisLabel || n.title || n.id.slice(0, 8)}
                           </button>
-                          <span class="tabular-nums" style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}>
+                          <span
+                            class="tabular-nums"
+                            style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)' }}
+                          >
                             {n.branchKind} · {n.messageCount} msgs
-                            {n.researchRun ? ` · ${n.researchRun.citationCount} cites (${n.researchRun.status})` : ''}
+                            {n.researchRun
+                              ? ` · ${n.researchRun.citationCount} cites (${n.researchRun.status})`
+                              : ''}
                             {n.mergedAt ? ' · merged' : ''}
                           </span>
                         </div>
@@ -447,7 +481,11 @@ export function BranchExplorerDrawer(props: {
                                 void runCompare(n.id, rightId())
                               }
                             }}
-                            style={{ padding: '2px 7px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)' }}
+                            style={{
+                              padding: '2px 7px',
+                              'font-size': 'var(--fs-2xs)',
+                              border: '1px solid var(--border)',
+                            }}
                           >
                             Set Left
                           </button>
@@ -461,7 +499,11 @@ export function BranchExplorerDrawer(props: {
                                 void runCompare(leftId(), n.id)
                               }
                             }}
-                            style={{ padding: '2px 7px', 'font-size': 'var(--fs-2xs)', border: '1px solid var(--border)' }}
+                            style={{
+                              padding: '2px 7px',
+                              'font-size': 'var(--fs-2xs)',
+                              border: '1px solid var(--border)',
+                            }}
                           >
                             Set Right
                           </button>
@@ -478,7 +520,9 @@ export function BranchExplorerDrawer(props: {
         {/* PARALLEL FAN-OUT */}
         <Show when={tab() === 'fanout'}>
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', gap: '10px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+            <div
+              style={{ display: 'flex', gap: '10px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
+            >
               <label style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
                 Execution Mode:{' '}
                 <select
@@ -527,7 +571,11 @@ export function BranchExplorerDrawer(props: {
                       { label: `Option ${String.fromCharCode(65 + prev.length)}`, query: '' },
                     ])
                   }
-                  style={{ padding: '4px 9px', 'font-size': 'var(--fs-xs)', border: '1px solid var(--border)' }}
+                  style={{
+                    padding: '4px 9px',
+                    'font-size': 'var(--fs-xs)',
+                    border: '1px solid var(--border)',
+                  }}
                 >
                   + Add Hypothesis
                 </button>
@@ -541,7 +589,9 @@ export function BranchExplorerDrawer(props: {
                     value={h.label}
                     onInput={(e) =>
                       setHypotheses((prev) =>
-                        prev.map((item, i) => (i === idx() ? { ...item, label: e.currentTarget.value } : item)),
+                        prev.map((item, i) =>
+                          i === idx() ? { ...item, label: e.currentTarget.value } : item,
+                        ),
                       )
                     }
                     placeholder="Branch label"
@@ -560,7 +610,9 @@ export function BranchExplorerDrawer(props: {
                     value={h.query}
                     onInput={(e) =>
                       setHypotheses((prev) =>
-                        prev.map((item, i) => (i === idx() ? { ...item, query: e.currentTarget.value } : item)),
+                        prev.map((item, i) =>
+                          i === idx() ? { ...item, query: e.currentTarget.value } : item,
+                        ),
                       )
                     }
                     placeholder="Hypothesis or investigation prompt…"
@@ -579,7 +631,11 @@ export function BranchExplorerDrawer(props: {
                       type="button"
                       class="btn btn-ghost"
                       onClick={() => setHypotheses((prev) => prev.filter((_, i) => i !== idx()))}
-                      style={{ padding: '4px 8px', 'font-size': 'var(--fs-xs)', color: 'var(--danger)' }}
+                      style={{
+                        padding: '4px 8px',
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--danger)',
+                      }}
                     >
                       ✕
                     </button>
@@ -604,7 +660,9 @@ export function BranchExplorerDrawer(props: {
         {/* SIDE-BY-SIDE COMPARE */}
         <Show when={tab() === 'compare'}>
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+            <div
+              style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
+            >
               <select
                 value={leftId()}
                 onChange={(e) => setLeftId(e.currentTarget.value)}
@@ -620,7 +678,9 @@ export function BranchExplorerDrawer(props: {
               >
                 <option value="">Select Left Branch…</option>
                 <For each={tree()?.nodes ?? []}>
-                  {(n) => <option value={n.id}>{n.hypothesisLabel || n.title || n.id.slice(0, 8)}</option>}
+                  {(n) => (
+                    <option value={n.id}>{n.hypothesisLabel || n.title || n.id.slice(0, 8)}</option>
+                  )}
                 </For>
               </select>
               <span style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-xs)' }}>vs</span>
@@ -639,7 +699,9 @@ export function BranchExplorerDrawer(props: {
               >
                 <option value="">Select Right Branch…</option>
                 <For each={tree()?.nodes ?? []}>
-                  {(n) => <option value={n.id}>{n.hypothesisLabel || n.title || n.id.slice(0, 8)}</option>}
+                  {(n) => (
+                    <option value={n.id}>{n.hypothesisLabel || n.title || n.id.slice(0, 8)}</option>
+                  )}
                 </For>
               </select>
               <button
@@ -676,12 +738,25 @@ export function BranchExplorerDrawer(props: {
                           gap: '6px',
                         }}
                       >
-                        <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '700', color: 'var(--fg)' }}>
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            'font-weight': '700',
+                            color: 'var(--fg)',
+                          }}
+                        >
                           {idx === 0 ? 'Left: ' : 'Right: '}
                           {side.hypothesisLabel || side.title}
                         </div>
-                        <div style={{ 'font-size': 'var(--fs-2xs)', 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
-                          {side.messageCount} msgs · {side.citationCount} citations · ${side.costUsd.toFixed(4)} · {side.verificationState}
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            'font-family': 'var(--font-mono)',
+                            color: 'var(--fg-subtle)',
+                          }}
+                        >
+                          {side.messageCount} msgs · {side.citationCount} citations · $
+                          {side.costUsd.toFixed(4)} · {side.verificationState}
                         </div>
                         <div
                           style={{
@@ -693,15 +768,28 @@ export function BranchExplorerDrawer(props: {
                             'line-height': '1.5',
                           }}
                         >
-                          {side.conclusionPreview || 'No assistant or research conclusion recorded yet.'}
+                          {side.conclusionPreview ||
+                            'No assistant or research conclusion recorded yet.'}
                         </div>
                       </div>
                     ))}
                   </div>
-                  <div style={{ display: 'flex', gap: '16px', 'flex-wrap': 'wrap', 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-                    <span class="tabular-nums">Shared citations: {cmp().citations.shared.length}</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '16px',
+                      'flex-wrap': 'wrap',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                    }}
+                  >
+                    <span class="tabular-nums">
+                      Shared citations: {cmp().citations.shared.length}
+                    </span>
                     <span class="tabular-nums">Left unique: {cmp().citations.leftOnly.length}</span>
-                    <span class="tabular-nums">Right unique: {cmp().citations.rightOnly.length}</span>
+                    <span class="tabular-nums">
+                      Right unique: {cmp().citations.rightOnly.length}
+                    </span>
                     <span class="tabular-nums">Shared files: {cmp().files.shared.length}</span>
                   </div>
                 </div>
@@ -716,7 +804,8 @@ export function BranchExplorerDrawer(props: {
             when={activeNode()?.parentID}
             fallback={
               <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-                Select a child branch in the Visual Tree to merge its verified conclusions back into its parent session.
+                Select a child branch in the Visual Tree to merge its verified conclusions back into
+                its parent session.
               </div>
             }
           >
@@ -742,7 +831,15 @@ export function BranchExplorerDrawer(props: {
                   'font-size': 'var(--fs-xs)',
                 }}
               />
-              <label style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '8px',
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg-muted)',
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={promoteMerge()}

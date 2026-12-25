@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AutonomyDial — variable autonomy control (Watch / Assist / Autonomous).
  *
@@ -23,7 +22,12 @@ interface ModeDef {
 const MODES: ModeDef[] = [
   { id: 'watch', label: 'Watch', icon: '👁', desc: 'Observe only — blocks mutating tools' },
   { id: 'assist', label: 'Assist', icon: '✋', desc: 'Requires approval before mutating tools' },
-  { id: 'autonomous', label: 'Autonomous', icon: '⚡', desc: 'Executes within guardrails & role limits' },
+  {
+    id: 'autonomous',
+    label: 'Autonomous',
+    icon: '⚡',
+    desc: 'Executes within guardrails & role limits',
+  },
 ]
 
 const STORAGE_KEY = 'mira.autonomyMode'

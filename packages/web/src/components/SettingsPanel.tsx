@@ -1,9 +1,8 @@
-// @ts-nocheck
 import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js'
 import type { SettingsStore } from '../stores/settings'
 import { api } from '../api/client'
 import type { MiraConfig, ThemeChoice, ProviderEntry } from '../api/client'
-import { getApiUrl, getToken, ensureToken, providerModelId } from '../api/client'
+import { getToken, ensureToken, getTerminalWsUrl, providerModelId } from '../api/client'
 import { ConfirmDialog } from './ConfirmDialog'
 import { McpMarketplace } from './McpMarketplace'
 import { CommunityPanel } from './CommunityPanel'
@@ -1317,24 +1316,9 @@ export function SettingsPanel(props: {
     setTermTesting(true)
     setTermResult('')
     try {
-      // Derive the WS host from the same API base the client uses (direct-connect
-      // to a separate API port breaks if we always use location.host). Empty base
-      // means dev-proxy same-origin → fall back to location.host.
-      let wsUrl = ''
-      try {
-        const base = getApiUrl()
-        if (base) {
-          const u = new URL(base, location.origin)
-          wsUrl = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/terminal`
-        } else {
-          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-          wsUrl = `${proto}//${location.host}/terminal`
-        }
-      } catch {}
-      if (!wsUrl) {
-        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-        wsUrl = `${proto}//${location.host}/terminal`
-      }
+      // Use the client's terminal WS URL builder so API base subpaths,
+      // explicit origins, and scheme selection stay consistent everywhere.
+      const wsUrl = getTerminalWsUrl()
       const ws = new WebSocket(wsUrl)
       let done = false
       const t = setTimeout(() => {

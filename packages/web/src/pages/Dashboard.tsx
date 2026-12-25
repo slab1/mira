@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, onMount, Show, For } from 'solid-js'
 import { req } from '../api/client'
 import { Card, SectionHeader } from '../components/DesignSystem'
@@ -43,7 +42,16 @@ interface EngineItem {
 interface EngineHealthMap {
   ok: boolean
   count: number
-  health: Record<string, { id: string; status: 'healthy' | 'degraded' | 'unhealthy'; latencyMs: number; message?: string; capabilities: string[] }>
+  health: Record<
+    string,
+    {
+      id: string
+      status: 'healthy' | 'degraded' | 'unhealthy'
+      latencyMs: number
+      message?: string
+      capabilities: string[]
+    }
+  >
 }
 
 interface AgentTemplateItem {
@@ -56,7 +64,9 @@ interface AgentTemplateItem {
 export default function DashboardPage() {
   const [data, setData] = createSignal<DashboardData | null>(null)
   const [engines, setEngines] = createSignal<EngineItem[]>([])
-  const [engineHealth, setEngineHealth] = createSignal<Record<string, { id: string; status: string; latencyMs: number; message?: string }>>({})
+  const [engineHealth, setEngineHealth] = createSignal<
+    Record<string, { id: string; status: string; latencyMs: number; message?: string }>
+  >({})
   const [agentTemplates, setAgentTemplates] = createSignal<AgentTemplateItem[]>([])
   const [error, setError] = createSignal<string | null>(null)
 
@@ -68,7 +78,10 @@ export default function DashboardPage() {
     try {
       const [dashRes, engRes, healthRes, agentsRes] = await Promise.all([
         req<DashboardData>('/dashboard').catch(() => null),
-        req<{ ok: boolean; engines: EngineItem[] }>('/engines').catch(() => ({ ok: false, engines: [] })),
+        req<{ ok: boolean; engines: EngineItem[] }>('/engines').catch(() => ({
+          ok: false,
+          engines: [],
+        })),
         req<EngineHealthMap>('/engines/health').catch(() => ({ ok: false, count: 0, health: {} })),
         req<AgentTemplateItem[]>('/agents').catch(() => []),
       ])
@@ -86,6 +99,7 @@ export default function DashboardPage() {
               status: hasUnhealthy ? 'degraded' : 'healthy',
               latencyMs: 0,
               message: `${count} modular engines governed`,
+              capabilities: [],
             }
           }
         }
@@ -116,9 +130,18 @@ export default function DashboardPage() {
       sub: 'modular engines in registry',
     })
 
-    const specAgentsCount = agentTemplates().filter((a) =>
-      ['architect', 'developer', 'reviewer', 'security', 'qa', 'devops', 'researcher', 'memory-manager'].includes(a.name) ||
-      a.name.startsWith('mira-')
+    const specAgentsCount = agentTemplates().filter(
+      (a) =>
+        [
+          'architect',
+          'developer',
+          'reviewer',
+          'security',
+          'qa',
+          'devops',
+          'researcher',
+          'memory-manager',
+        ].includes(a.name) || a.name.startsWith('mira-'),
     ).length
     list.push({
       label: 'Specialized Agents',
@@ -204,7 +227,12 @@ export default function DashboardPage() {
       id: 'research',
       name: 'Research Lab',
       desc: 'Strict trust boundary sanitizing external literature, hypothesis formulation & corroboration',
-      capabilities: ['literature-survey', 'hypothesis-testing', 'variant-exploration', 'trust-boundary'],
+      capabilities: [
+        'literature-survey',
+        'hypothesis-testing',
+        'variant-exploration',
+        'trust-boundary',
+      ],
     },
     {
       id: 'patch',
@@ -216,7 +244,12 @@ export default function DashboardPage() {
       id: 'self-healing',
       name: 'Self-Healing Engine',
       desc: 'Automated failure diagnosis, anomaly detection, root cause classification & self-recovery',
-      capabilities: ['anomaly-detection', 'autonomous-debugging', 'self-recovery', 'diagnosis-taxonomy'],
+      capabilities: [
+        'anomaly-detection',
+        'autonomous-debugging',
+        'self-recovery',
+        'diagnosis-taxonomy',
+      ],
     },
   ]
 
@@ -317,7 +350,10 @@ export default function DashboardPage() {
         }}
       >
         {/* Flagship Header Banner */}
-        <Card padding="16px 20px" style={{ display: 'flex', 'align-items': 'center', gap: '14px', 'flex-wrap': 'wrap' }}>
+        <Card
+          padding="16px 20px"
+          style={{ display: 'flex', 'align-items': 'center', gap: '14px', 'flex-wrap': 'wrap' }}
+        >
           <div
             style={{
               width: '36px',
@@ -336,7 +372,9 @@ export default function DashboardPage() {
             M
           </div>
           <div style={{ flex: '1', 'min-width': '200px' }}>
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+            <div
+              style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}
+            >
               <div style={{ 'font-size': 'var(--fs-lg)', 'font-weight': '700' }}>
                 Mira Analytics & Telemetry
               </div>
@@ -356,8 +394,15 @@ export default function DashboardPage() {
                 Live Telemetry
               </span>
             </div>
-            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'margin-top': '2px' }}>
-              Agent reliability, engine readiness, governance state distribution, memory quality, and token spend.
+            <div
+              style={{
+                'font-size': 'var(--fs-xs)',
+                color: 'var(--fg-subtle)',
+                'margin-top': '2px',
+              }}
+            >
+              Agent reliability, engine readiness, governance state distribution, memory quality,
+              and token spend.
             </div>
           </div>
           <button
@@ -412,7 +457,8 @@ export default function DashboardPage() {
                   if (init.id === 'registry') {
                     const list = engines()
                     const healthMap = engineHealth()
-                    const total = list.length || Object.keys(healthMap).filter((k) => k !== 'registry').length
+                    const total =
+                      list.length || Object.keys(healthMap).filter((k) => k !== 'registry').length
                     if (total > 0) {
                       const healthVals = Object.values(healthMap).filter((h) => h.id !== 'registry')
                       const hasUnhealthy = healthVals.some((h) => h.status === 'unhealthy')
@@ -442,7 +488,14 @@ export default function DashboardPage() {
                       gap: '6px',
                     }}
                   >
-                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                        gap: '8px',
+                      }}
+                    >
                       <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
                         {init.name}
                       </span>
@@ -467,13 +520,23 @@ export default function DashboardPage() {
                               : isUnknown()
                                 ? 'var(--fg-subtle)'
                                 : 'var(--danger)',
-                          border: isUnknown() ? '1px solid var(--border)' : isDegraded() ? '1px solid var(--warn-border)' : 'none',
+                          border: isUnknown()
+                            ? '1px solid var(--border)'
+                            : isDegraded()
+                              ? '1px solid var(--warn-border)'
+                              : 'none',
                         }}
                       >
                         {status().toUpperCase()}
                       </span>
                     </div>
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.4' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg-subtle)',
+                        'line-height': '1.4',
+                      }}
+                    >
                       {init.desc}
                     </div>
                     <div
@@ -536,7 +599,13 @@ export default function DashboardPage() {
                     gap: '4px',
                   }}
                 >
-                  <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                    }}
+                  >
                     <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)' }}>
                       {agent.name}
                     </span>
@@ -551,18 +620,24 @@ export default function DashboardPage() {
                             ? 'rgba(59, 130, 246, 0.12)'
                             : 'rgba(168, 85, 247, 0.12)',
                         color:
-                          agent.posture === 'readonly'
-                            ? 'var(--accent)'
-                            : 'var(--purple, #a855f7)',
+                          agent.posture === 'readonly' ? 'var(--accent)' : 'var(--purple, #a855f7)',
                       }}
                     >
                       {agent.posture}
                     </span>
                   </div>
-                  <div style={{ 'font-size': '11px', color: 'var(--accent)', 'font-weight': '600' }}>
+                  <div
+                    style={{ 'font-size': '11px', color: 'var(--accent)', 'font-weight': '600' }}
+                  >
                     {agent.title}
                   </div>
-                  <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.35' }}>
+                  <div
+                    style={{
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                      'line-height': '1.35',
+                    }}
+                  >
                     {agent.desc}
                   </div>
                 </div>
@@ -618,7 +693,13 @@ export default function DashboardPage() {
                 <Show
                   when={(dash().agents?.stats ?? []).length > 0}
                   fallback={
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg-subtle)',
+                        padding: '6px 0',
+                      }}
+                    >
                       No agent execution runs recorded yet.
                     </div>
                   }
@@ -635,10 +716,15 @@ export default function DashboardPage() {
                           'border-bottom': '1px solid var(--border)',
                         }}
                       >
-                        <span style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}>
+                        <span
+                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
+                        >
                           {a.agent}
                         </span>
-                        <span class="tabular-nums" style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                        <span
+                          class="tabular-nums"
+                          style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
+                        >
                           {a.runs} runs · {(a.reliabilityScore * 100).toFixed(0)}% reliable ·{' '}
                           {(a.successRate * 100).toFixed(0)}% success
                         </span>
@@ -649,11 +735,20 @@ export default function DashboardPage() {
               </DetailsSection>
 
               {/* Governance Proposals by State */}
-              <DetailsSection title="Governance Proposals by State" sub="Current proposal distribution">
+              <DetailsSection
+                title="Governance Proposals by State"
+                sub="Current proposal distribution"
+              >
                 <Show
                   when={Object.keys(dash().governance?.byState ?? {}).length > 0}
                   fallback={
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg-subtle)',
+                        padding: '6px 0',
+                      }}
+                    >
                       No governance proposals recorded yet.
                     </div>
                   }
@@ -661,12 +756,21 @@ export default function DashboardPage() {
                   <For each={Object.entries(dash().governance?.byState ?? {})}>
                     {([state, count]) => (
                       <div
-                        style={{ display: 'flex', 'justify-content': 'space-between', padding: '4px 0' }}
+                        style={{
+                          display: 'flex',
+                          'justify-content': 'space-between',
+                          padding: '4px 0',
+                        }}
                       >
-                        <span style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}>
+                        <span
+                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
+                        >
                           {state}
                         </span>
-                        <span class="tabular-nums" style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                        <span
+                          class="tabular-nums"
+                          style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
+                        >
                           {count}
                         </span>
                       </div>
@@ -680,7 +784,13 @@ export default function DashboardPage() {
                 <Show
                   when={(dash().learning?.qualityScores ?? []).length > 0}
                   fallback={
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg-subtle)',
+                        padding: '6px 0',
+                      }}
+                    >
                       No memory quality scores evaluated yet.
                     </div>
                   }
@@ -688,9 +798,15 @@ export default function DashboardPage() {
                   <For each={(dash().learning?.qualityScores ?? []).slice(0, 10)}>
                     {(m) => (
                       <div
-                        style={{ display: 'flex', 'justify-content': 'space-between', padding: '4px 0' }}
+                        style={{
+                          display: 'flex',
+                          'justify-content': 'space-between',
+                          padding: '4px 0',
+                        }}
                       >
-                        <span style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}>
+                        <span
+                          style={{ 'font-family': 'var(--font-mono)', 'font-size': 'var(--fs-sm)' }}
+                        >
                           {m.memoryId}
                         </span>
                         <span

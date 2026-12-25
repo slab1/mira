@@ -4007,42 +4007,41 @@ export type WSEvents = {
   error: (err: Event) => void
 }
 
-export function getWsUrl(): string {
+/**
+ * Build a WebSocket URL for an API-relative endpoint (e.g. `/ws`, `/terminal`),
+ * preserving any path prefix in the configured API base URL. Relative bases
+ * (`/api`) resolve against the current page origin; an empty base targets the
+ * page origin at the root.
+ */
+function buildWsUrl(endpoint: string): string {
+  const loc = typeof window !== 'undefined' ? window.location : undefined
+  const proto = loc?.protocol || 'http:'
+  const host = loc?.host || 'localhost'
+  const href = loc?.href || `${proto}//${host}${loc?.pathname || '/'}`
   const base = baseUrl()
-  if (!base) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/ws`
-  }
+  let target: URL
   try {
-    const u = new URL(base)
-    const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${u.host}/ws`
+    target = new URL(base || '/', href)
   } catch {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/ws`
+    target = new URL('/', `${proto}//${host}/`)
   }
+  const wsProto = proto === 'https:' || target.protocol === 'https:' ? 'wss:' : 'ws:'
+  const prefix = target.pathname.replace(/\/+$/, '')
+  return `${wsProto}//${target.host}${prefix}${endpoint}`
+}
+
+export function getWsUrl(): string {
+  return buildWsUrl('/ws')
 }
 
 export function getTerminalWsUrl(opts: { cwd?: string; projectId?: string } = {}): string {
-  const base = baseUrl()
-  // Auth is sent as the first WebSocket message (createTerminalSocket) — never
+  // Auth is sent as the first WebSocket message (createTerminalSocket) - never
   // put the bearer token in the URL where proxies/logs can record it.
   const params = new URLSearchParams()
   if (opts.cwd) params.set('cwd', opts.cwd)
   if (opts.projectId) params.set('projectId', opts.projectId)
   const qs = params.toString() ? `?${params.toString()}` : ''
-  if (!base) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/terminal${qs}`
-  }
-  try {
-    const u = new URL(base)
-    const proto = window.location.protocol === 'https:' || u.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${u.host}/terminal${qs}`
-  } catch {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}/terminal${qs}`
-  }
+  return `${buildWsUrl('/terminal')}${qs}`
 }
 
 export type TerminalWSEvents = {

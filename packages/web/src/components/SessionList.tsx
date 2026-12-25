@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { For, Show, createEffect, createSignal, createMemo, onMount, type JSX } from 'solid-js'
 import type { AppStore } from '../stores/app'
 import {

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * ScopeTransparency — shows what Mira can/cannot do in each workspace.
  *
@@ -28,32 +27,101 @@ export interface LiveGovernanceScope {
 
 const SCOPE_MAP: Record<WorkspaceId, ScopeDef> = {
   work: {
-    can: ['Chat with agents', 'Edit files via coder lane', 'Run bash commands', 'Search codebase', 'Export conversations'],
-    cannot: ['Direct database access', 'Modify server config', 'Access other sessions', 'Run arbitrary scripts without approval'],
+    can: [
+      'Chat with agents',
+      'Edit files via coder lane',
+      'Run bash commands',
+      'Search codebase',
+      'Export conversations',
+    ],
+    cannot: [
+      'Direct database access',
+      'Modify server config',
+      'Access other sessions',
+      'Run arbitrary scripts without approval',
+    ],
   },
   missions: {
-    can: ['Autonomous task execution', 'Multi-step planning', 'Tool orchestration', 'Progress tracking'],
-    cannot: ['Skip approval gates', 'Modify safety constraints', 'Access credentials', 'Bypass budget caps'],
+    can: [
+      'Autonomous task execution',
+      'Multi-step planning',
+      'Tool orchestration',
+      'Progress tracking',
+    ],
+    cannot: [
+      'Skip approval gates',
+      'Modify safety constraints',
+      'Access credentials',
+      'Bypass budget caps',
+    ],
   },
   intelligence: {
-    can: ['Search memory', 'Query knowledge graph', 'Research web', 'Explain reasoning', 'Show provenance'],
-    cannot: ['Modify memory directly', 'Delete history', 'Access raw embeddings', 'Change confidence scores'],
+    can: [
+      'Search memory',
+      'Query knowledge graph',
+      'Research web',
+      'Explain reasoning',
+      'Show provenance',
+    ],
+    cannot: [
+      'Modify memory directly',
+      'Delete history',
+      'Access raw embeddings',
+      'Change confidence scores',
+    ],
   },
   changes: {
     can: ['View diffs', 'Compare versions', 'View snapshots', 'Rollback changes', 'Export history'],
     cannot: ['Modify history', 'Skip verification', 'Auto-approve', 'Bypass tests'],
   },
   system: {
-    can: ['View health status', 'Check engine status', 'View config', 'Monitor costs', 'View traces'],
-    cannot: ['Modify server config', 'Restart services', 'Change model routing', 'Modify guardrails'],
+    can: [
+      'View health status',
+      'Check engine status',
+      'View config',
+      'Monitor costs',
+      'View traces',
+    ],
+    cannot: [
+      'Modify server config',
+      'Restart services',
+      'Change model routing',
+      'Modify guardrails',
+    ],
   },
   evolution: {
-    can: ['Run evaluations', 'Compare candidates', 'Promote to canary', 'View metrics', 'Shadow test'],
+    can: [
+      'Run evaluations',
+      'Compare candidates',
+      'Promote to canary',
+      'View metrics',
+      'Shadow test',
+    ],
     cannot: ['Skip canary phase', 'Auto-promote', 'Modify test suite', 'Bypass quality gates'],
   },
   dashboard: {
-    can: ['View metrics', 'See agent stats', 'Monitor governance', 'Track costs', 'View repo stats'],
+    can: [
+      'View metrics',
+      'See agent stats',
+      'Monitor governance',
+      'Track costs',
+      'View repo stats',
+    ],
     cannot: ['Modify data', 'Change thresholds', 'Access raw logs', 'Modify proposals'],
+  },
+  playbooks: {
+    can: [
+      'Browse playbooks',
+      'Inspect preflight & proof',
+      'Propose revisions',
+      'Review execution history',
+    ],
+    cannot: [
+      'Bypass approval gates',
+      'Edit playbooks directly',
+      'Access credentials',
+      'Skip preflight checks',
+    ],
   },
 }
 
@@ -64,13 +132,12 @@ export function ScopeTransparency(props: {
 }) {
   const [expanded, setExpanded] = createSignal(false)
   const scope = (): ScopeDef =>
-    props.liveScope ? { can: props.liveScope.can, cannot: props.liveScope.cannot } : SCOPE_MAP[props.workspace]
+    props.liveScope
+      ? { can: props.liveScope.can, cannot: props.liveScope.cannot }
+      : SCOPE_MAP[props.workspace]
 
   return (
-    <div
-      class="card"
-      style={{ padding: '10px 12px' }}
-    >
+    <div class="card" style={{ padding: '10px 12px' }}>
       <div
         onClick={() => setExpanded(!expanded())}
         role="button"
@@ -110,7 +177,9 @@ export function ScopeTransparency(props: {
                   'font-weight': '600',
                   padding: '1px 5px',
                   'border-radius': '4px',
-                  background: ls().guardrailsEnforced ? 'var(--ok-soft, var(--accent-soft))' : 'var(--warn-soft, var(--bg-active))',
+                  background: ls().guardrailsEnforced
+                    ? 'var(--ok-soft, var(--accent-soft))'
+                    : 'var(--warn-soft, var(--bg-active))',
                   color: ls().guardrailsEnforced ? 'var(--ok)' : 'var(--warn)',
                 }}
               >
@@ -128,12 +197,16 @@ export function ScopeTransparency(props: {
       </div>
 
       <Show when={expanded()}>
-        <div style={{ 'margin-top': '10px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
+        <div
+          style={{ 'margin-top': '10px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
+        >
           <Show when={props.liveScope}>
             {(ls) => (
               <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
                 Mode: <strong style={{ color: 'var(--fg)' }}>{ls().autonomyMode}</strong>
-                {props.explicitPolicy === false ? ' (default — select a mode to persist)' : ' (enforced by server)'}
+                {props.explicitPolicy === false
+                  ? ' (default — select a mode to persist)'
+                  : ' (enforced by server)'}
               </div>
             )}
           </Show>

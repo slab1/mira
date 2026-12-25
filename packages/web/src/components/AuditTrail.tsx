@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AuditTrail (P3.2) — admin-facing view of the guardrail audit log.
  *
@@ -161,8 +160,8 @@ export function AuditTrail() {
                 Policy violations (30d)
               </span>
               <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
-                {r().totalRows} rows / {r().totalEvents} events across {(r().byCategory ?? []).length}{' '}
-                categories
+                {r().totalRows} rows / {r().totalEvents} events across{' '}
+                {(r().byCategory ?? []).length} categories
               </span>
               <For each={(r().byCategory ?? []).slice(0, 4)}>
                 {(b) => (

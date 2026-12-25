@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createSignal, type JSX } from 'solid-js'
 import { Show } from 'solid-js'
 
@@ -39,7 +38,12 @@ export function MobileCollapsible(props: {
         role="button"
         tabindex="0"
         aria-expanded={expanded()}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpanded(!expanded()) } }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setExpanded(!expanded())
+          }
+        }}
         style={{
           display: 'flex',
           'align-items': 'center',
@@ -52,7 +56,14 @@ export function MobileCollapsible(props: {
         <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>
           {props.title}
         </span>
-        <span style={{ 'font-size': '10px', color: 'var(--fg-faint)', transform: expanded() ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--dur-fast) var(--ease)' }}>
+        <span
+          style={{
+            'font-size': '10px',
+            color: 'var(--fg-faint)',
+            transform: expanded() ? 'rotate(90deg)' : 'rotate(0deg)',
+            transition: 'transform var(--dur-fast) var(--ease)',
+          }}
+        >
           ▶
         </span>
       </div>
@@ -65,12 +76,6 @@ export function MobileCollapsible(props: {
   )
 }
 
-export function HorizontalScroll(props: {
-  children: JSX.Element
-}) {
-  return (
-    <div style={{ 'overflow-x': 'auto' }}>
-      {props.children}
-    </div>
-  )
+export function HorizontalScroll(props: { children: JSX.Element }) {
+  return <div style={{ 'overflow-x': 'auto' }}>{props.children}</div>
 }
