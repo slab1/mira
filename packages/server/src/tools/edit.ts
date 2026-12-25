@@ -6,7 +6,7 @@
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { applyEditWithFallback } from './edit-fallback.js'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { confineToolPath } from '../workspace/permissions.js'
 import { extractPatchPaths } from '../guardrails/index.js'
 
@@ -163,11 +163,17 @@ export async function applyUnifiedPatchJs(
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (line.startsWith('--- ')) {
-      currentFileA = line.slice(4).trim().replace(/^[ab]\//, '')
+      currentFileA = line
+        .slice(4)
+        .trim()
+        .replace(/^[ab]\//, '')
       continue
     }
     if (line.startsWith('+++ ')) {
-      currentFileB = line.slice(4).trim().replace(/^[ab]\//, '')
+      currentFileB = line
+        .slice(4)
+        .trim()
+        .replace(/^[ab]\//, '')
       if (currentFileA && currentFileB) {
         currentHunks = []
         filePatches.push({ fileA: currentFileA, fileB: currentFileB, hunks: currentHunks })
@@ -197,13 +203,16 @@ export async function applyUnifiedPatchJs(
     return { ok: false, stdout: '', stderr: 'No file patches found in diff', exitCode: 1 }
   }
 
-  const { resolve, sep, dirname } = await import('node:path')
+  const { resolve, sep, dirname, isAbsolute } = await import('node:path')
   const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
 
   const normTarget = resolve(targetDir)
   for (const fp of filePatches) {
-    const relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
-    const filePath = resolve(targetDir, relPath)
+    // Strip leading a/ or b/ from diff paths, handle absolute paths correctly
+    let relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
+    relPath = relPath.replace(/^[ab]\//, '')
+
+    const filePath = isAbsolute(relPath) ? relPath : resolve(targetDir, relPath)
     if (!filePath.startsWith(normTarget + sep) && filePath !== normTarget) {
       throw new Error(`Patch path "${relPath}" escapes target directory`)
     }
@@ -266,7 +275,8 @@ export async function applyUnifiedPatchJs(
       fileLines.splice(startIdx, hunk.oldLines.length, ...hunk.newLines)
     }
 
-    const newContent = fileLines.join('\n') + (hadTrailingNewline || fileLines.length > 0 ? '\n' : '')
+    const newContent =
+      fileLines.join('\n') + (hadTrailingNewline || fileLines.length > 0 ? '\n' : '')
     writeFileSync(filePath, newContent, 'utf-8')
   }
 
@@ -281,9 +291,8 @@ export const patchTool = {
   needsPermission: true,
   schema: patchSchema,
   async execute({ patch, cwd }, ctx) {
-    let targetDir = cwd
-      ? join(ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd(), cwd)
-      : (ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd())
+    const baseCwd = ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd()
+    let targetDir = cwd ? (isAbsolute(cwd) ? cwd : resolve(baseCwd, cwd)) : baseCwd
     if (ctx.workspaceContext) {
       targetDir = confineToolPath(ctx.workspaceContext, cwd ?? '.', 'write', ctx.cwd).resolvedPath
       for (const rel of extractPatchPaths(patch)) {

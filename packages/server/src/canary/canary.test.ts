@@ -298,10 +298,10 @@ describe('canary routes 200', () => {
     expect(j.primary).toBe('nvidia')
     expect(j.fallback).toBe('colibri')
 
-    // GET /canary — 200 empty
+    // GET /canary - 200 empty
     res = await app.request('/canary')
     expect(res.status).toBe(200)
-    let list = (await res.json()) as { count: number }
+    const list = (await res.json()) as { count: number }
     expect(list.count).toBe(0)
 
     // POST /canary/start — 200 {canaryId,candidateVersion,traffic,startedAt}

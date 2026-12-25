@@ -397,21 +397,7 @@ export class MemoryController {
     try {
       await fsp.mkdir(this.memoryDir, { recursive: true })
       const line = JSON.stringify(entry) + '\n'
-      // Append with fsync: open, write, fsync, close — anti-data-loss
-      const fh = await fsp.open(this.episodicPath, 'a')
-      try {
-        await fh.writeFile(line, 'utf-8')
-        try {
-          await fh.sync()
-        } catch {}
-      } finally {
-        await fh.close()
-      }
-    } catch {}
-    try {
-      await fsp.mkdir(this.memoryDir, { recursive: true })
-      const line = JSON.stringify(entry) + '\n'
-      // Append with fsync: open, write, fsync, close — anti-data-loss
+      // Append with fsync: open, write, fsync, close - anti-data-loss
       const fh = await fsp.open(this.episodicPath, 'a')
       try {
         await fh.writeFile(line, 'utf-8')
