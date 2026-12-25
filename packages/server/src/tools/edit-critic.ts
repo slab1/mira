@@ -7,17 +7,19 @@
  * agent declares it. This module recovers intent from the only other source
  * available: the task text, judged by a second model call.
  *
- * Design (mirrors the Virtual-Diff critic gate in agents/critic.md, applied to
- * agent edits instead of self-improvement patches):
- *   - fires AFTER a successful mutation, fire-and-forget — never blocks the
- *     agent's tool result;
- *   - OFF by default (`compliance.editCritic` or MIRA_EDIT_CRITIC) — every edit
- *     costs a model call, and that is an operator decision;
+ * Design:
+ *   - PRE-EXECUTION review: `reviewEditPreExecution` judges the proposed
+ *     change BEFORE it is applied. If the verdict is 'unrelated', the edit
+ *     is blocked and the agent is told to reconsider.
+ *   - POST-EXECUTION review: `reviewEdit` runs after a successful mutation
+ *     as a safety net — fire-and-forget, never blocks the agent's result.
+ *   - ON by default (`compliance.editCritic` defaults to true; set
+ *     `MIRA_EDIT_CRITIC=0` to disable).
  *   - one review in flight per session (a burst of edits does not pile up);
  *   - verdict 'unrelated' writes a finding (visible in the findings UI) and,
- *     when autoRollback is also enabled, reverts the edit via its snapshot —
- *     the job/agent keeps its context either way.
+ *     when autoRollback is also enabled, reverts the edit via its snapshot.
  */
+
 import { basename } from 'node:path'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/types.js'
@@ -33,9 +35,8 @@ export function editCriticEnabled(): boolean {
     if (typeof cfg?.editCritic === 'boolean') return cfg.editCritic
   } catch {}
   const env = process.env.MIRA_EDIT_CRITIC?.trim().toLowerCase()
-  if (['1', 'true', 'yes', 'on'].includes(env ?? '')) return true
   if (['0', 'false', 'no', 'off'].includes(env ?? '')) return false
-  return false
+  return true // default ON
 }
 
 /** One review in flight per session — edit bursts must not pile up model calls. */
@@ -44,7 +45,16 @@ const inFlight = new Set<string>()
 /** Hard timeout on the critic call — a slow provider must not wedge the session. */
 const CRITIC_TIMEOUT_MS = 30_000
 
-const CRITIC_SYSTEM =
+const CRITIC_SYSTEM_PRE =
+  'You are a code-edit critic. You are given the task the agent was asked to do, ' +
+  'and a PROPOSED file change (before → after). Judge ONLY whether this change ' +
+  'plausibly serves the stated task (right file, right region, right kind of change). ' +
+  'You are not reviewing code quality. Reply with ONLY JSON: ' +
+  '{"verdict":"ok"|"unrelated","reason":"<short, concrete>"}. ' +
+  '"unrelated" means the change plausibly does NOT match the task intent. ' +
+  'Be conservative: if the evidence is unclear, answer "ok".'
+
+const CRITIC_SYSTEM_POST =
   'You are a code-edit critic. You are given the task the agent was asked to do, ' +
   'and the before/after of one file change it just made. Judge ONLY whether this ' +
   'change plausibly serves the stated task (right file, right region, right kind of change). ' +
@@ -77,6 +87,71 @@ export interface CriticReviewResult {
   verdict: 'ok' | 'unrelated' | 'skipped' | 'error'
   reason?: string
   reverted?: boolean
+}
+
+/**
+ * Review a PROPOSED edit BEFORE it is applied.
+ * Returns { verdict: 'unrelated' } when the critic judges the change does
+ * not serve the task — the caller should block the edit.
+ * Never throws — every failure degrades to 'skipped' (allow the edit).
+ */
+export async function reviewEditPreExecution(
+  db: MiraDB,
+  gateway: Gateway,
+  input: {
+    sessionID: string
+    path: string
+    cwd: string
+    oldString: string
+    newString: string
+  },
+): Promise<CriticReviewResult> {
+  if (!editCriticEnabled()) return { verdict: 'skipped' }
+  if (inFlight.has(input.sessionID)) return { verdict: 'skipped' }
+  inFlight.add(input.sessionID)
+  try {
+    const taskText = recentUserPrompts(db, input.sessionID, 5).join('\n').trim()
+    if (!taskText) return { verdict: 'skipped' } // no intent evidence → cannot judge
+
+    const smallModel = getConfig().smallModel
+    const call = gateway.complete({
+      model: smallModel || 'auto',
+      system: CRITIC_SYSTEM_PRE,
+      prompt:
+        `TASK:\n${clip(taskText, 1500)}\n\n` +
+        `FILE: ${basename(input.path)}\n\n` +
+        `BEFORE (exact match to replace):\n${clip(input.oldString, 1800)}\n\n` +
+        `AFTER (replacement):\n${clip(input.newString, 1800)}\n\n` +
+        `Does this change plausibly serve the task? Reply JSON only.`,
+      maxTokens: 300,
+    })
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('critic timeout')), CRITIC_TIMEOUT_MS),
+    )
+    const out = await Promise.race([call, timeout])
+    const verdict = parseVerdict(out.text)
+    if (!verdict) return { verdict: 'error', reason: 'unparseable critic response' }
+
+    if (verdict.verdict === 'ok') return { verdict: 'ok', reason: verdict.reason }
+
+    // 'unrelated' — record it where humans and agents look: the findings log.
+    try {
+      await writeFinding(db, {
+        title: `Edit critic (pre-execution): ${basename(input.path)} may not match the task`,
+        severity: 'minor',
+        source: 'tool',
+        evidence: verdict.reason,
+        sessionID: input.sessionID,
+      })
+    } catch {}
+
+    console.warn(`[edit-critic] ${basename(input.path)}: ${verdict.reason} — edit blocked`)
+    return { verdict: 'unrelated', reason: verdict.reason }
+  } catch (e) {
+    return { verdict: 'error', reason: String(e) }
+  } finally {
+    inFlight.delete(input.sessionID)
+  }
 }
 
 /**
@@ -113,7 +188,7 @@ export async function reviewEdit(
     const smallModel = getConfig().smallModel
     const call = gateway.complete({
       model: smallModel || 'auto',
-      system: CRITIC_SYSTEM,
+      system: CRITIC_SYSTEM_POST,
       prompt:
         `TASK:\n${clip(taskText, 1500)}\n\n` +
         `FILE: ${basename(input.path)}\n\n` +
@@ -134,7 +209,7 @@ export async function reviewEdit(
     // 'unrelated' — record it where humans and agents look: the findings log.
     try {
       await writeFinding(db, {
-        title: `Edit critic: ${basename(input.path)} may not match the task`,
+        title: `Edit critic (post-execution): ${basename(input.path)} may not match the task`,
         severity: 'minor',
         source: 'tool',
         evidence: verdict.reason,

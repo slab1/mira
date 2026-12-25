@@ -181,7 +181,11 @@ function inspectStorePath(
     fs.accessSync(targetPath, fs.constants.R_OK)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
-    return { exists: true, valid: false, error: `${targetPath} is not readable (${code ?? String(e)})` }
+    return {
+      exists: true,
+      valid: false,
+      error: `${targetPath} is not readable (${code ?? String(e)})`,
+    }
   }
 
   if ((stat.mode & 0o444) === 0) {
@@ -236,9 +240,16 @@ export function probeMemoryStorage(explicit?: string): MemoryStorageProbe {
  * (episodic_memory.jsonl + semantic_memory.json) without modifying existing data
  * or pinning the _shared singleton for subsequent env overrides.
  */
+/** Module-level MemoryController instance, shared between file-based and SQLite storage (G-35). */
+let _sharedMemoryController: MemoryController | undefined
+
+export function getSharedMemoryController(): MemoryController | undefined {
+  return _sharedMemoryController
+}
+
 export function ensureMemoryStorage(explicit?: string): MemoryStorageProbe {
   const memoryDir = resolveMemoryDir(explicit)
-  new MemoryController({ memoryDir })
+  _sharedMemoryController = new MemoryController({ memoryDir })
   return probeMemoryStorage(memoryDir)
 }
 
@@ -260,19 +271,63 @@ function canReadScopedRecord(
 
 // ── MemoryController ─────────────────────────────────────────────────
 
+export interface MemoryControllerToKB {
+  /** Called after every file-based store. Receives a normalized MemoryEntry. */
+  onStoreToKnowledgeBase?: (entry: {
+    id: string
+    tier: 'episodic' | 'semantic' | 'procedural'
+    title: string
+    content: string
+    tags: string[]
+    provenance: string
+    confidence: number
+    sourceKind: string
+    sourceRef: string | null
+    createdBy: string
+    evidence: Array<{ kind: string; ref: string; at: number }>
+    createdAt: number
+    updatedAt: number
+  }) => void | Promise<void>
+  /** Called when retrieving; should return matching MemoryEntry[] from SQLite. */
+  onRetrieveFromKnowledgeBase?: (
+    query: string,
+    tier?: 'episodic' | 'semantic' | 'procedural' | 'all',
+    limit?: number,
+  ) => Promise<
+    Array<{
+      id: string
+      tier: string
+      title: string
+      content: string
+      tags: string[]
+      provenance: string
+      confidence: number
+      sourceKind: string
+      sourceRef: string | null
+      createdBy: string
+      createdAt: number
+      score?: number
+    }>
+  >
+}
+
 export class MemoryController {
   readonly memoryDir: string
   readonly episodicPath: string
   readonly semanticPath: string
 
-  constructor(opts?: { memoryDir?: string; readOnly?: boolean }) {
+  constructor(opts?: { memoryDir?: string; readOnly?: boolean; kb?: MemoryControllerToKB }) {
     this.memoryDir = resolveMemoryDir(opts?.memoryDir)
     this.episodicPath = path.join(this.memoryDir, 'episodic_memory.jsonl')
     this.semanticPath = path.join(this.memoryDir, 'semantic_memory.json')
+    this.kb = opts?.kb
     if (!opts?.readOnly) {
       this._initStorage()
     }
   }
+
+  /** Optional cross-reference to KnowledgeBase for unified memory (G-35). */
+  kb?: MemoryControllerToKB
 
   private _initStorage(): void {
     try {
@@ -320,10 +375,7 @@ export class MemoryController {
       ]
     }
     // §6.4 chokepoint 4: file-store writes get provenance defaults too
-    const prov = normalizeProvenance(
-      { ...opts, evidence: extraEvidence },
-      { now },
-    )
+    const prov = normalizeProvenance({ ...opts, evidence: extraEvidence }, { now })
     const entry: EpisodicEntry = {
       id: `ep_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: now / 1000,
@@ -342,6 +394,20 @@ export class MemoryController {
       lastVerifiedAt: prov.lastVerifiedAt,
       updatedAt: now,
     }
+    try {
+      await fsp.mkdir(this.memoryDir, { recursive: true })
+      const line = JSON.stringify(entry) + '\n'
+      // Append with fsync: open, write, fsync, close — anti-data-loss
+      const fh = await fsp.open(this.episodicPath, 'a')
+      try {
+        await fh.writeFile(line, 'utf-8')
+        try {
+          await fh.sync()
+        } catch {}
+      } finally {
+        await fh.close()
+      }
+    } catch {}
     try {
       await fsp.mkdir(this.memoryDir, { recursive: true })
       const line = JSON.stringify(entry) + '\n'
@@ -571,10 +637,7 @@ export class MemoryController {
     }
     const data = await this._load_semantic()
     // §6.4 chokepoint 4: semantic triples carry the same provenance defaults
-    const prov = normalizeProvenance(
-      { ...opts, evidence: extraEvidence },
-      { now },
-    )
+    const prov = normalizeProvenance({ ...opts, evidence: extraEvidence }, { now })
     const relation: SemanticRelation = {
       id: `sem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       s: subject,
@@ -705,7 +768,8 @@ export class MemoryController {
     if (patch.task !== undefined) target.task = patch.task
     if (patch.action !== undefined) target.action = patch.action
     if (patch.outcome !== undefined) target.outcome = patch.outcome
-    if (patch.metadata !== undefined) target.metadata = { ...(target.metadata ?? {}), ...patch.metadata }
+    if (patch.metadata !== undefined)
+      target.metadata = { ...(target.metadata ?? {}), ...patch.metadata }
     target.updatedAt = Date.now()
     await this._rewrite_experiences(entries)
     return target
@@ -836,10 +900,7 @@ export class MemoryController {
         ['error', 'bug', 'fix', 'fail', 'crash', 'compile', 'e0', 'e1'],
         ['systematic-debugging', 'error-handling'],
       ],
-      [
-        ['refactor', 'rename', 'migrat', 'simplif', 'clean'],
-        ['refactor-safe'],
-      ],
+      [['refactor', 'rename', 'migrat', 'simplif', 'clean'], ['refactor-safe']],
       [
         ['test', 'spec', 'assert', 'coverage'],
         ['tdd-workflow', 'testing-strategy'],
@@ -848,18 +909,12 @@ export class MemoryController {
         ['security', 'vuln', 'audit', 'threat', 'secret'],
         ['security-audit', 'security-threat-model'],
       ],
-      [
-        ['search', 'find', 'explore', 'locate'],
-        ['codebase-exploration'],
-      ],
+      [['search', 'find', 'explore', 'locate'], ['codebase-exploration']],
       [
         ['document', 'doc', 'readme', 'changelog'],
         ['documentation-skeleton', 'documentation-writing'],
       ],
-      [
-        ['review', 'pull request', 'pr'],
-        ['code-review'],
-      ],
+      [['review', 'pull request', 'pr'], ['code-review']],
     ]
     for (const [keywords, skills] of domainSkills)
       if (keywords.some((k) => q.includes(k))) return skills

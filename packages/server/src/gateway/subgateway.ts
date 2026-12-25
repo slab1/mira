@@ -111,6 +111,10 @@ function readGlobalCostCap(
 async function* trackedStream(
   iter: AsyncIterable<GatewayChunk>,
   onUsage: (u: { input: number; output: number }) => void,
+  sessionID?: string,
+  subConfig?: { costCap?: { perTask?: number; perSession?: number } },
+  globalConfig?: { costCap?: { perTask?: number; perSession?: number } },
+  lane?: string,
 ): AsyncIterable<GatewayChunk> {
   for await (const chunk of iter) {
     const u =
@@ -142,6 +146,62 @@ async function* trackedStream(
     }
     yield chunk
   }
+  // G-31: Reconcile estimated vs actual cost after stream completion
+  if (sessionID) {
+    const estimated = sessionEstimatedCosts.get(sessionID)
+    const actual = sessionCosts.get(sessionID)
+    const est = estimated?.estimatedCostUSD ?? 0
+    const act = actual?.costUSD ?? 0
+    const delta = act - est
+    if (Math.abs(delta) > 0.0001) {
+      GlobalBus.publish({
+        type: 'cost.reconciled' as unknown as import('../types/index.js').BusEventType,
+        sessionID,
+        payload: {
+          sessionID,
+          estimatedCostUSD: est,
+          actualCostUSD: act,
+          deltaUSD: delta,
+          deltaPct: est > 0 ? Math.round((delta / est) * 10000) / 100 : 0,
+        },
+        timestamp: Date.now(),
+      })
+    }
+    // Enforce cost caps AFTER stream completes (actual cost may exceed estimates)
+    const cap = subConfig?.costCap ?? readGlobalCostCap(globalConfig as MiraConfig)
+    if (cap) {
+      if (cap.perTask !== undefined && act > cap.perTask) {
+        GlobalBus.publish({
+          type: 'server.error',
+          sessionID,
+          payload: {
+            error: `Cost cap exceeded on lane "${lane ?? 'unknown'}": $${act.toFixed(4)} > $${cap.perTask.toFixed(4)} per-task (actual)`,
+            source: 'cost-cap',
+            lane: lane ?? 'unknown',
+            cap: cap.perTask,
+            current: act,
+          },
+          timestamp: Date.now(),
+        })
+      }
+      if (cap.perSession !== undefined && sessionID) {
+        if (act > cap.perSession) {
+          GlobalBus.publish({
+            type: 'server.error',
+            sessionID,
+            payload: {
+              error: `Cost cap exceeded for session: $${act.toFixed(4)} > $${cap.perSession.toFixed(4)} per-session (actual)`,
+              source: 'cost-cap',
+              lane: lane ?? 'unknown',
+              cap: cap.perSession,
+              current: act,
+            },
+            timestamp: Date.now(),
+          })
+        }
+      }
+    }
+  }
 }
 
 /** Per-session cost tracker — shared across all Subgateway instances */
@@ -150,12 +210,58 @@ const sessionCosts = new Map<
   { costUSD: number; inputTokens: number; outputTokens: number; requests: number }
 >()
 
+/** Per-session estimated cost tracker — tracks pre-flight estimates for reconciliation (G-31) */
+const sessionEstimatedCosts = new Map<
+  string,
+  { estimatedCostUSD: number; inputTokens: number; outputTokens: number; requests: number }
+>()
+
 export function getSessionCost(sessionID: string) {
   return sessionCosts.get(sessionID) ?? { costUSD: 0, inputTokens: 0, outputTokens: 0, requests: 0 }
 }
 
+export function getSessionEstimatedCost(sessionID: string) {
+  return (
+    sessionEstimatedCosts.get(sessionID) ?? {
+      estimatedCostUSD: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      requests: 0,
+    }
+  )
+}
+
 export function getAllSessionCosts() {
   return new Map(sessionCosts)
+}
+
+/** Reconcile estimated vs actual cost after stream completion — emits cost.reconciled event */
+export function reconcileSessionCost(sessionID: string): {
+  estimated: number
+  actual: number
+  delta: number
+} {
+  const estimated = sessionEstimatedCosts.get(sessionID)
+  const actual = sessionCosts.get(sessionID)
+  if (!estimated && !actual) return { estimated: 0, actual: 0, delta: 0 }
+  const est = estimated?.estimatedCostUSD ?? 0
+  const act = actual?.costUSD ?? 0
+  const delta = act - est
+  if (Math.abs(delta) > 0.0001) {
+    GlobalBus.publish({
+      type: 'cost.reconciled' as unknown as import('../types/index.js').BusEventType,
+      sessionID,
+      payload: {
+        sessionID,
+        estimatedCostUSD: est,
+        actualCostUSD: act,
+        deltaUSD: delta,
+        deltaPct: est > 0 ? Math.round((delta / est) * 10000) / 100 : 0,
+      },
+      timestamp: Date.now(),
+    })
+  }
+  return { estimated: est, actual: act, delta }
 }
 
 export class Subgateway implements Gateway {
@@ -323,6 +429,20 @@ export class Subgateway implements Gateway {
       const [inputPrice, outputPrice] = priceFor(modelID)
       const estimatedCost =
         (estimatedInputTokens * inputPrice + estimatedOutputTokens * outputPrice) / 1_000_000
+      // G-31: Track estimated cost for reconciliation with actual provider usage
+      if (sessionID) {
+        const est = sessionEstimatedCosts.get(sessionID) ?? {
+          estimatedCostUSD: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          requests: 0,
+        }
+        est.estimatedCostUSD += estimatedCost
+        est.inputTokens += estimatedInputTokens
+        est.outputTokens += estimatedOutputTokens
+        est.requests++
+        sessionEstimatedCosts.set(sessionID, est)
+      }
       if (cap.perTask !== undefined && current + estimatedCost > cap.perTask) {
         GlobalBus.publish({
           type: 'server.error',
@@ -585,73 +705,94 @@ export class Subgateway implements Gateway {
             })
             this.recordSuccess()
             this.recordProviderOutcome(cand.providerKey, true, t0)
-            return trackedStream(iter, (usage) => {
-              this.statsCollector.record(cand.modelID, usage.input, usage.output, Date.now() - t0)
-              // Per-session cost tracking
-              if (opts.sessionID) {
-                const [inputPrice, outputPrice] = priceFor(cand.modelID)
-                const cost = (usage.input * inputPrice + usage.output * outputPrice) / 1_000_000
-                const sess = sessionCosts.get(opts.sessionID) ?? {
-                  costUSD: 0,
-                  inputTokens: 0,
-                  outputTokens: 0,
-                  requests: 0,
+            return trackedStream(
+              iter,
+              (usage) => {
+                this.statsCollector.record(cand.modelID, usage.input, usage.output, Date.now() - t0)
+                // Per-session cost tracking
+                if (opts.sessionID) {
+                  const [inputPrice, outputPrice] = priceFor(cand.modelID)
+                  const cost = (usage.input * inputPrice + usage.output * outputPrice) / 1_000_000
+                  const sess = sessionCosts.get(opts.sessionID) ?? {
+                    costUSD: 0,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    requests: 0,
+                  }
+                  sess.costUSD += cost
+                  sess.inputTokens += usage.input
+                  sess.outputTokens += usage.output
+                  sess.requests++
+                  sessionCosts.set(opts.sessionID, sess)
                 }
-                sess.costUSD += cost
-                sess.inputTokens += usage.input
-                sess.outputTokens += usage.output
-                sess.requests++
-                sessionCosts.set(opts.sessionID, sess)
-              }
-              const cap = this.subConfig.costCap ?? readGlobalCostCap(this.globalConfig)
-              if (cap?.perTask !== undefined) {
-                const cur = this.statsCollector.snapshot().costUSD
-                // Emit cost.warning at 80% and server.error when exceeded — both per-lane visible
-                if (cur >= cap.perTask * 0.8 && cur <= cap.perTask) {
-                  GlobalBus.publish({
-                    type: 'cost.warning',
-                    sessionID: opts.sessionID,
-                    payload: {
-                      lane: this.lane,
-                      cap: cap.perTask,
-                      current: cur,
-                      pct: Math.round((cur / cap.perTask) * 100),
-                      source: 'cost-cap',
-                      warning: `Lane "${this.lane}" at ${Math.round((cur / cap.perTask) * 100)}% of per-task cap $${cap.perTask.toFixed(4)}`,
-                    },
-                    timestamp: Date.now(),
-                  })
-                }
-                if (cur > cap.perTask) {
-                  GlobalBus.publish({
-                    type: 'server.error',
-                    sessionID: opts.sessionID,
-                    payload: {
-                      error: `Cost cap exceeded on lane "${this.lane}": $${cur.toFixed(4)} > $${cap.perTask.toFixed(4)} per-task`,
-                      source: 'cost-cap',
-                      lane: this.lane,
-                      cap: cap.perTask,
-                      current: cur,
-                    },
-                    timestamp: Date.now(),
-                  })
-                  // Also emit cost.warning on exceed for unified consumers
-                  GlobalBus.publish({
-                    type: 'cost.warning',
-                    sessionID: opts.sessionID,
-                    payload: {
-                      lane: this.lane,
-                      cap: cap.perTask,
-                      current: cur,
-                      pct: 100,
-                      source: 'cost-cap',
-                      error: `Cost cap exceeded on lane "${this.lane}"`,
-                    },
-                    timestamp: Date.now(),
-                  })
-                }
-                // Per-session cap warning emitted via checkCostCap below — also surface here for stream-tracked costs
-                if (cap?.perSession !== undefined && opts.sessionID) {
+                const cap = this.subConfig.costCap ?? readGlobalCostCap(this.globalConfig)
+                if (cap?.perTask !== undefined) {
+                  const cur = this.statsCollector.snapshot().costUSD
+                  // Emit cost.warning at 80% and server.error when exceeded — both per-lane visible
+                  if (cur >= cap.perTask * 0.8 && cur <= cap.perTask) {
+                    GlobalBus.publish({
+                      type: 'cost.warning',
+                      sessionID: opts.sessionID,
+                      payload: {
+                        lane: this.lane,
+                        cap: cap.perTask,
+                        current: cur,
+                        pct: Math.round((cur / cap.perTask) * 100),
+                        source: 'cost-cap',
+                        warning: `Lane "${this.lane}" at ${Math.round((cur / cap.perTask) * 100)}% of per-task cap $${cap.perTask.toFixed(4)}`,
+                      },
+                      timestamp: Date.now(),
+                    })
+                  }
+                  if (cur > cap.perTask) {
+                    GlobalBus.publish({
+                      type: 'server.error',
+                      sessionID: opts.sessionID,
+                      payload: {
+                        error: `Cost cap exceeded on lane "${this.lane}": $${cur.toFixed(4)} > $${cap.perTask.toFixed(4)} per-task`,
+                        source: 'cost-cap',
+                        lane: this.lane,
+                        cap: cap.perTask,
+                        current: cur,
+                      },
+                      timestamp: Date.now(),
+                    })
+                    // Also emit cost.warning on exceed for unified consumers
+                    GlobalBus.publish({
+                      type: 'cost.warning',
+                      sessionID: opts.sessionID,
+                      payload: {
+                        lane: this.lane,
+                        cap: cap.perTask,
+                        current: cur,
+                        pct: 100,
+                        source: 'cost-cap',
+                        error: `Cost cap exceeded on lane "${this.lane}"`,
+                      },
+                      timestamp: Date.now(),
+                    })
+                  }
+                  // Per-session cap warning emitted via checkCostCap below — also surface here for stream-tracked costs
+                  if (cap?.perSession !== undefined && opts.sessionID) {
+                    const sess = getSessionCost(opts.sessionID)
+                    if (sess.costUSD >= cap.perSession * 0.8 && sess.costUSD <= cap.perSession) {
+                      GlobalBus.publish({
+                        type: 'cost.warning',
+                        sessionID: opts.sessionID,
+                        payload: {
+                          lane: this.lane,
+                          cap: cap.perSession,
+                          current: sess.costUSD,
+                          pct: Math.round((sess.costUSD / cap.perSession) * 100),
+                          source: 'cost-cap',
+                          scope: 'perSession',
+                        },
+                        timestamp: Date.now(),
+                      })
+                    }
+                  }
+                } else if (cap?.perSession !== undefined && opts.sessionID) {
+                  // perSession-only cap: emit warning based on session cost
                   const sess = getSessionCost(opts.sessionID)
                   if (sess.costUSD >= cap.perSession * 0.8 && sess.costUSD <= cap.perSession) {
                     GlobalBus.publish({
@@ -669,26 +810,12 @@ export class Subgateway implements Gateway {
                     })
                   }
                 }
-              } else if (cap?.perSession !== undefined && opts.sessionID) {
-                // perSession-only cap: emit warning based on session cost
-                const sess = getSessionCost(opts.sessionID)
-                if (sess.costUSD >= cap.perSession * 0.8 && sess.costUSD <= cap.perSession) {
-                  GlobalBus.publish({
-                    type: 'cost.warning',
-                    sessionID: opts.sessionID,
-                    payload: {
-                      lane: this.lane,
-                      cap: cap.perSession,
-                      current: sess.costUSD,
-                      pct: Math.round((sess.costUSD / cap.perSession) * 100),
-                      source: 'cost-cap',
-                      scope: 'perSession',
-                    },
-                    timestamp: Date.now(),
-                  })
-                }
-              }
-            })
+              },
+              opts.sessionID,
+              this.subConfig,
+              this.globalConfig,
+              this.lane,
+            )
           } catch (e) {
             const err = e as ProviderError & { retryAfter?: string | null; headers?: Headers }
             const msg = err.message ?? String(e)
@@ -802,11 +929,7 @@ export class Subgateway implements Gateway {
           const isModelUnavailable =
             (lastErrStatus === 404 || lastErrStatus === 410) &&
             classifyError(lastErrStatus, lastErrMsg) === 'fallback'
-          if (
-            !isAbort &&
-            !isModelUnavailable &&
-            !recordedFailureProviders.has(cand.providerKey)
-          ) {
+          if (!isAbort && !isModelUnavailable && !recordedFailureProviders.has(cand.providerKey)) {
             recordedFailureProviders.add(cand.providerKey)
             this.recordProviderOutcome(cand.providerKey, false, t0)
           }

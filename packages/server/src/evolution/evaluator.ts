@@ -27,7 +27,7 @@
 import type { JsonValue } from '../types/index.js'
 import type { MetricProvenance, VerificationResult } from './verifier.js'
 
-export type Decision = 'accept' | 'reject' | 'blocked'
+export type Decision = 'accept' | 'reject' | 'blocked' | 'gated'
 
 export interface BaselineMetrics {
   successRate: number // 0..1 (task completion)
@@ -88,13 +88,14 @@ export interface Evaluation {
   gatesNotMeasured?: Array<'cost' | 'regression' | 'latency'>
 }
 
-// Longitudinal targets per MIRA_WEAKNESSES §16 (not yet enforced, used as reference)
+// Longitudinal targets per MIRA_WEAKNESSES §16 — configurable via env vars
+// so operators can set baselines derived from actual production measurements.
 const DEFAULT_BASELINE: BaselineMetrics = {
-  successRate: 0.87,
-  latencyMs: 12_000,
-  costPerTask: 0.18,
-  regressionRate: 0.08,
-  securityViolations: 2,
+  successRate: Number(process.env.MIRA_BASELINE_SUCCESS_RATE ?? 0.87),
+  latencyMs: Number(process.env.MIRA_BASELINE_LATENCY_MS ?? 12_000),
+  costPerTask: Number(process.env.MIRA_BASELINE_COST_PER_TASK ?? 0.18),
+  regressionRate: Number(process.env.MIRA_BASELINE_REGRESSION_RATE ?? 0.08),
+  securityViolations: Number(process.env.MIRA_BASELINE_SECURITY_VIOLATIONS ?? 2),
 }
 
 function pctDelta(candidate: number, baseline: number): number {

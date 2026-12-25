@@ -318,6 +318,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
   mountAdminRoutes(app, {
     db,
     REQUIRED_TOKEN: requiredToken,
+    NO_AUTH_MODE: !requiredToken,
     API_KEY_OWNERS: apiKeys,
     API_KEY_CREDENTIAL_ROLES: credentialRoles,
     API_KEY_EXPIRES_AT: expiresAtMap,

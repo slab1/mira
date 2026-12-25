@@ -121,7 +121,45 @@ export function revertLast(db: MiraDB, sessionID: string): RevertOutcome {
     .get(sessionID) as SnapshotRow | undefined
   if (!row) return { reverted: [], messagesDeleted: 0 }
 
-  restoreRow(row, sessionWorkspace(db, sessionID))
+  // G-24: Backup current disk state before any mutation, then restore disk +
+  // delete snapshot row atomically. If anything fails, rollback disk to
+  // pre-revert state.
+  const workspace = sessionWorkspace(db, sessionID)
+  const safePath = safeWorkspacePath(row.path ?? '', workspace)
+  if (!safePath) {
+    return { reverted: [], messagesDeleted: 0 }
+  }
+  let backup: { existed: boolean; bytes: Buffer | null } | null = null
+  try {
+    if (existsSync(safePath)) {
+      backup = { existed: true, bytes: readFileSync(safePath) }
+    } else {
+      backup = { existed: false, bytes: null }
+    }
+  } catch {
+    backup = { existed: false, bytes: null }
+  }
+
+  const rollbackDisk = () => {
+    if (!backup) return
+    try {
+      if (backup.existed && backup.bytes !== null) {
+        mkdirSync(dirname(safePath), { recursive: true })
+        writeFileSync(safePath, backup.bytes)
+      } else {
+        try {
+          unlinkSync(safePath)
+        } catch {}
+      }
+    } catch {}
+  }
+
+  try {
+    restoreRow(row, workspace)
+  } catch (e) {
+    console.warn(`[snapshots] revertLast failed to restore ${row.path}:`, String(e))
+    return { reverted: [], messagesDeleted: 0 }
+  }
 
   // Scope deletion strictly to the snapshot's message and everything after it in
   // conversation order. If the snapshot has no valid message_id (or the message
@@ -130,13 +168,14 @@ export function revertLast(db: MiraDB, sessionID: string): RevertOutcome {
     ? messageBoundary(db, sessionID, row.message_id)
     : null
 
-  sqlite.exec('BEGIN')
   try {
+    sqlite.exec('BEGIN')
     sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
     const messagesDeleted = boundary ? deleteMessagesAtOrAfter(db, sessionID, boundary) : 0
     sqlite.exec('COMMIT')
     return { reverted: [rowToSnapshot(row)], messagesDeleted }
   } catch (e) {
+    rollbackDisk()
     sqlite.exec('ROLLBACK')
     throw e
   }
@@ -321,9 +360,174 @@ export function revertSnapshot(
     }
   }
 
-  restoreRow(row, sessionWorkspace(db, sessionID))
-  sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
+  // G-24: Atomic multi-file revert — backup current disk state before any
+  // mutation, then restore disk + delete snapshot row atomically. If anything
+  // fails, rollback disk to pre-revert state.
+  const workspace = sessionWorkspace(db, sessionID)
+  const safePath = safeWorkspacePath(row.path ?? '', workspace)
+  if (!safePath) {
+    return { reverted: null, reason: 'snapshot path is outside the canonical session workspace' }
+  }
+  let backup: { existed: boolean; bytes: Buffer | null } | null = null
+  try {
+    if (existsSync(safePath)) {
+      backup = { existed: true, bytes: readFileSync(safePath) }
+    } else {
+      backup = { existed: false, bytes: null }
+    }
+  } catch {
+    backup = { existed: false, bytes: null }
+  }
+
+  const rollbackDisk = () => {
+    if (!backup) return
+    try {
+      if (backup.existed && backup.bytes !== null) {
+        mkdirSync(dirname(safePath), { recursive: true })
+        writeFileSync(safePath, backup.bytes)
+      } else {
+        try {
+          unlinkSync(safePath)
+        } catch {
+          // ignore ENOENT
+        }
+      }
+    } catch {}
+  }
+
+  try {
+    restoreRow(row, workspace)
+  } catch (e) {
+    return {
+      reverted: null,
+      reason: `failed to restore file: ${e instanceof Error ? e.message : String(e)}`,
+    }
+  }
+
+  try {
+    sqlite.exec('BEGIN')
+    sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
+    sqlite.exec('COMMIT')
+  } catch (e) {
+    rollbackDisk()
+    throw e
+  }
+
   return { reverted: rowToSnapshot(row) }
+}
+
+/**
+ * G-24: Atomically revert multiple snapshots at once. All snapshots are
+ * reverted within a single SQLite transaction with disk backup/rollback.
+ * If any snapshot fails to restore, all disk changes are rolled back and no
+ * snapshot rows are deleted — leaving the workspace in a consistent state.
+ *
+ * Returns the list of successfully reverted snapshots. On failure, throws
+ * with no partial changes applied.
+ */
+export function revertSnapshots(
+  db: MiraDB,
+  sessionID: string,
+  opts: { snapshotIDs: string[]; force?: boolean },
+): {
+  reverted: Snapshot[]
+  reason?: string
+} {
+  const sqlite = db.sqlite
+  if (!sqlite) return { reverted: [], reason: 'database unavailable' }
+  if (!opts.snapshotIDs || opts.snapshotIDs.length === 0)
+    return { reverted: [], reason: 'no snapshots specified' }
+
+  // Load all snapshot rows first
+  const rows: (SnapshotRow & { rowid: number })[] = []
+  for (const id of opts.snapshotIDs) {
+    const row = sqlite
+      .prepare(`SELECT *, rowid FROM file_snapshots WHERE id = ? AND session_id = ?`)
+      .get(id, sessionID) as (SnapshotRow & { rowid: number }) | undefined
+    if (!row) {
+      return { reverted: [], reason: `snapshot ${id} not found in this session` }
+    }
+    rows.push(row)
+  }
+
+  // Check for newer snapshots blocking force-less reverts
+  if (!opts.force) {
+    for (const row of rows) {
+      const newer = sqlite
+        .prepare(
+          `SELECT id FROM file_snapshots
+           WHERE session_id = ? AND path = ? AND (created_at, rowid) > (?, ?)
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT 1`,
+        )
+        .get(sessionID, row.path, row.created_at, row.rowid) as { id: string } | undefined
+      if (newer) {
+        return {
+          reverted: [],
+          reason: `snapshot ${row.id} has a newer snapshot (${newer.id}); revert it first or pass force: true`,
+        }
+      }
+    }
+  }
+
+  // Backup current disk state for all snapshot paths
+  const workspace = sessionWorkspace(db, sessionID)
+  const backups = new Map<string, { existed: boolean; bytes: Buffer | null }>()
+  for (const row of rows) {
+    const safePath = safeWorkspacePath(row.path ?? '', workspace)
+    if (!safePath || backups.has(safePath)) continue
+    try {
+      if (existsSync(safePath)) {
+        backups.set(safePath, { existed: true, bytes: readFileSync(safePath) })
+      } else {
+        backups.set(safePath, { existed: false, bytes: null })
+      }
+    } catch {
+      backups.set(safePath, { existed: false, bytes: null })
+    }
+  }
+
+  const rollbackDisk = () => {
+    for (const [safePath, backup] of backups) {
+      try {
+        if (backup.existed && backup.bytes !== null) {
+          mkdirSync(dirname(safePath), { recursive: true })
+          writeFileSync(safePath, backup.bytes)
+        } else {
+          try {
+            unlinkSync(safePath)
+          } catch {}
+        }
+      } catch {}
+    }
+  }
+
+  // Restore all disk files first
+  for (const row of rows) {
+    try {
+      restoreRow(row, workspace)
+    } catch (e) {
+      rollbackDisk()
+      return {
+        reverted: [],
+        reason: `failed to restore ${row.path}: ${e instanceof Error ? e.message : String(e)}`,
+      }
+    }
+  }
+
+  // Atomically delete all snapshot rows in one transaction
+  try {
+    sqlite.exec('BEGIN')
+    for (const row of rows) {
+      sqlite.prepare(`DELETE FROM file_snapshots WHERE id = ?`).run(row.id)
+    }
+    sqlite.exec('COMMIT')
+  } catch (e) {
+    rollbackDisk()
+    throw e
+  }
+
+  return { reverted: rows.map(rowToSnapshot) }
 }
 
 /** Recent snapshots for a session — lets an agent see what it can undo. */

@@ -335,6 +335,14 @@ export interface CanaryManagerOpts {
   store?: CanaryStore
   rollbackManager?: RollbackManager
   autoRecover?: boolean
+  /** Variant router for real traffic splitting. When provided, canary routing
+   *  is fail-closed: if no variant is registered for a running canary, requests
+   *  stay on baseline instead of being counted as canary traffic. */
+  variantRouter?: import('../patching/governance/traffic.js').VariantRouter
+  /** Variant scope for binding sessions to variant roots. When provided and a
+   *  variant is registered, canary-lane sessions are bound to the variant root
+   *  so tools and gateway execute against patched code. */
+  variantScope?: import('../patching/governance/variant-scope.js').VariantScope
 }
 
 export class CanaryManager {
@@ -345,6 +353,8 @@ export class CanaryManager {
   private gatewayRegistry?: SubgatewayRegistry | unknown
   private shadow?: ShadowMira
   private store?: CanaryStore
+  private variantRouter?: import('../patching/governance/traffic.js').VariantRouter
+  private variantScope?: import('../patching/governance/variant-scope.js').VariantScope
   readonly monitor: CanaryMonitor
   readonly promoter: CanaryPromoter
   private canaries = new Map<string, CanaryRecord>()
@@ -360,6 +370,8 @@ export class CanaryManager {
     this.metrics = opts.metrics
     this.gatewayRegistry = opts.gatewayRegistry
     this.shadow = opts.shadow
+    this.variantRouter = opts.variantRouter
+    this.variantScope = opts.variantScope
     try {
       this.store = opts.store ?? (opts.db ? createSqliteCanaryStore(opts.db) : undefined)
     } catch {
@@ -496,6 +508,8 @@ export class CanaryManager {
         } as unknown as import('../types/index.js').BusEvent)
       } catch {}
     }
+    // Unregister variant when canary settles
+    this.unregisterVariant(canaryId)
     if (auto) {
       const d = this.promoter.evaluate(canaryId)
       if (d.decision === 'promote') {
@@ -732,6 +746,8 @@ export class CanaryManager {
     rec.status = 'stopped'
     rec.pendingAction = null
     this.persistRecord(rec)
+    // Unregister variant so canary-lane traffic falls back to default
+    this.unregisterVariant(id)
     try {
       this.bus?.publish({
         type: 'canary.completed' as unknown as BusEventType,
@@ -751,6 +767,11 @@ export class CanaryManager {
    * Uses a stable hash of sessionID (when provided) so the same session always
    * lands in the same lane — no mid-session flipping between canary and default.
    * Falls back to Math.random() when no sessionID is available.
+   *
+   * G-41: When variantRouter is configured, canary routing is fail-closed:
+   *  if no variant is registered for the canary, requests stay on 'default'
+   *  lane instead of being counted as canary traffic. This prevents claiming
+   *  to run a canary when there's no patched code to route to.
    */
   resolveLane(canaryId?: string, sessionID?: string): 'canary' | 'default' {
     // Deterministic 0-99 bucket from sessionID hash to ensure session stickiness
@@ -763,6 +784,14 @@ export class CanaryManager {
       const running = this.list().filter((c) => c.status === 'running')
       if (running.length === 0) return 'default'
       const target = running[0]!
+      // G-41: fail-closed — only route to canary if a variant is registered
+      if (this.variantRouter && !this.variantRouter.get(target.canaryId)) {
+        this.monitor.trackLane(target.canaryId, 'default')
+        try {
+          this.store?.incrementRouted(target.canaryId, 'default')
+        } catch {}
+        return 'default'
+      }
       const lane: 'canary' | 'default' = bucket < target.traffic ? 'canary' : 'default'
       this.monitor.trackLane(target.canaryId, lane)
       try {
@@ -772,12 +801,37 @@ export class CanaryManager {
     }
     const rec = this.canaries.get(canaryId)
     if (!rec || rec.status !== 'running') return 'default'
+    // G-41: fail-closed — only route to canary if a variant is registered
+    if (this.variantRouter && !this.variantRouter.get(canaryId)) {
+      this.monitor.trackLane(canaryId, 'default')
+      try {
+        this.store?.incrementRouted(canaryId, 'default')
+      } catch {}
+      return 'default'
+    }
     const lane: 'canary' | 'default' = bucket < rec.traffic ? 'canary' : 'default'
     this.monitor.trackLane(canaryId, lane)
     try {
       this.store?.incrementRouted(canaryId, lane)
     } catch {}
     return lane
+  }
+
+  /** Register a variant for a canary so that canary-lane traffic routes to it.
+   *  Call this after materializing a VariantWorkspace for the candidate. */
+  registerVariant(canaryId: string, variantRoot: string): void {
+    if (!this.variantRouter) return
+    this.variantRouter.register({
+      proposalId: canaryId,
+      trafficPct: this.canaries.get(canaryId)?.traffic ?? 5,
+      resolveVariant: () => variantRoot,
+    })
+  }
+
+  /** Unregister a variant when the canary stops. */
+  unregisterVariant(canaryId: string): void {
+    if (!this.variantRouter) return
+    this.variantRouter.unregister(canaryId)
   }
 
   getAttribution(id: string) {

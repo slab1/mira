@@ -450,6 +450,8 @@ const miraConfigPatchSchema = z
         perSession: z.number().positive().optional(),
       })
       .optional(),
+    /** Auto-allow read-only tools without user prompting (reduces friction in autonomous operation). */
+    autoAllowReadOnly: z.boolean().optional(),
     features: z
       .object({
         injectTodosIntoLoadContext: z.boolean().optional(),

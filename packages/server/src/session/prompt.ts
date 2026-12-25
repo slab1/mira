@@ -434,9 +434,13 @@ export class SessionPrompt {
             payload: { kind: 'doom_loop', tool: input.tool },
             timestamp: Date.now(),
           } as never)
-        } catch {}
+        } catch (e) {
+          console.warn('[session] persistDoomPattern failed:', String(e))
+        }
       })
-      .catch(() => {})
+      .catch((e) => {
+        console.warn('[session] persistDoomPattern promise chain failed:', String(e))
+      })
   }
 
   private static readonly DURABLE_MILESTONE_EVENTS = new Set([
@@ -510,7 +514,9 @@ export class SessionPrompt {
           'UPDATE chat_streams SET last_sequence = MAX(last_sequence, ?), updated_at = ? WHERE id = ?',
         )
         .run(sequence, timestamp, streamId)
-    } catch {}
+    } catch (e) {
+      console.warn(`[session] persistStreamMilestone failed to update last_sequence:`, String(e))
+    }
   }
 
   private parseReplayCursor(raw?: string | number | null): {
@@ -567,7 +573,9 @@ export class SessionPrompt {
       if (reason === 'overflow') overflowed = true
       try {
         opts?.onBroken?.(sub, reason)
-      } catch {}
+      } catch (e) {
+        console.warn(`[session] onBroken callback failed:`, String(e))
+      }
       if (reason === 'overflow') {
         const overflowPayload = {
           code: 'SUBSCRIBER_QUEUE_OVERFLOW',
@@ -580,20 +588,32 @@ export class SessionPrompt {
           `event: stream_overflow\ndata: ${JSON.stringify(overflowPayload)}\n\n`,
         )
         writeQueue = writeQueue
-          .catch(() => {})
+          .catch((e) => {
+            console.warn(`[session] overflow frame write failed:`, String(e))
+          })
           .then(async () => {
             try {
               await writer.write(overflowFrame)
-            } catch {}
+            } catch (e) {
+              console.warn(`[session] overflow frame write failed:`, String(e))
+            }
             try {
               await writer.close()
-            } catch {}
+            } catch (e) {
+              console.warn(`[session] overflow frame writer close failed:`, String(e))
+            }
           })
-          .catch(() => {})
+          .catch((e) => {
+            console.warn(`[session] overflow frame promise chain failed:`, String(e))
+          })
       } else {
         try {
-          void writer.close().catch(() => {})
-        } catch {}
+          void writer.close().catch((e) => {
+            console.warn(`[session] writer.close failed:`, String(e))
+          })
+        } catch (e) {
+          console.warn(`[session] writer.close catch failed:`, String(e))
+        }
       }
     }
 
@@ -626,8 +646,12 @@ export class SessionPrompt {
       if (closed) return
       closed = true
       try {
-        writer.close().catch(() => {})
-      } catch {}
+        writer.close().catch((e) => {
+          console.warn(`[session] subscriber writer.close failed:`, String(e))
+        })
+      } catch (e) {
+        console.warn(`[session] subscriber writer.close catch failed:`, String(e))
+      }
     }
 
     const sub: StreamSubscriber = {
@@ -675,7 +699,9 @@ export class SessionPrompt {
                 },
                 now,
               )
-            } catch {}
+            } catch (e) {
+              console.warn(`[session] persistStreamMilestone (interrupted) failed:`, String(e))
+            }
           }
         }, 60_000)
       }
@@ -846,10 +872,17 @@ export class SessionPrompt {
                 createdAt: now,
               })
             }
-          } catch {}
+          } catch (e) {
+            console.warn(
+              `[session] recoverInterruptedStreams insert message part failed:`,
+              String(e),
+            )
+          }
         }
       }
-    } catch {}
+    } catch (e) {
+      console.warn(`[session] recoverInterruptedStreams outer catch:`, String(e))
+    }
   }
 
   /** Deliver a live interruption, redirect, steer, or cancel signal to an active run. */
@@ -921,7 +954,9 @@ export class SessionPrompt {
               "UPDATE chat_streams SET status = 'cancelled', closed_at = ?, updated_at = ? WHERE id = ?",
             )
             .run(Date.now(), Date.now(), stream.streamId)
-        } catch {}
+        } catch (e) {
+          console.warn(`[session] abortSession update chat_streams failed:`, String(e))
+        }
         const termSeq = ++stream.currentSequence
         const termId = `${stream.streamId}:${termSeq}`
         const termPayload = {
@@ -1040,7 +1075,9 @@ export class SessionPrompt {
           text.trim() ||
           (attachments.length ? `[Attachment: ${attachments.map((a) => a.name).join(', ')}]` : '')
         return { text, attachments, displayText }
-      } catch {}
+      } catch (e) {
+        console.warn(`[session] decodeQueuedEntry JSON.parse failed:`, String(e))
+      }
     }
     return { text: raw, displayText: raw }
   }
@@ -1080,7 +1117,9 @@ export class SessionPrompt {
     const n = this.getQueue(sessionID).length
     try {
       this.deps.db.sqlite.prepare(`DELETE FROM message_queue WHERE session_id = ?`).run(sessionID)
-    } catch {}
+    } catch (e) {
+      console.warn(`[session] clearQueue delete failed:`, String(e))
+    }
     return n
   }
 
@@ -1097,7 +1136,8 @@ export class SessionPrompt {
       if (!row) return null
       this.deps.db.sqlite.prepare(`DELETE FROM message_queue WHERE id = ?`).run(row.id)
       return this.decodeQueuedEntry(row.text)
-    } catch {
+    } catch (e) {
+      console.warn(`[session] dequeueFirstEntry delete failed:`, String(e))
       return null
     }
   }
@@ -1136,7 +1176,9 @@ export class SessionPrompt {
     if (input.parentID) {
       try {
         parent = await this.getSession(input.parentID)
-      } catch {}
+      } catch (e) {
+        console.warn(`[session] createSession getSession(parentID) failed:`, String(e))
+      }
     }
     const ownerID = input.ownerID ?? parent?.ownerID ?? null
     const orgID = input.orgID ?? (parent as { orgID?: string | null } | undefined)?.orgID ?? null
@@ -1359,11 +1401,15 @@ export class SessionPrompt {
     try {
       const { cancelJobsForParent } = await import('../tools/task.js')
       await cancelJobsForParent(this.deps.db, id, this.deps.bus)
-    } catch {}
+    } catch (e) {
+      console.warn(`[session] cancelJobsForParent failed:`, String(e))
+    }
     try {
       const { cancelOrchestrateJobsForParent } = await import('../tools/orchestrate.js')
       await cancelOrchestrateJobsForParent(this.deps.db, id, this.deps.bus)
-    } catch {}
+    } catch (e) {
+      console.warn(`[session] cancelOrchestrateJobsForParent failed:`, String(e))
+    }
 
     // Handle child sessions cleanly: cascade-delete ephemeral subagent children,
     // and detach user forks (parentID = null) so no dangling parentID remains.
@@ -1698,7 +1744,9 @@ export class SessionPrompt {
       let p: Awaited<ReturnType<SessionPrompt['getSession']>> | undefined
       try {
         p = await this.getSession(cursor)
-      } catch {}
+      } catch (e) {
+        console.warn(`[session] runSubagent getSession(cursor) failed:`, String(e))
+      }
       if (!p) break
       if (depth === 0) directParent = p
       depth++
@@ -1923,7 +1971,9 @@ export class SessionPrompt {
           .update(this.deps.db.schema.sessions)
           .set({ updatedAt: now })
           .where(eq(this.deps.db.schema.sessions.id, s.id))
-      } catch {}
+      } catch (e) {
+        console.warn(`[session] runSubagent finally updateSession failed:`, String(e))
+      }
     }
     return { sessionID: s.id, text }
   }

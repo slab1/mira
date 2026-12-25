@@ -47,6 +47,7 @@ import { maxAutonomyForRole } from '../workspace/agent-capabilities.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
 import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
+import { reviewEditPreExecution, editCriticEnabled } from './edit-critic.js'
 import {
   isPathInAllowlist,
   isPlaybookBashAllowed,
@@ -1287,6 +1288,44 @@ export class ToolRegistry {
       }
     }
 
+    // File size limit — prevent OOM from huge files.
+    if (this.deps.guardrails && ['read', 'write', 'edit'].includes(name)) {
+      const maxFileBytes = this.deps.guardrails.config.maxFileBytes
+      if (name === 'read' || name === 'edit') {
+        const path =
+          typeof parsedArgs.path === 'string'
+            ? parsedArgs.path
+            : typeof parsedArgs.file === 'string'
+              ? parsedArgs.file
+              : ''
+        if (path) {
+          try {
+            const { statSync } = await import('node:fs')
+            const fileStat = statSync(path)
+            if (fileStat.size > maxFileBytes) {
+              throw new Error(
+                `Guardrail blocked ${name}: file "${path}" exceeds ${maxFileBytes} bytes`,
+              )
+            }
+          } catch (e) {
+            if (e instanceof Error && e.message.includes('exceeds')) throw e
+            // File doesn't exist yet (new file) — that's fine
+          }
+        }
+      }
+      if (name === 'write' || name === 'edit') {
+        const content =
+          typeof parsedArgs.content === 'string'
+            ? parsedArgs.content
+            : typeof parsedArgs.newString === 'string'
+              ? parsedArgs.newString
+              : ''
+        if (content && Buffer.byteLength(content, 'utf8') > maxFileBytes) {
+          throw new Error(`Guardrail blocked ${name}: content exceeds ${maxFileBytes} bytes`)
+        }
+      }
+    }
+
     // Tool execution layer: maxCallsPerRun enforcement
     const metadata = tool.metadata
     if (metadata?.maxCallsPerRun) {
@@ -1365,13 +1404,50 @@ export class ToolRegistry {
           )
         }
         targetWarnings.push(...signal.warnings)
-        // Blast radius (edit only) — reverse deps from the already-built code
+
+        // Pre-execution edit critic — second model judges whether the proposed
+        // change serves the task BEFORE it is applied. Blocks on 'unrelated'.
+        if (
+          this.deps.gateway &&
+          (name === 'edit' || name === 'write' || name === 'patch') &&
+          editCriticEnabled()
+        ) {
+          const oldStr = name === 'edit' && typeof rec?.oldString === 'string' ? rec.oldString : ''
+          const newStr = name === 'edit' && typeof rec?.newString === 'string' ? rec.newString : ''
+          // For write/patch, oldString may be empty — still review the new content.
+          const criticInput = {
+            sessionID: ctx.sessionID,
+            path: abs,
+            cwd: base,
+            oldString: oldStr,
+            newString: newStr,
+          }
+          try {
+            const criticResult = await reviewEditPreExecution(
+              this.deps.db,
+              this.deps.gateway,
+              criticInput,
+            )
+            if (criticResult.verdict === 'unrelated') {
+              throw new Error(
+                `Edit critic (pre-execution): ${criticResult.reason ?? 'change does not match task intent — edit blocked'}. ` +
+                  `Set MIRA_EDIT_CRITIC=0 to disable.`,
+              )
+            }
+          } catch (e) {
+            // Re-throw deliberate critic blocks; swallow critic errors (conservative: allow edit).
+            if (e instanceof Error && e.message.includes('Edit critic (pre-execution)')) throw e
+            console.warn(`[tools] edit-critic pre-execution failed for ${abs}: ${String(e)}`)
+          }
+        }
+
+        // Blast radius — reverse deps from the already-built code
         // graph. Never triggers a build: on a cold graph this is skipped so the
         // edit path stays fast. Under strict edit-target mode a HIGH-fan-in
         // edit (a hub many files import) blocks instead of warning; below the
         // threshold it stays an advisory, because blast radius alone says
         // nothing about whether the edit is correct.
-        if (name === 'edit') {
+        if (['edit', 'write', 'patch'].includes(name)) {
           try {
             const { codeGraphFor } = await import('../codegraph/index.js')
             const graph = codeGraphFor(this.deps.db)

@@ -70,7 +70,7 @@ export function resolveWorkspaceCwd(
 ):
   | { ok: true; cwd: string; cwdReal: string; isExplicitCwd: boolean; allowedRoots: string[] }
   | { ok: false; status: number; error: string } {
-  let cwd = process.cwd()
+  let cwd: string | undefined
   if (cwdQuery) {
     cwd = cwdQuery
   } else if (projectId) {
@@ -86,6 +86,8 @@ export function resolveWorkspaceCwd(
     } else {
       return { ok: false, status: 404, error: `project not found: ${projectId}` }
     }
+  } else {
+    return { ok: false, status: 400, error: 'cwd or projectId is required' }
   }
 
   const sanitizedCwd = sanitizePath(cwd)

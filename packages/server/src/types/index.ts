@@ -194,6 +194,11 @@ export interface MiraConfig {
     smallModel?: string
   }
   permission: Record<string, PermissionAction | Record<string, PermissionAction>>
+  /** When true, read-only tools (read, glob, grep, etc.) are auto-allowed
+   *  without user prompting, reducing friction in autonomous operation.
+   *  Mutating tools (write, edit, patch, bash, etc.) still require explicit
+   *  permission rules or user approval. Default false. */
+  autoAllowReadOnly?: boolean
   guardrails?: {
     enforce?: boolean
     allowedRoots?: string[]

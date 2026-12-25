@@ -151,6 +151,9 @@ interface ShadowMeta {
   candidateEngineId?: string
   verdict: string
   reasoning?: string
+  gates?: string[]
+  improved?: number
+  regressed?: number
 }
 
 /**
@@ -1036,7 +1039,7 @@ export function mountEvolutionRoutes(
     // unblocked branch; empty for blocked proposals (declared here so the
     // ledger evidence + response can reference it on every path).
     let baselineDrift: DriftAlarm[] = []
-    let verdict: string
+    let verdict: string = 'gated'
 
     if (blocked) {
       // Do not run verifier when gated — record as pending/blocked for ledger
@@ -1279,43 +1282,68 @@ export function mountEvolutionRoutes(
         }
       }
 
-      // ── Unified self-modification gate (P1.1) — final arm ──
-      const fullGate = checkSelfModificationGate(
-        {
-          confidence: diagnosis.confidence,
-          validationPassed: evaluation.decision === 'accept',
-          rollbackAvailable: !!rollbackPoint,
-          riskLevel: risk.level,
-          protectedControlPlane: Boolean(risk.protectedControlPlane),
-          humanAuthorized: Boolean(approval.approved && approval.authoritative),
-        },
-        DEFAULT_CONFIDENCE_THRESHOLD,
-      )
-      if (evaluation.decision === 'blocked') {
-        verdict = 'blocked'
-      } else if (fullGate.allowed) {
-        verdict = 'verified'
-      } else if (evaluation.decision === 'accept') {
-        verdict = 'gated'
+      // G-40: Heuristic-only shadow (no real ShadowMira benchmark) must not
+      // autonomously verify. Downgrade 'accept' to 'gated' so a human must
+      // approve before promotion. Heuristic evidence is self-referential
+      // (compares candidate scores against static defaults, not real production
+      // measurements) and cannot serve as independent verification.
+      if (shadowMeta?.source === 'heuristic' && evaluation.decision === 'accept') {
         evaluation = {
           ...evaluation,
-          decision: 'reject',
-          reason: `unified gate denied: ${fullGate.reasons.join(' | ')}`,
+          decision: 'gated',
+          reason: `${evaluation.reason} — shadow heuristic only (no isolated ShadowMira benchmark); human approval required for promotion`,
           details: {
             ...(evaluation.details as object),
-            modificationGate: fullGate,
+            shadow: {
+              ...shadowMeta,
+              gates: shadowMeta.gates,
+              improved: shadowMeta.improved,
+              regressed: shadowMeta.regressed,
+              note: 'heuristic shadow is advisory only; not sufficient for autonomous promotion',
+            } as unknown as JsonValue,
           } as unknown as JsonValue,
         }
-      } else {
-        verdict = 'rejected'
       }
 
-      if (shadowErrored && verdict === 'verified') {
-        verdict = 'gated'
-        evaluation = {
-          ...evaluation,
-          decision: 'reject',
-          reason: `${evaluation.reason} — shadow unavailable (fail-closed): ${shadowMeta?.reasoning ?? 'startShadow failed'}`,
+      // ── Unified self-modification gate (P1.1) — final arm ──
+      if (evaluation) {
+        const fullGate = checkSelfModificationGate(
+          {
+            confidence: diagnosis.confidence,
+            validationPassed: evaluation.decision === 'accept',
+            rollbackAvailable: !!rollbackPoint,
+            riskLevel: risk.level,
+            protectedControlPlane: Boolean(risk.protectedControlPlane),
+            humanAuthorized: Boolean(approval.approved && approval.authoritative),
+          },
+          DEFAULT_CONFIDENCE_THRESHOLD,
+        )
+        if (evaluation.decision === 'blocked') {
+          verdict = 'blocked'
+        } else if (fullGate.allowed) {
+          verdict = 'verified'
+        } else if (evaluation.decision === 'accept') {
+          verdict = 'gated'
+          evaluation = {
+            ...evaluation,
+            decision: 'reject',
+            reason: `unified gate denied: ${fullGate.reasons.join(' | ')}`,
+            details: {
+              ...(evaluation.details as object),
+              modificationGate: fullGate,
+            } as unknown as JsonValue,
+          }
+        } else {
+          verdict = 'rejected'
+        }
+
+        if (shadowErrored && verdict === 'verified') {
+          verdict = 'gated'
+          evaluation = {
+            ...evaluation,
+            decision: 'reject',
+            reason: `${evaluation.reason} — shadow unavailable (fail-closed): ${shadowMeta?.reasoning ?? 'startShadow failed'}`,
+          }
         }
       }
     }
@@ -1336,7 +1364,7 @@ export function mountEvolutionRoutes(
         systemAfter = systemRollback.capture()
         systemRollback.recordCandidate(proposal.id, systemBefore, systemAfter)
         restorationReadiness = systemRollback.verifyRestorationReadiness(proposal.id)
-        if (!restorationReadiness.ready && verdict === 'verified') {
+        if (!restorationReadiness.ready && verdict === 'verified' && evaluation) {
           verdict = 'gated'
           evaluation = {
             ...evaluation,
@@ -1466,10 +1494,11 @@ export function mountEvolutionRoutes(
       rollbackPoint,
       research: researchEvidence,
       loop: { allowed: loop.allowed, fingerprint: loop.fingerprint, attempts: loop.attempts },
-      shadow:
-        (evaluation.details as { shadow?: JsonValue } | null | undefined)?.shadow ??
-        (shadowMeta as unknown as JsonValue) ??
-        null,
+      shadow: evaluation
+        ? ((evaluation.details as { shadow?: JsonValue } | null | undefined)?.shadow ??
+          (shadowMeta as unknown as JsonValue) ??
+          null)
+        : ((shadowMeta as unknown as JsonValue) ?? null),
       verification: verification
         ? {
             verified: verification.verified,
@@ -2642,4 +2671,3 @@ export function mountEvolutionProposalRoutes(
     return c.text(md, 200, { 'Content-Type': 'text/markdown; charset=utf-8' })
   })
 }
-

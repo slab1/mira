@@ -283,6 +283,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
       enabled: true,
     },
   },
+  autoAllowReadOnly: false,
 } as MiraConfig
 
 export const DEFAULT_LOOP_LIMITS: LoopLimits = {

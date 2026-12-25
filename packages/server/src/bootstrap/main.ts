@@ -302,26 +302,24 @@ function provisionFirstRunToken(): void {
 provisionFirstRunToken()
 
 // ── Security config ────────────────────────────────────────────────
-let REQUIRED_TOKEN = process.env.MIRA_TOKEN ?? ''
+//
+// Auth is REQUIRED by default. The only ways to run without auth:
+//   1. MIRA_NO_AUTH=1  — explicit, intentional opt-in (dev/local only)
+//   2. MIRA_STRICT_AUTH=0  — relaxes enforcement but still requires a token
+//
+// A placeholder MIRA_TOKEN never disables auth. MIRA_STRICT_AUTH=0 never
+// removes the token requirement entirely.
+//
+const REQUIRED_TOKEN = process.env.MIRA_TOKEN ?? ''
+const NO_AUTH = process.env.MIRA_NO_AUTH === '1'
+
 if (REQUIRED_TOKEN === 'change-me-to-a-long-random-secret') {
-  if (isProduction()) {
-    error(
-      '❌ MIRA_TOKEN is placeholder — refusing to start with guessable token (set a real secret via /root/.mira/mira.env or env)',
-    )
-    process.exit(1)
-  }
-  // Non-prod: treat placeholder as empty (no auth) — log error if strict, warn otherwise
-  if (process.env.MIRA_STRICT_AUTH !== '0') {
-    error(
-      '❌ MIRA_TOKEN is placeholder — treating as empty (no auth) — set a real secret via /root/.mira/mira.env or env',
-    )
-  } else {
-    warn(
-      '⚠️  MIRA_TOKEN is placeholder — treating as empty (no auth) — set a real secret via /root/.mira/mira.env or env',
-    )
-  }
-  REQUIRED_TOKEN = ''
+  error(
+    '❌ MIRA_TOKEN is placeholder — refusing to start with guessable token. Set a real secret via MIRA_TOKEN, ~/.mira/mira.env, or MIRA_API_KEYS.',
+  )
+  process.exit(1)
 }
+
 const API_KEY_OWNERS = new Map<string, string>()
 // Per-credential roles (keyed by credential hash) — fixes the issue where
 // multiple credentials for the same owner would share a single role.
@@ -341,16 +339,29 @@ for (const pair of (process.env.MIRA_API_KEYS ?? '')
   API_KEY_OWNERS.set(hashKey(key), owner)
   if (role) LEGACY_API_KEY_ROLES.set(owner, role)
 }
-if (
-  isProduction() &&
-  !REQUIRED_TOKEN &&
-  API_KEY_OWNERS.size === 0 &&
-  process.env.MIRA_STRICT_AUTH !== '0'
-) {
+
+// Require at least one credential unless MIRA_NO_AUTH is explicitly set.
+if (!NO_AUTH && !REQUIRED_TOKEN && API_KEY_OWNERS.size === 0) {
+  error(
+    '❌ No authentication configured. Set MIRA_TOKEN or MIRA_API_KEYS, or opt out explicitly with MIRA_NO_AUTH=1 (dev/local only).',
+  )
+  process.exit(1)
+}
+
+// MIRA_STRICT_AUTH=0 relaxes enforcement but does not remove the token requirement.
+const STRICT_AUTH = process.env.MIRA_STRICT_AUTH !== '0'
+
+if (!NO_AUTH && STRICT_AUTH && isProduction() && !REQUIRED_TOKEN && API_KEY_OWNERS.size === 0) {
   error('❌ MIRA_TOKEN or MIRA_API_KEYS required in production — refusing to start without auth')
   process.exit(1)
 }
+
+if (NO_AUTH) {
+  warn('⚠️  MIRA_NO_AUTH=1 — authentication is DISABLED. Use only for local development.')
+}
+
 export const OWNERSHIP_ENABLED = API_KEY_OWNERS.size > 0
+export const NO_AUTH_MODE = NO_AUTH
 // Org tenancy (P3.3) — live access-control maps, loaded from db at boot and
 // mutated by routes/orgs.ts. ORG_MEMBERS: owner → single membership.
 const ORG_NAMES = new Map<string, string>()
@@ -651,8 +662,12 @@ async function main() {
   const bus = new Bus()
   bus.subscribe('server.heartbeat', () => {})
 
-  const permissions = new PermissionManager(config.permission)
-  log(`permissions: ${Object.keys(config.permission).length} rules`)
+  const permissions = new PermissionManager(config.permission, config.autoAllowReadOnly ?? false)
+  log(
+    `permissions: ${Object.keys(config.permission).length} rules${
+      config.autoAllowReadOnly ? ', autoAllowReadOnly=true' : ''
+    }`,
+  )
 
   const guardrails = new GuardrailsManager(undefined, config, db)
   // Prod-default-on: enforcement defaults ON in production; explicit opt-out
@@ -949,6 +964,7 @@ async function main() {
   mountAdminRoutes(app, {
     db,
     REQUIRED_TOKEN,
+    NO_AUTH_MODE,
     API_KEY_OWNERS,
     API_KEY_CREDENTIAL_ROLES,
     API_KEY_EXPIRES_AT,

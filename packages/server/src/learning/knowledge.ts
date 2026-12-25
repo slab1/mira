@@ -46,6 +46,7 @@ import {
   type EvidenceRef,
   type SourceKind,
 } from '../memory/provenance.js'
+import { getSharedMemoryController } from '../memory/memory_controller.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -248,6 +249,25 @@ function stampScope(input: StoreInput, scope?: MemoryScope): Record<string, Json
   return meta
 }
 
+export interface KBToMemoryController {
+  /** Called after every SQLite store. Receives a normalized MemoryEntry. */
+  onStoreToMemoryController?: (entry: {
+    id: string
+    tier: 'episodic' | 'semantic' | 'procedural'
+    title: string
+    content: string
+    tags: string[]
+    provenance: string
+    confidence: number
+    sourceKind: string
+    sourceRef: string | null
+    createdBy: string
+    evidence: Array<{ kind: string; ref: string; at: number }>
+    createdAt: number
+    updatedAt: number
+  }) => void | Promise<void>
+}
+
 export class KnowledgeBase {
   /** in-memory index (always available; DB is durability) */
   private entries = new Map<string, MemoryEntry>()
@@ -256,6 +276,8 @@ export class KnowledgeBase {
   /** entity → entry ids (entity graph index) */
   private entityIndex = new Map<string, Set<string>>()
   private loaded = false
+  /** G-35: optional callback to also write to file-based MemoryController */
+  onStoreToMemoryController?: KBToMemoryController['onStoreToMemoryController']
 
   constructor(private deps: KnowledgeBaseDeps = {}) {}
 
@@ -454,6 +476,26 @@ export class KnowledgeBase {
       }
       // re-persist with updated links
       await this.persist(entry).catch(() => {})
+    }
+    // G-35: Also write to MemoryController (file-based) if wired
+    if (this.onStoreToMemoryController) {
+      try {
+        await this.onStoreToMemoryController({
+          id: entry.id,
+          tier: entry.tier,
+          title: entry.title,
+          content: entry.content,
+          tags: entry.tags,
+          provenance: entry.provenance,
+          confidence: entry.confidence,
+          sourceKind: entry.sourceKind,
+          sourceRef: entry.sourceRef,
+          createdBy: entry.createdBy,
+          evidence: entry.evidence,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        })
+      } catch {}
     }
     return entry
   }
@@ -740,6 +782,46 @@ export class KnowledgeBase {
       }
       expanded.sort((a, b) => b._score - a._score)
       top = expanded.slice(0, limit)
+    }
+
+    // G-35: Also search file-based MemoryController and merge results
+    const memoryController = getSharedMemoryController()
+    if (memoryController) {
+      try {
+        const kbResults = await memoryController.kb?.onRetrieveFromKnowledgeBase?.(
+          opts.query,
+          opts.tier as any,
+          limit,
+        )
+        if (kbResults && kbResults.length) {
+          for (const kbResult of kbResults) {
+            // Skip if already in SQLite results
+            const exists = top.some((t) => t.id === kbResult.id)
+            if (exists) continue
+            const merged: MemoryEntry & { _score: number; _rawScore: number } = {
+              ...kbResult,
+              tier: ((kbResult as any).tier ?? 'semantic') as MemoryTier,
+              source: (kbResult as any).source ?? 'user',
+              graphLinks: (kbResult as any).graphLinks ?? [],
+              metadata: (kbResult as any).metadata ?? {},
+              evidence: (kbResult as any).evidence ?? [],
+              derivedFrom: (kbResult as any).derivedFrom ?? [],
+              provenance: ((kbResult as any).provenance ?? 'unverified') as ProvenanceLevel,
+              lastVerifiedAt: (kbResult as any).lastVerifiedAt ?? kbResult.createdAt ?? Date.now(),
+              updatedAt: (kbResult as any).updatedAt ?? kbResult.createdAt ?? Date.now(),
+              lastAccessedAt: (kbResult as any).lastAccessedAt ?? kbResult.createdAt ?? Date.now(),
+              accessCount: (kbResult as any).accessCount ?? 0,
+              entities: (kbResult as any).entities ?? [],
+              score: kbResult.score ?? 0,
+              _score: (kbResult.score ?? 0) * 0.9,
+              _rawScore: kbResult.score ?? 0,
+            } as MemoryEntry & { _score: number; _rawScore: number }
+            top.push(merged)
+          }
+          top.sort((a, b) => (b._score ?? 0) - (a._score ?? 0))
+          top = top.slice(0, limit)
+        }
+      } catch {}
     }
 
     // 3. Touch: update lastAccessedAt + accessCount for returned entries (temporal tracking)

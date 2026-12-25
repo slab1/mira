@@ -35,6 +35,7 @@ export interface GuardrailConfig {
   blockedCommands?: string[] // bash command patterns to block
   allowedCommands?: string[] // optional allowlist (empty = all allowed except blocked)
   maxOutputBytes?: number // truncate huge outputs
+  maxFileBytes?: number // max file size for read/write/edit (default 10 MB)
   auditLogPath?: string // file path for audit log (defaults to ./data/audit.log)
 }
 
@@ -94,10 +95,10 @@ export function getEffectiveAllowedRoots(cwd?: string): string[] {
       if (cfg.guardrails?.allowedRoots !== undefined) return cfg.guardrails.allowedRoots
     } catch {}
   }
-  return isEnforceEnabled() ? [cwd ? resolve(cwd) : process.cwd()] : []
+  return [cwd ? resolve(cwd) : process.cwd()] // always restrict to cwd by default
 }
 
-/** Resolve effective enforce per-project: env explicit > config explicit > prod default > fail-open */
+/** Resolve effective enforce per-project: env explicit > config explicit > enforce-by-default > fail-open */
 export function getEffectiveEnforce(cwd?: string): boolean {
   const env = parseEnforceEnv()
   if (env !== undefined) return env
@@ -107,12 +108,12 @@ export function getEffectiveEnforce(cwd?: string): boolean {
       if (cfg.guardrails?.enforce !== undefined) return !!cfg.guardrails.enforce
     } catch {}
   }
-  return isProductionEnvironment()
+  return true // enforce by default everywhere; opt out with MIRA_GUARDRAILS_ENFORCE=0
 }
 
 const DEFAULT_GUARDRAILS: Required<GuardrailConfig> = {
-  enforce: isEnforceEnabled(),
-  allowedRoots: parseWorkspaceRoots() ?? (isEnforceEnabled() ? [process.cwd()] : []),
+  enforce: true, // default ON everywhere; opt out with MIRA_GUARDRAILS_ENFORCE=0
+  allowedRoots: parseWorkspaceRoots() ?? [process.cwd()], // always restrict to cwd by default
   blockedPaths: [
     '/etc',
     '/root',
@@ -130,6 +131,7 @@ const DEFAULT_GUARDRAILS: Required<GuardrailConfig> = {
   blockedCommands: ['rm -rf /', 'mkfs', ':(){ :|: & };:'],
   allowedCommands: [],
   maxOutputBytes: 30000,
+  maxFileBytes: 10_000_000, // 10 MB default file size limit
   auditLogPath: './data/audit.log',
 }
 
@@ -549,7 +551,7 @@ export interface AuditEntry {
 }
 
 export class GuardrailsManager {
-  private config: Required<GuardrailConfig>
+  readonly config: Required<GuardrailConfig>
   private logger: AuditLogger
   private db?: { sqlite: Database }
   /** Explicit enforce from ctor cfg or MiraConfig (undefined = no explicit choice) */
@@ -566,12 +568,11 @@ export class GuardrailsManager {
     const guardCfg = config?.guardrails ?? {}
     this.enforceExplicit = cfg?.enforce ?? guardCfg.enforce
     this.config = { ...DEFAULT_GUARDRAILS, ...guardCfg, ...cfg }
-    // DEFAULT_GUARDRAILS is a module-load snapshot — recompute enforce dynamically
-    // so tests/boot that set env after import still see the prod default.
-    // Precedence: env explicit > ctor/config explicit > prod default.
+    // DEFAULT_GUARDRAILS.enforce is true everywhere — recompute enforce dynamically
+    // so tests/boot that set env after import still see the default.
+    // Precedence: env explicit > ctor/config explicit > enforce-by-default.
     const env = parseEnforceEnv()
-    this.config.enforce =
-      env ?? this.enforceExplicit ?? (isProductionEnvironment() ? true : DEFAULT_GUARDRAILS.enforce)
+    this.config.enforce = env ?? this.enforceExplicit ?? DEFAULT_GUARDRAILS.enforce
     this.logger = new AuditLogger(this.config.auditLogPath, db)
     this.db = db
   }
@@ -715,8 +716,17 @@ export class GuardrailsManager {
             if (enforce) throw new Error(`Guardrail blocked bash: ${s.reason}`)
             return decision
           }
-          // Blocked commands list
-          if (this.config.blockedCommands.some((p) => cmd.includes(p))) {
+          // Blocked commands list — single-word patterns require word boundary;
+          // multi-word patterns use substring match with space boundaries.
+          if (
+            this.config.blockedCommands.some((p) => {
+              if (!p.includes(' ')) {
+                const rx = new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+                return rx.test(cmd)
+              }
+              return cmd.includes(p)
+            })
+          ) {
             decision.decision = enforce ? 'deny' : 'warn'
             decision.reason = 'command in blocked list'
             await this.logger.log(decision)
@@ -727,12 +737,19 @@ export class GuardrailsManager {
             const lowerCmd = cmd.toLowerCase()
             for (const blocked of this.config.blockedPaths) {
               const b = blocked.toLowerCase()
-              // Check for absolute sensitive paths in command
-              if (b.startsWith('/') && lowerCmd.includes(b)) {
-                decision.decision = 'deny'
-                decision.reason = `bash command accesses blocked path ${blocked}`
-                await this.logger.log(decision)
-                throw new Error(`Guardrail blocked bash: accesses blocked path ${blocked}`)
+              // Check for absolute sensitive paths in command — require word boundary
+              // so `/etc` does not match `/etcetera`, `/root` does not match `/rooter`.
+              if (b.startsWith('/')) {
+                const pathRx = new RegExp(
+                  `(?:^|[\\s/"'])${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[\\s/"']|$)`,
+                  'i',
+                )
+                if (pathRx.test(lowerCmd)) {
+                  decision.decision = 'deny'
+                  decision.reason = `bash command accesses blocked path ${blocked}`
+                  await this.logger.log(decision)
+                  throw new Error(`Guardrail blocked bash: accesses blocked path ${blocked}`)
+                }
               }
               // Check for sensitive filenames like .env, .pem, .key, mira.db
               if (!b.startsWith('/') && lowerCmd.includes(b)) {
@@ -772,9 +789,7 @@ export class GuardrailsManager {
                   const prefix = p.trim()
                   if (!prefix) return false
                   return (
-                    seg === prefix ||
-                    seg.startsWith(prefix + ' ') ||
-                    seg.startsWith(prefix + '\t')
+                    seg === prefix || seg.startsWith(prefix + ' ') || seg.startsWith(prefix + '\t')
                   )
                 }),
               )
@@ -950,7 +965,12 @@ export class GuardrailsManager {
       }
 
       // Web tools: SSRF validation + isolated workspace egress policy
-      if (tool === 'webfetch' || tool === 'websearch' || tool === 'deep_research' || tool === 'browser') {
+      if (
+        tool === 'webfetch' ||
+        tool === 'websearch' ||
+        tool === 'deep_research' ||
+        tool === 'browser'
+      ) {
         const url = argStr(args, 'url')
         if (typeof url === 'string') {
           const blocked = isBlockedFetchUrl(url)

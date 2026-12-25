@@ -230,6 +230,10 @@ export class LoopGuard {
       similarity?: number
       /** Durable §11 state — without it a restart resets the cap (bypass risk). */
       store?: LoopGuardStore
+      /** SQLite database — when provided and no explicit store is given, the guard
+       *  auto-creates a SQLiteLoopGuardStore so that attempt counts and
+       *  escalations survive process restarts (fail-closed). */
+      db?: MiraDB
     } = {},
   ) {
     this.cooldownMs =
@@ -239,12 +243,16 @@ export class LoopGuard {
     this.similarity = opts.similarity ?? envInt('MIRA_LOOP_SIMILARITY', 70, 10, 100) / 100
     if (opts.store) {
       this.store = opts.store
+    } else if (opts.db) {
       try {
-        for (const { fingerprint, record } of this.store.load()) {
-          this.records.set(fingerprint, record)
-        }
+        this.store = createSqliteLoopGuardStore(opts.db)
       } catch {}
     }
+    try {
+      for (const { fingerprint, record } of this.store?.load() ?? []) {
+        this.records.set(fingerprint, record)
+      }
+    } catch {}
   }
 
   check(failure: string, evidence?: unknown, now = Date.now()): LoopDecision {
@@ -331,7 +339,10 @@ export class LoopGuard {
     }
   }
 
-  listActiveIncidents(limit = 6, now = Date.now()): Array<{ fingerprint: string; attempts: number; escalated: boolean }> {
+  listActiveIncidents(
+    limit = 6,
+    now = Date.now(),
+  ): Array<{ fingerprint: string; attempts: number; escalated: boolean }> {
     const out: Array<{ fingerprint: string; attempts: number; escalated: boolean }> = []
     for (const [fp, rec] of this.records) {
       const recent = rec.attempts.filter((t) => now - t < this.cooldownMs)

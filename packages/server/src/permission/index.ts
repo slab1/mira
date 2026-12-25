@@ -113,7 +113,11 @@ export function splitShellSegments(command: string): {
       continue
     }
     if (!inSingle) {
-      if (ch === '`' || (ch === '$' && next === '(') || ((ch === '<' || ch === '>') && next === '(')) {
+      if (
+        ch === '`' ||
+        (ch === '$' && next === '(') ||
+        ((ch === '<' || ch === '>') && next === '(')
+      ) {
         hasSubshell = true
       }
     }
@@ -307,8 +311,8 @@ export function bashArityDecision(command: string): PermissionDecision {
     return { action: 'allow', reason: `BashArity: ${label} (0) — auto-allow`, arity: level }
   if (level === 2)
     return {
-      action: 'ask',
-      reason: `BashArity: ${label} (2) — destructive, requires confirmation`,
+      action: 'deny',
+      reason: `BashArity: ${label} (2) — destructive, blocked`,
       arity: level,
     }
   return { action: 'ask', reason: `BashArity: ${label} (1) — requires confirmation`, arity: level }
@@ -392,7 +396,14 @@ function resolveForTool(
       const command = argStr(args, 'command')
       if (command !== undefined) return command
     }
-    if ((tool === 'read' || tool === 'write' || tool === 'edit' || tool === 'patch' || tool === 'revert') && args) {
+    if (
+      (tool === 'read' ||
+        tool === 'write' ||
+        tool === 'edit' ||
+        tool === 'patch' ||
+        tool === 'revert') &&
+      args
+    ) {
       const path = argStr(args, 'path') ?? argStr(args, 'file')
       if (path !== undefined) return path
     }
@@ -473,8 +484,26 @@ function applyActionClassGate(
 
 // ── PermissionManager ──────────────────────────────────────────────
 
+/** Tools that are read-only and safe to auto-allow when autoAllowReadOnly is enabled. */
+export const READ_ONLY_TOOLS = new Set([
+  'read',
+  'glob',
+  'grep',
+  'memory_search',
+  'diagnose',
+  'lsp',
+  'session_list',
+  'session_fork',
+  'getJob',
+  'listJobs',
+  'todowrite',
+])
+
 export class PermissionManager {
-  constructor(private rules: Record<string, PermRule>) {}
+  constructor(
+    private rules: Record<string, PermRule>,
+    private autoAllowReadOnly: boolean = false,
+  ) {}
 
   /**
    * Check permission for a tool call — 5 layers
@@ -506,6 +535,18 @@ export class PermissionManager {
         const d = bashArityDecision(command)
         return applyActionClassGate(augmentDecision(d, tool, args), tool, args)
       }
+    }
+
+    // Layer 5a: Auto-allow read-only tools when autoAllowReadOnly is enabled.
+    // Read-only tools never mutate files and are safe to run without prompting,
+    // reducing friction in autonomous operation while keeping mutating tools
+    // under explicit permission control.
+    if (this.autoAllowReadOnly && READ_ONLY_TOOLS.has(tool)) {
+      return augmentDecision(
+        { action: 'allow', reason: `auto-allow read-only tool (autoAllowReadOnly)` },
+        tool,
+        args,
+      )
     }
 
     // Layer 5: default

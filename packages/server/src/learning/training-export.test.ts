@@ -86,6 +86,7 @@ describe('admin training export', () => {
     mountAdminRoutes(app, {
       db,
       REQUIRED_TOKEN: 'tok',
+      NO_AUTH_MODE: false,
       API_KEY_OWNERS: new Map(),
       API_KEY_CREDENTIAL_ROLES: new Map(),
       API_KEY_EXPIRES_AT: new Map(),

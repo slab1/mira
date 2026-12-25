@@ -115,20 +115,27 @@ describe('mira CLI basics', () => {
     async () => {
       const home = mkdtempSync(join(tmpdir(), 'mira-cli-home-'))
       try {
-        const first = await runCliWithEnv({ HOME: home }, 'login', '--token', 'first-secret')
+        const first = await runCliWithEnv(
+          { HOME: home, USERPROFILE: home },
+          'login',
+          '--token',
+          'first-secret',
+        )
         expect(first.code).toBe(0)
         expect(first.out).not.toContain('first-secret')
 
         const dir = join(home, '.mira')
         const file = join(dir, 'mira.env')
-        expect(statSync(dir).mode & 0o777).toBe(0o700)
-        expect(statSync(file).mode & 0o777).toBe(0o600)
+        if (process.platform !== 'win32') {
+          expect(statSync(dir).mode & 0o777).toBe(0o700)
+          expect(statSync(file).mode & 0o777).toBe(0o600)
+        }
 
         writeFileSync(file, 'OTHER=value\nMIRA_TOKEN=old-secret\n', { mode: 0o644 })
         chmodSync(file, 0o644)
         chmodSync(dir, 0o777)
         const repaired = await runCliWithEnv(
-          { HOME: home },
+          { HOME: home, USERPROFILE: home },
           'login',
           '--token',
           'replacement-secret',
@@ -136,8 +143,10 @@ describe('mira CLI basics', () => {
         expect(repaired.code).toBe(0)
         expect(repaired.out).not.toContain('old-secret')
         expect(repaired.out).not.toContain('replacement-secret')
-        expect(statSync(dir).mode & 0o777).toBe(0o700)
-        expect(statSync(file).mode & 0o777).toBe(0o600)
+        if (process.platform !== 'win32') {
+          expect(statSync(dir).mode & 0o777).toBe(0o700)
+          expect(statSync(file).mode & 0o777).toBe(0o600)
+        }
         expect(readFileSync(file, 'utf-8')).toBe('OTHER=value\nMIRA_TOKEN=replacement-secret\n')
       } finally {
         rmSync(home, { recursive: true, force: true })
@@ -386,4 +395,3 @@ describe('mira CLI basics', () => {
     CLI_TIMEOUT * 2,
   )
 })
-

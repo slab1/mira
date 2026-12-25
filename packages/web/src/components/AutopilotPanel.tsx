@@ -762,7 +762,9 @@ export function AutopilotPanel() {
             )}
           </Show>
 
-          <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+          <div
+            style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
+          >
             <select
               class="input"
               aria-label="Select workspace for Autopilot"
@@ -916,6 +918,7 @@ export function AutopilotPanel() {
                   >
                     <input
                       type="checkbox"
+                      aria-label="Explicit opt-in: grant timed L5 mira-dev self-modification lease"
                       checked={l5OptIn()}
                       onChange={(e) => setL5OptIn(e.currentTarget.checked)}
                     />
@@ -1405,7 +1408,10 @@ export function AutopilotPanel() {
                       {cyc.error ? cyc.error : cyc.summary}
                     </span>
                   </div>
-                  <span class="mono" style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+                  <span
+                    class="mono"
+                    style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}
+                  >
                     {formatCycleDuration(cyc.durationMs)} · {fmt(cyc.finishedAt)}
                   </span>
                 </div>

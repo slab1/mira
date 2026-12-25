@@ -33,6 +33,7 @@ export function mountAdminRoutes(
   deps: {
     db: MiraDB
     REQUIRED_TOKEN: string
+    NO_AUTH_MODE: boolean
     API_KEY_OWNERS: Map<string, string>
     API_KEY_CREDENTIAL_ROLES: Map<string, import('../auth/roles.js').Role>
     API_KEY_EXPIRES_AT: Map<string, number | null>
@@ -49,6 +50,7 @@ export function mountAdminRoutes(
   const {
     db,
     REQUIRED_TOKEN,
+    NO_AUTH_MODE,
     API_KEY_OWNERS,
     API_KEY_CREDENTIAL_ROLES,
     API_KEY_EXPIRES_AT,
@@ -61,39 +63,37 @@ export function mountAdminRoutes(
 
   // Admin = any bearer whose RBAC role is 'admin' (P3.1: the master
   // MIRA_TOKEN/owner "default" is always admin; explicitly-roled admin
-  // owners pass too). In open/dev mode (no REQUIRED_TOKEN) the endpoints are
-  // reachable without auth, matching the server's "auth disabled" posture —
-  // but gated to loopback (P3-2).
+  // owners pass too). When NO_AUTH_MODE is set, admin endpoints are
+  // reachable without auth only on loopback — never on public binds.
   let adminOpenWarned = false
   const isAdmin = (c: { req: { header: (n: string) => string | undefined } }): boolean => {
-    if (!REQUIRED_TOKEN && API_KEY_OWNERS.size === 0) {
-      // Open/dev mode: only allow admin on loopback, otherwise 401 (P3-2).
-      // A public bind (HOST=0.0.0.0 or any non-loopback), production mode, or
-      // proxied/non-loopback Host must NEVER open admin without auth unless
-      // MIRA_STRICT_AUTH=0 is explicitly set.
+    if (NO_AUTH_MODE) {
+      // No-auth mode: only allow admin on loopback, otherwise 401.
+      // A public bind (HOST=0.0.0.0 or any non-loopback) must NEVER open
+      // admin without auth.
       const host = process.env.HOST ?? '127.0.0.1'
       const strictLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
       const hasProxyHeaders = Boolean(
         c.req.header('x-forwarded-for') ||
-          c.req.header('x-forwarded-host') ||
-          c.req.header('forwarded'),
+        c.req.header('x-forwarded-host') ||
+        c.req.header('forwarded'),
       )
       const reqHostRaw = (c.req.header('host') ?? '').split(',')[0].trim().toLowerCase()
       const reqHostBare = reqHostRaw.startsWith('[')
         ? reqHostRaw.replace(/\]:\d+$/, '').replace(/^\[|\]$/g, '')
         : reqHostRaw.replace(/:\d+$/, '')
       const reqLoopback =
-        !reqHostBare || reqHostBare === '127.0.0.1' || reqHostBare === 'localhost' || reqHostBare === '::1'
-      if (
-        (!strictLoopback || isProduction() || hasProxyHeaders || !reqLoopback) &&
-        process.env.MIRA_STRICT_AUTH !== '0'
-      ) {
+        !reqHostBare ||
+        reqHostBare === '127.0.0.1' ||
+        reqHostBare === 'localhost' ||
+        reqHostBare === '::1'
+      if (!strictLoopback || hasProxyHeaders || !reqLoopback) {
         return false
       }
       if (!adminOpenWarned) {
         adminOpenWarned = true
         console.warn(
-          `[admin] open mode: admin endpoints reachable without auth (dev only, HOST=${host})`,
+          `[admin] NO_AUTH_MODE: admin endpoints reachable without auth (loopback only, HOST=${host})`,
         )
       }
       return true

@@ -170,12 +170,16 @@ describe('Security hardening — token endpoints, security headers, origin polic
     const { mountAdminRoutes } = await import('./admin.js')
     const { createDatabase, migrate } = await import('../storage/db.js')
 
-    expect(isProtectedControlPlanePath('packages/server/src/workspace/isolation-policy.ts')).toBe(true)
+    expect(isProtectedControlPlanePath('packages/server/src/workspace/isolation-policy.ts')).toBe(
+      true,
+    )
     expect(isProtectedControlPlanePath('packages/server/src/permission/index.ts')).toBe(true)
     expect(isProtectedControlPlanePath('packages/server/src/routes/health.ts')).toBe(true)
 
     const validator = new SecurityValidator()
-    const res = validator.validate('+++ b/src/foo.ts\n+el.innerHTML = body\n+const k = "ghp_123456789012345678901234567890123456"')
+    const res = validator.validate(
+      '+++ b/src/foo.ts\n+el.innerHTML = body\n+const k = "ghp_123456789012345678901234567890123456"',
+    )
     expect(res.passed).toBe(false)
     expect(res.findings.length).toBeGreaterThanOrEqual(2)
 
@@ -188,6 +192,7 @@ describe('Security hardening — token endpoints, security headers, origin polic
     mountAdminRoutes(adminApp, {
       db,
       REQUIRED_TOKEN: '',
+      NO_AUTH_MODE: false,
       API_KEY_OWNERS: new Map(),
       API_KEY_CREDENTIAL_ROLES: new Map(),
       API_KEY_EXPIRES_AT: new Map(),

@@ -14,6 +14,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import * as schema from './schema.js'
 import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite'
+import { error } from '../util/logger.js'
 
 /** Drizzle instance (schema-aware → typed db.query.*) + raw client + schema refs */
 export type MiraDB = BunSQLiteDatabase<typeof schema> & {
@@ -357,18 +358,26 @@ export async function migrate(db: MiraDB) {
   addColumn('chat_streams', 'request_hash', 'TEXT')
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_project_id_idx ON sessions(project_id);`)
-  } catch {}
+  } catch (e) {
+    console.warn(`[storage] createIndex sessions_project_id_idx failed:`, String(e))
+  }
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_workspace_id_idx ON sessions(workspace_id);`)
-  } catch {}
+  } catch (e) {
+    console.warn(`[storage] createIndex sessions_workspace_id_idx failed:`, String(e))
+  }
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_org_idx ON sessions(org_id);`)
-  } catch {}
+  } catch (e) {
+    console.warn(`[storage] createIndex sessions_org_idx failed:`, String(e))
+  }
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS jobs_workspace_idx ON jobs(workspace_id);`)
   } catch {}
   try {
-    sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS chat_streams_session_idem_idx ON chat_streams(session_id, idempotency_key) WHERE idempotency_key IS NOT NULL;`)
+    sqlite.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS chat_streams_session_idem_idx ON chat_streams(session_id, idempotency_key) WHERE idempotency_key IS NOT NULL;`,
+    )
   } catch {}
   try {
     sqlite.exec(`
@@ -564,26 +573,42 @@ export async function migrate(db: MiraDB) {
     addColumn('workspace_items', 'project_id', 'TEXT')
     addColumn('workspace_items', 'provenance', "TEXT NOT NULL DEFAULT 'system'")
     addColumn('workspace_items', 'freshness_at', 'INTEGER')
-    sqlite.exec(`CREATE INDEX IF NOT EXISTS workspace_items_ws_idx ON workspace_items(workspace_id);`)
-    sqlite.exec(`CREATE INDEX IF NOT EXISTS workspace_items_proj_idx ON workspace_items(project_id);`)
+    sqlite.exec(
+      `CREATE INDEX IF NOT EXISTS workspace_items_ws_idx ON workspace_items(workspace_id);`,
+    )
+    sqlite.exec(
+      `CREATE INDEX IF NOT EXISTS workspace_items_proj_idx ON workspace_items(project_id);`,
+    )
   } catch (e) {
-    console.warn('[storage] review/research/coordination/workspace table migration failed:', String(e))
+    console.warn(
+      '[storage] review/research/coordination/workspace table migration failed:',
+      String(e),
+    )
   }
   // P3-1 / Option 1 safe: api_keys hash/prefix for DB-dump protection (hash-only storage)
   // `key` holds hash for new rows; `key_hash` authoritative; legacy rows backfilled on load
-  addColumn('api_keys', 'key_hash', 'TEXT')
-  addColumn('api_keys', 'key_prefix', 'TEXT')
-  // Credential lifecycle + per-credential role. Without these, the boot-time
-  // `SELECT ... role, expires_at, revoked_at FROM api_keys` throws
-  // "no such column: role" on any database created before 0ce8b03, the error is
-  // swallowed, and the server silently comes up with ZERO issued API keys —
-  // every previously-issued credential stops working. Nullable, so existing rows
-  // need no backfill (role absent => legacy per-owner resolution, lifecycle null
-  // => never expires / not revoked).
-  addColumn('api_keys', 'role', 'TEXT')
-  addColumn('api_keys', 'expires_at', 'INTEGER')
-  addColumn('api_keys', 'revoked_at', 'INTEGER')
-  addColumn('api_keys', 'last_used_at', 'INTEGER')
+  // Credential lifecycle + per-credential role. These columns are security-critical:
+  // without them, the boot-time credential loader cannot read role/expiry/revocation,
+  // and every previously-issued credential stops working. Fail-fast if they cannot be added.
+  function addApiKeyColumn(col: string, type: string): void {
+    try {
+      sqlite.exec(`ALTER TABLE api_keys ADD COLUMN ${col} ${type};`)
+    } catch (e) {
+      const msg = String(e)
+      if (!msg.includes('duplicate column name')) {
+        error(
+          `[storage] CRITICAL: cannot add api_keys.${col} — credential lifecycle broken. ${msg}`,
+        )
+        throw e
+      }
+    }
+  }
+  addApiKeyColumn('key_hash', 'TEXT')
+  addApiKeyColumn('key_prefix', 'TEXT')
+  addApiKeyColumn('role', 'TEXT')
+  addApiKeyColumn('expires_at', 'INTEGER')
+  addApiKeyColumn('revoked_at', 'INTEGER')
+  addApiKeyColumn('last_used_at', 'INTEGER')
   // NOT NULL DEFAULT is safe on SQLite for pre-existing rows.
   addColumn('api_keys', 'created_by', "TEXT NOT NULL DEFAULT 'default'")
   // P3.5: audit attribution columns — stamped when a session is deleted so the

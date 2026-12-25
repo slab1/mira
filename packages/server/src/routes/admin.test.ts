@@ -58,6 +58,7 @@ beforeAll(async () => {
   mountAdminRoutes(openApp, {
     db: openDb,
     REQUIRED_TOKEN: '',
+    NO_AUTH_MODE: false,
     API_KEY_OWNERS: new Map(),
     API_KEY_CREDENTIAL_ROLES: new Map(),
     API_KEY_EXPIRES_AT: new Map(),
@@ -78,6 +79,7 @@ beforeAll(async () => {
   mountAdminRoutes(tokenApp, {
     db: tokenDb,
     REQUIRED_TOKEN: TOKEN,
+    NO_AUTH_MODE: false,
     API_KEY_OWNERS: new Map(),
     API_KEY_CREDENTIAL_ROLES: new Map(),
     API_KEY_EXPIRES_AT: new Map(),

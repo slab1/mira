@@ -34,7 +34,8 @@ export * from './knowledge.js'
 export * from './improvement.js'
 export * from './scheduler.js'
 
-import { createOwnerMemoryScope } from '../memory/scope.js'
+import { createOwnerMemoryScope, SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
+import { getSharedMemoryController } from '../memory/memory_controller.js'
 import { OnlineLearner } from './online.js'
 import { UsageLearner } from './usage.js'
 import { KnowledgeBase, type MemoryTier, type MemorySource } from './knowledge.js'
@@ -133,6 +134,83 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
   const repoRoot = resolveMiraRepoRoot(deps.rootDir)
   const knowledge = new KnowledgeBase({ bus: deps.bus, db: deps.db })
 
+  // G-35: Wire SQLite KnowledgeBase and file-based MemoryController together so
+  // writes to either system are mirrored to the other, and reads can search both.
+  const memoryController = getSharedMemoryController()
+  if (memoryController) {
+    // SQLite → file-based: when KnowledgeBase stores, also write to MemoryController files
+    knowledge.onStoreToMemoryController = async (entry) => {
+      if (entry.tier === 'episodic') {
+        await memoryController.store_experience(
+          entry.title,
+          entry.content,
+          entry.content,
+          {
+            ownerID: entry.createdBy,
+            orgID: null,
+            projectID: null,
+            workspaceID: null,
+            sessionID: null,
+          },
+          'owner',
+          {
+            provenance: entry.provenance as any,
+            confidence: entry.confidence,
+            sourceKind: entry.sourceKind as any,
+            sourceRef: entry.sourceRef,
+            createdBy: entry.createdBy,
+            evidence: entry.evidence as any,
+          },
+        )
+      } else if (entry.tier === 'semantic') {
+        await memoryController.store_fact(
+          entry.title,
+          'is',
+          entry.content,
+          {
+            ownerID: entry.createdBy,
+            orgID: null,
+            projectID: null,
+            workspaceID: null,
+            sessionID: null,
+          },
+          'owner',
+          {
+            provenance: entry.provenance as any,
+            confidence: entry.confidence,
+            sourceKind: entry.sourceKind as any,
+            sourceRef: entry.sourceRef,
+            createdBy: entry.createdBy,
+            evidence: entry.evidence as any,
+          },
+        )
+      }
+    }
+    // File-based → SQLite: when MemoryController searches, also search KnowledgeBase
+    memoryController.kb = {
+      ...(memoryController.kb || {}),
+      onRetrieveFromKnowledgeBase: async (query, tier, limit) => {
+        const results = await knowledge.retrieve(
+          { query, tier: tier as any, limit: limit ?? 8 },
+          SYSTEM_MEMORY_SCOPE,
+        )
+        return results.map((r) => ({
+          id: r.id,
+          tier: r.tier,
+          title: r.title,
+          content: r.content,
+          tags: r.tags,
+          provenance: r.provenance,
+          confidence: r.confidence,
+          sourceKind: r.sourceKind,
+          sourceRef: r.sourceRef,
+          createdBy: r.createdBy,
+          createdAt: r.createdAt,
+          score: r.score,
+        }))
+      },
+    }
+  }
   const online = new OnlineLearner({ bus: deps.bus, db: deps.db, gateway: deps.gateway })
 
   const usage = new UsageLearner({ bus: deps.bus, db: deps.db })
@@ -763,7 +841,11 @@ export function mountLearningRoutes(
       return c.json({ error: 'workspaceId must be a string or null' }, 400)
     }
     const rawBaseBranch = body.baseBranch
-    if (rawBaseBranch !== null && rawBaseBranch !== undefined && typeof rawBaseBranch !== 'string') {
+    if (
+      rawBaseBranch !== null &&
+      rawBaseBranch !== undefined &&
+      typeof rawBaseBranch !== 'string'
+    ) {
       return c.json({ error: 'baseBranch must be a string or null' }, 400)
     }
     const currentBinding = system.patching.getAssignedBinding()
@@ -771,7 +853,8 @@ export function mountLearningRoutes(
       return c.json(
         {
           ok: false,
-          error: 'Access denied: Autopilot workspace is currently bound to another owner or organization',
+          error:
+            'Access denied: Autopilot workspace is currently bound to another owner or organization',
         },
         403,
       )
@@ -792,7 +875,10 @@ export function mountLearningRoutes(
           : 400
       return c.json({ ok: false, error: result.reason ?? 'failed to assign workspace' }, status)
     }
-    system.improvement.setAssignedWorkspace(result.workspaceId, result.workspaceId ? actor : undefined)
+    system.improvement.setAssignedWorkspace(
+      result.workspaceId,
+      result.workspaceId ? actor : undefined,
+    )
     persistAssignedWorkspace({
       workspaceId: result.workspaceId,
       actor: result.workspaceId ? actor : undefined,

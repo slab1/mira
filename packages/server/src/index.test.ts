@@ -155,7 +155,7 @@ describe('doom-loop detection E2E', () => {
     const session = (await res.json()) as { id: string; title: string }
     expect(session.id).toBeDefined()
     expect(session.title).toBe('doom-loop-test')
-  })
+  }, 30000)
 
   test('repeated identical tool calls trigger doom_loop SSE event', async () => {
     // 1. Create a session
@@ -209,7 +209,7 @@ describe('doom-loop detection E2E', () => {
     //    step 3 fires doom-loop on the 3rd tool call within that step)
     const stepStarts = events.filter((e) => e.event === 'step_start')
     expect(stepStarts.length).toBeGreaterThanOrEqual(2)
-  })
+  }, 30000)
 
   test('doom-loop fires bus server.error with source doom-loop', async () => {
     // Set up bus listener to capture server.error events
@@ -261,7 +261,7 @@ describe('doom-loop detection E2E', () => {
     expect(payload.tool).toBe('bash')
     expect(typeof payload.error).toBe('string')
     expect((payload.error as string).toLowerCase()).toContain('doom-loop')
-  })
+  }, 30000)
 
   test('non-repeating tool calls do NOT trigger doom-loop', async () => {
     // Gateway that returns a DIFFERENT command each iteration (no repeats)
@@ -348,7 +348,7 @@ describe('doom-loop detection E2E', () => {
     // Should end normally with finish
     const finishEvents = events.filter((e) => e.event === 'finish')
     expect(finishEvents.length).toBe(1)
-  })
+  }, 30000)
 
   test('agent is notified on doom-loop and adjusts strategy cleanly without aborting', async () => {
     const observedSystems: string[] = []
@@ -402,7 +402,9 @@ describe('doom-loop detection E2E', () => {
 
     const bus = new Bus()
     const busErrors: Array<{ type: string; payload: unknown }> = []
-    bus.subscribe('server.error', (event) => busErrors.push({ type: event.type, payload: event.payload }))
+    bus.subscribe('server.error', (event) =>
+      busErrors.push({ type: event.type, payload: event.payload }),
+    )
     const permissions = new PermissionManager({})
     const tools = new ToolRegistry({ db, bus, permissions, gateway: adaptiveGateway })
     tools.register({

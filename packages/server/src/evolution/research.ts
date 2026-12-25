@@ -81,7 +81,7 @@ const MAX_CORROBORATED_CONFIDENCE = 0.75
 /** Corroboration bump applied when ≥2 independent sources agree on a claim. */
 const CORROBORATION_BONUS = 0.15
 /** Minimum token overlap with diagnosis evidence for a claim to validate. */
-const MIN_OVERLAP = 2
+const MIN_OVERLAP = 5
 /** Minimum token-set Jaccard for two claims to count as the SAME claim. */
 const CLAIM_SIMILARITY = 0.6
 
@@ -185,7 +185,9 @@ function jaccard(a: string, b: string): number {
  *  URLs on the same domain (or mirror prefixes) cannot count as independent
  *  corroborating sources. */
 export function normalizeOriginKey(source: string): string {
-  const raw = String(source ?? 'unknown').trim().toLowerCase()
+  const raw = String(source ?? 'unknown')
+    .trim()
+    .toLowerCase()
   if (/^https?:\/\//.test(raw)) {
     try {
       const host = new URL(raw).hostname.replace(/^www\./, '')
@@ -253,10 +255,18 @@ export class ResearchGate {
       const claimTokens = tokenize(claim)
       const overlap = claimTokens.filter((t) => diagTokens.has(t))
       const uniqueOverlap = [...new Set(overlap)]
-      const validated = uniqueOverlap.length >= MIN_OVERLAP
+      // §10: Reject claims that directly contradict the diagnosis polarity —
+      // claiming "do X" when diagnosis says "don't do X" is not validation.
+      const claimPol = claimPolarity(claim)
+      const diagPol = claimPolarity(diagnosis.cause)
+      const contradicts = claimPol !== 'neutral' && diagPol !== 'neutral' && claimPol !== diagPol
+      const validated = uniqueOverlap.length >= MIN_OVERLAP && !contradicts
       // Confidence from evidence overlap only, capped per §10 (advisory ceiling)
       const confidence = validated
-        ? Math.min(MAX_VALIDATED_CONFIDENCE, 0.3 + 0.1 * uniqueOverlap.length)
+        ? Math.min(
+            MAX_VALIDATED_CONFIDENCE,
+            0.2 + 0.1 * uniqueOverlap.length + (uniqueOverlap.length >= 5 ? 0.2 : 0),
+          )
         : 0
       out.push({
         id: item.id,
@@ -267,7 +277,9 @@ export class ResearchGate {
         validated,
         reason: validated
           ? `overlap ${uniqueOverlap.length} with diagnosis evidence`
-          : `insufficient overlap (${uniqueOverlap.length} < ${MIN_OVERLAP}) — unvalidated, advisory-excluded`,
+          : contradicts
+            ? `contradicts diagnosis polarity — rejected as validation`
+            : `insufficient overlap (${uniqueOverlap.length} < ${MIN_OVERLAP}) — unvalidated, advisory-excluded`,
         createdAt: Date.now(),
       })
     }
@@ -319,10 +331,7 @@ export class ResearchGate {
         } else if (corroborated) {
           out.push({
             ...k,
-            confidence: Math.min(
-              MAX_CORROBORATED_CONFIDENCE,
-              k.confidence + CORROBORATION_BONUS,
-            ),
+            confidence: Math.min(MAX_CORROBORATED_CONFIDENCE, k.confidence + CORROBORATION_BONUS),
             corroboratedSources: distinctSources,
             reason: `${k.reason} — corroborated by ${distinctOrigins.length} independent sources`,
           })

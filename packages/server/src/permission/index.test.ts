@@ -153,17 +153,16 @@ describe('augmentDecision (via PermissionManager.check)', () => {
     expect(deny.reason).toContain('src/secret/*')
     expect(deny.risk).toBeDefined()
 
-    // arity preserved when BashArity layer falls through (ask + destructive)
+    // arity preserved when BashArity layer falls through (destructive → deny per G-14)
     const pm2 = new PermissionManager({})
     const arity = await pm2.check({
       sessionID: 'test-sess',
       tool: 'bash',
       args: { command: 'rm -rf x' },
     })
-    expect(arity.action).toBe('ask')
+    expect(arity.action).toBe('deny')
     expect(arity.arity).toBe(2)
     expect(arity.reason).toContain('BashArity')
-    expect(arity.approvalPayload).toBeDefined()
   })
 })
 
@@ -181,9 +180,9 @@ describe('classifyBashArity / bashArityDecision', () => {
     expect(d.arity).toBe(1)
   })
 
-  test('destructive level 2 → ask with warning reason', () => {
+  test('destructive level 2 → deny with warning reason (G-14)', () => {
     const d = bashArityDecision('rm -rf node_modules')
-    expect(d.action).toBe('ask')
+    expect(d.action).toBe('deny')
     expect(d.arity).toBe(2)
     expect(d.reason).toContain('destructive')
   })
