@@ -108,6 +108,12 @@ export function resolveWorkspaceCwd(
   }
   cwd = cwd.replace(/\/+/g, '/').replace(/\/$/, '') || '/'
 
+  // Reject blocked roots (filesystem roots, /etc, credential dirs) before any
+  // stat: always 403, even if the path does not exist on this host.
+  if (isBlockedWorkspaceRoot(cwd)) {
+    return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
+  }
+
   try {
     if (!existsSync(cwd)) {
       return { ok: false, status: 404, error: `cwd not found: ${cwd}` }
@@ -125,7 +131,7 @@ export function resolveWorkspaceCwd(
     cwdReal = realpathSync(cwd)
   } catch {}
 
-  if (isBlockedWorkspaceRoot(cwd) || isBlockedWorkspaceRoot(cwdReal)) {
+  if (isBlockedWorkspaceRoot(cwdReal)) {
     return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
   }
 

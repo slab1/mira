@@ -4,7 +4,7 @@
  * credential-broker, and mount-manager maintain a strictly acyclic DAG.
  */
 
-import { resolve, sep } from 'node:path'
+import { parse, resolve } from 'node:path'
 
 const BLOCKED_WORKSPACE_PREFIXES = [
   '/etc',
@@ -37,14 +37,23 @@ const BLOCKED_CREDENTIAL_DIRS = [
 
 export function isBlockedWorkspaceRoot(absPath: string): boolean {
   const norm = resolve(absPath)
-  if (norm === '/' || norm === sep) return true
-  const lower = norm.toLowerCase()
+  // Filesystem root — POSIX '/' or a Windows drive root like 'C:\' — is never
+  // a valid workspace. parse().root === norm covers both platforms.
+  if (parse(norm).root === norm) return true
+  const lower = norm.toLowerCase().replace(/\\/g, '/')
   if (lower.includes('/.ssh') || lower.includes('/.aws')) return true
   const withSlash = lower + '/'
   if (BLOCKED_CREDENTIAL_DIRS.some((d) => withSlash.includes('/' + d + '/'))) return true
-  return BLOCKED_WORKSPACE_PREFIXES.some(
-    (prefix) => norm === prefix || norm.startsWith(prefix + sep),
-  )
+  // Check the POSIX-normalized resolved path, plus the raw POSIX form (on
+  // Windows resolve('/etc') becomes 'C:\etc', but /etc is still blocked).
+  const candidates = [lower]
+  const raw = absPath.replace(/\\/g, '/').toLowerCase()
+  if (raw.startsWith('/')) candidates.push(raw)
+  return candidates.some((c) => {
+    const clean = c.replace(/\/+$/, '') || '/'
+    if (clean === '/') return true
+    return BLOCKED_WORKSPACE_PREFIXES.some((p) => clean === p || clean.startsWith(p + '/'))
+  })
 }
 
 export class WorkspaceAuthorizationError extends Error {
