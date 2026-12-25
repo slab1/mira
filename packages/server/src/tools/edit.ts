@@ -288,9 +288,11 @@ export const patchTool = {
   needsPermission: true,
   schema: patchSchema,
   async execute({ patch, cwd }, ctx) {
-    let targetDir = cwd
-      ? join(ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd(), cwd)
-      : (ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd())
+    const baseCwd = ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd()
+    // join() would duplicate an absolute cwd argument (path.join('/a', '/b')
+    // === '/a/b'); resolve() honours it, keeping absolute cwd working on all
+    // platforms.
+    let targetDir = cwd ? (isAbsolute(cwd) ? cwd : join(baseCwd, cwd)) : baseCwd
     if (ctx.workspaceContext) {
       targetDir = confineToolPath(ctx.workspaceContext, cwd ?? '.', 'write', ctx.cwd).resolvedPath
       for (const rel of extractPatchPaths(patch)) {
