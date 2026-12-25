@@ -92,14 +92,14 @@ const writeFile = (rel: string, content: string) => {
 }
 
 describe('editCriticEnabled — both modes', () => {
-  test('defaults ON (G-01: pre-execution critic enabled by default)', () => {
-    expect(editCriticEnabled()).toBe(true)
-  })
-  test('env disables', () => {
-    process.env.MIRA_EDIT_CRITIC = '0'
+  test('defaults OFF (a model call per edit is an operator decision)', () => {
     expect(editCriticEnabled()).toBe(false)
   })
-  test('config enables explicitly', async () => {
+  test('env enables', () => {
+    process.env.MIRA_EDIT_CRITIC = '1'
+    expect(editCriticEnabled()).toBe(true)
+  })
+  test('config enables', async () => {
     await saveConfig({ compliance: { editCritic: true } }, 'project', projectDir)
     expect(editCriticEnabled()).toBe(true)
   })
@@ -112,7 +112,6 @@ describe('editCriticEnabled — both modes', () => {
 
 describe('reviewEdit', () => {
   test('skipped when disabled — no model call', async () => {
-    process.env.MIRA_EDIT_CRITIC = '0'
     seedSession('s1', 'fix login.ts')
     const p = writeFile('login.ts', 'BROKEN')
     snapshot('s1', p, 'ORIGINAL')

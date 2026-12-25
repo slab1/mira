@@ -6,7 +6,7 @@
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { applyEditWithFallback } from './edit-fallback.js'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { confineToolPath } from '../workspace/permissions.js'
 import { extractPatchPaths } from '../guardrails/index.js'
 
@@ -203,16 +203,13 @@ export async function applyUnifiedPatchJs(
     return { ok: false, stdout: '', stderr: 'No file patches found in diff', exitCode: 1 }
   }
 
-  const { resolve, sep, dirname, isAbsolute } = await import('node:path')
+  const { resolve, sep, dirname } = await import('node:path')
   const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
 
   const normTarget = resolve(targetDir)
   for (const fp of filePatches) {
-    // Strip leading a/ or b/ from diff paths, handle absolute paths correctly
-    let relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
-    relPath = relPath.replace(/^[ab]\//, '')
-
-    const filePath = isAbsolute(relPath) ? relPath : resolve(targetDir, relPath)
+    const relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
+    const filePath = resolve(targetDir, relPath)
     if (!filePath.startsWith(normTarget + sep) && filePath !== normTarget) {
       throw new Error(`Patch path "${relPath}" escapes target directory`)
     }
@@ -291,8 +288,9 @@ export const patchTool = {
   needsPermission: true,
   schema: patchSchema,
   async execute({ patch, cwd }, ctx) {
-    const baseCwd = ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd()
-    let targetDir = cwd ? (isAbsolute(cwd) ? cwd : resolve(baseCwd, cwd)) : baseCwd
+    let targetDir = cwd
+      ? join(ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd(), cwd)
+      : (ctx.cwd ?? ctx.workspaceContext?.workingDirectory ?? process.cwd())
     if (ctx.workspaceContext) {
       targetDir = confineToolPath(ctx.workspaceContext, cwd ?? '.', 'write', ctx.cwd).resolvedPath
       for (const rel of extractPatchPaths(patch)) {
