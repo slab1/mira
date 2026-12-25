@@ -12,7 +12,7 @@
     "test:1": "bun test src/routes src/eval src/patching src/compliance",
     "test:2": "bun test src/gateway src/learning src/evolution src/memory src/playbooks",
     "test:3": "bun test src/session src/tools src/workspace src/agents",
-    "test:4": "bun test src/bootstrap src/auth src/bus src/canary src/codegraph src/community src/config src/engines src/guardrails src/lsp src/mcp src/middleware src/orchestration src/permission src/providers src/repo src/research src/sandbox src/shadow src/skills src/storage src/strategic src/workflow src/index.test.ts src/self_healing.test.ts src/ws-auth.test.ts src/verification.test.ts src/token-provisioning.test.ts src/terminal-security.test.ts src/terminal-env.test.ts src/metrics.test.ts src/ws-backpressure.test.ts src/rate-limit.test.ts src/ws-events.test.ts",
+    "test:4": "bun test src/bootstrap src/auth src/bus src/canary src/codegraph src/community src/config src/engines src/guardrails src/lsp src/mcp src/middleware src/orchestration src/permission src/providers src/repo src/research src/sandbox src/shadow src/skills src/storage src/strategic src/telemetry src/workflow src/index.test.ts src/self_healing.test.ts src/ws-auth.test.ts src/verification.test.ts src/token-provisioning.test.ts src/terminal-security.test.ts src/terminal-env.test.ts src/metrics.test.ts src/ws-backpressure.test.ts src/rate-limit.test.ts src/ws-events.test.ts",
     "eval": "bun src/eval/index.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/storage/migrate.ts"
