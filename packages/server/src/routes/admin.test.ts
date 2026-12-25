@@ -51,14 +51,14 @@ async function withEnv(
 }
 
 beforeAll(async () => {
-  // Open-mode app
+  // Open-mode app (NO_AUTH_MODE=true allows open mode on all hosts when STRICT_AUTH=0)
   openDb = createDatabase(':memory:')
   await migrate(openDb)
   const openApp = new Hono<{ Variables: { requestId: string } }>()
   mountAdminRoutes(openApp, {
     db: openDb,
     REQUIRED_TOKEN: '',
-    NO_AUTH_MODE: false,
+    NO_AUTH_MODE: true,
     API_KEY_OWNERS: new Map(),
     API_KEY_CREDENTIAL_ROLES: new Map(),
     API_KEY_EXPIRES_AT: new Map(),

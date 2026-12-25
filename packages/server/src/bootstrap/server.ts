@@ -319,6 +319,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     db,
     REQUIRED_TOKEN: requiredToken,
     NO_AUTH_MODE: !requiredToken,
+    STRICT_AUTH: process.env.MIRA_STRICT_AUTH !== '0',
     API_KEY_OWNERS: apiKeys,
     API_KEY_CREDENTIAL_ROLES: credentialRoles,
     API_KEY_EXPIRES_AT: expiresAtMap,
