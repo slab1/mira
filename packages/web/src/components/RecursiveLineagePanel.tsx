@@ -43,6 +43,14 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
   const [busyAction, setBusyAction] = createSignal<string | null>(null)
   const [filter, setFilter] = createSignal<StatusFilter>('all')
   const [focusArm, setFocusArm] = createSignal('')
+  const [searchGoal, setSearchGoal] = createSignal('')
+  const [lastStepResult, setLastStepResult] = createSignal<{
+    stepId: string
+    selectedArms: string[]
+    candidateCount: number
+    bestCandidateId: string | null
+    skippedReason?: string
+  } | null>(null)
   const [selectedId, setSelectedId] = createSignal<string | null>(null)
 
   const loadLineage = async () => {
@@ -87,11 +95,26 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
   const handleRunSearchStep = async () => {
     setBusyAction('search')
     try {
+      const goal = searchGoal().trim()
       const res = await api.runBanditSearchStep({
         k: 3,
         ...(focusArm() ? { strategyArm: focusArm() } : {}),
+        ...(goal ? { goal } : {}),
       })
       setData(res)
+      if (res.stepResult) {
+        setLastStepResult({
+          stepId: res.stepResult.stepId,
+          selectedArms: Array.isArray(res.stepResult.selectedArms)
+            ? res.stepResult.selectedArms
+            : [],
+          candidateCount: Array.isArray(res.stepResult.candidates)
+            ? res.stepResult.candidates.length
+            : 0,
+          bestCandidateId: res.stepResult.bestCandidateId ?? null,
+          skippedReason: res.stepResult.skippedReason,
+        })
+      }
       if (res.stepResult?.bestCandidateId) {
         setSelectedId(res.stepResult.bestCandidateId)
         toast.success(`Search step complete — verified candidate ${res.stepResult.bestCandidateId} queued for approval`)
@@ -223,6 +246,23 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
         </div>
 
         <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+          <input
+            type="text"
+            aria-label="Bandit optimization goal"
+            placeholder="Optimization goal (optional)"
+            value={searchGoal()}
+            onInput={(e) => setSearchGoal(e.currentTarget.value)}
+            style={{
+              padding: '7px 10px',
+              'font-size': 'var(--fs-xs)',
+              background: 'var(--bg-app)',
+              color: 'var(--fg)',
+              border: '1px solid var(--border)',
+              'border-radius': 'var(--r-md)',
+              'min-height': '36px',
+              'min-width': '190px',
+            }}
+          />
           <select
             aria-label="Focus bandit strategy arm"
             value={focusArm()}
@@ -260,6 +300,40 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
           </button>
         </div>
       </div>
+
+      {/* Inline Search Step Outcome */}
+      <Show when={lastStepResult()}>
+        {(sr) => (
+          <div
+            role="status"
+            style={{
+              padding: '8px 12px',
+              background: 'var(--bg-app)',
+              border: `1px solid ${sr().bestCandidateId ? 'var(--ok-border)' : 'var(--border)'}`,
+              'border-radius': 'var(--r-md)',
+              'font-size': 'var(--fs-xs)',
+              color: 'var(--fg-muted)',
+              display: 'flex',
+              'flex-wrap': 'wrap',
+              gap: '8px',
+              'align-items': 'center',
+              'justify-content': 'space-between',
+            }}
+          >
+            <span>
+              <strong style={{ color: 'var(--fg)', 'font-family': 'var(--font-mono)' }}>
+                {sr().stepId}
+              </strong>
+              {' · '}arms: {sr().selectedArms.join(', ') || 'auto'}
+              {' · '}candidates: {sr().candidateCount}
+              {sr().bestCandidateId ? ` · best ${sr().bestCandidateId}` : ''}
+            </span>
+            <Show when={sr().skippedReason}>
+              <span style={{ color: 'var(--warn)' }}>{sr().skippedReason}</span>
+            </Show>
+          </div>
+        )}
+      </Show>
 
       {/* Error State */}
       <Show when={error()}>

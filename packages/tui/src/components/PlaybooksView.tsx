@@ -158,13 +158,13 @@ export default function PlaybooksView(props: {
                     'font-size': '11px',
                     border:
                       tab() === 'playbooks'
-                        ? '1px solid rgba(99,102,241,0.5)'
+                        ? '1px solid rgba(229,184,66,0.5)'
                         : '1px solid rgba(255,255,255,0.08)',
                     background:
                       tab() === 'playbooks'
-                        ? 'rgba(99,102,241,0.2)'
+                        ? 'rgba(229,184,66,0.2)'
                         : 'rgba(255,255,255,0.04)',
-                    color: tab() === 'playbooks' ? '#a5b4fc' : '#9ca3af',
+                    color: tab() === 'playbooks' ? '#e5b842' : '#9ca3af',
                     cursor: 'pointer',
                   }}
                 >
@@ -179,13 +179,13 @@ export default function PlaybooksView(props: {
                     'font-size': '11px',
                     border:
                       tab() === 'approvals'
-                        ? '1px solid rgba(99,102,241,0.5)'
+                        ? '1px solid rgba(229,184,66,0.5)'
                         : '1px solid rgba(255,255,255,0.08)',
                     background:
                       tab() === 'approvals'
-                        ? 'rgba(99,102,241,0.2)'
+                        ? 'rgba(229,184,66,0.2)'
                         : 'rgba(255,255,255,0.04)',
-                    color: tab() === 'approvals' ? '#a5b4fc' : '#9ca3af',
+                    color: tab() === 'approvals' ? '#e5b842' : '#9ca3af',
                     cursor: 'pointer',
                   }}
                 >
@@ -200,13 +200,13 @@ export default function PlaybooksView(props: {
                     'font-size': '11px',
                     border:
                       tab() === 'missions'
-                        ? '1px solid rgba(99,102,241,0.5)'
+                        ? '1px solid rgba(229,184,66,0.5)'
                         : '1px solid rgba(255,255,255,0.08)',
                     background:
                       tab() === 'missions'
-                        ? 'rgba(99,102,241,0.2)'
+                        ? 'rgba(229,184,66,0.2)'
                         : 'rgba(255,255,255,0.04)',
-                    color: tab() === 'missions' ? '#a5b4fc' : '#9ca3af',
+                    color: tab() === 'missions' ? '#e5b842' : '#9ca3af',
                     cursor: 'pointer',
                   }}
                 >
@@ -312,7 +312,7 @@ export default function PlaybooksView(props: {
                         <div style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>
                           <span
                             style={{
-                              color: '#a5b4fc',
+                              color: '#e5b842',
                               'font-family': 'ui-monospace, monospace',
                               'font-weight': '700',
                               'font-size': '12px',
@@ -323,7 +323,7 @@ export default function PlaybooksView(props: {
                           <span
                             style={{
                               padding: '1px 6px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               background: 'rgba(255,255,255,0.06)',
                               'font-size': '10px',
                               color: '#9ca3af',
@@ -334,7 +334,7 @@ export default function PlaybooksView(props: {
                           <span
                             style={{
                               padding: '1px 6px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               background:
                                 pb.state === 'approved'
                                   ? 'rgba(52,211,153,0.15)'
@@ -461,13 +461,13 @@ export default function PlaybooksView(props: {
                           'font-family': 'ui-monospace, monospace',
                           border:
                             selectedMissionId() === m.id
-                              ? '1px solid rgba(99,102,241,0.5)'
+                              ? '1px solid rgba(229,184,66,0.5)'
                               : '1px solid rgba(255,255,255,0.08)',
                           background:
                             selectedMissionId() === m.id
-                              ? 'rgba(99,102,241,0.2)'
+                              ? 'rgba(229,184,66,0.2)'
                               : 'rgba(255,255,255,0.03)',
-                          color: selectedMissionId() === m.id ? '#a5b4fc' : '#9ca3af',
+                          color: selectedMissionId() === m.id ? '#e5b842' : '#9ca3af',
                           cursor: 'pointer',
                         }}
                       >

@@ -184,7 +184,7 @@ export default function QuestionView(props: Props) {
             style={{
               'font-size': '12px',
               'font-weight': '700',
-              color: '#c4b5fd',
+              color: '#e5b842',
               'letter-spacing': '0.04em',
             }}
           >
@@ -200,10 +200,10 @@ export default function QuestionView(props: Props) {
                     style={{
                       'font-size': '11px',
                       'font-weight': '700',
-                      color: '#c4b5fd',
+                      color: '#e5b842',
                       background: '#2e1065',
                       padding: '2px 7px',
-                      'border-radius': '999px',
+                      'border-radius': '6px',
                     }}
                   >
                     {question.header}

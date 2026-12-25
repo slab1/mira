@@ -1,5 +1,6 @@
 import {
   createSignal,
+  ErrorBoundary,
   onMount,
   Show,
   onCleanup,
@@ -346,6 +347,7 @@ export default function App() {
   const loadPaletteFiles = async (force = false) => {
     const activeSess = store.state.sessions.find((s) => s.id === store.state.currentId)
     const cwd = activeSess?.cwd?.trim() || store.selectedWorkspacePath().trim() || undefined
+    if (!cwd) return
     if (!force && paletteFiles().length > 0) return
     try {
       const res = await api.getWorkspaceTreePage({ cwd, limit: 400, includeDirs: false })
@@ -602,76 +604,170 @@ export default function App() {
     </div>
   )
 
-  return (
-    <Show
-      when={authState() !== 'checking'}
-      fallback={loadingSplash}
-    >
-      <Show
-        when={authState() === 'authorized'}
-        fallback={
-          <AuthGate
-            onReady={() => {
-              authRejected = false
-              setAuthState('authorized')
-              void bootWorkspace(true)
-            }}
-          />
-        }
+  const renderCrashFallback = (err: unknown, reset: () => void) => {
+    const message =
+      err instanceof Error ? err.message || String(err) : String(err ?? 'Unknown error')
+    const stack = err instanceof Error && err.stack ? err.stack : ''
+    const details = stack ? `${message}\n\n${stack}` : message
+    return (
+      <div
+        role="alert"
+        style={{
+          height: '100dvh',
+          width: '100vw',
+          display: 'grid',
+          'place-items': 'center',
+          padding: '20px',
+          background: 'var(--bg-app)',
+          color: 'var(--fg)',
+        }}
       >
-        <LazyBoundary
-          label="Mira workspace"
-          fullHeight
-          fallback={loadingSplash}
+        <div
+          style={{
+            width: 'min(520px, calc(100vw - 40px))',
+            padding: '24px',
+            border: '1px solid var(--border-strong)',
+            'border-radius': '12px',
+            background: 'var(--bg-canvas)',
+            'box-shadow': 'var(--shadow-pop)',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '12px',
+          }}
         >
-          <MiraGoldLayout store={store} settings={settings} />
-        </LazyBoundary>
-      <SettingsPanel
-        store={settings}
-        open={settingsOpen()}
-        initialTab={settingsTab()}
-        onClose={() => {
-          setSettingsOpen(false)
-          setSettingsTab(undefined)
-        }}
-      />
-      <CommandPalette
-        settings={settings}
-        store={store}
-        files={paletteFiles()}
-        open={paletteOpen()}
-        initialQuery={paletteInitialQuery()}
-        onClose={() => {
-          setPaletteOpen(false)
-          setPaletteInitialQuery('')
-        }}
-        onInsert={handlePaletteInsert}
-        onOpenTrace={() => setTraceOpen(true)}
-        onOpenHelp={() => setHelpOpen(true)}
-      />
-      <HelpOverlay
-        open={helpOpen()}
-        onClose={() => setHelpOpen(false)}
-        settings={settings}
-        onSelectCommand={handlePaletteInsert}
-      />
-      <TraceViewer
-        sessionID={store.state.currentId}
-        open={traceOpen()}
-        onClose={() => setTraceOpen(false)}
-      />
-      <ConnectModal
-        open={connectOpen()}
-        onClose={() => setConnectOpen(false)}
-        initialProvider={connectProvider()}
-        settings={settings}
-      />
-      <MeModal
-        open={meOpen()}
-        onClose={() => setMeOpen(false)}
-      />
-      <ToastViewport />
+          <div style={{ 'font-size': '16px', 'font-weight': '700', color: 'var(--danger)' }}>
+            Mira hit an unexpected error
+          </div>
+          <div style={{ 'font-size': '13px', color: 'var(--fg-muted)', 'line-height': '1.5' }}>
+            Something went wrong while rendering this view. Try again or reload the page.
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: '10px 12px',
+              'border-radius': '8px',
+              border: '1px solid var(--border)',
+              background: 'var(--bg-surface)',
+              color: 'var(--fg)',
+              'font-family': 'var(--font-mono)',
+              'font-size': '12px',
+              'white-space': 'pre-wrap',
+              'word-break': 'break-word',
+              'max-height': '180px',
+              overflow: 'auto',
+            }}
+          >
+            {message}
+          </pre>
+          <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'margin-top': '4px' }}>
+            <button
+              type="button"
+              class="btn btn-primary"
+              onClick={() => reset()}
+              aria-label="Try again"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              class="btn"
+              onClick={() => window.location.reload()}
+              aria-label="Reload page"
+            >
+              Reload page
+            </button>
+            <button
+              type="button"
+              class="btn"
+              onClick={() => {
+                try {
+                  void navigator.clipboard?.writeText(details)
+                } catch {
+                  // ignore clipboard failure in restricted iframes
+                }
+              }}
+              aria-label="Copy error details"
+            >
+              Copy details
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <ErrorBoundary fallback={renderCrashFallback}>
+      <Show
+        when={authState() !== 'checking'}
+        fallback={loadingSplash}
+      >
+        <Show
+          when={authState() === 'authorized'}
+          fallback={
+            <AuthGate
+              onReady={() => {
+                authRejected = false
+                setAuthState('authorized')
+                void bootWorkspace(true)
+              }}
+            />
+          }
+        >
+          <LazyBoundary
+            label="Mira workspace"
+            fullHeight
+            fallback={loadingSplash}
+          >
+            <MiraGoldLayout store={store} settings={settings} />
+          </LazyBoundary>
+        <SettingsPanel
+          store={settings}
+          open={settingsOpen()}
+          initialTab={settingsTab()}
+          onClose={() => {
+            setSettingsOpen(false)
+            setSettingsTab(undefined)
+          }}
+        />
+        <CommandPalette
+          settings={settings}
+          store={store}
+          files={paletteFiles()}
+          open={paletteOpen()}
+          initialQuery={paletteInitialQuery()}
+          onClose={() => {
+            setPaletteOpen(false)
+            setPaletteInitialQuery('')
+          }}
+          onInsert={handlePaletteInsert}
+          onOpenTrace={() => setTraceOpen(true)}
+          onOpenHelp={() => setHelpOpen(true)}
+        />
+        <HelpOverlay
+          open={helpOpen()}
+          onClose={() => setHelpOpen(false)}
+          settings={settings}
+          onSelectCommand={handlePaletteInsert}
+        />
+        <TraceViewer
+          sessionID={store.state.currentId}
+          open={traceOpen()}
+          onClose={() => setTraceOpen(false)}
+        />
+        <ConnectModal
+          open={connectOpen()}
+          onClose={() => setConnectOpen(false)}
+          initialProvider={connectProvider()}
+          settings={settings}
+        />
+        <MeModal
+          open={meOpen()}
+          onClose={() => setMeOpen(false)}
+        />
+        <ToastViewport />
+        </Show>
       </Show>
-    </Show>
+    </ErrorBoundary>
   )
 }

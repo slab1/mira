@@ -263,11 +263,11 @@ export default function ExportView(props: Props) {
                   'border-radius': '6px',
                   border:
                     format() === 'md'
-                      ? '1px solid rgba(99,102,241,0.5)'
+                      ? '1px solid rgba(229,184,66,0.5)'
                       : '1px solid rgba(255,255,255,0.12)',
                   background:
-                    format() === 'md' ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.04)',
-                  color: format() === 'md' ? '#a5b4fc' : '#9ca3af',
+                    format() === 'md' ? 'rgba(229,184,66,0.16)' : 'rgba(255,255,255,0.04)',
+                  color: format() === 'md' ? '#e5b842' : '#9ca3af',
                   cursor: 'pointer',
                   'font-size': '12px',
                   'font-weight': format() === 'md' ? '700' : '500',
@@ -282,11 +282,11 @@ export default function ExportView(props: Props) {
                   'border-radius': '6px',
                   border:
                     format() === 'json'
-                      ? '1px solid rgba(99,102,241,0.5)'
+                      ? '1px solid rgba(229,184,66,0.5)'
                       : '1px solid rgba(255,255,255,0.12)',
                   background:
-                    format() === 'json' ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.04)',
-                  color: format() === 'json' ? '#a5b4fc' : '#9ca3af',
+                    format() === 'json' ? 'rgba(229,184,66,0.16)' : 'rgba(255,255,255,0.04)',
+                  color: format() === 'json' ? '#e5b842' : '#9ca3af',
                   cursor: 'pointer',
                   'font-size': '12px',
                   'font-weight': format() === 'json' ? '700' : '500',
@@ -319,9 +319,9 @@ export default function ExportView(props: Props) {
               style={{
                 padding: '6px 12px',
                 'border-radius': '6px',
-                border: '1px solid rgba(99,102,241,0.35)',
-                background: copied() ? 'rgba(52,211,153,0.18)' : 'rgba(99,102,241,0.15)',
-                color: copied() ? '#6ee7b7' : '#a5b4fc',
+                border: '1px solid rgba(229,184,66,0.40)',
+                background: copied() ? 'rgba(52,211,153,0.18)' : 'rgba(229,184,66,0.14)',
+                color: copied() ? '#6ee7b7' : '#e5b842',
                 cursor: !content() || loading() ? 'not-allowed' : 'pointer',
                 'font-size': '12px',
                 'font-weight': '600',
@@ -337,8 +337,8 @@ export default function ExportView(props: Props) {
               style={{
                 padding: '6px 12px',
                 'border-radius': '6px',
-                border: '1px solid rgba(99,102,241,0.5)',
-                background: downloaded() ? 'rgba(52,211,153,0.18)' : 'rgba(99,102,241,0.85)',
+                border: '1px solid rgba(229,184,66,0.5)',
+                background: downloaded() ? 'rgba(52,211,153,0.18)' : '#e5b842',
                 color: downloaded() ? '#6ee7b7' : 'white',
                 cursor: !content() || loading() ? 'not-allowed' : 'pointer',
                 'font-size': '12px',

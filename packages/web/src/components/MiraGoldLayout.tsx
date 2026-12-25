@@ -45,6 +45,7 @@ import {
   WORK_SUBTAB_ITEMS,
   loadWorkbenchState,
   saveWorkbenchState,
+  nextWorkbenchState,
   resolveRightInspectorState,
   type WorkSubTabId,
   type WorkbenchState,
@@ -350,6 +351,25 @@ export function MiraGoldLayout(props: {
     setWorkbench(next.workbench)
     saveWorkbenchState(next.workbench)
     setShowActivity(next.activityOpen)
+    if (next.workbench.open || next.activityOpen) {
+      setIsRightSidebarOpen(false)
+    }
+  }
+  const toggleRightSidebar = () => {
+    setIsRightSidebarOpen((prev) => {
+      const next = !prev
+      if (next) {
+        if (workbench().open) {
+          const closedWb = nextWorkbenchState(workbench(), undefined, false)
+          setWorkbench(closedWb)
+          saveWorkbenchState(closedWb)
+        }
+        if (showActivity()) {
+          setShowActivity(false)
+        }
+      }
+      return next
+    })
   }
   const toggleWorkbench = (tab?: WorkbenchTab, forceOpen?: boolean) => {
     applyInspectorState(
@@ -731,12 +751,17 @@ export function MiraGoldLayout(props: {
   })
 
   const ensureSearchFiles = async () => {
-    const cwdKey = activeWorkspaceCwd() ?? '__default__'
-    if (searchFilesLoading() || searchFilesCwd() === cwdKey) return
+    const cwd = activeWorkspaceCwd()?.trim()
+    if (!cwd) {
+      setSearchFiles([])
+      setSearchFilesCwd(null)
+      return
+    }
+    if (searchFilesLoading() || searchFilesCwd() === cwd) return
     setSearchFilesLoading(true)
     try {
       const res = await api.getWorkspaceTreePage({
-        cwd: activeWorkspaceCwd(),
+        cwd,
         limit: 500,
         includeDirs: false,
       })
@@ -744,7 +769,7 @@ export function MiraGoldLayout(props: {
         ? res.files.filter((f) => !f.isDir).map((f) => f.path)
         : []
       setSearchFiles(files)
-      setSearchFilesCwd(cwdKey)
+      setSearchFilesCwd(cwd)
     } catch {
       // Keep prior files if workspace tree fails
     } finally {
@@ -1021,14 +1046,14 @@ export function MiraGoldLayout(props: {
         height: '100%',
       }}
     >
-      {/* UNDERLINE SEGMENTED SUBTAB BAR (Zero Pill Clutter) */}
+      {/* UNDERLINE SEGMENTED SUBTAB BAR (Compact Chrome, Zero Pill Clutter) */}
       <div
         role="tablist"
         aria-label="Work workspace tools"
         style={{
           display: 'flex',
-          gap: '4px',
-          padding: '0 12px',
+          gap: '2px',
+          padding: '0 10px',
           'border-bottom': '1px solid var(--border)',
           background: 'var(--bg-app)',
           'flex-shrink': '0',
@@ -1047,15 +1072,16 @@ export function MiraGoldLayout(props: {
                 aria-selected={active()}
                 onClick={() => setActiveSubTab(tab.id as any)}
                 style={{
-                  padding: '10px 14px',
+                  padding: '7px 11px',
+                  'min-height': '34px',
                   background: 'transparent',
                   border: 'none',
                   'border-bottom': active() ? '2px solid var(--accent)' : '2px solid transparent',
                   color: active() ? 'var(--accent)' : 'var(--fg-muted)',
                   'font-weight': active() ? '700' : '500',
-                  'font-size': '12.5px',
+                  'font-size': '12px',
                   cursor: 'pointer',
-                  transition: 'all 0.15s ease',
+                  transition: 'color 0.15s ease, border-color 0.15s ease',
                   'white-space': 'nowrap',
                 }}
               >
@@ -1151,6 +1177,7 @@ export function MiraGoldLayout(props: {
                     </span>
                     <button
                       type="button"
+                      class="btn-touch"
                       aria-label="Close sessions drawer"
                       onClick={() => setShowSessions(false)}
                       style={{
@@ -2634,13 +2661,13 @@ export function MiraGoldLayout(props: {
                       top: '-4px',
                       right: '-4px',
                       background: 'var(--danger)',
-                      color: 'var(--on-accent)',
+                      color: '#ffffff',
                       'font-size': '10px',
                       'font-weight': '800',
                       'min-width': '16px',
                       height: '16px',
                       padding: '0 4px',
-                      'border-radius': '999px',
+                      'border-radius': '5px',
                       display: 'grid',
                       'place-items': 'center',
                       border: '2px solid var(--bg-app)',
@@ -2657,7 +2684,7 @@ export function MiraGoldLayout(props: {
               <button
                 type="button"
                 class="mira-header-icon-btn"
-                onClick={() => setIsRightSidebarOpen((v) => !v)}
+                onClick={toggleRightSidebar}
                 aria-label="Toggle System Overview panel"
                 aria-expanded={isRightSidebarOpen() ? 'true' : 'false'}
                 title="System Overview & Activity"
@@ -3033,6 +3060,7 @@ export function MiraGoldLayout(props: {
                 </span>
                 <button
                   type="button"
+                  class="btn-touch"
                   onClick={() => setIsRightSidebarOpen(false)}
                   aria-label="Close System Overview"
                   style={{

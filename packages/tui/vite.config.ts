@@ -64,7 +64,9 @@ function miraPortFallback(): string {
 
 // Dev-server API target: MIRA_DEV_API (full URL) or MIRA_DEV_PORT (port only).
 const API_TARGET =
-  process.env.MIRA_DEV_API ?? `http://127.0.0.1:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
+  process.env.MIRA_DEV_API && !process.env.MIRA_DEV_API.includes('example.com')
+    ? process.env.MIRA_DEV_API
+    : `http://127.0.0.1:${process.env.MIRA_DEV_PORT ?? miraPortFallback()}`
 
 const IS_HOSTED_PREVIEW = Boolean(
   process.env.DISABLE_HMR === 'true' ||

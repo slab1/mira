@@ -215,6 +215,19 @@ export function WorkspaceExplorer(props: {
   })
 
   const fetchTreeAndGit = async (cursor?: string | null) => {
+    const targetCwd = props.cwd?.trim() || untrack(activeCwd)?.trim() || ''
+    if (!targetCwd) {
+      setEntries([])
+      setTruncated(false)
+      setNextCursor(null)
+      setIsGitRepo(false)
+      setGitBranch(null)
+      setGitFiles({})
+      setTreeError('')
+      setTreeLoading(false)
+      setLoadingMore(false)
+      return
+    }
     const isAppend = Boolean(cursor)
     if (isAppend) {
       setLoadingMore(true)
@@ -224,7 +237,7 @@ export function WorkspaceExplorer(props: {
     }
     try {
       const treeRes = await api.getWorkspaceTreePage({
-        cwd: props.cwd || undefined,
+        cwd: targetCwd,
         cursor: cursor ?? undefined,
         limit: 300,
         includeDirs: true,
@@ -263,7 +276,7 @@ export function WorkspaceExplorer(props: {
 
     if (!isAppend) {
       try {
-        const gitRes = await api.getWorkspaceGitStatus(props.cwd || undefined)
+        const gitRes = await api.getWorkspaceGitStatus(targetCwd)
         setIsGitRepo(Boolean(gitRes.isGitRepo))
         setGitBranch(gitRes.branch ?? null)
         setGitFiles(gitRes.files ?? {})

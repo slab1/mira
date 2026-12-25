@@ -21,7 +21,7 @@ export const border = {
   single: '1px solid',
   double: '2px solid',
   rounded: '8px',
-  pill: '999px',
+  pill: '6px',
   card: '10px',
   modal: '12px',
 } as const
@@ -41,61 +41,60 @@ export const zinc = {
   950: '#09090b',
 } as const
 
-// ── Violet accent ───────────────────────────────────────────────
-export const violet = {
-  50: '#f5f3ff',
-  100: '#ede9fe',
-  200: '#ddd6fe',
-  300: '#c4b5fd',
-  400: '#a78bfa',
-  500: '#8b5cf6',
-  600: '#7c3aed',
-  700: '#6d28d9',
-  800: '#5b21b6',
-  900: '#4c1d95',
+// ── Metallic Gold accent ────────────────────────────────────────
+export const gold = {
+  200: '#fcebb3',
+  300: '#f5d061',
+  400: '#e5b842',
+  500: '#d4af37',
+  600: '#b38f24',
+  soft: 'rgba(229,184,66,0.14)',
+  border: 'rgba(229,184,66,0.45)',
+  onAccent: '#07090e',
 } as const
 
 // ── Semantic ────────────────────────────────────────────────────
 export const semantic = {
-  ok: { bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.25)', fg: '#6ee7b7', solid: '#10b981' },
-  warn: { bg: 'rgba(251,191,36,0.12)', border: 'rgba(251,191,36,0.25)', fg: '#fcd34d', solid: '#f59e0b' },
-  danger: { bg: 'rgba(239,68,68,0.12)', border: 'rgba(239,68,68,0.25)', fg: '#fca5a5', solid: '#ef4444' },
-  info: { bg: 'rgba(99,102,241,0.12)', border: 'rgba(99,102,241,0.25)', fg: '#a5b4fc', solid: '#6366f1' },
+  ok: { bg: 'rgba(52,211,153,0.12)', border: 'rgba(52,211,153,0.38)', fg: '#34d399', solid: '#10b981' },
+  warn: { bg: 'rgba(251,191,36,0.12)', border: 'rgba(251,191,36,0.38)', fg: '#fbbf24', solid: '#f59e0b' },
+  danger: { bg: 'rgba(248,113,113,0.12)', border: 'rgba(248,113,113,0.42)', fg: '#f87171', solid: '#ef4444' },
+  info: { bg: 'rgba(229,184,66,0.14)', border: 'rgba(229,184,66,0.45)', fg: '#e5b842', solid: '#d4af37' },
 } as const
 
-// ── Surface ─────────────────────────────────────────────────────
+// ── Surface (Obsidian ramp) ─────────────────────────────────────
 export const surface = {
-  bg: '#0a0a0f',
-  card: 'rgba(255,255,255,0.02)',
-  cardHover: 'rgba(255,255,255,0.04)',
-  cardActive: 'rgba(99,102,241,0.12)',
-  border: 'rgba(255,255,255,0.08)',
-  borderStrong: 'rgba(255,255,255,0.12)',
-  overlay: 'rgba(0,0,0,0.7)',
-  input: 'rgba(0,0,0,0.28)',
+  bg: '#07090e',
+  canvas: '#0b0e17',
+  card: '#101522',
+  cardHover: '#161d2f',
+  cardActive: 'rgba(229,184,66,0.14)',
+  border: '#1e253a',
+  borderStrong: '#2b3552',
+  overlay: 'rgba(0,0,0,0.72)',
+  input: '#07090e',
 } as const
 
 // ── Typography ──────────────────────────────────────────────────
 export const font = {
-  mono: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  sans: 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial',
-  display: 'ui-sans-serif, system-ui, sans-serif',
+  mono: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+  sans: "'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial",
+  display: "'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif",
 } as const
 
 export const text = {
-  xs: '10px',
-  sm: '11px',
-  base: '12px',
-  md: '13px',
+  xs: '10.5px',
+  sm: '11.5px',
+  base: '12.5px',
+  md: '13.5px',
   lg: '14px',
   xl: '16px',
 } as const
 
 // ── Focus ───────────────────────────────────────────────────────
 export const focus = {
-  ring: '0 0 0 2px rgba(99,102,241,0.5)',
-  border: '1px solid rgba(99,102,241,0.5)',
-  bg: 'rgba(99,102,241,0.08)',
+  ring: '0 0 0 3px rgba(229,184,66,0.35)',
+  border: '1px solid rgba(229,184,66,0.45)',
+  bg: 'rgba(229,184,66,0.08)',
 } as const
 
 // ── NO_COLOR / TERM=dumb detection ──────────────────────────────

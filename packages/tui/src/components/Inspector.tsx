@@ -301,10 +301,10 @@ export default function Inspector(props: {
                         gap: '1px',
                         'border-radius': '6px',
                         border: active()
-                          ? '1px solid rgba(99,102,241,0.35)'
+                          ? '1px solid rgba(229,184,66,0.40)'
                           : '1px solid transparent',
-                        background: active() ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.04)',
-                        color: active() ? '#a5b4fc' : '#9ca3af',
+                        background: active() ? 'rgba(229,184,66,0.16)' : 'rgba(255,255,255,0.04)',
+                        color: active() ? '#e5b842' : '#9ca3af',
                         cursor: 'pointer',
                         'font-size': '10px',
                         'font-weight': '600',
@@ -318,11 +318,11 @@ export default function Inspector(props: {
                             'font-size': '8px',
                             'font-weight': '700',
                             padding: '0 3px',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background: active()
-                              ? 'rgba(99,102,241,0.30)'
-                              : 'rgba(99,102,241,0.18)',
-                            color: '#c4b5fd',
+                              ? 'rgba(229,184,66,0.30)'
+                              : 'rgba(229,184,66,0.16)',
+                            color: '#e5b842',
                             'line-height': '1.2',
                           }}
                         >
@@ -372,10 +372,10 @@ export default function Inspector(props: {
                       padding: '5px 6px',
                       'border-radius': '6px',
                       border: active()
-                        ? '1px solid rgba(99,102,241,0.35)'
+                        ? '1px solid rgba(229,184,66,0.40)'
                         : '1px solid transparent',
-                      background: active() ? 'rgba(99,102,241,0.18)' : 'transparent',
-                      color: active() ? '#a5b4fc' : '#9ca3af',
+                      background: active() ? 'rgba(229,184,66,0.16)' : 'transparent',
+                      color: active() ? '#e5b842' : '#9ca3af',
                       cursor: 'pointer',
                       'font-size': '11px',
                       'font-weight': active() ? '700' : '500',
@@ -391,9 +391,9 @@ export default function Inspector(props: {
                       <span
                         style={{
                           padding: '1px 5px',
-                          'border-radius': '999px',
-                          background: active() ? 'rgba(99,102,241,0.25)' : 'rgba(255,255,255,0.08)',
-                          color: active() ? '#c4b5fd' : '#9ca3af',
+                          'border-radius': '6px',
+                          background: active() ? 'rgba(229,184,66,0.30)' : 'rgba(255,255,255,0.08)',
+                          color: active() ? '#e5b842' : '#9ca3af',
                           'font-size': '10px',
                           'font-weight': '700',
                         }}
@@ -488,7 +488,7 @@ export default function Inspector(props: {
                     padding: '2px 7px',
                     'font-size': '11px',
                     border: '1px solid rgba(255,255,255,0.12)',
-                    'border-radius': '999px',
+                    'border-radius': '6px',
                     background: 'rgba(255,255,255,0.06)',
                     color: '#9ca3af',
                     cursor: 'pointer',
@@ -502,7 +502,7 @@ export default function Inspector(props: {
               <div
                 style={{
                   height: '6px',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   background: 'rgba(255,255,255,0.08)',
                   overflow: 'hidden',
                   'margin-bottom': '8px',
@@ -513,7 +513,7 @@ export default function Inspector(props: {
                   style={{
                     width: `${progress()}%`,
                     height: '100%',
-                    background: 'rgba(99,102,241,0.9)',
+                    background: '#e5b842',
                     transition: 'width 0.2s',
                   }}
                 />
@@ -638,10 +638,10 @@ export default function Inspector(props: {
                 style={{
                   'font-size': '10px',
                   padding: '1px 7px',
-                  'border-radius': '999px',
-                  background: 'rgba(99,102,241,0.15)',
-                  color: '#a5b4fc',
-                  border: '1px solid rgba(99,102,241,0.25)',
+                  'border-radius': '6px',
+                  background: 'rgba(229,184,66,0.14)',
+                  color: '#e5b842',
+                  border: '1px solid rgba(229,184,66,0.30)',
                 }}
               >
                 {toolsLoading() ? '…' : tools().length}
@@ -654,7 +654,7 @@ export default function Inspector(props: {
                   padding: '2px 7px',
                   'font-size': '11px',
                   border: '1px solid rgba(255,255,255,0.12)',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   background: 'rgba(255,255,255,0.06)',
                   color: '#9ca3af',
                   cursor: 'pointer',
@@ -834,9 +834,9 @@ export default function Inspector(props: {
                   'margin-top': '8px',
                   padding: '9px 11px',
                   'border-radius': '8px',
-                  background: 'rgba(99,102,241,0.10)',
-                  border: '1px solid rgba(99,102,241,0.25)',
-                  color: '#a5b4fc',
+                  background: 'rgba(229,184,66,0.10)',
+                  border: '1px solid rgba(229,184,66,0.30)',
+                  color: '#e5b842',
                   'font-size': '11px',
                 }}
               >
@@ -877,7 +877,7 @@ export default function Inspector(props: {
                     >
                       <span
                         style={{
-                          color: '#a5b4fc',
+                          color: '#e5b842',
                           'font-family': 'ui-monospace, monospace',
                           'font-size': '10px',
                         }}
@@ -925,7 +925,7 @@ export default function Inspector(props: {
                     padding: '2px 7px',
                     'font-size': '11px',
                     border: '1px solid rgba(255,255,255,0.12)',
-                    'border-radius': '999px',
+                    'border-radius': '6px',
                     background: 'rgba(255,255,255,0.06)',
                     color: '#9ca3af',
                     cursor: 'pointer',
@@ -1103,15 +1103,15 @@ export default function Inspector(props: {
                                       padding: '4px 10px',
                                       'font-size': '11px',
                                       border: '1px solid rgba(255,255,255,0.12)',
-                                      'border-radius': '999px',
+                                      'border-radius': '6px',
                                       'margin-left': 'auto',
                                       flex: 'none',
                                       background: group.messageID
-                                        ? 'rgba(99,102,241,0.15)'
+                                        ? 'rgba(229,184,66,0.14)'
                                         : 'rgba(255,255,255,0.06)',
-                                      color: group.messageID ? '#a5b4fc' : '#e5e7eb',
+                                      color: group.messageID ? '#e5b842' : '#e5e7eb',
                                       'border-color': group.messageID
-                                        ? 'rgba(99,102,241,0.35)'
+                                        ? 'rgba(229,184,66,0.40)'
                                         : 'rgba(255,255,255,0.12)',
                                       'font-weight': '600',
                                       cursor: groupReverting() ? 'not-allowed' : 'pointer',
@@ -1201,7 +1201,7 @@ export default function Inspector(props: {
                                               padding: '4px 8px',
                                               'font-size': '11px',
                                               border: '1px solid rgba(255,255,255,0.12)',
-                                              'border-radius': '999px',
+                                              'border-radius': '6px',
                                               background: 'rgba(255,255,255,0.06)',
                                               color: '#9ca3af',
                                               cursor: 'pointer',
@@ -1370,7 +1370,7 @@ export default function Inspector(props: {
                   padding: '2px 7px',
                   'font-size': '11px',
                   border: '1px solid rgba(255,255,255,0.12)',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   background: 'rgba(255,255,255,0.06)',
                   color: '#9ca3af',
                   cursor: 'pointer',
@@ -1445,14 +1445,14 @@ export default function Inspector(props: {
                                   'font-size': '10px',
                                   'font-weight': '700',
                                   padding: '1px 6px',
-                                  'border-radius': '999px',
+                                  'border-radius': '6px',
                                   background:
                                     f.severity === 'critical'
                                       ? 'rgba(239,68,68,0.15)'
                                       : f.severity === 'major'
                                         ? 'rgba(251,191,36,0.15)'
                                         : f.severity === 'minor'
-                                          ? 'rgba(99,102,241,0.15)'
+                                          ? 'rgba(229,184,66,0.14)'
                                           : 'rgba(255,255,255,0.06)',
                                   color:
                                     f.severity === 'critical'
@@ -1460,7 +1460,7 @@ export default function Inspector(props: {
                                       : f.severity === 'major'
                                         ? '#fbbf24'
                                         : f.severity === 'minor'
-                                          ? '#a5b4fc'
+                                          ? '#e5b842'
                                           : '#9ca3af',
                                   border: `1px solid ${f.severity === 'critical' ? 'rgba(239,68,68,0.25)' : f.severity === 'major' ? 'rgba(251,191,36,0.25)' : 'rgba(255,255,255,0.08)'}`,
                                 }}
@@ -1524,7 +1524,7 @@ export default function Inspector(props: {
                               padding: '4px 8px',
                               'font-size': '11px',
                               border: '1px solid rgba(255,255,255,0.12)',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               background: 'rgba(255,255,255,0.06)',
                               color: '#9ca3af',
                               cursor: resolving() ? 'not-allowed' : 'pointer',
@@ -1573,7 +1573,7 @@ export default function Inspector(props: {
                   padding: '2px 7px',
                   'font-size': '11px',
                   border: '1px solid rgba(255,255,255,0.12)',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   background: 'rgba(255,255,255,0.06)',
                   color: '#9ca3af',
                   cursor: 'pointer',
@@ -1683,7 +1683,7 @@ export default function Inspector(props: {
                                     'font-size': '10px',
                                     'font-weight': '700',
                                     padding: '1px 6px',
-                                    'border-radius': '999px',
+                                    'border-radius': '6px',
                                     background:
                                       job.status === 'running'
                                         ? 'rgba(251,191,36,0.15)'
@@ -1777,7 +1777,7 @@ export default function Inspector(props: {
                                   padding: '4px 8px',
                                   'font-size': '11px',
                                   border: '1px solid rgba(255,255,255,0.12)',
-                                  'border-radius': '999px',
+                                  'border-radius': '6px',
                                   background: 'rgba(255,255,255,0.06)',
                                   color: '#e5e7eb',
                                   cursor: cancelling() ? 'not-allowed' : 'pointer',

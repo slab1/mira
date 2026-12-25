@@ -615,20 +615,6 @@ export default function SettingsView(props: {
       else if (['read', 'write', 'edit', 'glob', 'grep', 'patch'].includes(tool)) args = { path }
       else if (tool === 'webfetch') args = { url: path }
       else args = { path }
-      // Use fetch directly for guardrails check (not in tui rpc yet, fallback to /guardrails/check)
-      const res = await fetch(`${rpc as unknown as { baseUrl?: () => string }}`, {
-        method: 'GET',
-      }).catch(() => null)
-      void res
-      // Try via rpc if available, else direct fetch
-      const base = (() => {
-        try {
-          return (rpc as unknown as { baseUrl?: string }).baseUrl ? '' : ''
-        } catch {
-          return ''
-        }
-      })()
-      void base
       // Use generic fetch to /guardrails/check
       const token = (() => {
         try {
@@ -863,10 +849,10 @@ export default function SettingsView(props: {
                       padding: '6px 10px',
                       'border-radius': '6px',
                       border: active()
-                        ? '1px solid rgba(99,102,241,0.35)'
+                        ? '1px solid rgba(229,184,66,0.40)'
                         : '1px solid transparent',
-                      background: active() ? 'rgba(99,102,241,0.18)' : 'transparent',
-                      color: active() ? '#a5b4fc' : '#9ca3af',
+                      background: active() ? 'rgba(229,184,66,0.16)' : 'transparent',
+                      color: active() ? '#e5b842' : '#9ca3af',
                       cursor: 'pointer',
                       'font-size': '12px',
                       'font-weight': active() ? '700' : '500',
@@ -1407,11 +1393,11 @@ export default function SettingsView(props: {
                                 'border-radius': '6px',
                                 border:
                                   theme() === choice
-                                    ? '1px solid rgba(99,102,241,0.5)'
+                                    ? '1px solid rgba(229,184,66,0.5)'
                                     : '1px solid rgba(255,255,255,0.12)',
                                 background:
-                                  theme() === choice ? 'rgba(99,102,241,0.18)' : 'rgba(0,0,0,0.18)',
-                                color: theme() === choice ? '#a5b4fc' : '#9ca3af',
+                                  theme() === choice ? 'rgba(229,184,66,0.16)' : 'rgba(0,0,0,0.18)',
+                                color: theme() === choice ? '#e5b842' : '#9ca3af',
                                 'font-size': '12px',
                                 'font-weight': theme() === choice ? '700' : '500',
                                 cursor: 'pointer',
@@ -1451,8 +1437,8 @@ export default function SettingsView(props: {
                       style={{
                         padding: '7px 14px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
-                        background: 'rgba(99,102,241,0.85)',
+                        border: '1px solid rgba(229,184,66,0.5)',
+                        background: '#e5b842',
                         color: 'white',
                         cursor: props.store.saving() ? 'not-allowed' : 'pointer',
                         'font-size': '12px',
@@ -1690,11 +1676,11 @@ export default function SettingsView(props: {
                       style={{
                         padding: '6px 12px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
+                        border: '1px solid rgba(229,184,66,0.5)',
                         background:
                           !provName().trim() || !provKey().trim()
                             ? 'rgba(255,255,255,0.06)'
-                            : 'rgba(99,102,241,0.85)',
+                            : '#e5b842',
                         color:
                           !provName().trim() || !provKey().trim()
                             ? 'rgba(255,255,255,0.35)'
@@ -1804,7 +1790,7 @@ export default function SettingsView(props: {
                                         <span
                                           style={{
                                             padding: '1px 6px',
-                                            'border-radius': '999px',
+                                            'border-radius': '6px',
                                             'font-size': '10px',
                                             'font-weight': '700',
                                             background:
@@ -1873,7 +1859,7 @@ export default function SettingsView(props: {
                                   <span
                                     style={{
                                       padding: '1px 6px',
-                                      'border-radius': '999px',
+                                      'border-radius': '6px',
                                       'font-size': '10px',
                                       'font-weight': '700',
                                       background:
@@ -1982,10 +1968,10 @@ export default function SettingsView(props: {
                       style={{
                         padding: '7px 12px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
+                        border: '1px solid rgba(229,184,66,0.5)',
                         background: !permTool().trim()
                           ? 'rgba(255,255,255,0.06)'
-                          : 'rgba(99,102,241,0.85)',
+                          : '#e5b842',
                         color: !permTool().trim() ? 'rgba(255,255,255,0.35)' : 'white',
                         cursor: !permTool().trim() ? 'not-allowed' : 'pointer',
                         'font-size': '12px',
@@ -2420,10 +2406,10 @@ export default function SettingsView(props: {
                       style={{
                         padding: '6px 12px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
+                        border: '1px solid rgba(229,184,66,0.5)',
                         background: !mcpName().trim()
                           ? 'rgba(255,255,255,0.06)'
-                          : 'rgba(99,102,241,0.85)',
+                          : '#e5b842',
                         color: !mcpName().trim() ? 'rgba(255,255,255,0.35)' : 'white',
                         cursor: !mcpName().trim() ? 'not-allowed' : 'pointer',
                         'font-size': '12px',
@@ -2500,14 +2486,14 @@ export default function SettingsView(props: {
                           <span
                             style={{
                               padding: '1px 6px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               'font-size': '10px',
                               'font-weight': '600',
                               background: a.custom
-                                ? 'rgba(99,102,241,0.15)'
+                                ? 'rgba(229,184,66,0.14)'
                                 : 'rgba(255,255,255,0.06)',
-                              color: a.custom ? '#a5b4fc' : '#9ca3af',
-                              border: `1px solid ${a.custom ? 'rgba(99,102,241,0.25)' : 'rgba(255,255,255,0.08)'}`,
+                              color: a.custom ? '#e5b842' : '#9ca3af',
+                              border: `1px solid ${a.custom ? 'rgba(229,184,66,0.30)' : 'rgba(255,255,255,0.08)'}`,
                             }}
                           >
                             {a.custom ? 'custom' : 'built-in'}
@@ -2515,7 +2501,7 @@ export default function SettingsView(props: {
                           <span
                             style={{
                               padding: '1px 6px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               'font-size': '10px',
                               'font-weight': '600',
                               background:
@@ -2578,7 +2564,7 @@ export default function SettingsView(props: {
                                   'font-family': 'ui-monospace, monospace',
                                   'font-size': '10px',
                                   padding: '2px 7px',
-                                  'border-radius': '999px',
+                                  'border-radius': '6px',
                                   border: '1px solid rgba(255,255,255,0.08)',
                                   background: 'rgba(0,0,0,0.18)',
                                   color: '#9ca3af',
@@ -2715,7 +2701,7 @@ export default function SettingsView(props: {
                           <span
                             style={{
                               padding: '1px 6px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               'font-size': '10px',
                               background: 'rgba(255,255,255,0.06)',
                               color: '#9ca3af',
@@ -2908,8 +2894,8 @@ export default function SettingsView(props: {
                       style={{
                         padding: '7px 14px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
-                        background: 'rgba(99,102,241,0.85)',
+                        border: '1px solid rgba(229,184,66,0.5)',
+                        background: '#e5b842',
                         color: 'white',
                         cursor: props.store.saving() ? 'not-allowed' : 'pointer',
                         'font-size': '12px',

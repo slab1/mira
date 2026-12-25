@@ -17,6 +17,8 @@
  *      for human sign-off — never auto-promoting or fabricating unverified passes.
  */
 
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
@@ -24,6 +26,7 @@ import type { WorkspaceManager } from '../workspace/manager.js'
 import { VariantWorkspace } from '../patching/governance/variant.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import { buildCandidatePatch } from './candidate.js'
+import { isProtectedControlPlanePath } from './control-plane.js'
 import type { CandidateSynthesizer, EvolutionCoordinator } from './coordinator.js'
 import { BoundedLoopContextManager, type BoundedLoopContextResult } from './context-budget.js'
 import { investigate } from './diagnosis.js'
@@ -76,6 +79,8 @@ export interface SearchStepOptions {
   budgetTokens?: number
   strategyArm?: string
   epochId?: string
+  goal?: string
+  targetFile?: string
   requireRealExecution?: boolean
   candidates?: SearchCandidateInput[]
 }
@@ -748,42 +753,63 @@ export class BanditSearchEngine {
           createdAt: n.createdAt,
         }))
 
-      for (const arm of chosenArms) {
-        const def = DEFAULT_BANDIT_ARMS.find((d) => d.armId === arm.armId)
-        const targetFile = def?.defaultTargetFile ?? 'packages/server/src/evolution/proposal.ts'
-        const observed = {
-          failure: `Optimize ${arm.label} from ${activeBase.id} (depth ${activeBase.depth}): ${arm.description}\nLINEAGE CONTEXT:\n${contextStats.compactedDigest}`,
-          evidence: {
-            armId: arm.armId,
-            activeBaseId: activeBase.id,
-            compactedDigest: contextStats.compactedDigest,
-          } as unknown as JsonValue,
-          timestamp: Date.now(),
-          source: 'bandit_search',
+      const customGoal = typeof opts.goal === 'string' ? opts.goal.trim().slice(0, 400) : ''
+      const customTarget = (() => {
+        if (typeof opts.targetFile !== 'string') return ''
+        const norm = opts.targetFile.trim().split('\\').join('/').replace(/^\.\//, '')
+        if (!norm || norm.startsWith('/') || norm.includes('\0') || norm.split('/').includes('..')) {
+          return ''
         }
-        const diagnosis = investigate(observed, { candidateFiles: [targetFile] })
-        const proposal = propose(diagnosis, `bandit:${arm.armId}`)
-        try {
-          const synth = await activeSynthesizer({
-            observed,
-            diagnosis,
-            proposal,
-            priorFailures: siblingDeadEnds as unknown as import('../memory-evolution/evolution-memory.js').EvolutionMemoryEntry[],
-            usefulResearch: [],
-            repoRoot,
-          })
-          if (synth && typeof synth.patch === 'string' && synth.patch.trim().length > 0) {
-            candidateInputs.push({
-              strategyArm: arm.armId,
-              title: `Gen ${activeBase.depth + 1}: ${arm.label}`,
-              targetFile: synth.changedFiles[0] ?? targetFile,
-              patch: synth.patch,
-              summary:
-                synth.rationale ??
-                `${arm.description} (synthesized from ${activeBase.id} depth ${activeBase.depth})`,
-            })
+        if (isProtectedControlPlanePath(norm)) return ''
+        return existsSync(resolve(repoRoot, norm)) ? norm : ''
+      })()
+
+      const synthesized = await Promise.all(
+        chosenArms.map(async (arm): Promise<SearchCandidateInput | null> => {
+          const def = DEFAULT_BANDIT_ARMS.find((d) => d.armId === arm.armId)
+          const targetFile =
+            customTarget || def?.defaultTargetFile || 'packages/server/src/evolution/proposal.ts'
+          const goalPrefix = customGoal ? `Goal: ${customGoal}\n` : ''
+          const observed = {
+            failure: `${goalPrefix}Optimize ${arm.label} from ${activeBase.id} (depth ${activeBase.depth}): ${arm.description}\nLINEAGE CONTEXT:\n${contextStats.compactedDigest}`,
+            evidence: {
+              armId: arm.armId,
+              activeBaseId: activeBase.id,
+              ...(customGoal ? { goal: customGoal } : {}),
+              compactedDigest: contextStats.compactedDigest,
+            } as unknown as JsonValue,
+            timestamp: Date.now(),
+            source: 'bandit_search',
           }
-        } catch {}
+          const diagnosis = investigate(observed, { candidateFiles: [targetFile] })
+          const proposal = propose(diagnosis, `bandit:${arm.armId}`)
+          try {
+            const synth = await activeSynthesizer({
+              observed,
+              diagnosis,
+              proposal,
+              priorFailures:
+                siblingDeadEnds as unknown as import('../memory-evolution/evolution-memory.js').EvolutionMemoryEntry[],
+              usefulResearch: [],
+              repoRoot,
+            })
+            if (synth && typeof synth.patch === 'string' && synth.patch.trim().length > 0) {
+              return {
+                strategyArm: arm.armId,
+                title: `Gen ${activeBase.depth + 1}: ${arm.label}`,
+                targetFile: synth.changedFiles[0] ?? targetFile,
+                patch: synth.patch,
+                summary:
+                  synth.rationale ??
+                  `${arm.description} (synthesized from ${activeBase.id} depth ${activeBase.depth})`,
+              }
+            }
+          } catch {}
+          return null
+        }),
+      )
+      for (const item of synthesized) {
+        if (item) candidateInputs.push(item)
       }
     }
 
@@ -797,7 +823,7 @@ export class BanditSearchEngine {
         bestCandidateId: null,
         skippedReason: activeSynthesizer
           ? 'Candidate synthesizer returned no valid unified diffs for the selected strategy arms'
-          : 'No candidate synthesizer configured (set MIRA_EVOLUTION_SYNTHESIZE=1) and no candidate patches supplied; refusal to fabricate unverified patches',
+          : 'No candidate synthesizer configured (check MIRA_EVOLUTION_SYNTHESIZE / gateway provider credentials) and no candidate patches supplied; refusal to fabricate unverified patches',
         contextStats,
         createdAt: Date.now(),
       }

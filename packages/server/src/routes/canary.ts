@@ -23,6 +23,8 @@
 import type { Hono } from 'hono'
 import type { CanaryManager } from '../canary/canary.js'
 import { roleAtLeast, type Role } from '../auth/roles.js'
+import { VariantWorkspace } from '../patching/governance/variant.js'
+import type { WorkspaceManager } from '../workspace/manager.js'
 
 export interface CanaryRouteDeps {
   manager: CanaryManager
@@ -36,6 +38,22 @@ export interface CanaryRouteDeps {
   resolveOwner?: (token: string) => string | undefined
   resolveRole?: (token: string) => Role
   bearerOf?: (header?: string) => string
+  governance?: {
+    get: (id: string) => Promise<{
+      id?: string
+      patchId?: string
+      painPointId?: string
+      kind?: string
+      severity?: string
+      score?: number
+      targetFile?: string | null
+      change?: string | null
+      reason?: string
+      state?: string
+    } | null>
+  }
+  repoRoot?: string
+  workspaceManager?: WorkspaceManager
 }
 
 export function mountCanaryRoutes(
@@ -44,6 +62,14 @@ export function mountCanaryRoutes(
 ) {
   const manager = deps.manager ?? deps.canary
   if (!manager) throw new Error('CanaryManager required for mountCanaryRoutes')
+  const variantWorkspace =
+    deps.repoRoot || deps.workspaceManager
+      ? new VariantWorkspace({
+          rootDir: deps.repoRoot,
+          workspaceManager: deps.workspaceManager,
+        })
+      : null
+  const activeVariantsByCanary = new Map<string, string>()
 
   app.use('/canary/*', async (c, next) => {
     if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') {
@@ -142,11 +168,50 @@ export function mountCanaryRoutes(
       typeof minWindowRaw === 'number' && Number.isFinite(minWindowRaw) && minWindowRaw >= 0
         ? Math.floor(minWindowRaw)
         : undefined
+    const proposalId =
+      typeof body?.['proposalId'] === 'string' ? (body['proposalId'] as string).trim() : ''
+    let variantRoot: string | undefined
+    let materializedProposalId: string | undefined
+    if (proposalId && deps.governance) {
+      const proposal = await deps.governance.get(proposalId).catch(() => null)
+      if (!proposal) {
+        return c.json({ error: `proposal ${proposalId} not found` }, 404)
+      }
+      if (proposal.state === 'REJECTED' || proposal.state === 'ROLLED_BACK') {
+        return c.json(
+          { error: `cannot start canary for proposal ${proposalId} in state ${proposal.state}` },
+          409,
+        )
+      }
+      if (variantWorkspace && proposal.targetFile && proposal.change) {
+        const mat = await variantWorkspace.materialize(proposalId, {
+          id: proposal.patchId ?? proposalId,
+          painPointId: (proposal.painPointId as never) ?? 'unknown',
+          kind: (proposal.kind as never) ?? 'engine',
+          targetFile: proposal.targetFile,
+          reason: proposal.reason ?? `canary proposal ${proposalId}`,
+          change: proposal.change,
+          verification: 'bun test',
+          severity: (proposal.severity as never) ?? 'medium',
+          score: proposal.score ?? 0,
+          createdAt: Date.now(),
+        })
+        if (mat.candidate?.dir) {
+          variantRoot = mat.candidate.dir
+          materializedProposalId = proposalId
+        }
+      }
+    }
     try {
       const out = manager.startCanary(candidateId, traffic, duration, {
         ...(minSamples !== undefined ? { minSamples } : {}),
         ...(minWindowMs !== undefined ? { minWindowMs } : {}),
+        ...(proposalId ? { proposalId } : {}),
+        ...(variantRoot ? { variantRoot } : {}),
       })
+      if (materializedProposalId) {
+        activeVariantsByCanary.set(out.canaryId, materializedProposalId)
+      }
       return c.json({
         ok: true,
         canaryId: out.canaryId,
@@ -156,6 +221,7 @@ export function mountCanaryRoutes(
         traffic: out.traffic,
         startedAt: out.startedAt,
         expiresAt: out.expiresAt,
+        variantRegistered: Boolean(variantRoot),
         lane: 'canary',
         vs: 'default',
         monitor: 'Bus+metrics+gateway every 60s',
@@ -163,11 +229,28 @@ export function mountCanaryRoutes(
         timestamp: Date.now(),
       })
     } catch (e) {
+      if (materializedProposalId && variantWorkspace) {
+        try {
+          variantWorkspace.dispose(materializedProposalId)
+        } catch {}
+      }
       const msg = String((e as Error)?.message ?? e)
       if (msg.includes('not found')) return c.json({ error: msg }, 404)
       return c.json({ error: msg.slice(0, 500) }, 500)
     }
   })
+
+  const resolveEvaluation = (id: string, status: string) => {
+    if (status === 'promoted' || status === 'rolledback') {
+      const recorded = manager.getRecordedEvaluation?.(id)
+      if (recorded) return recorded
+    }
+    try {
+      return manager.evaluate(id)
+    } catch {
+      return null
+    }
+  }
 
   // ── GET /canary ────────────────────────────────────────────────────
   app.get('/canary', (c) => {
@@ -187,13 +270,7 @@ export function mountCanaryRoutes(
       baseline: r.baseline,
       metrics: manager.getMetrics(r.canaryId).slice(-1)[0] ?? r.baseline,
       attribution: manager.getAttribution(r.canaryId),
-      evaluation: (() => {
-        try {
-          return manager.evaluate(r.canaryId)
-        } catch {
-          return null
-        }
-      })(),
+      evaluation: resolveEvaluation(r.canaryId, r.status),
     }))
     return c.json({
       ok: true,
@@ -213,13 +290,7 @@ export function mountCanaryRoutes(
     const metrics = manager.getMetrics(id)
     const health = manager.getMonitorStatus(id)
     const attribution = manager.getAttribution(id)
-    const evaluation = (() => {
-      try {
-        return manager.evaluate(id)
-      } catch {
-        return null
-      }
-    })()
+    const evaluation = resolveEvaluation(id, rec.status)
     return c.json({
       ok: true,
       canary: {
@@ -252,6 +323,13 @@ export function mountCanaryRoutes(
     if (!rec) return c.json({ error: 'not found', id }, 404)
     try {
       const res = await manager.promote(id)
+      const trackedProposal = activeVariantsByCanary.get(id)
+      if (trackedProposal && variantWorkspace) {
+        try {
+          variantWorkspace.dispose(trackedProposal)
+        } catch {}
+        activeVariantsByCanary.delete(id)
+      }
       return c.json({
         ok: true,
         id,
@@ -277,6 +355,13 @@ export function mountCanaryRoutes(
     if (!rec) return c.json({ error: 'not found', id }, 404)
     try {
       const res = await manager.rollback(id)
+      const trackedProposal = activeVariantsByCanary.get(id)
+      if (trackedProposal && variantWorkspace) {
+        try {
+          variantWorkspace.dispose(trackedProposal)
+        } catch {}
+        activeVariantsByCanary.delete(id)
+      }
       return c.json({
         ok: true,
         id,

@@ -15,7 +15,7 @@
  * | 7 | Operational procedures | Implemented | registered in index.ts |
  * | 8 | Migration strategy | Implemented | additive |
  * | 9 | Rollback strategy | Implemented | rollback() |
- * | 10 | Known limitations | Implemented | mock upgrade; brio probe opportunistic |
+ * | 10 | Known limitations | Implemented | verified artifact upgrade; brio probe opportunistic |
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'

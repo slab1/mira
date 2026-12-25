@@ -60,6 +60,7 @@ export interface CanaryRecord {
   executesCandidate?: boolean
   auto?: boolean
   pendingAction?: 'promote' | 'rollback' | null
+  proposalId?: string
 }
 
 export interface CanaryPersistedSample {
@@ -622,6 +623,52 @@ export class CanaryManager {
     return this.lastRecoveryReport
   }
 
+  private deriveBaseline(startedAt: number): CanaryMetrics {
+    const baseline: CanaryMetrics = {
+      success: 0.87,
+      errors: 0,
+      regression: 0.04,
+      latency: 12000,
+      cost: 0.18,
+      timestamp: startedAt,
+    }
+    try {
+      if (this.metrics) {
+        let totalReqs = 0
+        let errReqs = 0
+        for (const [k, v] of this.metrics.httpRequestsTotal) {
+          const count = Number(v) || 0
+          totalReqs += count
+          if (k.endsWith(' 500') || k.endsWith(' 502') || k.endsWith(' 503') || k.includes(' 5')) {
+            errReqs += count
+          }
+        }
+        if (totalReqs > 0) {
+          baseline.success = Math.round(Math.max(0, Math.min(1, 1 - errReqs / totalReqs)) * 1000) / 1000
+          baseline.errors = Math.round(errReqs * 10) / 10
+        }
+        const d = this.metrics.durationsByRoute
+        if (d && d.size > 0) {
+          let sumSec = 0
+          let cnt = 0
+          for (const [key, buckets] of d) {
+            const s = this.metrics.durationSumByRoute.get(key) ?? 0
+            const c = buckets.reduce((a, b) => a + b, 0)
+            if (c > 0) {
+              sumSec += s
+              cnt += c
+            }
+          }
+          if (cnt > 0) {
+            const avgMs = Math.round((sumSec / cnt) * 1000)
+            if (avgMs > 0 && avgMs < 120000) baseline.latency = avgMs
+          }
+        }
+      }
+    } catch {}
+    return baseline
+  }
+
   /**
    * startCanary(candidateId, trafficPercent=5, durationMs=24h): {canaryId, candidateVersion, traffic, startedAt}
    * Routes 5% traffic via SubgatewayRegistry lane canary vs default, monitors success/errors/regression/latency/cost,
@@ -636,6 +683,8 @@ export class CanaryManager {
       minSamples?: number
       minWindowMs?: number
       executesCandidate?: boolean
+      proposalId?: string
+      variantRoot?: string
     },
   ): {
     canaryId: string
@@ -659,15 +708,7 @@ export class CanaryManager {
     const expiresAt = startedAt + dur
     const auto = opts?.auto === true || process.env.MIRA_CANARY_AUTO === '1'
 
-    // Baseline snapshot per §16: success 0.87, regression 0.04, latency 12000, cost 0.18
-    const baseline: CanaryMetrics = {
-      success: 0.87,
-      errors: 0,
-      regression: 0.04,
-      latency: 12000,
-      cost: 0.18,
-      timestamp: startedAt,
-    }
+    const baseline = this.deriveBaseline(startedAt)
 
     const record: CanaryRecord = {
       canaryId,
@@ -686,8 +727,12 @@ export class CanaryManager {
       executesCandidate: opts?.executesCandidate ?? true,
       auto,
       pendingAction: null,
+      ...(opts?.proposalId ? { proposalId: opts.proposalId } : {}),
     }
     this.canaries.set(canaryId, record)
+    if (opts?.variantRoot) {
+      this.registerVariant(canaryId, opts.variantRoot)
+    }
 
     // Start monitor polling (Bus + metrics + gateway every 60s) with baseline
     try {
@@ -898,6 +943,7 @@ export class CanaryManager {
         rec.pendingAction = null
         this.persistRecord(rec)
       }
+      this.unregisterVariant(id)
       return res
     } catch (err) {
       if (rec && rec.status === 'promoting') {
@@ -929,6 +975,7 @@ export class CanaryManager {
         rec.pendingAction = null
         this.persistRecord(rec)
       }
+      this.unregisterVariant(id)
       return res
     } catch (err) {
       if (rec && rec.status === 'rolling_back') {
@@ -942,6 +989,10 @@ export class CanaryManager {
 
   evaluate(id: string): ReturnType<CanaryPromoter['evaluate']> {
     return this.promoter.evaluate(id)
+  }
+
+  getRecordedEvaluation(id: string): ReturnType<CanaryPromoter['getRecordedEvaluation']> {
+    return this.promoter.getRecordedEvaluation(id)
   }
 
   getMetrics(id: string): ReturnType<CanaryMonitor['getMetrics']> {

@@ -263,14 +263,21 @@ export class CanaryMonitor {
               latency = Math.round((latency * 0.9 + avgMs * 0.1) * 10) / 10
           }
         }
-        // error proxy: 5xx count in httpRequestsTotal
+        // success & error proxy from measured httpRequestsTotal
+        let totalReqs = 0
         let errCount = 0
         for (const [k, v] of this.metrics.httpRequestsTotal) {
+          const count = Number(v) || 0
+          totalReqs += count
           if (k.endsWith(' 500') || k.endsWith(' 502') || k.endsWith(' 503') || k.includes(' 5')) {
-            errCount += v as number
+            errCount += count
           }
         }
         if (errCount > 0) errors = Math.max(errors, errCount * 0.1)
+        if (totalReqs > 0) {
+          const reqSuccessRate = Math.max(0, Math.min(1, 1 - errCount / totalReqs))
+          success = Math.round((success * 0.7 + reqSuccessRate * 0.3) * 1000) / 1000
+        }
       }
     } catch {}
 

@@ -2129,6 +2129,8 @@ export function mountEvolutionRoutes(
         typeof body?.budgetTokens === 'number' ? Math.max(128, body.budgetTokens) : undefined,
       strategyArm: typeof body?.strategyArm === 'string' ? body.strategyArm : undefined,
       epochId: typeof body?.epochId === 'string' ? body.epochId.slice(0, 80) : undefined,
+      goal: typeof body?.goal === 'string' ? body.goal.slice(0, 400) : undefined,
+      targetFile: typeof body?.targetFile === 'string' ? body.targetFile.slice(0, 300) : undefined,
       candidates: sanitizedCandidates,
       requireRealExecution: true,
     })

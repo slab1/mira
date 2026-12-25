@@ -15,7 +15,7 @@
  * | 7 | Operational procedures | Implemented | registered in index.ts |
  * | 8 | Migration strategy | Implemented | additive |
  * | 9 | Rollback strategy | Implemented | rollback() |
- * | 10 | Known limitations | Implemented | mock upgrade |
+ * | 10 | Known limitations | Implemented | verified artifact upgrade; todowrite benchmark |
  */
 
 import { runInternalTool } from '../tools/internal-call.js'
@@ -138,6 +138,9 @@ export class PlanningEngine implements MiraEngine {
     const iterations = 3
     const checksPerIteration = 3
     let passes = 0
+    let decompositionPasses = 0
+    let transitionPasses = 0
+    let guardPasses = 0
     for (let i = 0; i < iterations; i++) {
       // 1. Validate & execute initial multi-step plan
       try {
@@ -166,7 +169,10 @@ export class PlanningEngine implements MiraEngine {
             BENCH_CTX,
             'planning',
           )) as { ok?: boolean; count?: number }
-          if (res?.ok === true && res.count === 2) passes++
+          if (res?.ok === true && res.count === 2) {
+            passes++
+            decompositionPasses++
+          }
         }
       } catch {}
 
@@ -197,7 +203,10 @@ export class PlanningEngine implements MiraEngine {
             BENCH_CTX,
             'planning',
           )) as { ok?: boolean; count?: number }
-          if (res?.ok === true && res.count === 2) passes++
+          if (res?.ok === true && res.count === 2) {
+            passes++
+            transitionPasses++
+          }
         }
       } catch {}
 
@@ -217,12 +226,30 @@ export class PlanningEngine implements MiraEngine {
         )
       } catch {
         passes++
+        guardPasses++
       }
     }
 
     const totalChecks = iterations * checksPerIteration
     const latencyMs = Math.max(1, Math.round((Date.now() - t0) / iterations))
     const successRate = Math.round((passes / totalChecks) * 1000) / 1000
+    const checks = [
+      {
+        name: 'plan_decomposition',
+        passed: decompositionPasses === iterations,
+        detail: `${decompositionPasses}/${iterations} multi-step plan executions passed`,
+      },
+      {
+        name: 'step_transition',
+        passed: transitionPasses === iterations,
+        detail: `${transitionPasses}/${iterations} active-step transitions passed`,
+      },
+      {
+        name: 'concurrent_in_progress_guard',
+        passed: guardPasses === iterations,
+        detail: `${guardPasses}/${iterations} invariant guards rejected dual active tasks`,
+      },
+    ]
     return {
       id: this.id,
       version: this.version,
@@ -234,8 +261,9 @@ export class PlanningEngine implements MiraEngine {
         measured: true,
         unavailable: false,
         iterations,
-        checks: totalChecks,
+        checksCount: totalChecks,
         passes,
+        checks,
       } as unknown as JsonValue,
     }
   }

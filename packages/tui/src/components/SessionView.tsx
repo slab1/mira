@@ -201,8 +201,8 @@ function MessageView(props: {
         gap: '4px',
         padding: '8px 10px',
         'border-radius': '8px',
-        background: isUser() ? 'rgba(99,102,241,0.12)' : 'rgba(255,255,255,0.04)',
-        border: isUser() ? '1px solid rgba(99,102,241,0.25)' : '1px solid rgba(255,255,255,0.08)',
+        background: isUser() ? 'rgba(229,184,66,0.12)' : 'rgba(255,255,255,0.04)',
+        border: isUser() ? '1px solid rgba(229,184,66,0.30)' : '1px solid rgba(255,255,255,0.08)',
         margin: '6px 0',
       }}
       role="article"
@@ -238,9 +238,9 @@ function MessageView(props: {
                 padding: '2px 6px',
                 'font-size': '10px',
                 border: '1px solid rgba(255,255,255,0.12)',
-                'border-radius': '999px',
+                'border-radius': '6px',
                 background: 'rgba(255,255,255,0.06)',
-                color: '#a5b4fc',
+                color: '#e5b842',
                 cursor: 'pointer',
               }}
             >
@@ -263,7 +263,7 @@ function MessageView(props: {
             display: 'inline-block',
             width: '8px',
             height: '14px',
-            background: '#a5b4fc',
+            background: '#e5b842',
             'margin-left': '2px',
             'vertical-align': 'text-bottom',
           }}
@@ -364,7 +364,7 @@ function ActivityTimeline(props: { messages: Message[] }) {
                   style={{
                     'font-size': '10px',
                     padding: '1px 5px',
-                    'border-radius': '999px',
+                    'border-radius': '6px',
                     background: isNoColor
                       ? 'transparent'
                       : t.status === 'running'
@@ -646,13 +646,13 @@ export default function SessionView(props: Props) {
           'flex-direction': 'column',
           gap: space.sm,
           border: isActive('sidebar')
-            ? '1px solid rgba(99,102,241,0.45)'
+            ? '1px solid rgba(229,184,66,0.45)'
             : `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
-          background: isActive('sidebar') ? 'rgba(99,102,241,0.06)' : surface.card,
+          background: isActive('sidebar') ? 'rgba(229,184,66,0.06)' : surface.card,
           overflow: 'hidden',
-          'box-shadow': isActive('sidebar') ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+          'box-shadow': isActive('sidebar') ? '0 0 0 1px rgba(229,184,66,0.14)' : 'none',
           transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
         }}
         role="complementary"
@@ -672,9 +672,9 @@ export default function SessionView(props: Props) {
             style={{
               padding: '4px 10px',
               'border-radius': '6px',
-              border: '1px solid rgba(99,102,241,0.5)',
-              background: 'rgba(99,102,241,0.15)',
-              color: '#a5b4fc',
+              border: '1px solid rgba(229,184,66,0.5)',
+              background: 'rgba(229,184,66,0.14)',
+              color: '#e5b842',
               cursor: 'pointer',
               'font-size': text.base,
               'font-weight': '600',
@@ -738,12 +738,12 @@ export default function SessionView(props: Props) {
                     'border-radius': '8px',
                     cursor: 'pointer',
                     background: isSelected()
-                      ? 'rgba(99,102,241,0.18)'
+                      ? 'rgba(229,184,66,0.16)'
                       : isFocused()
                         ? 'rgba(255,255,255,0.06)'
                         : 'transparent',
                     border: isSelected()
-                      ? '1px solid rgba(99,102,241,0.35)'
+                      ? '1px solid rgba(229,184,66,0.40)'
                       : isFocused()
                         ? '1px solid rgba(255,255,255,0.12)'
                         : '1px solid transparent',
@@ -763,8 +763,8 @@ export default function SessionView(props: Props) {
                         transform: 'translateY(-50%)',
                         width: '3px',
                         height: '60%',
-                        'border-radius': '999px',
-                        background: 'rgba(99,102,241,0.6)',
+                        'border-radius': '6px',
+                        background: 'rgba(229,184,66,0.6)',
                       }}
                       aria-hidden="true"
                     />
@@ -978,14 +978,14 @@ export default function SessionView(props: Props) {
           'flex-direction': 'column',
           gap: '4px',
           border: isActive('messages')
-            ? '1px solid rgba(99,102,241,0.45)'
+            ? '1px solid rgba(229,184,66,0.45)'
             : `1px solid ${surface.border}`,
           'border-radius': '10px',
           padding: '10px',
-          background: isActive('messages') ? 'rgba(99,102,241,0.04)' : surface.card,
+          background: isActive('messages') ? 'rgba(229,184,66,0.05)' : surface.card,
           overflow: 'hidden',
           position: 'relative',
-          'box-shadow': isActive('messages') ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+          'box-shadow': isActive('messages') ? '0 0 0 1px rgba(229,184,66,0.14)' : 'none',
           transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
         }}
         role="main"
@@ -1022,7 +1022,7 @@ export default function SessionView(props: Props) {
                 style={{
                   'font-size': '10px',
                   padding: '1px 5px',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   background: 'rgba(255,255,255,0.06)',
                   border: '1px solid rgba(255,255,255,0.08)',
                 }}
@@ -1054,7 +1054,7 @@ export default function SessionView(props: Props) {
                 flex: '1',
                 padding: '6px 8px',
                 'border-radius': '6px',
-                border: '1px solid rgba(99,102,241,0.35)',
+                border: '1px solid rgba(229,184,66,0.40)',
                 background: 'rgba(0,0,0,0.28)',
                 color: '#e5e7eb',
                 'font-size': text.base,
@@ -1124,7 +1124,7 @@ export default function SessionView(props: Props) {
                 <div
                   data-msg-idx={globalIdx()}
                   style={{
-                    outline: isFocused() ? '1px solid rgba(99,102,241,0.35)' : 'none',
+                    outline: isFocused() ? '1px solid rgba(229,184,66,0.40)' : 'none',
                     'border-radius': '8px',
                   }}
                 >
@@ -1189,7 +1189,7 @@ export default function SessionView(props: Props) {
                   width: '6px',
                   height: '6px',
                   'border-radius': '999px',
-                  background: '#a5b4fc',
+                  background: '#e5b842',
                 }}
               />
               <span
@@ -1197,7 +1197,7 @@ export default function SessionView(props: Props) {
                   width: '6px',
                   height: '6px',
                   'border-radius': '999px',
-                  background: '#a5b4fc',
+                  background: '#e5b842',
                 }}
               />
               <span
@@ -1205,7 +1205,7 @@ export default function SessionView(props: Props) {
                   width: '6px',
                   height: '6px',
                   'border-radius': '999px',
-                  background: '#a5b4fc',
+                  background: '#e5b842',
                 }}
               />
             </div>
@@ -1267,10 +1267,10 @@ export default function SessionView(props: Props) {
               left: '50%',
               transform: 'translateX(-50%)',
               padding: '6px 12px',
-              'border-radius': '999px',
-              background: 'rgba(99,102,241,0.9)',
-              color: 'white',
-              border: '1px solid rgba(99,102,241,0.5)',
+              'border-radius': '6px',
+              background: '#e5b842',
+              color: '#07090e',
+              border: '1px solid rgba(229,184,66,0.5)',
               'font-size': text.sm,
               'font-weight': '600',
               cursor: 'pointer',
@@ -1291,8 +1291,8 @@ export default function SessionView(props: Props) {
               gap: '6px',
               padding: '8px 10px',
               'border-radius': '8px',
-              background: 'rgba(99,102,241,0.08)',
-              border: '1px solid rgba(99,102,241,0.18)',
+              background: 'rgba(229,184,66,0.08)',
+              border: '1px solid rgba(229,184,66,0.16)',
               'margin-top': '8px',
             }}
             role="status"
@@ -1303,7 +1303,7 @@ export default function SessionView(props: Props) {
                 style={{
                   'font-size': text.sm,
                   'font-weight': '700',
-                  color: '#a5b4fc',
+                  color: '#e5b842',
                   'letter-spacing': '0.04em',
                 }}
               >

@@ -129,6 +129,10 @@ import { mountResearchRoutes } from '../routes/research.js'
 import { mountReviewRoutes } from '../routes/review.js'
 import { mountBranchRoutes } from '../routes/branches.js'
 import { mountCheckpointRoutes } from '../routes/checkpoints.js'
+import { expandApiKey, expandEnv as expandProviderEnv } from '../providers/auth.js'
+import { isLocalProviderId, isLocalBaseUrl } from '../gateway/models.js'
+import { getVariantRouter } from '../patching/governance/traffic.js'
+import { getVariantScope } from '../patching/governance/variant-scope.js'
 /** Auto-canary hook: set inside main() when MIRA_CANARY_AUTO_START=1 (Phase 5 automation) */
 let canaryStartAfterPromote: ((affectedEngine: string) => { canaryId: string } | null) | null = null
 /** Late-bound ShadowMira: constructed in the Phase 4 block, after mountEvolutionRoutes
@@ -1204,17 +1208,17 @@ async function main() {
     // the coordinator existed; bind both now so proposals and transitions reach it.
     learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
     learning.improvement.setCoordinator(evolutionMount.coordinator)
-    // Opt-in: let the coordinator draft its own candidate diff from a diagnosis.
+    // Let the coordinator and bandit search draft candidate diffs unless explicitly disabled.
     // Output is validated (suspected files only, no control-plane paths, size cap)
     // and still passes every gate, shadow verification and governance below.
-    if (process.env.MIRA_EVOLUTION_SYNTHESIZE === '1') {
+    if (process.env.MIRA_EVOLUTION_SYNTHESIZE !== '0') {
       const synth = createLlmCandidateSynthesizer({
         gateway,
         model: process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
       })
       evolutionMount.coordinator.setCandidateSynthesizer(synth)
       evolutionMount.banditSearch?.setCandidateSynthesizer(synth)
-      log('evolution candidate synthesizer enabled (MIRA_EVOLUTION_SYNTHESIZE=1)')
+      log('evolution candidate synthesizer enabled (MIRA_EVOLUTION_SYNTHESIZE!=0)')
     }
 
     evolutionCoordinator = evolutionMount.coordinator
@@ -1261,12 +1265,46 @@ async function main() {
         return 0
       }
     }
+    const hasKeyCheck = (k: string): boolean => {
+      try {
+        const providerMap = (
+          getConfig() as unknown as {
+            provider?: Record<
+              string,
+              { options?: { apiKey?: string | string[]; baseURL?: string } }
+            >
+          }
+        ).provider
+        const cfg = providerMap?.[k]
+        if (expandApiKey(cfg?.options?.apiKey, k).length > 0) return true
+        if (k !== 'colibri') {
+          if (isLocalProviderId(k)) return true
+          const baseURL = expandProviderEnv(cfg?.options?.baseURL ?? '')
+          if (baseURL && isLocalBaseUrl(baseURL)) return true
+        }
+        return false
+      } catch {
+        return false
+      }
+    }
     const resolvePrimaryProvider = (): string => {
       try {
-        return (
-          (getConfig() as unknown as { routing?: { defaultProvider?: string } }).routing
-            ?.defaultProvider || 'openrouter'
-        )
+        const c = getConfig() as unknown as {
+          model?: string
+          routing?: { defaultProvider?: string }
+          provider?: Record<string, unknown>
+        }
+        const configured = c.routing?.defaultProvider?.trim()
+        if (configured && hasKeyCheck(configured)) return configured
+        const fromModel = c.model?.split('/')[0]?.trim()
+        if (fromModel && hasKeyCheck(fromModel)) return fromModel
+        for (const cand of ['nvidia', 'openrouter', 'anthropic', 'openai', 'google', 'deepseek']) {
+          if (hasKeyCheck(cand)) return cand
+        }
+        for (const k of Object.keys(c.provider ?? {})) {
+          if (k !== 'colibri' && hasKeyCheck(k)) return k
+        }
+        return configured || fromModel || 'openrouter'
       } catch {
         return (
           (config as unknown as { routing?: { defaultProvider?: string } }).routing
@@ -1282,26 +1320,6 @@ async function main() {
         return raw?.trim() || 'http://127.0.0.1:8000/v1'
       } catch {
         return 'http://127.0.0.1:8000/v1'
-      }
-    }
-    const hasKeyCheck = (k: string): boolean => {
-      try {
-        const cfg = (
-          getConfig() as unknown as {
-            provider?: Record<string, { options?: { apiKey?: string | string[] } }>
-          }
-        ).provider?.[k]
-        if (!cfg?.options?.apiKey) return false
-        const vals = Array.isArray(cfg.options.apiKey) ? cfg.options.apiKey : [cfg.options.apiKey]
-        return vals.some((v) => {
-          const expanded = String(v).replace(
-            /\{env:([^}]+)\}/g,
-            (_: string, name: string) => process.env[name] ?? '',
-          )
-          return !!expanded.trim()
-        })
-      } catch {
-        return false
       }
     }
     engineRegistry.register(new AgentEngine())
@@ -1522,11 +1540,21 @@ async function main() {
           db: db as unknown as import('../storage/db.js').MiraDB,
           gatewayRegistry: registry as unknown as never,
           shadow: shadowMira,
+          variantRouter: getVariantRouter(),
+          variantScope: getVariantScope(),
         })
         await canaryManager.recoverOnStartup().catch((e) => {
           warn('canary startup recovery failed:', String(e))
         })
-        mountCanaryRoutes(app, { manager: canaryManager, resolveOwner, resolveRole, bearerOf })
+        mountCanaryRoutes(app, {
+          manager: canaryManager,
+          resolveOwner,
+          resolveRole,
+          bearerOf,
+          governance: learning.governance,
+          repoRoot: miraRepoRoot,
+          workspaceManager,
+        })
         ;(globalThis as unknown as Record<string, unknown>).__miraCanary = canaryManager
         // Auto-canary (opt-in, MIRA_CANARY_AUTO_START=1): a successful promote
         // starts a canary for the patched engine — with auto:true so the

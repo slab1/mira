@@ -228,9 +228,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                 style={{
                   padding: '5px 10px',
                   'border-radius': '6px',
-                  border: '1px solid rgba(99,102,241,0.45)',
-                  background: 'rgba(99,102,241,0.2)',
-                  color: '#c7d2fe',
+                  border: '1px solid rgba(229,184,66,0.45)',
+                  background: 'rgba(229,184,66,0.2)',
+                  color: '#f5d061',
                   cursor: triggering() ? 'not-allowed' : 'pointer',
                   'font-size': '11px',
                   'font-weight': '600',
@@ -327,9 +327,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                   'border-radius': '6px',
                   border:
                     tab() === t.id
-                      ? '1px solid rgba(99,102,241,0.5)'
+                      ? '1px solid rgba(229,184,66,0.5)'
                       : '1px solid transparent',
-                  background: tab() === t.id ? 'rgba(99,102,241,0.18)' : 'transparent',
+                  background: tab() === t.id ? 'rgba(229,184,66,0.16)' : 'transparent',
                   color: tab() === t.id ? '#e0e7ff' : '#9ca3af',
                   cursor: 'pointer',
                   'font-size': '11px',
@@ -585,9 +585,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                             style={{
                               padding: '4px 8px',
                               'border-radius': '6px',
-                              border: '1px solid rgba(99,102,241,0.45)',
-                              background: 'rgba(99,102,241,0.18)',
-                              color: '#c7d2fe',
+                              border: '1px solid rgba(229,184,66,0.45)',
+                              background: 'rgba(229,184,66,0.16)',
+                              color: '#f5d061',
                               cursor: 'pointer',
                               'font-size': '10px',
                             }}
@@ -654,9 +654,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                       style={{
                         padding: '5px 10px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.5)',
-                        background: 'rgba(99,102,241,0.22)',
-                        color: '#c7d2fe',
+                        border: '1px solid rgba(229,184,66,0.5)',
+                        background: 'rgba(229,184,66,0.22)',
+                        color: '#f5d061',
                         cursor: assigningWorkspace() ? 'not-allowed' : 'pointer',
                         'font-size': '11px',
                         'font-weight': '600',
@@ -710,11 +710,11 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                             'border-radius': '6px',
                             border:
                               createMode() === 'worktree'
-                                ? '1px solid rgba(99,102,241,0.5)'
+                                ? '1px solid rgba(229,184,66,0.5)'
                                 : '1px solid rgba(255,255,255,0.12)',
                             background:
                               createMode() === 'worktree'
-                                ? 'rgba(99,102,241,0.22)'
+                                ? 'rgba(229,184,66,0.22)'
                                 : 'transparent',
                             color: '#e5e7eb',
                             'font-size': '11px',
@@ -798,9 +798,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                               style={{
                                 padding: '5px 10px',
                                 'border-radius': '6px',
-                                border: '1px solid rgba(99,102,241,0.5)',
-                                background: 'rgba(99,102,241,0.22)',
-                                color: '#c7d2fe',
+                                border: '1px solid rgba(229,184,66,0.5)',
+                                background: 'rgba(229,184,66,0.22)',
+                                color: '#f5d061',
                                 cursor: 'pointer',
                                 'font-size': '11px',
                                 'font-weight': '600',
@@ -920,9 +920,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                               style={{
                                 padding: '4px 10px',
                                 'border-radius': '6px',
-                                border: '1px solid rgba(99,102,241,0.45)',
-                                background: 'rgba(99,102,241,0.18)',
-                                color: '#c7d2fe',
+                                border: '1px solid rgba(229,184,66,0.45)',
+                                background: 'rgba(229,184,66,0.16)',
+                                color: '#f5d061',
                                 cursor: 'pointer',
                                 'font-size': '11px',
                                 'font-weight': '600',
@@ -1035,7 +1035,7 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                         <div style={{ display: 'flex', 'justify-content': 'space-between', gap: '8px', 'flex-wrap': 'wrap' }}>
                           <div style={{ flex: '1', 'min-width': '220px', display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
                             <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'align-items': 'center', 'font-family': 'ui-monospace, monospace', 'font-size': '10px' }}>
-                              <span style={{ color: '#a5b4fc', 'font-weight': '700' }}>
+                              <span style={{ color: '#e5b842', 'font-weight': '700' }}>
                                 {p.painPointId}
                               </span>
                               <Show when={p.targetFile}>
@@ -1072,8 +1072,8 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                               style={{
                                 padding: '5px 10px',
                                 'border-radius': '6px',
-                                border: '1px solid rgba(99,102,241,0.5)',
-                                background: 'rgba(99,102,241,0.85)',
+                                border: '1px solid rgba(229,184,66,0.5)',
+                                background: '#e5b842',
                                 color: 'white',
                                 cursor: 'pointer',
                                 'font-size': '11px',
@@ -1276,9 +1276,9 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                     style={{
                       padding: '5px 10px',
                       'border-radius': '6px',
-                      border: '1px solid rgba(99,102,241,0.5)',
-                      background: 'rgba(99,102,241,0.22)',
-                      color: '#c7d2fe',
+                      border: '1px solid rgba(229,184,66,0.5)',
+                      background: 'rgba(229,184,66,0.22)',
+                      color: '#f5d061',
                       cursor: 'pointer',
                       'font-size': '11px',
                       'font-weight': '600',

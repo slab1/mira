@@ -168,3 +168,29 @@ export function StatusRow(props: {
     </div>
   )
 }
+
+/* ── Hairline Tag ──────────────────────────────────────────────────────── */
+
+const TAG_CLASS: Record<StatusTone, string> = {
+  success: 'mira-tag pill-ok',
+  warning: 'mira-tag pill-warn',
+  error: 'mira-tag pill-danger',
+  info: 'mira-tag pill-accent',
+  muted: 'mira-tag',
+}
+
+export function Tag(props: {
+  children: JSX.Element
+  tone?: StatusTone
+  mono?: boolean
+}) {
+  const cls = () => TAG_CLASS[props.tone ?? 'muted']
+  return (
+    <span
+      class={cls()}
+      style={props.mono ? { 'font-family': 'var(--font-mono)' } : undefined}
+    >
+      {props.children}
+    </span>
+  )
+}

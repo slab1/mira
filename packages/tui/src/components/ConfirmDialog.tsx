@@ -145,8 +145,8 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
                   'border-radius': '6px',
                   border: props.danger
                     ? '1px solid rgba(239,68,68,0.35)'
-                    : '1px solid rgba(99,102,241,0.5)',
-                  background: props.danger ? 'rgba(239,68,68,0.85)' : 'rgba(99,102,241,0.9)',
+                    : '1px solid rgba(229,184,66,0.5)',
+                  background: props.danger ? 'rgba(239,68,68,0.85)' : '#e5b842',
                   color: 'white',
                   cursor: 'pointer',
                   'font-weight': '600',

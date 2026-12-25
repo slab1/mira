@@ -195,7 +195,7 @@ export default function TerminalView(props: Props) {
               <span
                 style={{
                   padding: '2px 8px',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   'font-size': '11px',
                   'font-weight': '600',
                   background: connected() ? 'rgba(52,211,153,0.15)' : 'rgba(239,68,68,0.12)',
@@ -400,11 +400,11 @@ export default function TerminalView(props: Props) {
               style={{
                 padding: '7px 14px',
                 'border-radius': '6px',
-                border: '1px solid rgba(99,102,241,0.5)',
+                border: '1px solid rgba(229,184,66,0.5)',
                 background:
                   !connected() || !input().trim()
                     ? 'rgba(255,255,255,0.06)'
-                    : 'rgba(99,102,241,0.9)',
+                    : '#e5b842',
                 color: !connected() || !input().trim() ? 'rgba(255,255,255,0.35)' : 'white',
                 cursor: !connected() || !input().trim() ? 'not-allowed' : 'pointer',
                 'font-size': '12px',

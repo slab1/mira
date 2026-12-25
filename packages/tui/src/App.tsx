@@ -118,28 +118,13 @@ export default function App() {
     }
   }
 
-  // ── Workspace @ mention ───────────────────────────────────────
-  const MOCK_FILES = [
-    'src/App.tsx',
-    'src/components/ChatView.tsx',
-    'src/components/SessionList.tsx',
-    'src/components/ActivityPanel.tsx',
-    'src/components/ToolView.tsx',
-    'src/stores/app.ts',
-    'src/stores/settings.ts',
-    'src/api/client.ts',
-    'src/index.css',
-    'package.json',
-    'README.md',
-    'vite.config.ts',
-    'tsconfig.json',
-  ]
+  // ── Workspace @ mention (real RPC tree only — no mock fallback) ───
   function filterFiles(query: string, files: string[]): string[] {
     const q = query.toLowerCase().trim()
     if (!q) return files.slice(0, 8)
     return files.filter((f) => f.toLowerCase().includes(q)).slice(0, 8)
   }
-  const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>(MOCK_FILES)
+  const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([])
   const [atQuery, setAtQuery] = createSignal('')
   const [atIndex, setAtIndex] = createSignal(0)
   const [atVisible, setAtVisible] = createSignal(false)
@@ -153,11 +138,15 @@ export default function App() {
       projectId: sess?.projectId ?? undefined,
     }
   }
-  const currentCwd = () => currentSessionTarget().cwd
   const fetchWorkspaceFiles = (forceCwd?: string | null) => {
     const target = currentSessionTarget()
     const cwd = forceCwd !== undefined ? forceCwd : target.cwd
     const projectId = forceCwd !== undefined ? undefined : target.projectId
+    if (!cwd?.trim() && !projectId?.trim()) {
+      setWorkspaceFiles([])
+      workspaceFetchedForCwd = null
+      return Promise.resolve()
+    }
     const cacheKey = `${projectId ?? ''}::${cwd ?? '__default__'}`
     if (workspaceFetchedForCwd === cacheKey || workspaceFetching) return workspaceFetching ?? Promise.resolve()
     workspaceFetching = rpc.getWorkspaceTree(cwd ?? undefined, projectId)
@@ -179,11 +168,12 @@ export default function App() {
   createEffect(() => {
     if (atVisible()) void fetchWorkspaceFiles()
   })
-  // Refetch when current session cwd changes (project-aware @ mention)
+  // Refetch when current session cwd or projectId changes (project-aware @ mention)
   createEffect(() => {
-    const cwd = currentCwd()
-    // Reset cache when cwd changes so next @ shows correct project files
-    if (cwd !== workspaceFetchedForCwd && workspaceFetchedForCwd !== null) {
+    const { cwd, projectId } = currentSessionTarget()
+    if (!cwd?.trim() && !projectId?.trim()) return
+    const nextKey = `${projectId ?? ''}::${cwd ?? '__default__'}`
+    if (nextKey !== workspaceFetchedForCwd) {
       workspaceFetchedForCwd = null
       void fetchWorkspaceFiles(cwd)
     }
@@ -241,10 +231,10 @@ export default function App() {
             left: '0',
             right: '0',
             'margin-bottom': '8px',
-            background: '#0f1117',
-            border: '1px solid rgba(255,255,255,0.12)',
+            background: '#0b0e17',
+            border: '1px solid #2b3552',
             'border-radius': '10px',
-            'box-shadow': '0 12px 32px rgba(0,0,0,0.45)',
+            'box-shadow': '0 16px 48px rgba(0,0,0,0.55)',
             overflow: 'hidden',
             'z-index': '20',
             'max-height': '200px',
@@ -256,11 +246,11 @@ export default function App() {
             style={{
               padding: '6px 10px',
               'font-size': '10px',
-              color: 'rgba(229,231,235,0.5)',
+              color: '#8d98b2',
               'font-weight': '600',
               'letter-spacing': '0.04em',
               'text-transform': 'uppercase',
-              'border-bottom': '1px solid rgba(255,255,255,0.06)',
+              'border-bottom': '1px solid #1e253a',
             }}
           >
             Files · @{props.query || '…'}
@@ -278,12 +268,12 @@ export default function App() {
                     'align-items': 'center',
                     gap: '8px',
                     padding: '6px 9px',
-                    'border-radius': '8px',
-                    border: props.selected === i() ? '1px solid rgba(99,102,241,0.35)' : '1px solid transparent',
-                    background: props.selected === i() ? 'rgba(99,102,241,0.18)' : 'transparent',
-                    color: '#e5e7eb',
+                    'border-radius': '6px',
+                    border: props.selected === i() ? '1px solid rgba(229,184,66,0.45)' : '1px solid transparent',
+                    background: props.selected === i() ? 'rgba(229,184,66,0.14)' : 'transparent',
+                    color: props.selected === i() ? '#e5b842' : '#f1f3fa',
                     'font-size': '12px',
-                    'font-family': 'ui-monospace, monospace',
+                    'font-family': "'JetBrains Mono', ui-monospace, monospace",
                     cursor: 'pointer',
                     width: '100%',
                     'text-align': 'left',
@@ -835,10 +825,10 @@ export default function App() {
             style={{
               padding: '4px 8px',
               'border-radius': '6px',
-              border: '1px solid rgba(255,255,255,0.10)',
+              border: viewMode() === 'graph' ? '1px solid rgba(229,184,66,0.45)' : '1px solid #1e253a',
               background:
-                viewMode() === 'graph' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.06)',
-              color: viewMode() === 'graph' ? '#a5b4fc' : '#9ca3af',
+                viewMode() === 'graph' ? 'rgba(229,184,66,0.14)' : '#101522',
+              color: viewMode() === 'graph' ? '#e5b842' : '#a6b0c7',
               cursor: 'pointer',
               'font-size': '11px',
               'font-weight': '600',
@@ -855,11 +845,11 @@ export default function App() {
             style={{
               padding: '4px 8px',
               'border-radius': '6px',
-              border: '1px solid rgba(255,255,255,0.10)',
+              border: inspectorCollapsed() ? '1px solid #1e253a' : '1px solid rgba(229,184,66,0.45)',
               background: inspectorCollapsed()
-                ? 'rgba(255,255,255,0.06)'
-                : 'rgba(99,102,241,0.15)',
-              color: inspectorCollapsed() ? '#9ca3af' : '#a5b4fc',
+                ? '#101522'
+                : 'rgba(229,184,66,0.14)',
+              color: inspectorCollapsed() ? '#a6b0c7' : '#e5b842',
               cursor: 'pointer',
               'font-size': '11px',
               'font-weight': '600',
@@ -876,9 +866,9 @@ export default function App() {
             style={{
               padding: '4px 8px',
               'border-radius': '6px',
-              border: '1px solid rgba(255,255,255,0.10)',
-              background: settingsOpen() ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.06)',
-              color: settingsOpen() ? '#a5b4fc' : '#9ca3af',
+              border: settingsOpen() ? '1px solid rgba(229,184,66,0.45)' : '1px solid #1e253a',
+              background: settingsOpen() ? 'rgba(229,184,66,0.14)' : '#101522',
+              color: settingsOpen() ? '#e5b842' : '#a6b0c7',
               cursor: 'pointer',
               'font-size': '11px',
               'font-weight': '600',
@@ -895,9 +885,9 @@ export default function App() {
             style={{
               padding: '4px 8px',
               'border-radius': '6px',
-              border: '1px solid rgba(255,255,255,0.10)',
-              background: terminalOpen() ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.06)',
-              color: terminalOpen() ? '#a5b4fc' : '#9ca3af',
+              border: terminalOpen() ? '1px solid rgba(229,184,66,0.45)' : '1px solid #1e253a',
+              background: terminalOpen() ? 'rgba(229,184,66,0.14)' : '#101522',
+              color: terminalOpen() ? '#e5b842' : '#a6b0c7',
               cursor: 'pointer',
               'font-size': '11px',
               'font-weight': '600',
@@ -1021,16 +1011,16 @@ export default function App() {
             padding: '10px',
             border:
               focusMgr.active() === 'input'
-                ? '1px solid rgba(99,102,241,0.45)'
+                ? '1px solid rgba(229,184,66,0.45)'
                 : '1px solid rgba(255,255,255,0.08)',
             'border-radius': '10px',
             margin: '0 8px 8px 8px',
             background:
-              focusMgr.active() === 'input' ? 'rgba(99,102,241,0.06)' : 'rgba(255,255,255,0.03)',
+              focusMgr.active() === 'input' ? 'rgba(229,184,66,0.06)' : 'rgba(255,255,255,0.03)',
             'align-items': 'flex-end',
             position: 'relative',
             'box-shadow':
-              focusMgr.active() === 'input' ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+              focusMgr.active() === 'input' ? '0 0 0 1px rgba(229,184,66,0.14)' : 'none',
             transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
           }}
           role="group"
@@ -1137,15 +1127,15 @@ export default function App() {
                 style={{
                   padding: '9px 16px',
                   'border-radius': '8px',
-                  border: '1px solid rgba(99,102,241,0.5)',
+                  border: '1px solid rgba(229,184,66,0.45)',
                   background:
                     !store.state.currentId || !store.input().trim()
-                      ? 'rgba(255,255,255,0.06)'
-                      : 'rgba(99,102,241,0.9)',
+                      ? '#101522'
+                      : '#e5b842',
                   color:
                     !store.state.currentId || !store.input().trim()
-                      ? 'rgba(255,255,255,0.35)'
-                      : 'white',
+                      ? '#7a86a1'
+                      : '#07090e',
                   cursor:
                     !store.state.currentId || !store.input().trim() ? 'not-allowed' : 'pointer',
                   'font-weight': '700',
@@ -1164,8 +1154,9 @@ export default function App() {
             display: 'flex',
             'justify-content': 'space-between',
             padding: '0 10px 8px 10px',
-            'font-size': '10px',
-            opacity: '0.42',
+            'font-size': '10.5px',
+            color: '#8d98b2',
+            'font-variant-numeric': 'tabular-nums',
           }}
           role="contentinfo"
         >

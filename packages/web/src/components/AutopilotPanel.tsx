@@ -1344,7 +1344,7 @@ export function AutopilotPanel() {
                   <Show when={c.evaluation}>
                     {(ev) => (
                       <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)' }}>
-                        Gate decision:{' '}
+                        {c.status === 'running' ? 'Gate decision:' : 'Recorded decision:'}{' '}
                         <strong style={{ color: 'var(--fg)' }}>
                           {ev().decision ?? ev().recommendation ?? 'hold'}
                         </strong>{' '}

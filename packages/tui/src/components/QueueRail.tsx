@@ -158,10 +158,10 @@ export default function QueueRail(props: Props) {
                 <span
                   style={{
                     padding: '2px 7px',
-                    'border-radius': '999px',
-                    background: 'rgba(99,102,241,0.15)',
-                    border: '1px solid rgba(99,102,241,0.25)',
-                    color: '#a5b4fc',
+                    'border-radius': '6px',
+                    background: 'rgba(229,184,66,0.14)',
+                    border: '1px solid rgba(229,184,66,0.30)',
+                    color: '#e5b842',
                     'font-size': '11px',
                     'font-weight': '600',
                   }}
@@ -363,7 +363,7 @@ export default function QueueRail(props: Props) {
                             padding: '2px 6px',
                             'font-size': '11px',
                             border: '1px solid rgba(255,255,255,0.12)',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background:
                               i() === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.06)',
                             color: i() === 0 ? '#6b7280' : '#e5e7eb',
@@ -381,7 +381,7 @@ export default function QueueRail(props: Props) {
                             padding: '2px 6px',
                             'font-size': '11px',
                             border: '1px solid rgba(255,255,255,0.12)',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background:
                               i() === items().length - 1
                                 ? 'rgba(255,255,255,0.03)'
@@ -400,7 +400,7 @@ export default function QueueRail(props: Props) {
                             padding: '2px 6px',
                             'font-size': '11px',
                             border: '1px solid rgba(239,68,68,0.25)',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background: 'rgba(239,68,68,0.10)',
                             color: '#fca5a5',
                             cursor: 'pointer',

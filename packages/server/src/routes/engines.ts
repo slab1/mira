@@ -128,8 +128,10 @@ export function mountEngineRoutes(
       if (id === 'registry') {
         const health = await registry.healthAll()
         const count = Object.keys(health).length
-        const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
-        const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
+        const hasIssue = Object.values(health).some(
+          (h) => h.status === 'unhealthy' || h.status === 'degraded',
+        )
+        const status = count === 0 ? 'unhealthy' : hasIssue ? 'degraded' : 'healthy'
         const report = enrichEngineHealthReport(
           {
             id: 'registry',
@@ -160,8 +162,26 @@ export function mountEngineRoutes(
     const eng = registry.get(id)
     if (!eng) return c.json({ error: 'not found', id }, 404)
     const report = await eng.benchmark()
-    publish('engine.benchmark', report as unknown as JsonValue)
-    return c.json({ ok: true, id, benchmark: report })
+    const details =
+      report.details && typeof report.details === 'object' && !Array.isArray(report.details)
+        ? (report.details as Record<string, unknown>)
+        : undefined
+    const unavailable = details?.unavailable === true || details?.measured === false
+    const passed = !unavailable && report.successRate >= 0.5
+    const checks = Array.isArray(details?.checks) ? details.checks : undefined
+    const enrichedReport = {
+      ...report,
+      passed,
+      durationMs: report.latencyMs,
+      scorePct: Math.round(report.successRate * 100),
+      message:
+        typeof details?.reason === 'string'
+          ? details.reason
+          : `${passed ? 'Benchmark passed' : 'Benchmark below threshold'} (${Math.round(report.successRate * 100)}% success, ${report.latencyMs}ms)`,
+      ...(checks ? { checks } : {}),
+    }
+    publish('engine.benchmark', enrichedReport as unknown as JsonValue)
+    return c.json({ ok: true, id, benchmark: enrichedReport })
   })
 
   // POST /engines/:id/upgrade
@@ -237,8 +257,10 @@ export function mountEngineRoutes(
     if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status)
     const health = await registry.healthAll()
     const count = Object.keys(health).length
-    const hasUnhealthy = Object.values(health).some((h) => h.status === 'unhealthy')
-    const status = count === 0 ? 'unhealthy' : hasUnhealthy ? 'degraded' : 'healthy'
+    const hasIssue = Object.values(health).some(
+      (h) => h.status === 'unhealthy' || h.status === 'degraded',
+    )
+    const status = count === 0 ? 'unhealthy' : hasIssue ? 'degraded' : 'healthy'
     const enrichedHealth: Record<string, unknown> = {}
     for (const [k, rep] of Object.entries(health)) {
       enrichedHealth[k] = enrichEngineHealthReport(rep)

@@ -266,10 +266,10 @@ export default function JobsView(props: Props) {
                 <span
                   style={{
                     padding: '2px 7px',
-                    'border-radius': '999px',
-                    background: 'rgba(99,102,241,0.15)',
-                    border: '1px solid rgba(99,102,241,0.25)',
-                    color: '#a5b4fc',
+                    'border-radius': '6px',
+                    background: 'rgba(229,184,66,0.14)',
+                    border: '1px solid rgba(229,184,66,0.30)',
+                    color: '#e5b842',
                     'font-size': '11px',
                     'font-weight': '600',
                   }}
@@ -476,7 +476,7 @@ export default function JobsView(props: Props) {
                             'font-size': '11px',
                             'font-weight': '700',
                             padding: '1px 6px',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             ...badgeStyle(job.status),
                           }}
                         >
@@ -502,7 +502,7 @@ export default function JobsView(props: Props) {
                         </span>
                         <Show when={canOpen()}>
                           <span
-                            style={{ 'font-size': '11px', color: '#a5b4fc', 'font-weight': '600' }}
+                            style={{ 'font-size': '11px', color: '#e5b842', 'font-weight': '600' }}
                           >
                             child →
                           </span>
@@ -563,7 +563,7 @@ export default function JobsView(props: Props) {
                           padding: '4px 8px',
                           'font-size': '11px',
                           border: '1px solid rgba(255,255,255,0.12)',
-                          'border-radius': '999px',
+                          'border-radius': '6px',
                           background: 'rgba(255,255,255,0.06)',
                           color: '#e5e7eb',
                           cursor: cancelling() === job.id ? 'not-allowed' : 'pointer',

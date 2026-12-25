@@ -290,29 +290,58 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
     workspaceManager: deps.workspaceManager,
   })
   const variantRouter = getVariantRouter()
-  const latencyTracker = deps.measurementTracker?.()
+  const getTracker = () => deps.measurementTracker?.()
+  let cachedTracker: LatencyTracker | undefined
+  let cachedCanaryRunner: CanaryRunner | undefined
+  const getCanaryRunner = (): CanaryRunner | null => {
+    const tracker = getTracker()
+    if (!tracker) return null
+    if (tracker !== cachedTracker || !cachedCanaryRunner) {
+      cachedTracker = tracker
+      cachedCanaryRunner = new CanaryRunner(tracker, {
+        workspace: variantWorkspace,
+        router: variantRouter,
+        executesCandidate: true,
+      })
+    }
+    return cachedCanaryRunner
+  }
+  const defaultCanaryConfig = {
+    trafficPct: 5,
+    durationMs: Number(process.env.MIRA_GOVERNANCE_CANARY_DURATION_MS ?? 60_000),
+    minSamples: Number(process.env.MIRA_GOVERNANCE_CANARY_MIN_SAMPLES ?? 1),
+    slo: {
+      errorRate: Number(process.env.MIRA_GOVERNANCE_CANARY_MAX_ERROR_RATE ?? 0.05),
+      p95Ms: Number(process.env.MIRA_GOVERNANCE_CANARY_MAX_P95_MS ?? 12_000),
+    },
+  }
 
   const governance = createGovernanceGate({
     db: deps.db,
     bus: deps.bus,
     rootDir: repoRoot,
     workspaceManager: deps.workspaceManager,
+    defaultCanaryConfig,
     // Promotion applies a real change, so it requires an authoritative human
     // approval bound to the exact diff. Content-addressed: the artifact is
     // hashed here and matched against approvals recorded by the ApprovalGate.
     approvalCheck: (proposal) =>
       authorizePromotion({ targetFile: proposal.targetFile, change: proposal.change }),
-    // A proposal that nobody can approve can never be promoted. The patching
-    // engine creates these, so this is where the change must be raised for
-    // human approval — bound to the exact bytes that would be applied.
+    // A proposal that nobody can approve can never be promoted. Map the real
+    // severity to autonomy risk/priority instead of forcing everything to high/P0.
     onProposalCreated: (proposal) => {
+      const sev = String(proposal.severity ?? 'medium').toLowerCase()
+      const risk: 'low' | 'medium' | 'high' =
+        sev === 'low' ? 'low' : sev === 'high' || sev === 'critical' ? 'high' : 'medium'
+      const priority: 'P0' | 'P1' | 'P2' =
+        risk === 'high' ? 'P0' : risk === 'low' ? 'P2' : 'P1'
       raiseApprovalForArtifact(
         {
           id: proposal.id,
           title: proposal.reason || `promote ${proposal.targetFile ?? 'candidate'}`,
           type: 'fix',
-          risk: 'high',
-          priority: 'P0',
+          risk,
+          priority,
           affectedEngine: proposal.kind ?? 'unknown',
           evidence: { patchId: proposal.patchId, severity: proposal.severity },
           expectedImpact: 'apply a verified candidate change',
@@ -324,24 +353,36 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
         { targetFile: proposal.targetFile, change: proposal.change },
       )
     },
-    // Wire CanaryRunner with workspace, router, and candidate execution enabled
-    canary: latencyTracker
-      ? new CanaryRunner(latencyTracker, {
-          workspace: variantWorkspace,
-          router: variantRouter,
-          executesCandidate: true,
-        })
-      : undefined,
-    // Wire measurement source with the latency tracker for benchmark evidence
-    measurements: latencyTracker
-      ? ({
-          measure: async (proposal: Parameters<MeasurementSource['measure']>[0]) => {
-            const tracker = latencyTracker
-            if (!tracker) return null
-            return new TrackerMeasurementSource({ tracker }).measure(proposal)
-          },
-        } satisfies MeasurementSource)
-      : undefined,
+    // Lazy CanaryRunner wrapper: binds once bootstrap wires canaryAttributionTrackerRef.
+    canary: {
+      prepare: async (...args) => {
+        const runner = getCanaryRunner()
+        return runner ? runner.prepare(...args) : false
+      },
+      start: async (...args) => {
+        const runner = getCanaryRunner()
+        if (!runner) {
+          return {
+            passed: false,
+            outcome: 'BLOCKED' as const,
+            reason: 'canary blocked — measurement tracker unavailable',
+          }
+        }
+        return runner.start(...args)
+      },
+      teardown: async (...args) => {
+        const runner = getCanaryRunner()
+        if (runner) await runner.teardown(...args)
+      },
+    },
+    // Lazy measurement source: resolves tracker at measure() time rather than boot time.
+    measurements: {
+      measure: async (proposal: Parameters<MeasurementSource['measure']>[0]) => {
+        const tracker = getTracker()
+        if (!tracker) return null
+        return new TrackerMeasurementSource({ tracker }).measure(proposal)
+      },
+    } satisfies MeasurementSource,
     onStagePass: (proposalId, stage) => {
       // Stamp related memories with elevated provenance when a stage passes
       const provenanceLevel = stage === 'benchmark' ? 'benchmark-verified' : 'ci-verified'

@@ -154,11 +154,23 @@ export class CanaryPromoter {
       },
     )
 
-    // Shadow gate: if shadow exists for this candidate, requires verdict better
+    // Shadow gate: when ShadowMira is wired (fail-closed unless explicitly disabled),
+    // require the latest shadow verdict for this candidate to be `better` per §16.
     let shadowVerdict: string | null = null
+    const requireShadow = Boolean(this.shadow) && process.env.MIRA_CANARY_REQUIRE_SHADOW !== '0'
     try {
       const shadows = this.shadow?.list?.() ?? []
-      const match = shadows.find((s) => s.candidateEngineId === rec.candidateId)
+      const matches = shadows.filter(
+        (s) => s.candidateEngineId === rec.candidateId && Boolean(s.result?.verdict),
+      )
+      const match =
+        matches.length > 0
+          ? matches.reduce((latest, cur) => {
+              const latestTs = Number((latest as { startedAt?: number; createdAt?: number }).startedAt ?? (latest as { createdAt?: number }).createdAt ?? 0)
+              const curTs = Number((cur as { startedAt?: number; createdAt?: number }).startedAt ?? (cur as { createdAt?: number }).createdAt ?? 0)
+              return curTs >= latestTs ? cur : latest
+            })
+          : undefined
       if (match) {
         shadowVerdict = match.result?.verdict ?? null
         if (shadowVerdict && shadowVerdict !== 'better') {
@@ -167,8 +179,20 @@ export class CanaryPromoter {
             reason: `rollback: shadow verdict ${shadowVerdict} for ${rec.candidateId} (requires better per §16) — canary ${cmp.verdict} — ${cmp.reasoning}`,
           }
         }
+      } else if (requireShadow) {
+        return {
+          decision: 'rollback',
+          reason: `rollback: shadow run required before promotion for ${rec.candidateId} (run POST /shadow/start first; requires verdict better per §16)`,
+        }
       }
-    } catch {}
+    } catch {
+      if (requireShadow) {
+        return {
+          decision: 'rollback',
+          reason: `rollback: shadow gate unavailable for ${rec.candidateId} (fail-closed)`,
+        }
+      }
+    }
 
     if (!cmp.allPass) {
       return {
@@ -194,6 +218,27 @@ export class CanaryPromoter {
       decision: 'rollback',
       reason: `rollback: neutral but no improvement — ${cmp.reasoning}`,
     }
+  }
+
+  /** Return the evaluation recorded at settlement time in the ledger, if present. */
+  getRecordedEvaluation(
+    canaryId: string,
+  ): { decision: 'promote' | 'rollback'; reason: string } | null {
+    try {
+      const ev = this.ledger?.get(canaryId)?.evidence as
+        | { evaluation?: { decision?: unknown; reason?: unknown } }
+        | undefined
+      const rec = ev?.evaluation
+      if (
+        rec &&
+        (rec.decision === 'promote' || rec.decision === 'rollback') &&
+        typeof rec.reason === 'string' &&
+        rec.reason.length > 0
+      ) {
+        return { decision: rec.decision, reason: rec.reason }
+      }
+    } catch {}
+    return null
   }
 
   /** promote(id) → swaps EngineRegistry version + updates ledger to promoted */

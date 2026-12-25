@@ -23,11 +23,11 @@
   --border-strong: #2b3552;
   --border-gold: rgba(229, 184, 66, 0.3);
 
-  /* Text */
+  /* Text — WCAG AA verified across --bg-app, --bg-canvas, --bg-surface */
   --fg: #f1f3fa;
-  --fg-muted: #a0a9c0;
-  --fg-subtle: #7a859e;
-  --fg-faint: #56617a;
+  --fg-muted: #a6b0c7;
+  --fg-subtle: #8d98b2;
+  --fg-faint: #7a86a1;
 
   /* Accents — Metallic Gold is THE primary brand/interactive color */
   --accent: #e5b842;
@@ -137,7 +137,7 @@
   --m3-elevation-3: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
-/* Light theme — overrides when data-theme="light" (resolved from system or user choice) */
+/* Light theme — overrides when data-theme="light" (WCAG AA >= 4.5:1 across all surfaces) */
 [data-theme='light'] {
   --bg-app: #f8f8f9;
   --bg-canvas: #ffffff;
@@ -147,32 +147,34 @@
 
   --border: #e4e4e7;
   --border-strong: #d4d4d8;
+  --border-gold: rgba(122, 90, 0, 0.3);
 
   --fg: #18181b;
-  --fg-muted: #52525b;
-  --fg-subtle: #71717a;
-  --fg-faint: #a1a1aa;
+  --fg-muted: #4b4b54;
+  --fg-subtle: #5c5c66;
+  --fg-faint: #666670;
 
-  --accent: #9a7409;
-  --accent-strong: #7c5b03;
-  --accent-soft: rgba(212, 175, 55, 0.12);
-  --accent-border: rgba(154, 116, 9, 0.35);
-  --ok: #15803d;
-  --ok-soft: rgba(21, 128, 61, 0.1);
-  --ok-border: rgba(21, 128, 61, 0.32);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.1);
-  --warn-border: rgba(180, 83, 9, 0.32);
-  --danger: #b91c1c;
-  --danger-soft: rgba(185, 28, 28, 0.08);
-  --danger-border: rgba(185, 28, 28, 0.32);
+  --accent: #7a5a00;
+  --accent-strong: #5c4300;
+  --accent-soft: rgba(122, 90, 0, 0.10);
+  --accent-border: rgba(122, 90, 0, 0.35);
+  --on-accent: #ffffff;
+  --ok: #126d33;
+  --ok-soft: rgba(18, 109, 51, 0.10);
+  --ok-border: rgba(18, 109, 51, 0.32);
+  --warn: #9c4406;
+  --warn-soft: rgba(156, 68, 6, 0.10);
+  --warn-border: rgba(156, 68, 6, 0.32);
+  --danger: #b01818;
+  --danger-soft: rgba(176, 24, 24, 0.08);
+  --danger-border: rgba(176, 24, 24, 0.32);
 
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08);
   --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
-  --ring: 0 0 0 3px rgba(212, 175, 55, 0.28);
+  --ring: 0 0 0 3px rgba(122, 90, 0, 0.25);
 }
 
-/* System preference fallback — only when no explicit data-theme is set */
+/* System preference fallback — exact mirror of [data-theme='light'] when no explicit data-theme is set */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     --bg-app: #f8f8f9;
@@ -182,21 +184,28 @@
     --bg-active: #dddde3;
     --border: #e4e4e7;
     --border-strong: #d4d4d8;
+    --border-gold: rgba(122, 90, 0, 0.3);
     --fg: #18181b;
-    --fg-muted: #52525b;
-    --fg-subtle: #71717a;
-    --fg-faint: #a1a1aa;
-    --accent: #9a7409;
-    --accent-strong: #7c5b03;
-    --accent-soft: rgba(212, 175, 55, 0.12);
-    --accent-border: rgba(154, 116, 9, 0.35);
-    --ok: #15803d;
-    --ok-soft: rgba(21, 128, 61, 0.1);
-    --warn: #b45309;
-    --warn-soft: rgba(180, 83, 9, 0.1);
-    --danger: #b91c1c;
-    --danger-soft: rgba(185, 28, 28, 0.08);
-    --ring: 0 0 0 3px rgba(212, 175, 55, 0.28);
+    --fg-muted: #4b4b54;
+    --fg-subtle: #5c5c66;
+    --fg-faint: #666670;
+    --accent: #7a5a00;
+    --accent-strong: #5c4300;
+    --accent-soft: rgba(122, 90, 0, 0.10);
+    --accent-border: rgba(122, 90, 0, 0.35);
+    --on-accent: #ffffff;
+    --ok: #126d33;
+    --ok-soft: rgba(18, 109, 51, 0.10);
+    --ok-border: rgba(18, 109, 51, 0.32);
+    --warn: #9c4406;
+    --warn-soft: rgba(156, 68, 6, 0.10);
+    --warn-border: rgba(156, 68, 6, 0.32);
+    --danger: #b01818;
+    --danger-soft: rgba(176, 24, 24, 0.08);
+    --danger-border: rgba(176, 24, 24, 0.32);
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08);
+    --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
+    --ring: 0 0 0 3px rgba(122, 90, 0, 0.25);
   }
 }
 
@@ -352,16 +361,18 @@ input:focus-visible,
   background: rgba(248, 113, 113, 0.2);
 }
 
-/* Pills — compact status/labels in the top bar and lists */
-.pill {
+/* Hairline status tags — crisp 6px radius (zero capsule clutter) */
+.pill,
+.mira-tag {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2.5px 9px;
-  border-radius: var(--r-full);
-  font-size: var(--fs-xs);
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-2xs);
   font-weight: 600;
-  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
   border: 1px solid var(--border);
   color: var(--fg-muted);
   background: transparent;
@@ -3476,7 +3487,8 @@ textarea:focus-visible {
   .msg-action-btn,
   .mira-more-menu-item,
   .mira-bar-btn,
-  .mira-crumb-btn {
+  .mira-crumb-btn,
+  .btn-touch {
     min-height: 44px;
     padding: 8px 12px;
     font-size: var(--fs-xs);

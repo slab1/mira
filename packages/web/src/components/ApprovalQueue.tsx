@@ -8,7 +8,7 @@
  * client state — identity comes from the caller's credentials server-side.
  */
 
-import { createSignal, onMount, onCleanup, Show, For } from 'solid-js'
+import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
 import { req } from '../api/client'
 import { toast } from './Toast'
 
@@ -35,6 +35,26 @@ function riskColor(risk: string | undefined): string {
   return 'var(--ok)'
 }
 
+function riskTagClass(risk: string | undefined): string {
+  const r = (risk ?? '').toLowerCase()
+  if (r === 'high') return 'mira-tag pill-danger'
+  if (r === 'medium') return 'mira-tag pill-warn'
+  return 'mira-tag pill-ok'
+}
+
+function diffLineStyle(line: string): Record<string, string> {
+  if (line.startsWith('+') && !line.startsWith('+++')) {
+    return { color: 'var(--ok)', background: 'var(--ok-soft)', display: 'block', padding: '0 4px' }
+  }
+  if (line.startsWith('-') && !line.startsWith('---')) {
+    return { color: 'var(--danger)', background: 'var(--danger-soft)', display: 'block', padding: '0 4px' }
+  }
+  if (line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('+++') || line.startsWith('---')) {
+    return { color: 'var(--accent)', display: 'block', padding: '0 4px' }
+  }
+  return { color: 'var(--fg-muted)', display: 'block', padding: '0 4px' }
+}
+
 function fmtAge(ts: number | undefined): string {
   if (!ts || !Number.isFinite(ts)) return '—'
   const ms = Date.now() - ts
@@ -50,13 +70,22 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
   const [error, setError] = createSignal('')
   const [expanded, setExpanded] = createSignal<string | null>(null)
   const [busyId, setBusyId] = createSignal<string | null>(null)
+  const [activeIndex, setActiveIndex] = createSignal(0)
+
+  const clampedIndex = createMemo(() => {
+    const len = pending().length
+    if (len === 0) return -1
+    return Math.min(Math.max(activeIndex(), 0), len - 1)
+  })
 
   async function refresh(silent = false): Promise<void> {
     if (!silent) setLoading(true)
     setError('')
     try {
       const res = await req<{ ok: boolean; pending: PendingApproval[] }>('/evolution/approvals')
-      setPending(res.pending ?? [])
+      const list = res.pending ?? []
+      setPending(list)
+      setActiveIndex((idx) => (list.length === 0 ? 0 : Math.min(idx, list.length - 1)))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -99,6 +128,40 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     }
   }
 
+  function handleQueueKeyDown(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement | null
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+    ) {
+      return
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    const items = pending()
+    if (items.length === 0) return
+
+    const idx = clampedIndex()
+    const current = items[idx]
+    if (!current) return
+
+    if (e.key === 'j' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveIndex(Math.min(idx + 1, items.length - 1))
+    } else if (e.key === 'k' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveIndex(Math.max(idx - 1, 0))
+    } else if (e.key === 'e' || (e.key === 'Enter' && target?.tagName !== 'BUTTON')) {
+      e.preventDefault()
+      setExpanded(expanded() === current.id ? null : current.id)
+    } else if (e.key === 'a' && busyId() !== current.id) {
+      e.preventDefault()
+      void decide(current.id, 'approve', current.artifactHash)
+    } else if (e.key === 'd' && busyId() !== current.id) {
+      e.preventDefault()
+      void decide(current.id, 'deny')
+    }
+  }
+
   onMount(() => {
     void refresh(false)
     // Poll drives the server's aging tick (checkAging runs on queue reads) and
@@ -116,30 +179,67 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     <section
       class="card"
       aria-labelledby="approval-queue-title"
-      style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
+      tabIndex={0}
+      onKeyDown={handleQueueKeyDown}
+      style={{
+        padding: '14px',
+        display: 'flex',
+        'flex-direction': 'column',
+        gap: '10px',
+        outline: 'none',
+      }}
     >
-      <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-        <div
-          id="approval-queue-title"
-          style={{
-            'font-size': 'var(--fs-xs)',
-            'font-weight': '700',
-            'letter-spacing': '0.04em',
-            'text-transform': 'uppercase',
-            color: 'var(--fg-muted)',
-          }}
-        >
-          Operator Approval Queue
+      <div
+        style={{
+          display: 'flex',
+          'align-items': 'center',
+          'justify-content': 'space-between',
+          gap: '8px',
+          'flex-wrap': 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+          <div
+            id="approval-queue-title"
+            style={{
+              'font-size': 'var(--fs-xs)',
+              'font-weight': '700',
+              'letter-spacing': '0.04em',
+              'text-transform': 'uppercase',
+              color: 'var(--fg-muted)',
+            }}
+          >
+            Operator Approval Queue
+          </div>
+          <Show when={pending().length > 0}>
+            <span class="mira-tag pill-accent tabular-nums" style={{ 'font-size': 'var(--fs-2xs)' }}>
+              {pending().length} pending
+            </span>
+          </Show>
         </div>
-        <button
-          class="btn btn-ghost"
-          onClick={() => void refresh()}
-          disabled={loading()}
-          style={{ 'font-size': 'var(--fs-xs)' }}
-          aria-label="Refresh approval queue"
-        >
-          {loading() ? '…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
+          <Show when={pending().length > 0}>
+            <span
+              style={{
+                'font-size': 'var(--fs-2xs)',
+                color: 'var(--fg-faint)',
+                'font-family': 'var(--font-mono)',
+              }}
+            >
+              j/k move · a approve · d deny · e diff
+            </span>
+          </Show>
+          <button
+            type="button"
+            class="btn btn-ghost btn-touch"
+            onClick={() => void refresh()}
+            disabled={loading()}
+            style={{ 'font-size': 'var(--fs-xs)' }}
+            aria-label="Refresh approval queue"
+          >
+            {loading() ? '…' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       <Show
@@ -160,141 +260,187 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
           }
         >
           <For each={pending()}>
-            {(p) => (
-              <div class="flat-row" style={{ gap: '8px' }}>
+            {(p, i) => {
+              const isFocused = () => clampedIndex() === i()
+              return (
                 <div
+                  class="flat-row"
+                  onFocusIn={() => setActiveIndex(i())}
                   style={{
-                    display: 'flex',
-                    'align-items': 'center',
-                    'justify-content': 'space-between',
                     gap: '8px',
-                    'flex-wrap': 'wrap',
+                    'border-color': isFocused() ? 'var(--accent-border)' : undefined,
+                    background: isFocused() ? 'var(--accent-soft)' : undefined,
                   }}
                 >
-                  <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', flex: '1' }}>
-                    {p.title ?? p.id}
-                  </span>
-                  <div class="meta-inline">
-                    <span style={{ color: riskColor(p.risk), 'font-weight': '600' }}>
-                      {p.risk ?? 'unknown'} risk
+                  <div
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      gap: '8px',
+                      'flex-wrap': 'wrap',
+                    }}
+                  >
+                    <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', flex: '1', color: 'var(--fg)' }}>
+                      {p.title ?? p.id}
                     </span>
-                    <Show when={p.level !== undefined}>
+                    <div class="meta-inline tabular-nums">
+                      <span class={riskTagClass(p.risk)} style={{ color: riskColor(p.risk), 'font-weight': '600' }}>
+                        {p.risk ?? 'unknown'} risk
+                      </span>
+                      <Show when={p.level !== undefined}>
+                        <span aria-hidden="true">·</span>
+                        <span>L{p.level}</span>
+                      </Show>
+                      <Show when={p.affectedEngine}>
+                        <span aria-hidden="true">·</span>
+                        <span>{p.affectedEngine}</span>
+                      </Show>
+                      <Show when={p.riskScore !== undefined}>
+                        <span aria-hidden="true">·</span>
+                        <span>score {p.riskScore?.toFixed(2)}</span>
+                      </Show>
                       <span aria-hidden="true">·</span>
-                      <span>L{p.level}</span>
-                    </Show>
-                    <Show when={p.affectedEngine}>
-                      <span aria-hidden="true">·</span>
-                      <span>{p.affectedEngine}</span>
-                    </Show>
-                    <Show when={p.riskScore !== undefined}>
-                      <span aria-hidden="true">·</span>
-                      <span>score {p.riskScore?.toFixed(2)}</span>
-                    </Show>
-                    <span aria-hidden="true">·</span>
-                    <span title={p.requestedAt ? new Date(p.requestedAt).toLocaleString() : ''}>
-                      waiting {fmtAge(p.requestedAt)}
-                    </span>
+                      <span title={p.requestedAt ? new Date(p.requestedAt).toLocaleString() : ''}>
+                        waiting {fmtAge(p.requestedAt)}
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                {/* Two-person rule progress — one operator cannot approve twice */}
-                <Show when={(p.requiredApprovals ?? 1) > 1}>
-                  <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--warn)', 'font-variant-numeric': 'tabular-nums' }}>
-                    two-person rule: {p.approvers?.length ?? 0} of {p.requiredApprovals} operator
-                    approvals
-                    <Show when={(p.approvers ?? []).length > 0}> ({p.approvers?.join(', ')})</Show>
-                  </div>
-                </Show>
-
-                {/* Evidence at decision time — the operator decides on THIS */}
-                <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
-                  <button
-                    type="button"
-                    class="btn btn-solid"
-                    disabled={busyId() === p.id}
-                    onClick={() => void decide(p.id, 'approve', p.artifactHash)}
-                    aria-label={`Approve ${p.title ?? p.id}`}
-                    style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
-                  >
-                    {busyId() === p.id ? '…' : 'Approve'}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-danger-ghost"
-                    disabled={busyId() === p.id}
-                    onClick={() => void decide(p.id, 'deny')}
-                    aria-label={`Deny ${p.title ?? p.id}`}
-                    style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
-                  >
-                    Deny
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    style={{ 'font-size': 'var(--fs-2xs)', padding: '5px 10px' }}
-                    onClick={() => setExpanded(expanded() === p.id ? null : p.id)}
-                    aria-expanded={expanded() === p.id}
-                  >
-                    {expanded() === p.id ? 'Hide evidence' : 'View evidence'}
-                  </button>
-                </div>
-
-                <Show when={expanded() === p.id}>
-                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                    <Show when={p.targetFile || p.artifactHash}>
-                      <div
-                        style={{
-                          'font-size': 'var(--fs-2xs)',
-                          color: 'var(--fg-muted)',
-                          'font-family': 'var(--font-mono, monospace)',
-                          display: 'flex',
-                          gap: '10px',
-                          'flex-wrap': 'wrap',
-                        }}
-                      >
-                        <Show when={p.targetFile}>
-                          <span>file: {p.targetFile}</span>
-                        </Show>
-                        <Show when={p.artifactHash}>
-                          <span title={p.artifactHash ?? ''}>
-                            hash: {p.artifactHash?.slice(0, 12)}…
-                          </span>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Show when={p.change}>
-                      <pre
-                        style={{
-                          margin: 0,
-                          padding: '8px',
-                          'font-size': 'var(--fs-2xs)',
-                          'font-family': 'var(--font-mono, monospace)',
-                          background: 'var(--surface-sunken, rgba(0,0,0,0.06))',
-                          'border-radius': '6px',
-                          'overflow-x': 'auto',
-                          'max-height': '200px',
-                        }}
-                      >
-                        {p.change}
-                      </pre>
-                    </Show>
-                    <ul
+                  {/* Above-the-fold scope & risk context */}
+                  <Show when={p.targetFile || (p.riskReasons && p.riskReasons.length > 0)}>
+                    <div
                       style={{
-                        margin: 0,
-                        'padding-left': '18px',
-                        'font-size': 'var(--fs-2xs)',
-                        color: 'var(--fg-subtle)',
+                        display: 'flex',
+                        'align-items': 'center',
+                        gap: '8px',
+                        'flex-wrap': 'wrap',
+                        'font-size': 'var(--fs-xs)',
                       }}
                     >
-                      <For each={p.riskReasons ?? []}>{(r) => <li>{r}</li>}</For>
-                      <Show when={(p.riskReasons ?? []).length === 0}>
-                        <li>no risk reasons recorded</li>
+                      <Show when={p.targetFile}>
+                        <span
+                          class="mira-tag"
+                          style={{
+                            'font-family': 'var(--font-mono)',
+                            'font-size': 'var(--fs-2xs)',
+                            color: 'var(--fg-muted)',
+                          }}
+                        >
+                          {p.targetFile}
+                        </span>
                       </Show>
-                    </ul>
+                      <Show when={p.riskReasons && p.riskReasons.length > 0}>
+                        <span style={{ color: 'var(--fg-muted)' }}>
+                          {p.riskReasons![0]}
+                        </span>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  {/* Two-person rule progress — one operator cannot approve twice */}
+                  <Show when={(p.requiredApprovals ?? 1) > 1}>
+                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--warn)', 'font-variant-numeric': 'tabular-nums' }}>
+                      two-person rule: {p.approvers?.length ?? 0} of {p.requiredApprovals} operator
+                      approvals
+                      <Show when={(p.approvers ?? []).length > 0}> ({p.approvers?.join(', ')})</Show>
+                    </div>
+                  </Show>
+
+                  {/* Evidence at decision time — the operator decides on THIS */}
+                  <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                    <button
+                      type="button"
+                      class="btn btn-solid btn-touch"
+                      disabled={busyId() === p.id}
+                      onClick={() => void decide(p.id, 'approve', p.artifactHash)}
+                      aria-label={`Approve ${p.title ?? p.id}`}
+                      style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
+                    >
+                      {busyId() === p.id ? '…' : 'Approve'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger-ghost btn-touch"
+                      disabled={busyId() === p.id}
+                      onClick={() => void decide(p.id, 'deny')}
+                      aria-label={`Deny ${p.title ?? p.id}`}
+                      style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
+                    >
+                      Deny
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-touch"
+                      style={{ 'font-size': 'var(--fs-2xs)', padding: '5px 10px' }}
+                      onClick={() => setExpanded(expanded() === p.id ? null : p.id)}
+                      aria-expanded={expanded() === p.id}
+                    >
+                      {expanded() === p.id ? 'Hide evidence' : 'View evidence'}
+                    </button>
                   </div>
-                </Show>
-              </div>
-            )}
+
+                  <Show when={expanded() === p.id}>
+                    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                      <Show when={p.targetFile || p.artifactHash}>
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            color: 'var(--fg-muted)',
+                            'font-family': 'var(--font-mono)',
+                            display: 'flex',
+                            gap: '10px',
+                            'flex-wrap': 'wrap',
+                          }}
+                        >
+                          <Show when={p.targetFile}>
+                            <span>file: {p.targetFile}</span>
+                          </Show>
+                          <Show when={p.artifactHash}>
+                            <span title={p.artifactHash ?? ''}>
+                              hash: {p.artifactHash?.slice(0, 12)}…
+                            </span>
+                          </Show>
+                        </div>
+                      </Show>
+                      <Show when={p.change}>
+                        <pre
+                          style={{
+                            margin: 0,
+                            padding: '8px 6px',
+                            'font-size': 'var(--fs-2xs)',
+                            'font-family': 'var(--font-mono)',
+                            background: 'var(--bg-app)',
+                            border: '1px solid var(--border)',
+                            'border-radius': 'var(--r-sm)',
+                            'overflow-x': 'auto',
+                            'max-height': '220px',
+                            'line-height': '1.5',
+                          }}
+                        >
+                          <For each={(p.change ?? '').split('\n')}>
+                            {(line) => <span style={diffLineStyle(line)}>{line || ' '}</span>}
+                          </For>
+                        </pre>
+                      </Show>
+                      <ul
+                        style={{
+                          margin: 0,
+                          'padding-left': '18px',
+                          'font-size': 'var(--fs-2xs)',
+                          color: 'var(--fg-subtle)',
+                        }}
+                      >
+                        <For each={p.riskReasons ?? []}>{(r) => <li>{r}</li>}</For>
+                        <Show when={(p.riskReasons ?? []).length === 0}>
+                          <li>no risk reasons recorded</li>
+                        </Show>
+                      </ul>
+                    </div>
+                  </Show>
+                </div>
+              )
+            }}
           </For>
         </Show>
       </Show>
@@ -303,7 +449,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
         <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--danger)' }}>{error()}</div>
       </Show>
 
-      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)' }}>
+      <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-subtle)' }}>
         Identity comes from your session token server-side — this panel holds no authority of its
         own. Approvals are logged as "human operator" decisions.
       </div>

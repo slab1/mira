@@ -5,6 +5,7 @@ import {
   createSocket,
   req,
   type EngineFailingCheck,
+  type EngineHealthReport,
   type PatchProposal,
   type ProposalState,
 } from '../api/client'
@@ -146,6 +147,9 @@ function Dot(props: { healthy: boolean | null; label?: string }) {
 
 export default function EvolutionPage() {
   const [engines, setEngines] = createSignal<EngineHealth[]>([])
+  const [engineHealthMap, setEngineHealthMap] = createSignal<
+    Record<string, EngineHealthReport> | undefined
+  >(undefined)
   const [enginesLoading, setEnginesLoading] = createSignal(true)
   /** True when rows are placeholders rather than real per-engine health. */
   const [enginesSynthetic, setEnginesSynthetic] = createSignal(false)
@@ -170,6 +174,19 @@ export default function EvolutionPage() {
   const [rollbackReason, setRollbackReason] = createSignal('')
   const [playbookPendingCount, setPlaybookPendingCount] = createSignal(0)
   const [playbookProposalCount, setPlaybookProposalCount] = createSignal(0)
+  const [cycleFailure, setCycleFailure] = createSignal('')
+  const [cycleTargetFile, setCycleTargetFile] = createSignal('')
+  const [cycleResult, setCycleResult] = createSignal<{
+    cycleId: string
+    state: string
+    verdict?: string
+    synthesized?: boolean
+    hasCandidate?: boolean
+    variantMaterialized?: boolean
+    governanceProposalId?: string
+    shadowId?: string
+    error?: string
+  } | null>(null)
 
   const summary = createMemo<HealthSummary>(() => {
     const healthy = engines().filter((e) => e.healthy).length
@@ -193,25 +210,43 @@ export default function EvolutionPage() {
 
   const candidate = createMemo(() => {
     // 1. Check proposals from the governance pipeline
-    const activeProposal = proposals().find(
-      (p) => canAdvance(p.state) || p.state === 'PROPOSED' || p.state.endsWith('_PENDING'),
-    ) || (proposals().length > 0 ? proposals()[0] : null)
+    const activeProposal =
+      proposals().find(
+        (p) => canAdvance(p.state) || p.state === 'PROPOSED' || p.state.endsWith('_PENDING'),
+      ) || (proposals().length > 0 ? proposals()[0] : null)
     if (activeProposal) {
+      const bench = activeProposal.metadata?.benchmark as
+        | { summary?: string; deltaPct?: number; passed?: boolean }
+        | undefined
+      const sec = activeProposal.metadata?.security as { passed?: boolean } | undefined
+      const statusStr = String(activeProposal.state ?? 'PROPOSED')
+      const settled =
+        statusStr === 'PROMOTED' || statusStr === 'ROLLED_BACK' || statusStr === 'REJECTED'
       return {
+        sourceKind: 'proposal' as const,
+        rawId: String(activeProposal.id),
         id: String(activeProposal.id).replace(/^#?/, '#'),
-        title: activeProposal.title || `Proposal ${activeProposal.id}`,
-        type: activeProposal.component || 'Quality',
-        evidence: activeProposal.rationale || 'Proposal submitted for evaluation',
-        affectedEngine: activeProposal.component
-          ? `${activeProposal.component.charAt(0).toUpperCase() + activeProposal.component.slice(1)} Engine`
+        title: activeProposal.reason || `Proposal ${activeProposal.id}`,
+        type: activeProposal.kind || 'Quality',
+        evidence: activeProposal.reason || 'Proposal submitted for evaluation',
+        affectedEngine: activeProposal.kind
+          ? `${activeProposal.kind.charAt(0).toUpperCase() + activeProposal.kind.slice(1)} Engine`
           : 'Core Engine',
+        targetFile: activeProposal.targetFile ?? null,
         risk: activeProposal.severity || 'Medium',
-        expectedImpact: activeProposal.rationale || 'Evaluation in progress',
-        status: activeProposal.state,
-        benchmark: activeProposal.metrics ? JSON.stringify(activeProposal.metrics) : '—',
+        expectedImpact: activeProposal.targetFile
+          ? `Target: ${activeProposal.targetFile}`
+          : activeProposal.reason || 'Evaluation in progress',
+        status: statusStr,
+        settled,
+        benchmark: bench?.summary
+          ? bench.summary
+          : typeof bench?.deltaPct === 'number'
+            ? `${bench.deltaPct >= 0 ? '+' : ''}${bench.deltaPct.toFixed(1)}%`
+            : '—',
         regression: 0,
-        security: 'Passed',
-        diff: activeProposal.diff || null,
+        security: sec?.passed === false ? 'Failed' : 'Passed',
+        diff: activeProposal.change || null,
         isMock: false,
       }
     }
@@ -219,19 +254,48 @@ export default function EvolutionPage() {
     // 2. Check real ledger entries
     if (ledger().length > 0) {
       const top = ledger()[0]
+      const evObj =
+        top.evidence && typeof top.evidence === 'object' && !Array.isArray(top.evidence)
+          ? (top.evidence as Record<string, unknown>)
+          : null
+      const extractedDiff =
+        typeof evObj?.patch === 'string'
+          ? evObj.patch
+          : typeof (evObj?.candidate as { patch?: unknown } | undefined)?.patch === 'string'
+            ? String((evObj?.candidate as { patch: string }).patch)
+            : null
+      const extractedFile =
+        typeof evObj?.targetFile === 'string'
+          ? evObj.targetFile
+          : typeof (evObj?.candidate as { targetFile?: unknown } | undefined)?.targetFile === 'string'
+            ? String((evObj?.candidate as { targetFile: string }).targetFile)
+            : null
+      const statusStr = String(top.verdict ?? 'Verified')
+      const lower = statusStr.toLowerCase()
+      const settled =
+        lower.includes('promot') || lower.includes('rollback') || lower.includes('reject')
       return {
+        sourceKind: 'ledger' as const,
+        rawId: String(top.id),
         id: String(top.id).replace(/^#?/, '#'),
         title: String(top.title ?? `Candidate ${top.id}`),
         type: String(top.type ?? 'Quality'),
-        evidence: typeof top.evidence === 'string' ? top.evidence : top.evidence ? JSON.stringify(top.evidence) : 'Ledger record',
+        evidence:
+          typeof top.evidence === 'string'
+            ? top.evidence
+            : top.evidence
+              ? JSON.stringify(top.evidence)
+              : 'Ledger record',
         affectedEngine: String(top.affectedEngine ?? 'Planning Engine'),
+        targetFile: extractedFile,
         risk: String(top.risk ?? 'Low'),
         expectedImpact: 'Ledger verified change',
-        status: String(top.verdict ?? 'Verified'),
+        status: statusStr,
+        settled,
         benchmark: '—',
         regression: 0,
         security: 'Passed',
-        diff: null,
+        diff: extractedDiff,
         isMock: false,
       }
     }
@@ -282,7 +346,10 @@ export default function EvolutionPage() {
     return f ? all.filter((p) => p.state === f) : all
   })
 
+  let fetchAllInFlight = false
   const fetchAll = async () => {
+    if (fetchAllInFlight) return
+    fetchAllInFlight = true
     setLoading(true)
     setError('')
     try {
@@ -290,12 +357,15 @@ export default function EvolutionPage() {
       const promises: Promise<unknown>[] = []
 
       promises.push(
-        req<{ health?: Record<string, { status?: string }> } | Record<string, unknown>>(
+        req<{ health?: Record<string, EngineHealthReport> } | Record<string, unknown>>(
           '/engines/health',
         )
           .then((j) => {
             const h =
               (j as { health?: Record<string, unknown> }).health ?? (j as Record<string, unknown>)
+            if (h && typeof h === 'object') {
+              setEngineHealthMap(h as Record<string, EngineHealthReport>)
+            }
             const entries: EngineHealth[] = ENGINE_IDS.map((id) => {
               const raw = (h as Record<string, unknown>)[id] as
                 {
@@ -470,6 +540,7 @@ export default function EvolutionPage() {
     } catch (e) {
       setError((e as Error).message)
     } finally {
+      fetchAllInFlight = false
       setLoading(false)
     }
   }
@@ -510,9 +581,13 @@ export default function EvolutionPage() {
     try {
       const active = c()
       const target = (active?.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning').trim()
+      const patchPayload =
+        active?.targetFile && active?.diff
+          ? { patch: { targetFile: active.targetFile, change: active.diff } }
+          : {}
       const j = await req<{ ok?: boolean; error?: string; shadowId?: string }>('/shadow/start', {
         method: 'POST',
-        body: JSON.stringify({ candidateEngineId: target }),
+        body: JSON.stringify({ candidateEngineId: target, ...patchPayload }),
       })
       if (j.ok === false) throw new Error(j.error ?? 'shadow failed')
       toast.success(`Shadow started ${j.shadowId ?? target} — isolated run`)
@@ -527,27 +602,37 @@ export default function EvolutionPage() {
   async function approveCanary() {
     const active = c()
     if (!active) return
-    const rawId = active.id.replace('#', '')
+    const rawId = active.rawId
+    const target = (active.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning').trim()
     setActionBusy('canary')
     try {
-      if (rawId) {
-        const j = await req<{ ok?: boolean; error?: string }>(
-          `/evolution/approve/${encodeURIComponent(rawId)}`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ approver: 'human' }),
-          },
-        )
-        if (j.ok !== false) {
-          toast.success(`Approved ${rawId} — pending canary`)
+      if (active.sourceKind === 'proposal') {
+        if (canAdvance(active.status) && active.status !== 'CANARY_PENDING') {
+          await api.advanceProposal(rawId)
         }
+        const j2 = await api.startCanary({
+          candidateId: target,
+          traffic: 5,
+          proposalId: rawId,
+        })
+        toast.success(`Canary ${j2.canaryId ?? target} at 5% for proposal ${rawId}`)
+      } else {
+        if (rawId && !active.settled) {
+          const j = await req<{ ok?: boolean; approved?: boolean; reason?: string; error?: string }>(
+            `/evolution/approve/${encodeURIComponent(rawId)}`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ approver: 'human' }),
+            },
+          )
+          if (j.ok === false || j.approved === false) {
+            throw new Error(j.reason ?? j.error ?? `Approval failed for ${rawId}`)
+          }
+          toast.success(`Approved ${rawId} — starting canary`)
+        }
+        const j2 = await api.startCanary({ candidateId: target, traffic: 5 })
+        toast.success(`Canary ${j2.canaryId ?? target} at 5% — monitoring`)
       }
-      const target = (active?.affectedEngine?.toLowerCase().replace(' engine', '') || 'planning').trim()
-      const j2 = await req<{ ok?: boolean; error?: string; canaryId?: string }>('/canary/start', {
-        method: 'POST',
-        body: JSON.stringify({ candidateId: target, traffic: 5 }),
-      })
-      toast.success(`Canary ${j2.canaryId ?? target} at 5% — monitoring`)
       void fetchAll()
     } catch (e) {
       toast.error(`Canary failed: ${(e as Error).message}`)
@@ -556,27 +641,78 @@ export default function EvolutionPage() {
     }
   }
 
+  async function rollbackCandidate() {
+    const active = c()
+    if (!active) return
+    const rawId = active.rawId
+    setActionBusy('rollback')
+    try {
+      if (active.sourceKind === 'proposal') {
+        await api.rollbackProposal(rawId, 'human triggered rollback via Evolution UI')
+      } else {
+        const j = await req<{ ok?: boolean; error?: string }>(
+          `/evolution/rollback/${encodeURIComponent(rawId)}`,
+          { method: 'POST' },
+        )
+        if (j.ok === false) throw new Error(j.error ?? `Rollback failed for ${rawId}`)
+      }
+      toast.success(`Rolled back ${rawId}`)
+      void fetchAll()
+    } catch (e) {
+      toast.error(`Rollback failed: ${(e as Error).message}`)
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
   async function rejectCandidate() {
     const active = c()
     if (!active) return
-    const rawId = active.id.replace('#', '')
+    const rawId = active.rawId
     setActionBusy('reject')
     try {
       if (rawId) {
-        await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' }).catch(() => {})
-        await req('/memory/evolution/remember', {
-          method: 'POST',
-          body: JSON.stringify({
-            type: 'rejected',
-            proposal: { id: rawId, title: active.title },
-            reason: 'human rejected via Evolution UI',
-          }),
-        }).catch(() => {})
+        if (active.sourceKind === 'proposal') {
+          await api.rollbackProposal(rawId, 'human rejected via Evolution UI')
+        } else {
+          await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' }).catch(() => {})
+          await req('/memory/evolution/remember', {
+            method: 'POST',
+            body: JSON.stringify({
+              type: 'rejected',
+              proposal: { id: rawId, title: active.title },
+              reason: 'human rejected via Evolution UI',
+            }),
+          }).catch(() => {})
+        }
         toast.success(`Rejected ${rawId} — recorded in memory and rolled back`)
       }
       void fetchAll()
     } catch (e) {
       toast.error(`Reject failed: ${(e as Error).message}`)
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  async function runCycle() {
+    const failure = cycleFailure().trim()
+    if (!failure) {
+      toast.error('Describe the issue or improvement goal to run an evolution cycle')
+      return
+    }
+    const target = cycleTargetFile().trim()
+    setActionBusy('cycle')
+    try {
+      const res = await api.coordinateEvolution({
+        failure,
+        ...(target ? { changedFiles: [target] } : {}),
+      })
+      setCycleResult(res.cycle)
+      toast.success(`Evolution cycle ${res.cycle.cycleId}: ${res.cycle.state}`)
+      void fetchAll()
+    } catch (e) {
+      toast.error(`Evolution cycle failed: ${(e as Error).message}`)
     } finally {
       setActionBusy(null)
     }
@@ -715,8 +851,8 @@ export default function EvolutionPage() {
                       'line-height': '1.4',
                     }}
                   >
-                    Observe → Diagnose → Research → Propose → Experiment → Verify → Shadow → Canary
-                    → Promote ·{' '}
+                    Two governed tracks: Proposals (code-patch PRs) &amp; Engine Canaries (shadow → 5%
+                    traffic gate) ·{' '}
                     <span style={{ color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
                       nvidia primary · colibri opportunistic
                     </span>
@@ -879,7 +1015,21 @@ export default function EvolutionPage() {
                   'font-variant-numeric': 'tabular-nums',
                 }}
               >
-                {summary().enginesHealthy}/{summary().enginesTotal} healthy ·{' '}
+                {summary().enginesHealthy}/{summary().enginesTotal} core healthy
+                <Show when={engineHealthMap()}>
+                  {(hm) => {
+                    const modEntries = () =>
+                      Object.entries(hm()).filter(([k]) => k !== 'registry')
+                    const modOk = () =>
+                      modEntries().filter(([, v]) => v?.status === 'healthy').length
+                    return (
+                      <>
+                        {' '}· {modOk()}/{modEntries().length} modular
+                      </>
+                    )
+                  }}
+                </Show>{' '}
+                ·{' '}
                 <span style={{ color: 'var(--fg-subtle)' }}>
                   {evolutionHealth()
                     ? String((evolutionHealth() as { phase?: string }).phase ?? 'Phase 2 Safety')
@@ -1421,32 +1571,50 @@ export default function EvolutionPage() {
               >
                 {actionBusy() === 'shadow' ? 'Starting…' : 'Run Shadow'}
               </button>
-              <button
-                type="button"
-                class="btn btn-solid"
-                onClick={() => void approveCanary()}
-                disabled={actionBusy() === 'canary'}
-                aria-busy={actionBusy() === 'canary' ? 'true' : 'false'}
-                style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
-                title="POST /evolution/approve/:id then POST /canary/start 5% — requires human approval"
+              <Show
+                when={!c()!.settled}
+                fallback={
+                  <Show when={c()!.status.toLowerCase().includes('promot')}>
+                    <button
+                      type="button"
+                      class="btn btn-outline"
+                      onClick={() => void rollbackCandidate()}
+                      disabled={actionBusy() === 'rollback'}
+                      aria-busy={actionBusy() === 'rollback' ? 'true' : 'false'}
+                      style={{ padding: '7px 12px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                    >
+                      {actionBusy() === 'rollback' ? 'Rolling back…' : 'Rollback'}
+                    </button>
+                  </Show>
+                }
               >
-                {actionBusy() === 'canary' ? 'Approving…' : 'Approve Canary'}
-              </button>
-              <button
-                type="button"
-                class="btn btn-danger-ghost"
-                onClick={() => void rejectCandidate()}
-                disabled={actionBusy() === 'reject'}
-                aria-busy={actionBusy() === 'reject' ? 'true' : 'false'}
-                style={{
-                  padding: '7px 12px',
-                  'font-size': 'var(--fs-xs)',
-                  'min-height': '36px',
-                  border: '1px solid var(--danger-border)',
-                }}
-              >
-                {actionBusy() === 'reject' ? 'Rejecting…' : 'Reject'}
-              </button>
+                <button
+                  type="button"
+                  class="btn btn-solid"
+                  onClick={() => void approveCanary()}
+                  disabled={actionBusy() === 'canary'}
+                  aria-busy={actionBusy() === 'canary' ? 'true' : 'false'}
+                  style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                  title="Approve candidate and start a 5% canary rollout"
+                >
+                  {actionBusy() === 'canary' ? 'Starting…' : 'Start Canary (5%)'}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger-ghost"
+                  onClick={() => void rejectCandidate()}
+                  disabled={actionBusy() === 'reject'}
+                  aria-busy={actionBusy() === 'reject' ? 'true' : 'false'}
+                  style={{
+                    padding: '7px 12px',
+                    'font-size': 'var(--fs-xs)',
+                    'min-height': '36px',
+                    border: '1px solid var(--danger-border)',
+                  }}
+                >
+                  {actionBusy() === 'reject' ? 'Rejecting…' : 'Reject'}
+                </button>
+              </Show>
               <span
                 style={{
                   'font-size': 'var(--fs-2xs)',
@@ -1526,113 +1694,169 @@ export default function EvolutionPage() {
                       Research papers · Benchmarks
                     </div>
                   </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Benchmark
-                    </div>
-                    <div style={{ display: 'flex', gap: '16px', 'font-size': 'var(--fs-xs)' }}>
-                      <span>Success: 82% → 89%</span>
-                      <span>Latency: 2.4s → 2.1s</span>
-                      <span>Cost: $0.31 → $0.28</span>
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Security Review
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--ok)' }}>
-                      Passed
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Experiment
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
-                      Shadow run completed — 0 regressions detected
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Regression Checks
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--ok)' }}>
-                      0 regressions
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Approval
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                      Pending human approval
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Deployment
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                      Not deployed — awaiting canary
-                    </div>
-                  </div>
-                  <div>
-                    <div
-                      style={{
-                        'font-size': 'var(--fs-xs)',
-                        'font-weight': '700',
-                        color: 'var(--fg-muted)',
-                        'margin-bottom': '4px',
-                      }}
-                    >
-                      Rollback
-                    </div>
-                    <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
-                      Available — one-click rollback
-                    </div>
-                  </div>
+                  {(() => {
+                    const cand = displayCandidate()
+                    if (!cand) return null
+                    const statusLower = String(cand.status ?? '').toLowerCase()
+                    const parsedReason = (() => {
+                      try {
+                        const obj = JSON.parse(String(cand.evidence ?? '')) as {
+                          evaluation?: { decision?: string; reason?: string }
+                        }
+                        return typeof obj?.evaluation?.reason === 'string'
+                          ? obj.evaluation.reason
+                          : ''
+                      } catch {
+                        return ''
+                      }
+                    })()
+                    const benchmarkText =
+                      cand.benchmark && cand.benchmark !== '—'
+                        ? cand.benchmark
+                        : parsedReason.match(/success\s+[^\)]+/i)?.[0] || 'No benchmark recorded'
+                    const experimentText = parsedReason
+                      ? /no shadow/i.test(parsedReason)
+                        ? 'No shadow run (direct canary promotion)'
+                        : parsedReason.match(/shadow\s+[a-z]+/i)?.[0] || 'Recorded via canary evaluation'
+                      : 'No shadow run recorded'
+                    const approvalText = statusLower.includes('promoted')
+                      ? 'Approved / promoted'
+                      : statusLower.includes('rollback') || statusLower.includes('rolledback')
+                        ? 'Rolled back'
+                        : statusLower.includes('pending')
+                          ? 'Pending human approval'
+                          : cand.status || 'Unknown'
+                    const deploymentText = statusLower.includes('promoted')
+                      ? 'Promoted to active traffic'
+                      : statusLower.includes('rollback') || statusLower.includes('rolledback')
+                        ? 'Rolled back — not deployed'
+                        : statusLower.includes('canary')
+                          ? 'In canary evaluation'
+                          : 'Not deployed — awaiting canary'
+                    const rollbackText =
+                      statusLower.includes('rollback') || statusLower.includes('rolledback')
+                        ? 'Already rolled back'
+                        : 'Available — one-click rollback'
+                    return (
+                      <>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Benchmark
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg)' }}>
+                            {benchmarkText}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Security Review
+                          </div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-sm)',
+                              color: cand.security === 'Passed' ? 'var(--ok)' : 'var(--fg-subtle)',
+                            }}
+                          >
+                            {cand.security || 'Not recorded'}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Experiment
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>
+                            {experimentText}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Regression Checks
+                          </div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-sm)',
+                              color: cand.regression === 0 ? 'var(--ok)' : 'var(--warn)',
+                            }}
+                          >
+                            {cand.regression} regression{cand.regression === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Approval
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                            {approvalText}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Deployment
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                            {deploymentText}
+                          </div>
+                        </div>
+                        <div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              'font-weight': '700',
+                              color: 'var(--fg-muted)',
+                              'margin-bottom': '4px',
+                            }}
+                          >
+                            Rollback
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}>
+                            {rollbackText}
+                          </div>
+                        </div>
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
             </Show>
@@ -1798,6 +2022,105 @@ export default function EvolutionPage() {
           </section>
         </Show>
 
+          {/* Run Evolution Cycle (Coordinator: Observe → Diagnose → Synthesize → Verify → Governance) */}
+          <section
+            class="card"
+            aria-labelledby="evolution-cycle-title"
+            style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
+          >
+            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'baseline', gap: '8px', 'flex-wrap': 'wrap' }}>
+              <div
+                id="evolution-cycle-title"
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  'font-weight': '700',
+                  'letter-spacing': '0.04em',
+                  'text-transform': 'uppercase',
+                  color: 'var(--fg-muted)',
+                }}
+              >
+                Run Evolution Cycle
+              </div>
+              <span style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-faint)', 'font-family': 'var(--font-mono)' }}>
+                Observe → Diagnose → Synthesize → Verify → Governance
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+              <input
+                type="text"
+                aria-label="Failure or optimization goal"
+                placeholder="Describe failure or improvement target..."
+                value={cycleFailure()}
+                onInput={(e) => setCycleFailure(e.currentTarget.value)}
+                style={{
+                  flex: '2 1 240px',
+                  padding: '7px 10px',
+                  'font-size': 'var(--fs-xs)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--fg)',
+                  border: '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                  'min-height': '36px',
+                }}
+              />
+              <input
+                type="text"
+                aria-label="Suspected file path (optional)"
+                placeholder="Suspected file (optional, e.g. packages/server/src/...)"
+                value={cycleTargetFile()}
+                onInput={(e) => setCycleTargetFile(e.currentTarget.value)}
+                style={{
+                  flex: '1 1 200px',
+                  padding: '7px 10px',
+                  'font-size': 'var(--fs-xs)',
+                  'font-family': 'var(--font-mono)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--fg)',
+                  border: '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                  'min-height': '36px',
+                }}
+              />
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => void runCycle()}
+                disabled={actionBusy() === 'cycle'}
+                aria-busy={actionBusy() === 'cycle' ? 'true' : 'false'}
+                style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'font-weight': '600', 'min-height': '36px' }}
+              >
+                {actionBusy() === 'cycle' ? 'Running Cycle…' : 'Run Cycle'}
+              </button>
+            </div>
+            <Show when={cycleResult()}>
+              {(cr) => (
+                <div
+                  role="status"
+                  style={{
+                    padding: '8px 10px',
+                    background: 'var(--bg-app)',
+                    border: '1px solid var(--border)',
+                    'border-radius': 'var(--r-sm)',
+                    'font-size': 'var(--fs-xs)',
+                    'font-family': 'var(--font-mono)',
+                    color: 'var(--fg-muted)',
+                    display: 'flex',
+                    'flex-wrap': 'wrap',
+                    gap: '8px',
+                  }}
+                >
+                  <strong style={{ color: 'var(--fg)' }}>{cr().cycleId}</strong>
+                  <span>state: {cr().state}</span>
+                  {cr().verdict ? <span>· verdict: {cr().verdict}</span> : null}
+                  {cr().synthesized ? <span>· synthesized</span> : null}
+                  {cr().governanceProposalId ? <span>· proposal: {cr().governanceProposalId}</span> : null}
+                  {cr().shadowId ? <span>· shadow: {cr().shadowId}</span> : null}
+                  {cr().error ? <span style={{ color: 'var(--warn)' }}>· {cr().error}</span> : null}
+                </div>
+              )}
+            </Show>
+          </section>
+
           {/* AIDE² Recursive Self-Improvement Lineage Tree & Bandit Telemetry */}
           <RecursiveLineagePanel onMutated={() => void fetchAll()} />
 
@@ -1837,7 +2160,8 @@ export default function EvolutionPage() {
                     'margin-top': '2px',
                   }}
                 >
-                  Propose → Benchmark → Security → Canary → Promote · rollback always available
+                  Code-patch PRs: Propose → Benchmark → Security → Canary → Promote (opens PR) ·
+                  rollback always available
                 </div>
               </div>
               <button
@@ -2169,7 +2493,11 @@ export default function EvolutionPage() {
           <AutopilotPanel />
 
           {/* All Modular Engine Diagnostics */}
-          <EngineHealthPanel compact onRefresh={() => void fetchAll()} />
+          <EngineHealthPanel
+            compact
+            healthMap={engineHealthMap()}
+            onRefresh={() => void fetchAll()}
+          />
 
           {/* Safety footer */}
           <div
@@ -2187,9 +2515,9 @@ export default function EvolutionPage() {
               'line-height': '1.5',
             }}
           >
-            <span style={{ 'font-weight': '700', color: 'var(--fg-muted)' }}>Safety:</span> Proposal
-            → Risk Analysis → Sandbox → Verification → Shadow → Canary (5%) → Promotion — never
-            Research → Modify → Restart. Rollback always available.
+            <span style={{ 'font-weight': '700', color: 'var(--fg-muted)' }}>Safety:</span>{' '}
+            Proposals: Risk → Benchmark → Security → Canary → PR · Engine Canaries: Shadow (verdict
+            better required) → Canary (5%) → Promote. Rollback always available.
             <span
               style={{
                 'margin-left': 'auto',
@@ -2198,7 +2526,7 @@ export default function EvolutionPage() {
                 color: 'var(--fg-faint)',
               }}
             >
-              autonomy L0 Observe · L5 Promote low-risk verified only
+              autonomy L0–L5 by risk (low ≤ L5 · med ≤ L3 · high ≤ L1)
             </span>
           </div>
         </div>

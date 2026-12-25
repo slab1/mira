@@ -309,8 +309,8 @@ export default function MemoryGraph(props: Props) {
             'font-size': '12px',
             'white-space': 'nowrap',
             'border-radius': '6px',
-            border: '1px solid rgba(99,102,241,0.5)',
-            background: 'rgba(99,102,241,0.9)',
+            border: '1px solid rgba(229,184,66,0.5)',
+            background: '#e5b842',
             color: 'white',
             cursor: 'pointer',
             'font-weight': '600',
@@ -361,8 +361,8 @@ export default function MemoryGraph(props: Props) {
           padding: '6px 8px',
           'border-radius': '6px',
           cursor: 'pointer',
-          background: isSelected ? 'rgba(99,102,241,0.18)' : 'transparent',
-          border: isSelected ? '1px solid rgba(99,102,241,0.35)' : '1px solid transparent',
+          background: isSelected ? 'rgba(229,184,66,0.16)' : 'transparent',
+          border: isSelected ? '1px solid rgba(229,184,66,0.40)' : '1px solid transparent',
           opacity: decayed ? '0.55' : '1',
         }}
       >
@@ -396,7 +396,7 @@ export default function MemoryGraph(props: Props) {
             style={{
               'font-size': '9px',
               padding: '1px 5px',
-              'border-radius': '999px',
+              'border-radius': '6px',
               background: 'rgba(16,185,129,0.15)',
               color: '#6ee7b7',
               'font-weight': '600',
@@ -411,7 +411,7 @@ export default function MemoryGraph(props: Props) {
             style={{
               'font-size': '9px',
               padding: '1px 5px',
-              'border-radius': '999px',
+              'border-radius': '6px',
               background: 'rgba(107,114,128,0.15)',
               color: '#9ca3af',
               flex: 'none',
@@ -472,7 +472,7 @@ export default function MemoryGraph(props: Props) {
               style={{
                 'font-size': '10px',
                 padding: '2px 7px',
-                'border-radius': '999px',
+                'border-radius': '6px',
                 background: 'rgba(255,255,255,0.06)',
                 border: '1px solid rgba(255,255,255,0.08)',
                 color: '#9ca3af',
@@ -486,7 +486,7 @@ export default function MemoryGraph(props: Props) {
               style={{
                 'font-size': '10px',
                 padding: '2px 7px',
-                'border-radius': '999px',
+                'border-radius': '6px',
                 background: 'rgba(251,191,36,0.12)',
                 color: '#fde68a',
               }}
@@ -504,9 +504,9 @@ export default function MemoryGraph(props: Props) {
                 padding: '3px 10px',
                 'font-size': '11px',
                 border: '1px solid rgba(255,255,255,0.12)',
-                'border-radius': '999px',
-                background: showSeed() ? 'rgba(99,102,241,0.15)' : 'transparent',
-                color: showSeed() ? '#a5b4fc' : '#9ca3af',
+                'border-radius': '6px',
+                background: showSeed() ? 'rgba(229,184,66,0.14)' : 'transparent',
+                color: showSeed() ? '#e5b842' : '#9ca3af',
                 cursor: 'pointer',
               }}
             >
@@ -582,13 +582,13 @@ export default function MemoryGraph(props: Props) {
                 style={{
                   padding: '3px 8px',
                   'font-size': '11px',
-                  'border-radius': '999px',
+                  'border-radius': '6px',
                   border:
                     filterTier() === tier
-                      ? '1px solid rgba(99,102,241,0.35)'
+                      ? '1px solid rgba(229,184,66,0.40)'
                       : '1px solid rgba(255,255,255,0.08)',
-                  background: filterTier() === tier ? 'rgba(99,102,241,0.15)' : 'transparent',
-                  color: filterTier() === tier ? '#a5b4fc' : '#9ca3af',
+                  background: filterTier() === tier ? 'rgba(229,184,66,0.14)' : 'transparent',
+                  color: filterTier() === tier ? '#e5b842' : '#9ca3af',
                   cursor: 'pointer',
                 }}
               >
@@ -808,7 +808,7 @@ export default function MemoryGraph(props: Props) {
                             padding: '3px 8px',
                             'font-size': '11px',
                             border: '1px solid rgba(255,255,255,0.12)',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background: 'transparent',
                             color: '#9ca3af',
                             cursor: 'pointer',
@@ -840,7 +840,7 @@ export default function MemoryGraph(props: Props) {
                           style={{
                             'font-size': '10px',
                             padding: '2px 7px',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background: 'rgba(255,255,255,0.06)',
                             border: '1px solid rgba(255,255,255,0.08)',
                             color: '#9ca3af',
@@ -853,7 +853,7 @@ export default function MemoryGraph(props: Props) {
                             style={{
                               'font-size': '10px',
                               padding: '2px 7px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               background:
                                 node().severity === 'critical'
                                   ? 'rgba(239,68,68,0.15)'
@@ -865,7 +865,7 @@ export default function MemoryGraph(props: Props) {
                                   ? '#fca5a5'
                                   : node().severity === 'major'
                                     ? '#fde68a'
-                                    : '#c4b5fd',
+                                    : '#e5b842',
                               border: `1px solid ${node().severity === 'critical' ? 'rgba(239,68,68,0.25)' : node().severity === 'major' ? 'rgba(251,191,36,0.25)' : 'rgba(139,92,246,0.25)'}`,
                             }}
                           >
@@ -877,7 +877,7 @@ export default function MemoryGraph(props: Props) {
                             style={{
                               'font-size': '10px',
                               padding: '2px 7px',
-                              'border-radius': '999px',
+                              'border-radius': '6px',
                               background:
                                 node().status === 'resolved'
                                   ? 'rgba(16,185,129,0.15)'
@@ -893,7 +893,7 @@ export default function MemoryGraph(props: Props) {
                           style={{
                             'font-size': '10px',
                             padding: '2px 7px',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background: 'rgba(255,255,255,0.06)',
                             color: '#6b7280',
                             'font-family': 'ui-monospace, monospace',
@@ -921,7 +921,7 @@ export default function MemoryGraph(props: Props) {
                                 style={{
                                   'font-size': '10px',
                                   padding: '2px 7px',
-                                  'border-radius': '999px',
+                                  'border-radius': '6px',
                                   background: 'rgba(255,255,255,0.06)',
                                   color: '#9ca3af',
                                   'font-family': 'ui-monospace, monospace',
@@ -954,7 +954,7 @@ export default function MemoryGraph(props: Props) {
                                   style={{
                                     'font-size': '10px',
                                     padding: '2px 7px',
-                                    'border-radius': '999px',
+                                    'border-radius': '6px',
                                     background: 'rgba(0,0,0,0.28)',
                                     color: '#9ca3af',
                                     'font-family': 'ui-monospace, monospace',
@@ -1076,8 +1076,8 @@ export default function MemoryGraph(props: Props) {
                             padding: '7px 12px',
                             'font-size': '12px',
                             'border-radius': '6px',
-                            border: '1px solid rgba(99,102,241,0.5)',
-                            background: 'rgba(99,102,241,0.9)',
+                            border: '1px solid rgba(229,184,66,0.5)',
+                            background: '#e5b842',
                             color: 'white',
                             cursor: 'pointer',
                           }}
@@ -1094,8 +1094,8 @@ export default function MemoryGraph(props: Props) {
                             padding: '7px 12px',
                             'font-size': '12px',
                             'border-radius': '6px',
-                            border: '1px solid rgba(99,102,241,0.5)',
-                            background: 'rgba(99,102,241,0.9)',
+                            border: '1px solid rgba(229,184,66,0.5)',
+                            background: '#e5b842',
                             color: 'white',
                             cursor: 'pointer',
                           }}

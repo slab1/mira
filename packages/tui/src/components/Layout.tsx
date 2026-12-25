@@ -46,7 +46,7 @@ export function Header(props: {
         background:
           colorMode === 'no-color' || colorMode === 'dumb'
             ? 'transparent'
-            : 'linear-gradient(135deg, rgba(99,102,241,0.14), rgba(168,85,247,0.10))',
+            : surface.canvas,
         'flex-shrink': '0',
         'flex-wrap': 'wrap',
         gap: space.sm,
@@ -61,8 +61,8 @@ export function Header(props: {
             'align-items': 'center',
             'justify-content': 'center',
             'border-radius': '8px',
-            background: 'rgba(99,102,241,0.9)',
-            color: 'white',
+            background: 'linear-gradient(135deg, #f5d061 0%, #d4af37 100%)',
+            color: '#07090e',
             'font-weight': '800',
             'font-size': '14px',
             'letter-spacing': '-0.02em',
@@ -71,25 +71,24 @@ export function Header(props: {
           <Text>M</Text>
         </span>
         <div style={{ display: 'flex', 'flex-direction': 'column' }}>
-          <span style={{ 'font-weight': '800', 'letter-spacing': '-0.02em', 'font-size': '14px' }}>
+          <span style={{ 'font-weight': '800', 'letter-spacing': '-0.02em', 'font-size': '14px', color: '#f1f3fa' }}>
             <Text>Mira</Text>
           </span>
-          <span style={{ 'font-size': '11px', opacity: '0.6' }}>
-            <Text>better than all — agent platform</Text>
+          <span style={{ 'font-size': '11px', color: '#8d98b2' }}>
+            <Text>autonomous agent platform</Text>
           </span>
         </div>
         <span
           style={{
             margin: '0 8px',
-            padding: '3px 8px',
-            'border-radius': '999px',
-            background: props.connected ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.12)',
-            border: props.connected
-              ? '1px solid rgba(16,185,129,0.25)'
-              : '1px solid rgba(239,68,68,0.25)',
-            color: props.connected ? '#6ee7b7' : '#fca5a5',
+            padding: '2px 7px',
+            'border-radius': '6px',
+            background: props.connected ? semantic.ok.bg : semantic.danger.bg,
+            border: `1px solid ${props.connected ? semantic.ok.border : semantic.danger.border}`,
+            color: props.connected ? semantic.ok.fg : semantic.danger.fg,
             'font-size': '11px',
             'font-weight': '600',
+            'font-variant-numeric': 'tabular-nums',
           }}
           title={
             props.connected
@@ -113,7 +112,7 @@ export function Header(props: {
         }}
       >
         <Show when={(props.queued ?? 0) > 0}>
-          <span style={{ color: '#c4b5fd', 'font-weight': '600' }} role="status">
+          <span style={{ color: '#e5b842', 'font-weight': '600', 'font-variant-numeric': 'tabular-nums' }} role="status">
             <Text>⏳ {props.queued} queued</Text>
           </span>
         </Show>
@@ -125,13 +124,13 @@ export function Header(props: {
             aria-label="Undo last mutation"
             style={{
               background: 'transparent',
-              border: 'none',
+              border: `1px solid ${surface.border}`,
               cursor: 'pointer',
-              color: '#fdba74',
+              color: '#fbbf24',
               'font-weight': '600',
               'font-size': '11px',
-              padding: '2px 6px',
-              'border-radius': '4px',
+              padding: '3px 7px',
+              'border-radius': '6px',
             }}
           >
             <Text>↩ undo</Text>
@@ -140,24 +139,25 @@ export function Header(props: {
         <Show when={props.score !== undefined && props.score !== null}>
           <span
             style={{
-              padding: '3px 8px',
-              'border-radius': '999px',
-              border: '1px solid rgba(255,255,255,0.12)',
+              padding: '2px 7px',
+              'border-radius': '6px',
+              border: `1px solid ${(props.score ?? 0) >= 80 ? semantic.ok.border : (props.score ?? 0) >= 60 ? semantic.warn.border : semantic.danger.border}`,
               background:
                 (props.score ?? 0) >= 80
-                  ? 'rgba(52,211,153,0.15)'
+                  ? semantic.ok.bg
                   : (props.score ?? 0) >= 60
-                    ? 'rgba(251,191,36,0.15)'
-                    : 'rgba(248,113,113,0.15)',
+                    ? semantic.warn.bg
+                    : semantic.danger.bg,
               color:
                 (props.score ?? 0) >= 80
-                  ? '#6ee7b7'
+                  ? semantic.ok.fg
                   : (props.score ?? 0) >= 60
-                    ? '#fbbf24'
-                    : '#fca5a5',
+                    ? semantic.warn.fg
+                    : semantic.danger.fg,
               'font-size': '11px',
               'font-weight': '700',
               'font-family': font.mono,
+              'font-variant-numeric': 'tabular-nums',
             }}
           >
             <Text>◈ {props.score}/100</Text>
@@ -180,14 +180,13 @@ export function Header(props: {
               <span
                 title={`${cap ? `cap $${cap} (${pct.toFixed(0)}%)` : ''}${props.tokensIn != null ? ` · ${props.tokensIn} in / ${props.tokensOut ?? 0} out` : ''}${over ? ' · ⚠ Budget cap exceeded' : ''}`}
                 style={{
-                  padding: cap != null ? '3px 6px 3px 8px' : '3px 8px',
-                  'border-radius': '999px',
-                  background: over ? 'rgba(239,68,68,0.15)' : 'rgba(59,130,246,0.15)',
-                  border: over
-                    ? '1px solid rgba(239,68,68,0.35)'
-                    : '1px solid rgba(59,130,246,0.25)',
-                  color: over ? '#fca5a5' : '#93c5fd',
+                  padding: cap != null ? '2px 6px 2px 7px' : '2px 7px',
+                  'border-radius': '6px',
+                  background: over ? semantic.danger.bg : semantic.info.bg,
+                  border: `1px solid ${over ? semantic.danger.border : semantic.info.border}`,
+                  color: over ? semantic.danger.fg : '#f1f3fa',
                   'font-family': font.mono,
+                  'font-variant-numeric': 'tabular-nums',
                   'font-weight': '600',
                   display: 'inline-flex',
                   'align-items': 'center',
@@ -223,7 +222,7 @@ export function Header(props: {
                           display: 'block',
                           height: '100%',
                           width: `${pct}%`,
-                          background: over ? '#f87171' : pct > 80 ? '#fbbf24' : '#60a5fa',
+                          background: over ? '#f87171' : pct > 80 ? '#fbbf24' : '#e5b842',
                           'border-radius': '2px',
                         }}
                       />
@@ -238,7 +237,7 @@ export function Header(props: {
                       >
                         <polyline
                           fill="none"
-                          stroke={over ? '#f87171' : '#60a5fa'}
+                          stroke={over ? '#f87171' : '#e5b842'}
                           stroke-width="1.2"
                           points={points.join(' ')}
                         />
@@ -356,7 +355,8 @@ export function StatusBar(props: {
         'justify-content': 'space-between',
         padding: `0 ${space.sm} ${space.sm} ${space.sm}`,
         'font-size': text.xs,
-        opacity: '0.42',
+        color: '#8d98b2',
+        'font-variant-numeric': 'tabular-nums',
         'flex-shrink': '0',
         'flex-wrap': 'wrap',
         gap: '8px',
@@ -389,7 +389,7 @@ export function InputBar(props: { focused: boolean; children: JSX.Element }) {
         border: `1px solid ${surface.border}`,
         'border-radius': '10px',
         margin: `0 ${space.sm} ${space.sm} ${space.sm}`,
-        background: 'rgba(255,255,255,0.03)',
+        background: surface.canvas,
         'align-items': 'flex-end',
         position: 'relative',
         'flex-shrink': '0',
@@ -416,7 +416,7 @@ export function Shell(props: { narrow?: boolean; children: JSX.Element }) {
         height: '100vh',
         'min-height': '420px',
         background: surface.bg,
-        color: '#e5e7eb',
+        color: '#f1f3fa',
         'font-family': font.sans,
         'font-size': text.md,
         overflow: 'hidden',

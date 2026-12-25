@@ -233,12 +233,12 @@ export default function PermissionView(props: Props) {
                 'border-radius': '8px',
                 border: destructive()
                   ? '1px solid rgba(239,68,68,0.5)'
-                  : '1px solid rgba(99,102,241,0.5)',
+                  : '1px solid rgba(229,184,66,0.5)',
                 background: plain
                   ? 'transparent'
                   : destructive()
                     ? 'rgba(239,68,68,0.18)'
-                    : 'rgba(99,102,241,0.85)',
+                    : '#e5b842',
                 color: 'white',
                 cursor: 'pointer',
                 'font-weight': '700',

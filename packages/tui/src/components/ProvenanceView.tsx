@@ -98,10 +98,10 @@ export default function ProvenanceView(props: Props) {
           onClick={() => setOpen(!open())}
           style={{
             padding: '3px 8px',
-            'border-radius': '999px',
+            'border-radius': '6px',
             border: '1px solid rgba(255,255,255,0.12)',
-            background: open() ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.06)',
-            color: open() ? '#a5b4fc' : '#9ca3af',
+            background: open() ? 'rgba(229,184,66,0.14)' : 'rgba(255,255,255,0.06)',
+            color: open() ? '#e5b842' : '#9ca3af',
             cursor: 'pointer',
             'font-size': '11px',
             display: 'inline-flex',

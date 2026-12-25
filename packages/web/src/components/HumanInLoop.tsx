@@ -73,34 +73,21 @@ export function TeachAgent(props: {
         <Show when={props.onCancel}>
           <button
             type="button"
+            class="btn btn-outline btn-touch"
             onClick={props.onCancel}
-            style={{
-              padding: '6px 12px',
-              'border-radius': 'var(--r-md)',
-              border: '1px solid var(--border-strong)',
-              background: 'transparent',
-              color: 'var(--fg-muted)',
-              'font-size': 'var(--fs-xs)',
-              'font-weight': '600',
-              cursor: 'pointer',
-            }}
+            style={{ 'font-size': 'var(--fs-xs)' }}
           >
             Cancel
           </button>
         </Show>
         <button
           type="submit"
+          class="btn btn-solid btn-touch"
           disabled={!value().trim()}
           style={{
-            padding: '6px 12px',
-            'border-radius': 'var(--r-md)',
-            border: '1px solid var(--accent)',
-            background: value().trim() ? 'var(--accent)' : 'var(--bg-surface)',
-            color: value().trim() ? 'var(--on-accent)' : 'var(--fg-faint)',
             'font-size': 'var(--fs-xs)',
-            'font-weight': '600',
-            cursor: value().trim() ? 'pointer' : 'not-allowed',
             opacity: value().trim() ? 1 : 0.5,
+            cursor: value().trim() ? 'pointer' : 'not-allowed',
           }}
         >
           Submit Correction
@@ -147,6 +134,8 @@ export function UndoRollback(props: {
       <Show when={!confirming()}>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button
+            type="button"
+            class="btn btn-touch"
             onClick={() => setConfirming(true)}
             style={{
               padding: '6px 12px',
@@ -156,24 +145,16 @@ export function UndoRollback(props: {
               color: 'var(--on-accent)',
               'font-size': 'var(--fs-xs)',
               'font-weight': '600',
-              cursor: 'pointer',
             }}
           >
             Undo
           </button>
           <Show when={props.onCancel}>
             <button
+              type="button"
+              class="btn btn-outline btn-touch"
               onClick={props.onCancel}
-              style={{
-                padding: '6px 12px',
-                'border-radius': 'var(--r-md)',
-                border: '1px solid var(--border-strong)',
-                background: 'transparent',
-                color: 'var(--fg-muted)',
-                'font-size': 'var(--fs-xs)',
-                'font-weight': '600',
-                cursor: 'pointer',
-              }}
+              style={{ 'font-size': 'var(--fs-xs)' }}
             >
               Cancel
             </button>
@@ -187,35 +168,21 @@ export function UndoRollback(props: {
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
+              type="button"
+              class="btn btn-danger-ghost btn-touch"
               onClick={() => {
                 props.onUndo()
                 setConfirming(false)
               }}
-              style={{
-                padding: '6px 12px',
-                'border-radius': 'var(--r-md)',
-                border: '1px solid var(--danger-border)',
-                background: 'var(--danger)',
-                color: 'var(--on-accent)',
-                'font-size': 'var(--fs-xs)',
-                'font-weight': '600',
-                cursor: 'pointer',
-              }}
+              style={{ 'font-size': 'var(--fs-xs)' }}
             >
               Confirm Undo
             </button>
             <button
+              type="button"
+              class="btn btn-outline btn-touch"
               onClick={() => setConfirming(false)}
-              style={{
-                padding: '6px 12px',
-                'border-radius': 'var(--r-md)',
-                border: '1px solid var(--border-strong)',
-                background: 'transparent',
-                color: 'var(--fg-muted)',
-                'font-size': 'var(--fs-xs)',
-                'font-weight': '600',
-                cursor: 'pointer',
-              }}
+              style={{ 'font-size': 'var(--fs-xs)' }}
             >
               Keep
             </button>
@@ -300,37 +267,23 @@ export function EditableDraft(props: {
           <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
             <Show when={props.onCancel}>
               <button
+                type="button"
+                class="btn btn-outline btn-touch"
                 onClick={() => {
                   setDraft(props.content)
                   setEditing(false)
                   props.onCancel?.()
                 }}
-                style={{
-                  padding: '6px 12px',
-                  'border-radius': 'var(--r-md)',
-                  border: '1px solid var(--border-strong)',
-                  background: 'transparent',
-                  color: 'var(--fg-muted)',
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '600',
-                  cursor: 'pointer',
-                }}
+                style={{ 'font-size': 'var(--fs-xs)' }}
               >
                 Cancel
               </button>
             </Show>
             <button
+              type="button"
+              class="btn btn-solid btn-touch"
               onClick={save}
-              style={{
-                padding: '6px 12px',
-                'border-radius': 'var(--r-md)',
-                border: '1px solid var(--accent)',
-                background: 'var(--accent)',
-                color: 'var(--on-accent)',
-                'font-size': 'var(--fs-xs)',
-                'font-weight': '600',
-                cursor: 'pointer',
-              }}
+              style={{ 'font-size': 'var(--fs-xs)' }}
             >
               Save
             </button>
@@ -423,7 +376,7 @@ export function ApprovalGateCard(props: {
       }}
     >
       <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'margin-bottom': '8px' }}>
-        <span class="pill pill-warn" style={{ 'font-size': '10px' }}>Approval Required</span>
+        <span class="mira-tag pill-warn" style={{ 'font-size': '10px' }}>Approval Required</span>
         <span style={{ 'font-weight': '700', 'font-size': 'var(--fs-sm)', color: 'var(--fg)' }}>{props.title}</span>
       </div>
 
@@ -436,7 +389,7 @@ export function ApprovalGateCard(props: {
           <div style={{ 'font-size': '10px', 'font-weight': '600', color: 'var(--fg-faint)', 'text-transform': 'uppercase', 'margin-bottom': '4px' }}>Target Files</div>
           <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px' }}>
             {props.targetFiles?.map((f) => (
-              <span class="pill" style={{ 'font-family': 'var(--font-mono)', 'font-size': '11px', background: 'var(--bg-app)' }}>{f}</span>
+              <span class="mira-tag" style={{ 'font-family': 'var(--font-mono)', 'font-size': '11px', background: 'var(--bg-app)' }}>{f}</span>
             ))}
           </div>
         </div>
@@ -450,10 +403,10 @@ export function ApprovalGateCard(props: {
           'font-family': 'var(--font-mono)',
           'font-size': '11px',
           overflow: 'auto',
-          'max-height': '120px',
+          'max-height': '140px',
           'margin-bottom': '12px',
           border: '1px solid var(--border)',
-          color: 'var(--fg-subtle)'
+          color: 'var(--fg-muted)',
         }}>
           <code>{props.diffPreview}</code>
         </pre>
@@ -463,24 +416,19 @@ export function ApprovalGateCard(props: {
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
           <input
             type="text"
+            class="input"
             placeholder="Feedback / Reason for rejection..."
             value={rejectReason()}
             onInput={(e) => setRejectReason(e.currentTarget.value)}
             style={{
-              width: '100%',
-              padding: '6px 10px',
               'font-size': 'var(--fs-xs)',
               background: 'var(--bg-app)',
-              border: '1px solid var(--border-strong)',
-              'border-radius': 'var(--r-md)',
-              color: 'var(--fg)',
-              outline: 'none'
             }}
           />
           <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
             <button
               type="button"
-              class="btn btn-ghost"
+              class="btn btn-ghost btn-touch"
               onClick={() => setShowRejectForm(false)}
               style={{ padding: '4px 10px', 'font-size': '11px' }}
             >
@@ -488,9 +436,9 @@ export function ApprovalGateCard(props: {
             </button>
             <button
               type="button"
-              class="btn"
+              class="btn btn-danger-ghost btn-touch"
               onClick={() => props.onReject(rejectReason())}
-              style={{ padding: '4px 10px', 'font-size': '11px', background: 'var(--danger)', color: '#fff' }}
+              style={{ padding: '4px 10px', 'font-size': '11px' }}
             >
               Confirm Rejection
             </button>
@@ -500,17 +448,17 @@ export function ApprovalGateCard(props: {
         <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
           <button
             type="button"
-            class="btn btn-ghost"
+            class="btn btn-outline btn-touch"
             onClick={() => setShowRejectForm(true)}
-            style={{ padding: '6px 12px', 'font-size': '12px', border: '1px solid var(--border)' }}
+            style={{ padding: '6px 12px', 'font-size': '12px' }}
           >
             Reject with Feedback
           </button>
           <button
             type="button"
-            class="btn"
+            class="btn btn-solid btn-touch"
             onClick={props.onApprove}
-            style={{ padding: '6px 12px', 'font-size': '12px', background: 'var(--accent)', color: 'var(--on-accent)', 'font-weight': '600' }}
+            style={{ padding: '6px 12px', 'font-size': '12px' }}
           >
             Approve & Execute
           </button>

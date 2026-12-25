@@ -4,6 +4,7 @@ import {
   createSocket,
   type BusEvent,
   type EngineBenchmarkReport,
+  type EngineCheckItem,
   type EngineHealthReport,
   type EngineInfo,
 } from '../api/client'
@@ -45,7 +46,11 @@ export function EngineHealthPanel(props: {
     }
   })
 
-  const refresh = async () => {
+  let inFlight = false
+
+  const refresh = async (manual = false) => {
+    if (inFlight) return
+    inFlight = true
     setError(null)
     try {
       const [engList, healthRes] = await Promise.all([
@@ -54,28 +59,31 @@ export function EngineHealthPanel(props: {
       ])
       if (engList.length > 0) setEngines(engList)
       if (healthRes?.health) setHealthMap(healthRes.health)
-      props.onRefresh?.()
+      if (manual) props.onRefresh?.()
     } catch (e) {
-      setError((e as Error)?.message ?? 'Failed to fetch engine health')
+      const msg = (e as Error)?.message ?? 'Failed to fetch engine health'
+      setError(
+        /429|too many requests/i.test(msg)
+          ? 'Rate limited — wait a moment and click Refresh'
+          : msg,
+      )
     } finally {
+      inFlight = false
       setLoading(false)
     }
   }
 
   onMount(() => {
     if (!props.healthMap) {
-      void refresh()
+      void refresh(false)
     }
     const sock = createSocket({
       event: (ev: BusEvent) => {
-        if (
-          ev.type === 'engine.health' ||
-          ev.type === 'engine.upgrade' ||
-          ev.type === 'engine.rollback'
-        ) {
+        if (ev.type === 'engine.health') {
           const payload = ev.payload as Record<string, unknown> | undefined
+          // Ignore registry aggregate events: GET /engines/health publishes them,
+          // so refetching on them creates an infinite request loop (429 storm).
           if (
-            ev.type === 'engine.health' &&
             payload &&
             typeof payload.id === 'string' &&
             payload.id !== 'registry' &&
@@ -84,9 +92,9 @@ export function EngineHealthPanel(props: {
             setHealthMap((cur) =>
               mergeSingleEngineReport(cur, payload as unknown as EngineHealthReport),
             )
-          } else {
-            void refresh()
           }
+        } else if (ev.type === 'engine.upgrade' || ev.type === 'engine.rollback') {
+          void refresh(true)
         } else if (ev.type === 'engine.benchmark') {
           const payload = ev.payload as unknown as EngineBenchmarkReport | undefined
           if (payload && typeof payload.id === 'string') {
@@ -195,7 +203,7 @@ export function EngineHealthPanel(props: {
           type="button"
           class="btn btn-ghost"
           disabled={loading()}
-          onClick={() => void refresh()}
+          onClick={() => void refresh(true)}
           style={{
             padding: '5px 10px',
             'font-size': 'var(--fs-xs)',
@@ -449,21 +457,73 @@ export function EngineHealthPanel(props: {
                     </Show>
 
                     <Show when={bench()}>
-                      {(b) => (
-                        <div
-                          style={{
-                            'border-top': '1px solid var(--border)',
-                            'padding-top': '6px',
-                            'font-family': 'var(--font-mono)',
-                            color: b().passed ? 'var(--ok)' : 'var(--danger)',
-                            'font-variant-numeric': 'tabular-nums',
-                          }}
-                        >
-                          Benchmark {b().passed ? 'PASSED' : 'FAILED'}
-                          {b().durationMs !== undefined ? ` · ${b().durationMs}ms` : ''}
-                          {b().message ? ` · ${b().message}` : ''}
-                        </div>
-                      )}
+                      {(b) => {
+                        const benchPassed = () => {
+                          const repB = b()
+                          if (typeof repB.passed === 'boolean') return repB.passed
+                          const details = repB.details as
+                            | { measured?: boolean; unavailable?: boolean }
+                            | undefined
+                          if (details?.unavailable === true || details?.measured === false) return false
+                          return (repB.successRate ?? 0) >= 0.5
+                        }
+                        const benchDuration = () => b().durationMs ?? b().latencyMs
+                        const benchScore = () =>
+                          b().scorePct ??
+                          (typeof b().successRate === 'number'
+                            ? Math.round((b().successRate ?? 0) * 100)
+                            : undefined)
+                        const benchChecks = (): EngineCheckItem[] => {
+                          if (Array.isArray(b().checks)) return b().checks!
+                          const d = b().details as { checks?: unknown } | undefined
+                          return Array.isArray(d?.checks) ? (d!.checks as EngineCheckItem[]) : []
+                        }
+                        return (
+                          <div
+                            style={{
+                              'border-top': '1px solid var(--border)',
+                              'padding-top': '6px',
+                              display: 'flex',
+                              'flex-direction': 'column',
+                              gap: '4px',
+                            }}
+                          >
+                            <div
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                color: benchPassed() ? 'var(--ok)' : 'var(--danger)',
+                                'font-variant-numeric': 'tabular-nums',
+                              }}
+                            >
+                              Benchmark {benchPassed() ? 'PASSED' : 'FAILED'}
+                              {benchScore() !== undefined ? ` · ${benchScore()}%` : ''}
+                              {benchDuration() !== undefined ? ` · ${benchDuration()}ms` : ''}
+                              {b().message ? ` · ${b().message}` : ''}
+                            </div>
+                            <Show when={benchChecks().length > 0}>
+                              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+                                <For each={benchChecks()}>
+                                  {(chk) => (
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        'justify-content': 'space-between',
+                                        gap: '8px',
+                                        'font-family': 'var(--font-mono)',
+                                      }}
+                                    >
+                                      <span style={{ color: chk.passed ? 'var(--ok)' : 'var(--danger)' }}>
+                                        {chk.passed ? 'PASS' : 'FAIL'} · {chk.name}
+                                      </span>
+                                      <span style={{ color: 'var(--fg-subtle)' }}>{chk.detail}</span>
+                                    </div>
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
+                          </div>
+                        )
+                      }}
                     </Show>
                   </div>
                 </Show>

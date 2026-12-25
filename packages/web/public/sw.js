@@ -1,6 +1,58 @@
 /* Mira PWA service worker — precaches the app shell; API calls go to network. */
-const CACHE = "mira-shell-v1"
+const CACHE = "mira-shell-v2"
 const SHELL = ["./", "./manifest.json"]
+const BYPASS_PREFIXES = [
+  "/auth/",
+  "/__mira/",
+  "/api/",
+  "/session",
+  "/prompt",
+  "/health",
+  "/metrics",
+  "/config",
+  "/engines",
+  "/dashboard",
+  "/evolution",
+  "/playbooks",
+  "/missions",
+  "/workspaces",
+  "/workspace",
+  "/admin",
+  "/gateway",
+  "/canary",
+  "/learning",
+  "/knowledge",
+  "/finding",
+  "/job",
+  "/guardrails",
+  "/providers",
+  "/agents",
+  "/skills",
+  "/mcp",
+  "/commands",
+  "/voice",
+  "/sandbox",
+  "/events",
+  "/ws",
+  "/dev/",
+  "/src/",
+  "/@vite",
+  "/@solid-refresh",
+  "/@fs/",
+  "/node_modules/",
+]
+
+function shouldCacheAsset(url, request) {
+  if (url.origin !== self.location.origin) return false
+  if (request.mode === "navigate") return false
+  const p = url.pathname
+  if (p === "/" || p.endsWith("/manifest.json")) return true
+  return (
+    p.includes("/assets/") ||
+    p.includes("/icons/") ||
+    /\.(?:png|svg|ico|webp|woff2?|ttf)$/i.test(p)
+  )
+}
 
 // Install: precache the static shell so the app opens offline once visited.
 self.addEventListener("install", (event) => {
@@ -22,29 +74,31 @@ self.addEventListener("activate", (event) => {
   )
 })
 
-// Network-first for everything: the API (session/prompt/metrics/health) is dynamic and
-// must hit the server; only fall back to the cached shell for navigation requests when
-// offline so the login card still opens.
+// Network-first for everything: API, auth, token, SSE, and dev module paths always bypass
+// the cache; only fall back to the cached shell for navigation requests when offline.
 self.addEventListener("fetch", (event) => {
   const { request } = event
   if (request.method !== "GET") return
   const url = new URL(request.url)
-  // Never cache API/SSE/token traffic.
-  if (url.pathname.includes("/session") || url.pathname.includes("/prompt") || url.pathname.includes("/health") || url.pathname.includes("/metrics") || url.pathname.includes("/config")) return
+  if (url.origin !== self.location.origin) return
+  if (BYPASS_PREFIXES.some((prefix) => url.pathname.startsWith(prefix) || url.pathname.includes(prefix))) {
+    return
+  }
 
   event.respondWith(
     fetch(request)
       .then((res) => {
-        // Only cache same-origin, non-API, success responses.
-        if (res && res.ok && url.origin === self.location.origin) {
+        if (res && res.ok && shouldCacheAsset(url, request)) {
           const copy = res.clone()
           caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {})
         }
         return res
       })
       .catch(() =>
-        // Offline: serve the shell for navigation; skip otherwise.
-        caches.match(request).then((hit) => hit || (request.mode === "navigate" ? caches.match("./") : undefined))
+        caches
+          .match(request)
+          .then((hit) => hit || (request.mode === "navigate" ? caches.match("./") : null))
+          .then((res) => res || Response.error())
       )
   )
 })

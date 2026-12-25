@@ -927,8 +927,11 @@ const TOKEN_KEY = 'mira_token'
 // stale baked token (server rotated ~/.mira/mira.env) retries forever and the
 // gate can never escape "Invalid token".
 const TOKEN_CLEARED_KEY = 'mira_token_cleared'
+let memoryToken = ''
+let memoryTokenCleared = false
 
 function tokenWasCleared(): boolean {
+  if (memoryTokenCleared) return true
   try {
     if (sessionStorage.getItem(TOKEN_CLEARED_KEY) === '1') return true
   } catch {}
@@ -1033,64 +1036,73 @@ export async function ensureToken(): Promise<string> {
 }
 
 export function getToken(): string {
+  let stored: string | null = null
   try {
-    const stored = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY)
-    if (stored && stored !== 'dev-local-token-not-secret') return stored
-    const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
-    if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
-    return stored || ''
-  } catch {
-    return ''
-  }
+    stored = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY)
+  } catch {}
+  if (stored && stored !== 'dev-local-token-not-secret') return stored
+  if (memoryToken && memoryToken !== 'dev-local-token-not-secret') return memoryToken
+  const envToken = tokenWasCleared() ? '' : ((import.meta.env.VITE_MIRA_TOKEN as string) ?? '')
+  if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
+  return stored || memoryToken || ''
 }
 
 export function setToken(token: string): void {
+  const prev = getToken()
+  const hadCleared = tokenWasCleared()
+  memoryToken = token || ''
+  memoryTokenCleared = !token
   try {
-    const prev = getToken()
-    const hadCleared = tokenWasCleared()
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token)
-      try {
-        localStorage.setItem(TOKEN_KEY, token)
-      } catch {}
-      try {
-        sessionStorage.removeItem(TOKEN_CLEARED_KEY)
-      } catch {}
-      try {
-        localStorage.removeItem(TOKEN_CLEARED_KEY)
-      } catch {}
     } else {
       sessionStorage.removeItem(TOKEN_KEY)
-      try {
-        localStorage.removeItem(TOKEN_KEY)
-      } catch {}
-      try {
-        sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
-      } catch {}
-      try {
-        localStorage.setItem(TOKEN_CLEARED_KEY, '1')
-      } catch {}
-    }
-    const changed = token !== prev || (Boolean(token) && hadCleared) || (!token && !hadCleared)
-    if (changed) {
-      // notify same-tab listeners (storage event only fires cross-tab)
-      try {
-        window.dispatchEvent(new CustomEvent('mira:token-change', { detail: { token } }))
-      } catch {}
     }
   } catch {}
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token)
+    } else {
+      localStorage.removeItem(TOKEN_KEY)
+    }
+  } catch {}
+  try {
+    if (token) {
+      sessionStorage.removeItem(TOKEN_CLEARED_KEY)
+    } else {
+      sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
+    }
+  } catch {}
+  try {
+    if (token) {
+      localStorage.removeItem(TOKEN_CLEARED_KEY)
+    } else {
+      localStorage.setItem(TOKEN_CLEARED_KEY, '1')
+    }
+  } catch {}
+  const changed = token !== prev || (Boolean(token) && hadCleared) || (!token && !hadCleared)
+  if (changed) {
+    // notify same-tab listeners (storage event only fires cross-tab)
+    try {
+      window.dispatchEvent(new CustomEvent('mira:token-change', { detail: { token } }))
+    } catch {}
+  }
 }
 
 export function clearTokenOn401(): void {
+  memoryToken = ''
+  memoryTokenCleared = true
   try {
     sessionStorage.removeItem(TOKEN_KEY)
-    try {
-      localStorage.removeItem(TOKEN_KEY)
-    } catch {}
-    try {
-      sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
-      localStorage.setItem(TOKEN_CLEARED_KEY, '1')
-    } catch {}
+  } catch {}
+  try {
+    localStorage.removeItem(TOKEN_KEY)
+  } catch {}
+  try {
+    sessionStorage.setItem(TOKEN_CLEARED_KEY, '1')
+  } catch {}
+  try {
+    localStorage.setItem(TOKEN_CLEARED_KEY, '1')
   } catch {}
   try {
     window.dispatchEvent(new CustomEvent('mira:auth-invalid'))
@@ -3433,6 +3445,7 @@ export const api = {
     duration?: number
     minSamples?: number
     minWindowMs?: number
+    proposalId?: string
   }) =>
     req<{ ok: boolean; canaryId: string; candidateId: string; traffic: number }>(
       '/canary/start',
@@ -3510,11 +3523,18 @@ export const api = {
       status ? `/evolution/lineage?status=${encodeURIComponent(status)}` : '/evolution/lineage',
     ),
 
-  runBanditSearchStep: (opts?: { k?: number; budgetTokens?: number; strategyArm?: string }) =>
+  runBanditSearchStep: (opts?: {
+    k?: number
+    budgetTokens?: number
+    strategyArm?: string
+    goal?: string
+    targetFile?: string
+  }) =>
     req<
       LineageResponseDTO & {
         stepResult: {
           stepId: string
+          selectedArms?: string[]
           bestCandidateId: string | null
           skippedReason?: string
           candidates?: unknown[]
@@ -3523,6 +3543,30 @@ export const api = {
     >('/evolution/search/step', {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
+    }),
+
+  coordinateEvolution: (input: {
+    failure: string
+    changedFiles?: string[]
+    patch?: string
+    evidence?: JsonValue
+  }) =>
+    req<{
+      ok: boolean
+      cycle: {
+        cycleId: string
+        state: string
+        verdict?: string
+        synthesized?: boolean
+        hasCandidate?: boolean
+        variantMaterialized?: boolean
+        governanceProposalId?: string
+        shadowId?: string
+        error?: string
+      }
+    }>('/evolution/coordinate', {
+      method: 'POST',
+      body: JSON.stringify(input),
     }),
 
   promoteGeneration: (id: string, expectedHash?: string) =>
@@ -4243,10 +4287,16 @@ export type EngineHealthReport = {
 export type EngineBenchmarkReport = {
   id: string
   version: string
-  passed: boolean
+  passed?: boolean
+  latencyMs?: number
+  successRate?: number
+  scorePct?: number
+  costDelta?: number
   metrics?: Record<string, number>
   durationMs?: number
   message?: string
+  checks?: EngineCheckItem[]
+  details?: Record<string, unknown>
   timestamp: number
 }
 export type CanaryMetricsSnapshot = {

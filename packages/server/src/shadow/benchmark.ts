@@ -191,9 +191,24 @@ export class ShadowBenchmark {
     // Aggregated production vs candidate for comparison (maps to §16 longitudinal)
     const prodAgg = avgReports(production)
     const candAgg = avgReports(candidate)
-    // Derive regression/security from verifier when available
-    const prodRegressionRate = 0.04
-    const candRegressionRate = verifier?.regression ? 0.08 : 0.04
+    // Derive regression/security from measured engine benchmark failures + verifier when available
+    const failedRatio = (reports: Record<string, BenchmarkReport>): number => {
+      const vals = Object.values(reports)
+      if (vals.length === 0) return 0
+      const failed = vals.filter((r) => {
+        const d =
+          r.details && typeof r.details === 'object' && !Array.isArray(r.details)
+            ? (r.details as Record<string, unknown>)
+            : undefined
+        return r.successRate < 0.8 || Boolean(d?.error)
+      }).length
+      return Math.round((failed / vals.length) * 1000) / 1000
+    }
+    const prodRegressionRate = Math.max(0.04, failedRatio(production))
+    const candRegressionRate = Math.max(
+      verifier?.regression ? 0.08 : 0.04,
+      failedRatio(candidate),
+    )
     const prodSec = 0
     const candSec = verifier?.security.passed ? 0 : 1
 

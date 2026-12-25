@@ -115,16 +115,16 @@ export function rovingIndex(current: number, key: string, len: number): number {
 export function focusRingStyle(isFocused: boolean): Record<string, string> {
   if (!isFocused) return {}
   return {
-    outline: '2px solid rgba(99,102,241,0.6)',
+    outline: '2px solid rgba(229,184,66,0.75)',
     'outline-offset': '1px',
-    'box-shadow': '0 0 0 2px rgba(99,102,241,0.15)',
+    'box-shadow': '0 0 0 3px rgba(229,184,66,0.22)',
   }
 }
 
 export function focusGroupStyle(isActive: boolean): Record<string, string> {
   if (!isActive) return {}
   return {
-    border: '1px solid rgba(99,102,241,0.35)',
-    'box-shadow': '0 0 0 1px rgba(99,102,241,0.15)',
+    border: '1px solid rgba(229,184,66,0.45)',
+    'box-shadow': '0 0 0 1px rgba(229,184,66,0.18)',
   }
 }

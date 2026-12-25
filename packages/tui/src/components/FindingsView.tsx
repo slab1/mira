@@ -64,7 +64,7 @@ export function FindingsList() {
             padding: '2px 7px',
             'font-size': '11px',
             border: '1px solid rgba(255,255,255,0.12)',
-            'border-radius': '999px',
+            'border-radius': '6px',
             background: 'rgba(255,255,255,0.06)',
             color: '#9ca3af',
             cursor: 'pointer',
@@ -139,14 +139,14 @@ export function FindingsList() {
                             'font-size': '10px',
                             'font-weight': '700',
                             padding: '1px 6px',
-                            'border-radius': '999px',
+                            'border-radius': '6px',
                             background:
                               f.severity === 'critical'
                                 ? 'rgba(239,68,68,0.15)'
                                 : f.severity === 'major'
                                   ? 'rgba(251,191,36,0.15)'
                                   : f.severity === 'minor'
-                                    ? 'rgba(99,102,241,0.15)'
+                                    ? 'rgba(229,184,66,0.14)'
                                     : 'rgba(255,255,255,0.06)',
                             color:
                               f.severity === 'critical'
@@ -154,7 +154,7 @@ export function FindingsList() {
                                 : f.severity === 'major'
                                   ? '#fbbf24'
                                   : f.severity === 'minor'
-                                    ? '#a5b4fc'
+                                    ? '#e5b842'
                                     : '#9ca3af',
                             border: `1px solid ${f.severity === 'critical' ? 'rgba(239,68,68,0.25)' : f.severity === 'major' ? 'rgba(251,191,36,0.25)' : 'rgba(255,255,255,0.08)'}`,
                           }}
@@ -218,7 +218,7 @@ export function FindingsList() {
                         padding: '4px 8px',
                         'font-size': '11px',
                         border: '1px solid rgba(255,255,255,0.12)',
-                        'border-radius': '999px',
+                        'border-radius': '6px',
                         background: 'rgba(255,255,255,0.06)',
                         color: '#9ca3af',
                         cursor: resolving() ? 'not-allowed' : 'pointer',

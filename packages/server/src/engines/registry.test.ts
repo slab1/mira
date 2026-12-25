@@ -44,7 +44,7 @@ function buildRegistry(): EngineRegistry {
   )
   r.register(new EvolutionEngine())
   r.register(new ShadowEngine({ checkIsolation: () => true }))
-  r.register(new LedgerEngine())
+  r.register(new LedgerEngine({ integrityOk: () => true }))
   r.register(new ResearchEngine())
   r.register(new PatchEngine())
   r.register(new SelfHealingEngine())

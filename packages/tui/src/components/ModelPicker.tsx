@@ -89,7 +89,7 @@ function EvalBadge(props: { model?: string }) {
         background: bgBand(),
         color: colorBand(),
         border: `1px solid ${borderBand()}`,
-        'border-radius': '999px',
+        'border-radius': '6px',
         'white-space': 'nowrap',
         display: 'inline-flex',
         'align-items': 'center',
@@ -184,10 +184,10 @@ export default function ModelPicker(props: {
           style={{
             padding: '4px 9px',
             'font-size': '11px',
-            border: '1px solid rgba(99,102,241,0.35)',
+            border: '1px solid rgba(229,184,66,0.40)',
             'border-radius': '6px',
-            background: 'rgba(99,102,241,0.15)',
-            color: '#a5b4fc',
+            background: 'rgba(229,184,66,0.14)',
+            color: '#e5b842',
             cursor: 'pointer',
             'font-weight': '600',
           }}

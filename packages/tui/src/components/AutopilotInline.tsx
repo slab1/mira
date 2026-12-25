@@ -172,9 +172,9 @@ export default function AutopilotInline() {
                   style={{
                     padding: '3px 7px',
                     'border-radius': '5px',
-                    border: '1px solid rgba(99,102,241,0.45)',
-                    background: 'rgba(99,102,241,0.2)',
-                    color: '#c7d2fe',
+                    border: '1px solid rgba(229,184,66,0.45)',
+                    background: 'rgba(229,184,66,0.2)',
+                    color: '#f5d061',
                     'font-size': '10px',
                     cursor: 'pointer',
                   }}
@@ -356,9 +356,9 @@ export default function AutopilotInline() {
                     style={{
                       padding: '3px 8px',
                       'border-radius': '6px',
-                      border: '1px solid rgba(99,102,241,0.45)',
-                      background: 'rgba(99,102,241,0.18)',
-                      color: '#c7d2fe',
+                      border: '1px solid rgba(229,184,66,0.45)',
+                      background: 'rgba(229,184,66,0.16)',
+                      color: '#f5d061',
                       'font-size': '10px',
                       cursor: 'pointer',
                     }}
@@ -420,9 +420,9 @@ export default function AutopilotInline() {
               style={{
                 padding: '5px 10px',
                 'border-radius': '6px',
-                border: '1px solid rgba(99,102,241,0.5)',
-                background: 'rgba(99,102,241,0.22)',
-                color: '#c7d2fe',
+                border: '1px solid rgba(229,184,66,0.5)',
+                background: 'rgba(229,184,66,0.22)',
+                color: '#f5d061',
                 cursor: assigningWorkspace() ? 'not-allowed' : 'pointer',
                 'font-size': '11px',
                 'font-weight': '600',
@@ -463,8 +463,8 @@ export default function AutopilotInline() {
                   style={{
                     padding: '3px 8px',
                     'border-radius': '6px',
-                    border: createMode() === 'worktree' ? '1px solid rgba(99,102,241,0.5)' : '1px solid rgba(255,255,255,0.12)',
-                    background: createMode() === 'worktree' ? 'rgba(99,102,241,0.22)' : 'transparent',
+                    border: createMode() === 'worktree' ? '1px solid rgba(229,184,66,0.5)' : '1px solid rgba(255,255,255,0.12)',
+                    background: createMode() === 'worktree' ? 'rgba(229,184,66,0.22)' : 'transparent',
                     color: '#e5e7eb',
                     'font-size': '11px',
                   }}
@@ -517,7 +517,7 @@ export default function AutopilotInline() {
                         })
                         if (ws) setCreateOpen(false)
                       }}
-                      style={{ padding: '4px 10px', 'border-radius': '6px', background: 'rgba(99,102,241,0.25)', color: '#c7d2fe', border: '1px solid rgba(99,102,241,0.5)', 'font-size': '11px' }}
+                      style={{ padding: '4px 10px', 'border-radius': '6px', background: 'rgba(229,184,66,0.30)', color: '#f5d061', border: '1px solid rgba(229,184,66,0.5)', 'font-size': '11px' }}
                     >
                       Create
                     </button>
@@ -725,7 +725,7 @@ export default function AutopilotInline() {
                   <div style={{ display: 'flex', 'justify-content': 'space-between', gap: '8px', 'flex-wrap': 'wrap' }}>
                     <div style={{ flex: '1', 'min-width': '200px' }}>
                       <div style={{ 'font-family': 'ui-monospace, monospace', 'font-size': '10px', color: '#9ca3af' }}>
-                        <strong style={{ color: '#a5b4fc' }}>{p.painPointId}</strong>
+                        <strong style={{ color: '#e5b842' }}>{p.painPointId}</strong>
                         {p.targetFile ? ` · ${p.targetFile}` : ''}
                         {p.expectedHash ? ` · hash:${p.expectedHash.slice(0, 12)}` : ''}
                       </div>
@@ -745,7 +745,7 @@ export default function AutopilotInline() {
                         type="button"
                         disabled={approving() === p.id || denying() === p.id}
                         onClick={() => void approve(p)}
-                        style={{ padding: '4px 10px', 'border-radius': '6px', background: 'rgba(99,102,241,0.85)', border: '1px solid rgba(99,102,241,0.5)', color: 'white', 'font-size': '11px', 'font-weight': '600', cursor: 'pointer' }}
+                        style={{ padding: '4px 10px', 'border-radius': '6px', background: '#e5b842', border: '1px solid rgba(229,184,66,0.5)', color: '#07090e', 'font-size': '11px', 'font-weight': '600', cursor: 'pointer' }}
                       >
                         {approving() === p.id ? 'Approving…' : 'Approve'}
                       </button>
@@ -846,9 +846,9 @@ export default function AutopilotInline() {
                       style={{
                         padding: '4px 9px',
                         'border-radius': '6px',
-                        border: '1px solid rgba(99,102,241,0.45)',
-                        background: 'rgba(99,102,241,0.18)',
-                        color: '#c7d2fe',
+                        border: '1px solid rgba(229,184,66,0.45)',
+                        background: 'rgba(229,184,66,0.16)',
+                        color: '#f5d061',
                         cursor: 'pointer',
                         'font-size': '11px',
                       }}

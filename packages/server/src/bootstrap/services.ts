@@ -53,6 +53,10 @@ import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
 import { WorkspaceManager } from '../workspace/manager.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
+import { expandApiKey, expandEnv } from '../providers/auth.js'
+import { isLocalProviderId, isLocalBaseUrl } from '../gateway/models.js'
+import { getVariantRouter } from '../patching/governance/traffic.js'
+import { getVariantScope } from '../patching/governance/variant-scope.js'
 import { log, warn } from '../util/logger.js'
 
 export interface Services {
@@ -171,18 +175,16 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     try {
       const cfg = (
         config as unknown as {
-          provider?: Record<string, { options?: { apiKey?: string | string[] } }>
+          provider?: Record<string, { options?: { apiKey?: string | string[]; baseURL?: string } }>
         }
       ).provider?.[k]
-      if (!cfg?.options?.apiKey) return false
-      const vals = Array.isArray(cfg.options.apiKey) ? cfg.options.apiKey : [cfg.options.apiKey]
-      return vals.some((v) => {
-        const expanded = String(v).replace(
-          /\{env:([^}]+)\}/g,
-          (_: string, name: string) => process.env[name] ?? '',
-        )
-        return !!expanded.trim()
-      })
+      if (expandApiKey(cfg?.options?.apiKey, k).length > 0) return true
+      if (k !== 'colibri') {
+        if (isLocalProviderId(k)) return true
+        const baseURL = expandEnv(cfg?.options?.baseURL ?? '')
+        if (baseURL && isLocalBaseUrl(baseURL)) return true
+      }
+      return false
     } catch {
       return false
     }
@@ -213,9 +215,24 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
       return 0
     }
   }
-  const resolvePrimaryProvider = (): string =>
-    (config as unknown as { routing?: { defaultProvider?: string } }).routing?.defaultProvider ||
-    'openrouter'
+  const resolvePrimaryProvider = (): string => {
+    const c = config as unknown as {
+      model?: string
+      routing?: { defaultProvider?: string }
+      provider?: Record<string, unknown>
+    }
+    const configured = c.routing?.defaultProvider?.trim()
+    if (configured && hasKeyCheck(configured)) return configured
+    const fromModel = c.model?.split('/')[0]?.trim()
+    if (fromModel && hasKeyCheck(fromModel)) return fromModel
+    for (const cand of ['nvidia', 'openrouter', 'anthropic', 'openai', 'google', 'deepseek']) {
+      if (hasKeyCheck(cand)) return cand
+    }
+    for (const k of Object.keys(c.provider ?? {})) {
+      if (k !== 'colibri' && hasKeyCheck(k)) return k
+    }
+    return configured || fromModel || 'openrouter'
+  }
   const resolveColibriBaseURL = (): string => {
     const raw = (
       config as unknown as { provider?: { colibri?: { options?: { baseURL?: string } } } }
@@ -380,6 +397,8 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     db,
     gatewayRegistry: registry as unknown as never,
     shadow: shadow ?? undefined,
+    variantRouter: getVariantRouter(),
+    variantScope: getVariantScope(),
   })
 
   const onlineResearch = new OnlineResearchService({

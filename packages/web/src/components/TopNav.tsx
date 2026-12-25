@@ -214,7 +214,7 @@ function ShowWhenWork(props: {
         onClick={() => props.onWorkTab?.('chat')}
         style={{
           padding: '5px 10px',
-          'border-radius': 'var(--r-full)',
+          'border-radius': 'var(--r-sm)',
           border: tab() === 'chat' ? '1px solid var(--border-strong)' : '1px solid transparent',
           background: tab() === 'chat' ? 'var(--bg-surface)' : 'transparent',
           color: tab() === 'chat' ? 'var(--fg)' : 'var(--fg-subtle)',
@@ -235,7 +235,7 @@ function ShowWhenWork(props: {
         aria-label="Brio scoring"
         style={{
           padding: '5px 10px',
-          'border-radius': 'var(--r-full)',
+          'border-radius': 'var(--r-sm)',
           border: tab() === 'brio' ? '1px solid var(--accent-border)' : '1px solid transparent',
           background: tab() === 'brio' ? 'var(--accent-soft)' : 'transparent',
           color: tab() === 'brio' ? 'var(--accent)' : 'var(--fg-subtle)',

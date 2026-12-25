@@ -116,7 +116,7 @@ export default function AuthGate(props: { onReady: () => void }) {
                 'align-items': 'center',
                 'justify-content': 'center',
                 'border-radius': '8px',
-                background: 'rgba(99,102,241,0.9)',
+                background: '#e5b842',
                 color: 'white',
                 'font-weight': '800',
                 'font-size': '14px',
@@ -132,8 +132,8 @@ export default function AuthGate(props: { onReady: () => void }) {
             <span
               style={{
                 padding: '2px 6px',
-                'border-radius': '999px',
-                background: 'rgba(99,102,241,0.15)',
+                'border-radius': '6px',
+                background: 'rgba(229,184,66,0.14)',
                 'font-size': '11px',
               }}
             >
@@ -235,8 +235,8 @@ export default function AuthGate(props: { onReady: () => void }) {
             'margin-top': '2px',
             opacity: checking() ? '0.7' : '1',
             'border-radius': '8px',
-            border: '1px solid rgba(99,102,241,0.5)',
-            background: 'rgba(99,102,241,0.9)',
+            border: '1px solid rgba(229,184,66,0.5)',
+            background: '#e5b842',
             color: 'white',
             cursor: checking() ? 'wait' : 'pointer',
             'font-weight': '700',

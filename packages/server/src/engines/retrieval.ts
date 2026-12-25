@@ -15,7 +15,7 @@
  * | 7 | Operational procedures | Implemented | registered in index.ts |
  * | 8 | Migration strategy | Implemented | additive |
  * | 9 | Rollback strategy | Implemented | rollback() |
- * | 10 | Known limitations | Implemented | mock upgrade |
+ * | 10 | Known limitations | Implemented | verified artifact upgrade |
  */
 
 import type { MiraEngine, HealthReport, BenchmarkReport, UpgradeResult } from './registry.js'

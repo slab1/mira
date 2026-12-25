@@ -231,8 +231,8 @@ export default function ToolCallView(props: Props) {
         padding: '8px 10px',
         'border-radius': '8px',
         background: statusBg(),
-        border: props.focused ? '1px solid rgba(99,102,241,0.45)' : statusBorder(),
-        'box-shadow': props.focused ? '0 0 0 1px rgba(99,102,241,0.15)' : 'none',
+        border: props.focused ? '1px solid rgba(229,184,66,0.45)' : statusBorder(),
+        'box-shadow': props.focused ? '0 0 0 1px rgba(229,184,66,0.14)' : 'none',
         'font-family': font.mono,
         'font-size': text.base,
         outline: 'none',
@@ -293,7 +293,7 @@ export default function ToolCallView(props: Props) {
             style={{
               'font-size': '11px',
               padding: '2px 6px',
-              'border-radius': '999px',
+              'border-radius': '6px',
               background: isCall()
                 ? 'rgba(251,191,36,0.18)'
                 : isError()
@@ -330,7 +330,7 @@ export default function ToolCallView(props: Props) {
               style={{
                 'font-size': '10px',
                 padding: '1px 6px',
-                'border-radius': '999px',
+                'border-radius': '6px',
                 background: 'rgba(255,255,255,0.06)',
                 border: '1px solid rgba(255,255,255,0.08)',
                 color: '#9ca3af',

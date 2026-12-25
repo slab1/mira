@@ -58,7 +58,7 @@ function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
         'align-items': 'center',
         gap: '5px',
         padding: props.pill.kind === 'image' && props.pill.dataUrl ? '2px 8px 2px 4px' : '2px 8px',
-        'border-radius': 'var(--r-full)',
+        'border-radius': 'var(--r-sm)',
         background: 'var(--accent-soft)',
         border: '1px solid var(--accent-border)',
         color: 'var(--accent)',
@@ -75,7 +75,7 @@ function FilePillChip(props: { pill: FilePill; onRemove: () => void }) {
           style={{
             width: '18px',
             height: '18px',
-            'border-radius': 'var(--r-full)',
+            'border-radius': 'var(--r-sm)',
             'object-fit': 'cover',
             flex: 'none',
           }}
@@ -367,7 +367,7 @@ function ModelSelector(props: {
             style={{
               'font-size': '9px',
               padding: '0 4px',
-              'border-radius': 'var(--r-full)',
+              'border-radius': 'var(--r-sm)',
               border: '1px solid var(--warn-border)',
               color: 'var(--warn)',
               flex: 'none',
@@ -477,7 +477,7 @@ function ModelSelector(props: {
                             'font-weight': '600',
                             'text-transform': 'none',
                             padding: '0 5px',
-                            'border-radius': 'var(--r-full)',
+                            'border-radius': 'var(--r-sm)',
                             background: 'var(--warn-soft)',
                             border: '1px solid var(--warn-border)',
                             color: 'var(--warn)',
@@ -540,7 +540,7 @@ function ModelSelector(props: {
                               style={{
                                 'font-size': 'var(--fs-2xs)',
                                 padding: '1px 5px',
-                                'border-radius': 'var(--r-full)',
+                                'border-radius': 'var(--r-sm)',
                                 background: 'var(--warn-soft)',
                                 border: '1px solid var(--warn-border)',
                                 color: 'var(--warn)',
@@ -554,7 +554,7 @@ function ModelSelector(props: {
                             style={{
                               'font-size': 'var(--fs-2xs)',
                               padding: '1px 5px',
-                              'border-radius': 'var(--r-full)',
+                              'border-radius': 'var(--r-sm)',
                               background: 'var(--bg-surface)',
                               border: '1px solid var(--border)',
                               color: 'var(--fg-faint)',
@@ -1400,7 +1400,12 @@ export function PromptInput(props: {
   const effectiveCwdKey = () => normalizeCwdCacheKey(props.cwd, readStoredWorkspace())
   const fetchWorkspaceFiles = (forceCwd?: string | null, forceRefresh = false) => {
     const cwd = forceCwd !== undefined ? forceCwd?.trim() || undefined : resolveCwd()
-    const cacheKey = cwd ?? '__default__'
+    if (!cwd) {
+      setWorkspaceFiles([])
+      workspaceFetchedForCwd = null
+      return Promise.resolve()
+    }
+    const cacheKey = cwd
     if (!forceRefresh && workspaceFetchedForCwd === cacheKey && workspaceFiles().length > 0) {
       return Promise.resolve()
     }

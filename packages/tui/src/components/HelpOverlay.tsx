@@ -178,7 +178,7 @@ export default function HelpOverlay(props: Props) {
                     style={{
                       'font-size': '11px',
                       'font-weight': '700',
-                      color: '#a5b4fc',
+                      color: '#e5b842',
                       'letter-spacing': '0.06em',
                       'text-transform': 'uppercase',
                       'margin-bottom': '8px',
