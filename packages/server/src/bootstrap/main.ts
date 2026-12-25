@@ -362,6 +362,7 @@ if (NO_AUTH) {
 
 export const OWNERSHIP_ENABLED = API_KEY_OWNERS.size > 0
 export const NO_AUTH_MODE = NO_AUTH
+export const STRICT_AUTH = process.env.MIRA_STRICT_AUTH !== '0'
 // Org tenancy (P3.3) — live access-control maps, loaded from db at boot and
 // mutated by routes/orgs.ts. ORG_MEMBERS: owner → single membership.
 const ORG_NAMES = new Map<string, string>()
