@@ -17,6 +17,7 @@ import {
   buildViolationReport,
   resolveRetentionDays,
 } from '../compliance/index.js'
+import { isProduction } from '../auth/dev-mode.js'
 
 const ownerSchema = z
   .string()
