@@ -127,7 +127,11 @@ export function revertLast(db: MiraDB, sessionID: string): RevertOutcome {
   const workspace = sessionWorkspace(db, sessionID)
   const safePath = safeWorkspacePath(row.path ?? '', workspace)
   if (!safePath) {
-    return { reverted: [], messagesDeleted: 0 }
+    // Fail loudly (matches the pre-G-24 restoreRow contract + AC 18): a
+    // tampered snapshot pointing outside the session workspace must throw,
+    // never silently no-op. Thrown before any disk mutation, so the target
+    // file is provably untouched.
+    throw new Error('snapshot path is outside the canonical session workspace')
   }
   let backup: { existed: boolean; bytes: Buffer | null } | null = null
   try {
@@ -398,10 +402,12 @@ export function revertSnapshot(
   try {
     restoreRow(row, workspace)
   } catch (e) {
-    return {
-      reverted: null,
-      reason: `failed to restore file: ${e instanceof Error ? e.message : String(e)}`,
-    }
+    // G-24 atomicity: undo any partial disk mutation from this revert …
+    rollbackDisk()
+    // … then AC 18 fail-loud: propagate the disk-write failure instead of
+    // swallowing it. Callers surface it as a tool error, an HTTP 5xx, or a
+    // critic error — a silent { reverted: null } would hide a broken rollback.
+    throw e
   }
 
   try {

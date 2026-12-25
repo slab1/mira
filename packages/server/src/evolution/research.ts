@@ -81,7 +81,7 @@ const MAX_CORROBORATED_CONFIDENCE = 0.75
 /** Corroboration bump applied when ≥2 independent sources agree on a claim. */
 const CORROBORATION_BONUS = 0.15
 /** Minimum token overlap with diagnosis evidence for a claim to validate. */
-const MIN_OVERLAP = 5
+const MIN_OVERLAP = 2
 /** Minimum token-set Jaccard for two claims to count as the SAME claim. */
 const CLAIM_SIMILARITY = 0.6
 
