@@ -8,10 +8,7 @@ import { createLearningSystem, mountLearningRoutes } from '../learning/index.js'
 import { createDatabase, migrate } from '../storage/db.js'
 import { WorkspaceManager } from '../workspace/manager.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
-import {
-  attachL5LeaseStore,
-  resetL5LeaseStoreForTests,
-} from '../workspace/credential-broker.js'
+import { attachL5LeaseStore, resetL5LeaseStoreForTests } from '../workspace/credential-broker.js'
 import { Applier } from './applier.js'
 import { createPullRequestForPatch, resolveAutopilotWorkspaceTarget } from './autopilot.js'
 import { Promoter } from './governance/promoter.js'
@@ -299,7 +296,13 @@ describe('Autopilot assigned workspace access & isolation', () => {
     const app = new Hono<{ Variables: { requestId: string } }>()
     mountLearningRoutes(app, learning, {
       resolveOwner: (tok) =>
-        tok === 'alice-op' ? 'alice' : tok === 'alice-view' ? 'alice' : tok === 'bob-op' ? 'bob' : undefined,
+        tok === 'alice-op'
+          ? 'alice'
+          : tok === 'alice-view'
+            ? 'alice'
+            : tok === 'bob-op'
+              ? 'bob'
+              : undefined,
       resolveRole: (tok) => (tok === 'alice-view' ? 'viewer' : 'operator'),
       requireAuth: true,
     })
@@ -550,11 +553,13 @@ describe('Autopilot assigned workspace access & isolation', () => {
 
     const cycle = await learning.patching.runCycle({})
     expect(cycle.status).toBe('stable')
-    expect((cycle as { workspaceBlocked?: { workspaceId: string } }).workspaceBlocked?.workspaceId).toBe(
-      ws.workspaceId,
-    )
     expect(
-      events.some((e) => e.kind === 'autopilot.workspace.invalid' && e.workspaceId === ws.workspaceId),
+      (cycle as { workspaceBlocked?: { workspaceId: string } }).workspaceBlocked?.workspaceId,
+    ).toBe(ws.workspaceId)
+    expect(
+      events.some(
+        (e) => e.kind === 'autopilot.workspace.invalid' && e.workspaceId === ws.workspaceId,
+      ),
     ).toBe(true)
 
     const impRes = await learning.improvement.runCycle([], null)
@@ -591,6 +596,17 @@ describe('Autopilot assigned workspace access & isolation', () => {
         executionProfile: 'isolated-experiment',
         trustClass: 'external',
       },
+      // Deterministic test seam: report no sandbox provider available so
+      // ExecutionBoundary fails closed instantly instead of probing real
+      // docker/bwrap/sidecar + acquiring the egress proxy (~15s, and on CI a
+      // docker image pull — slow and non-deterministic). Production leaves this
+      // undefined and uses real provider detection.
+      sandboxProbe: () => ({
+        containerRuntime: null,
+        bwrapAvailable: false,
+        sidecarAvailable: false,
+        embeddedRootfsAvailable: false,
+      }),
     })
     const result = await verifier.verify({
       id: 'p_sandbox',
@@ -605,13 +621,13 @@ describe('Autopilot assigned workspace access & isolation', () => {
       createdAt: Date.now(),
     })
 
-    // Either passes inside a real OS sandbox or fails closed when no sandbox runtime is available
-    if (!result.verified) {
-      expect(result.reason).toContain('sandboxed')
-    } else {
-      expect(result.reason).toMatch(/sandbox|shadow/)
-    }
-  })
+    // With no sandbox provider available, an external workspace must fail closed
+    // (never run the test unsandboxed). The reason is sandbox-specific.
+    expect(result.verified).toBe(false)
+    expect(result.reason).toContain('sandboxed')
+    // Margin for the git-project setup (several synchronous spawns) on a loaded
+    // runner; the sandbox path itself is now instant via sandboxProbe.
+  }, 30_000)
 
   test('Learning scheduler supports pause, resume, manual trigger, SQLite cycle history, and viewer RBAC', async () => {
     const { repoDir } = makeGitProject()
@@ -658,7 +674,10 @@ describe('Autopilot assigned workspace access & isolation', () => {
       headers: { Authorization: 'Bearer tok-op' },
     })
     expect(pauseRes.status).toBe(200)
-    const pausedJson = (await pauseRes.json()) as { paused: boolean; scheduler: { paused: boolean } }
+    const pausedJson = (await pauseRes.json()) as {
+      paused: boolean
+      scheduler: { paused: boolean }
+    }
     expect(pausedJson.paused).toBe(true)
     expect(pausedJson.scheduler.paused).toBe(true)
 
@@ -766,11 +785,17 @@ describe('Autopilot assigned workspace access & isolation', () => {
         lease: { leaseId: string; expiresAt: number }
       }
 
-      const renewL5 = await app.request(`/workspaces/mira-dev/${created.workspace.workspaceId}/renew`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttlMs: 900_000 }),
-      })
+      const renewL5 = await app.request(
+        `/workspaces/mira-dev/${created.workspace.workspaceId}/renew`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer maint-renew-secret',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ttlMs: 900_000 }),
+        },
+      )
       expect(renewL5.status).toBe(200)
       const renewedL5Json = (await renewL5.json()) as {
         lease: { expiresAt: number }
@@ -780,18 +805,27 @@ describe('Autopilot assigned workspace access & isolation', () => {
       expect(renewedL5Json.workspace.expiresAt).toBeGreaterThan(created.workspace.expiresAt)
 
       // Revoking L5 lease causes subsequent renewal to fail closed
-      const revokeL5 = await app.request(`/workspaces/mira-dev/${created.workspace.workspaceId}/revoke`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'test done' }),
-      })
+      const revokeL5 = await app.request(
+        `/workspaces/mira-dev/${created.workspace.workspaceId}/revoke`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer maint-renew-secret',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reason: 'test done' }),
+        },
+      )
       expect(revokeL5.status).toBe(200)
 
       const renewAfterRevoke = await app.request(
         `/workspaces/mira-dev/${created.workspace.workspaceId}/renew`,
         {
           method: 'POST',
-          headers: { Authorization: 'Bearer maint-renew-secret', 'Content-Type': 'application/json' },
+          headers: {
+            Authorization: 'Bearer maint-renew-secret',
+            'Content-Type': 'application/json',
+          },
           body: JSON.stringify({ ttlMs: 900_000 }),
         },
       )

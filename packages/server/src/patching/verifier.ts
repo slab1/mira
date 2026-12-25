@@ -22,7 +22,7 @@ import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { resolveBunBinary } from '../../../shared/src/utils/paths.js'
 import type { WorkspaceContext } from '../workspace/context.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
-import { ExecutionBoundary } from '../workspace/execution-boundary.js'
+import { ExecutionBoundary, type ProviderAvailability } from '../workspace/execution-boundary.js'
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -39,6 +39,13 @@ export interface VerifierConfig {
   runEval?: boolean
   timeoutMs?: number
   workspaceContext?: WorkspaceContext
+  /**
+   * Test seam: overrides ExecutionBoundary's sandbox-provider probe. When set,
+   * runShell skips real docker/bwrap/sidecar/egress discovery and resolves
+   * deterministically from the supplied availability. Production leaves this
+   * undefined → real provider detection (unchanged behavior).
+   */
+  sandboxProbe?: () => ProviderAvailability
 }
 
 // ── Verifier ───────────────────────────────────────────────────────
@@ -50,6 +57,7 @@ export class Verifier {
     runEval: boolean
     timeoutMs: number
     workspaceContext?: WorkspaceContext
+    sandboxProbe?: () => ProviderAvailability
   }
 
   constructor(config: VerifierConfig = {}) {
@@ -59,6 +67,7 @@ export class Verifier {
       runEval: config.runEval ?? false,
       timeoutMs: config.timeoutMs ?? 30_000,
       workspaceContext: config.workspaceContext,
+      sandboxProbe: config.sandboxProbe,
     }
   }
 
@@ -96,7 +105,10 @@ export class Verifier {
       return { verified: false, reason: `target not found: ${patch.targetFile}` }
     }
 
-    const tmpDir = join(tmpdir(), `mira-patch-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`)
+    const tmpDir = join(
+      tmpdir(),
+      `mira-patch-shadow-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    )
     const { mkdirSync, rmSync, writeFileSync } = await import('node:fs')
     try {
       mkdirSync(tmpDir, { recursive: true })
@@ -264,13 +276,16 @@ export class Verifier {
   private async runTests(): Promise<VerifyResult> {
     if (this.config.workspaceContext && this.requiresSandbox()) {
       try {
-        const outcome = await ExecutionBoundary.runShell({
-          command: 'bun test --timeout 15000',
-          cwd: this.config.rootDir,
-          workspaceContext: this.config.workspaceContext,
-          writable: false,
-          timeoutMs: this.config.timeoutMs,
-        })
+        const outcome = await ExecutionBoundary.runShell(
+          {
+            command: 'bun test --timeout 15000',
+            cwd: this.config.rootDir,
+            workspaceContext: this.config.workspaceContext,
+            writable: false,
+            timeoutMs: this.config.timeoutMs,
+          },
+          this.config.sandboxProbe,
+        )
         if (outcome.exitCode !== 0) {
           return {
             verified: false,
