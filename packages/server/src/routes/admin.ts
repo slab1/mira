@@ -32,7 +32,6 @@ export function mountAdminRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   deps: {
     db: MiraDB
-    REQUIRED_TOKEN: string
     NO_AUTH_MODE: boolean
     API_KEY_OWNERS: Map<string, string>
     API_KEY_CREDENTIAL_ROLES: Map<string, import('../auth/roles.js').Role>
@@ -49,7 +48,6 @@ export function mountAdminRoutes(
 ) {
   const {
     db,
-    REQUIRED_TOKEN,
     NO_AUTH_MODE,
     API_KEY_OWNERS,
     API_KEY_CREDENTIAL_ROLES,
