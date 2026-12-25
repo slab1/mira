@@ -139,7 +139,7 @@ jobs:
           # Capture output so a failure shows the actual server error in the log.
           MIRA_STRICT_AUTH=1 MIRA_TOKEN="" NODE_ENV=production timeout 15 bun run --cwd packages/server src/index.ts > /tmp/auth-out.txt 2>&1 || true
           cat /tmp/auth-out.txt
-          grep -q "refusing to start without auth" /tmp/auth-out.txt || (echo "STRICT_AUTH fail-closed check failed" && exit 1)
+          grep -q "No authentication configured" /tmp/auth-out.txt || (echo "STRICT_AUTH fail-closed check failed" && exit 1)
           echo "auth guard passed"
 
   typecheck:
