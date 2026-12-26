@@ -1,5 +1,11 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
-import { api, type GraphNode, type KnowledgeGraph, type ResearchMode, type ResearchRunDTO } from '../api/client'
+import {
+  api,
+  type GraphNode,
+  type KnowledgeGraph,
+  type ResearchMode,
+  type ResearchRunDTO,
+} from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
 import {
   createIntelligenceFeatureStore,
@@ -28,6 +34,9 @@ function provenanceTone(provenance: string): 'success' | 'warning' | 'error' | '
   if (provenance === 'unverified') return 'muted'
   return 'info'
 }
+
+/** Graph/memory lists render this many rows; the remainder is announced, never hidden silently. */
+const LIST_PAGE_SIZE = 30
 
 export default function IntelligencePage(props: IntelligencePageProps = {}) {
   const [graph, setGraph] = createSignal<KnowledgeGraph | null>(null)
@@ -114,7 +123,9 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
         (ev) => {
           if (ev.run) {
             setActiveRun(ev.run)
-            setRecentRuns((prev) => [ev.run, ...prev.filter((r) => r.id !== ev.run.id)].slice(0, 12))
+            setRecentRuns((prev) =>
+              [ev.run, ...prev.filter((r) => r.id !== ev.run.id)].slice(0, 12),
+            )
           }
         },
         ctrl.signal,
@@ -170,9 +181,18 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
       ])
 
       const errors: string[] = []
-      const g = gRes.status === 'fulfilled' ? gRes.value : (errors.push(`knowledge graph: ${String(gRes.reason)}`), null)
-      const m = mRes.status === 'fulfilled' ? mRes.value : (errors.push(`memory: ${String(mRes.reason)}`), null)
-      const d = dRes.status === 'fulfilled' ? dRes.value : (errors.push(`dashboard: ${String(dRes.reason)}`), null)
+      const g =
+        gRes.status === 'fulfilled'
+          ? gRes.value
+          : (errors.push(`knowledge graph: ${String(gRes.reason)}`), null)
+      const m =
+        mRes.status === 'fulfilled'
+          ? mRes.value
+          : (errors.push(`memory: ${String(mRes.reason)}`), null)
+      const d =
+        dRes.status === 'fulfilled'
+          ? dRes.value
+          : (errors.push(`dashboard: ${String(dRes.reason)}`), null)
       const runs = runsRes.status === 'fulfilled' ? runsRes.value : []
       const status = statusRes.status === 'fulfilled' ? statusRes.value : null
 
@@ -229,7 +249,10 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
           gap: '14px',
         }}
       >
-        <Card padding="14px 16px" style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-wrap': 'wrap' }}>
+        <Card
+          padding="14px 16px"
+          style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-wrap': 'wrap' }}
+        >
           <div
             style={{
               width: '28px',
@@ -330,7 +353,17 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
         </Show>
 
         <Show when={state() === 'empty'}>
-          <Card padding="24px" style={{ 'text-align': 'center', color: 'var(--fg-subtle)', display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '8px' }}>
+          <Card
+            padding="24px"
+            style={{
+              'text-align': 'center',
+              color: 'var(--fg-subtle)',
+              display: 'flex',
+              'flex-direction': 'column',
+              'align-items': 'center',
+              gap: '8px',
+            }}
+          >
             <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>
               No knowledge nodes or memories indexed yet
             </div>
@@ -384,7 +417,15 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
               <option value="quick-grounded">Quick Grounded Answer</option>
             </select>
             <Show when={props.store?.state?.currentId}>
-              <label style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '6px',
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg-subtle)',
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={spawnBranch()}
@@ -405,7 +446,9 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
           </form>
 
           <Show when={recentRuns().length > 0}>
-            <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
+            <div
+              style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
+            >
               <span style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>Runs:</span>
               <For each={recentRuns().slice(0, 6)}>
                 {(r) => (
@@ -419,13 +462,18 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                     style={{
                       padding: '3px 9px',
                       'font-size': 'var(--fs-xs)',
-                      border: activeRun()?.id === r.id ? '1px solid var(--accent-border)' : '1px solid var(--border)',
-                      background: activeRun()?.id === r.id ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                      border:
+                        activeRun()?.id === r.id
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid var(--border)',
+                      background:
+                        activeRun()?.id === r.id ? 'var(--accent-soft)' : 'var(--bg-surface)',
                       color: activeRun()?.id === r.id ? 'var(--accent)' : 'var(--fg-muted)',
                       'border-radius': 'var(--r-sm)',
                     }}
                   >
-                    {r.query.slice(0, 34)}{r.query.length > 34 ? '…' : ''} · {r.status}
+                    {r.query.slice(0, 34)}
+                    {r.query.length > 34 ? '…' : ''} · {r.status}
                   </button>
                 )}
               </For>
@@ -460,7 +508,13 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                 {([key, count]) => (
                   <StatusBadge
                     label={`${key.replace(':', ' · ')}: ${count}`}
-                    tone={key.endsWith(':open') ? 'warning' : key.endsWith(':resolved') ? 'success' : 'muted'}
+                    tone={
+                      key.endsWith(':open')
+                        ? 'warning'
+                        : key.endsWith(':resolved')
+                          ? 'success'
+                          : 'muted'
+                    }
                   />
                 )}
               </For>
@@ -478,7 +532,7 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                   sub={`${g().nodes.length} nodes · ${g().edges.length} edges`}
                 />
               </div>
-              <For each={filteredNodes().slice(0, 30)}>
+              <For each={filteredNodes().slice(0, LIST_PAGE_SIZE)}>
                 {(n) => (
                   <ProgressiveDisclosure
                     title={n.label}
@@ -527,6 +581,19 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                   </ProgressiveDisclosure>
                 )}
               </For>
+              <Show when={filteredNodes().length > LIST_PAGE_SIZE}>
+                <div
+                  style={{
+                    padding: '8px 16px',
+                    'border-top': '1px solid var(--border)',
+                    'font-size': 'var(--fs-2xs)',
+                    color: 'var(--fg-faint)',
+                  }}
+                >
+                  Showing {LIST_PAGE_SIZE} of {filteredNodes().length} nodes — refine the search to
+                  narrow results.
+                </div>
+              </Show>
             </Card>
           )}
         </Show>
@@ -537,7 +604,7 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
             <div style={{ padding: '12px 16px', 'border-bottom': '1px solid var(--border)' }}>
               <SectionHeader title="Memory" sub={`${filteredMemories().length} entries`} />
             </div>
-            <For each={filteredMemories().slice(0, 30)}>
+            <For each={filteredMemories().slice(0, LIST_PAGE_SIZE)}>
               {(m) => (
                 <ProgressiveDisclosure
                   title={m.title}
@@ -562,7 +629,9 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                     </div>
                     <Show when={(m.tags ?? []).length > 0}>
                       <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
-                        <For each={m.tags ?? []}>{(tag) => <StatusBadge label={tag} tone="muted" />}</For>
+                        <For each={m.tags ?? []}>
+                          {(tag) => <StatusBadge label={tag} tone="muted" />}
+                        </For>
                       </div>
                     </Show>
                     <div style={{ display: 'flex', gap: '12px', color: 'var(--fg-faint)' }}>
@@ -573,6 +642,19 @@ export default function IntelligencePage(props: IntelligencePageProps = {}) {
                 </ProgressiveDisclosure>
               )}
             </For>
+            <Show when={filteredMemories().length > LIST_PAGE_SIZE}>
+              <div
+                style={{
+                  padding: '8px 16px',
+                  'border-top': '1px solid var(--border)',
+                  'font-size': 'var(--fs-2xs)',
+                  color: 'var(--fg-faint)',
+                }}
+              >
+                Showing {LIST_PAGE_SIZE} of {filteredMemories().length} entries — refine the search
+                or tier filter to narrow results.
+              </div>
+            </Show>
           </Card>
         </Show>
 

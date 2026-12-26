@@ -117,7 +117,9 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
       }
       if (res.stepResult?.bestCandidateId) {
         setSelectedId(res.stepResult.bestCandidateId)
-        toast.success(`Search step complete — verified candidate ${res.stepResult.bestCandidateId} queued for approval`)
+        toast.success(
+          `Search step complete — verified candidate ${res.stepResult.bestCandidateId} queued for approval`,
+        )
       } else if (res.stepResult?.skippedReason) {
         toast.info(res.stepResult.skippedReason)
       } else {
@@ -135,7 +137,9 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
     setBusyAction(`promote:${node.id}`)
     try {
       const res = await api.promoteGeneration(node.id, node.patchHash)
-      toast.success(`Promoted ${res.generation.id} (Depth ${res.generation.depth}) as new Active Base`)
+      toast.success(
+        `Promoted ${res.generation.id} (Depth ${res.generation.depth}) as new Active Base`,
+      )
       await loadLineage()
       setSelectedId(res.generation.id)
       props.onMutated?.()
@@ -231,15 +235,21 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
               </strong>
             </span>
             <span aria-hidden="true">·</span>
-            <span style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+            <span
+              style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}
+            >
               Depth {data()?.summary?.activeBaseDepth ?? 0}
             </span>
             <span aria-hidden="true">·</span>
-            <span style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+            <span
+              style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}
+            >
               Held-Out {fmtPct(data()?.summary?.activeBaseHeldOutScore)}
             </span>
             <span aria-hidden="true">·</span>
-            <span style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+            <span
+              style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}
+            >
               Hacking Blocked {data()?.summary?.hackingBlockedCount ?? 0}
             </span>
           </div>
@@ -283,6 +293,21 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
             </For>
           </select>
 
+          <button
+            type="button"
+            class="btn btn-ghost"
+            disabled={loading() || busyAction() !== null}
+            onClick={() => void loadLineage()}
+            aria-label="Refresh lineage telemetry"
+            style={{
+              padding: '8px 12px',
+              'font-size': 'var(--fs-xs)',
+              'white-space': 'nowrap',
+              'min-height': '36px',
+            }}
+          >
+            {loading() ? 'Refreshing…' : '↻ Refresh'}
+          </button>
           <button
             type="button"
             class="btn btn-primary"
@@ -391,16 +416,38 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                 'font-size': 'var(--fs-xs)',
               }}
             >
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  'align-items': 'center',
+                  gap: '8px',
+                  'flex-wrap': 'wrap',
+                }}
+              >
                 <strong style={{ color: 'var(--fg)', 'font-weight': '600' }}>
                   Bounded Loop Context
                 </strong>
-                <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
+                <span
+                  style={{
+                    color: 'var(--fg-subtle)',
+                    'font-family': 'var(--font-mono)',
+                    'font-variant-numeric': 'tabular-nums',
+                  }}
+                >
                   {ctx().usedTokens} / {ctx().budgetTokens} tokens ({ctx().utilizationPct}%)
                 </span>
-                <span aria-hidden="true" style={{ color: 'var(--fg-faint)' }}>·</span>
-                <span style={{ color: 'var(--fg-subtle)', 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums' }}>
-                  Retained {ctx().retainedCount} · Compacted {ctx().compactedCount} · Dead-Ends Pruned {ctx().prunedDeadEnds}
+                <span aria-hidden="true" style={{ color: 'var(--fg-faint)' }}>
+                  ·
+                </span>
+                <span
+                  style={{
+                    color: 'var(--fg-subtle)',
+                    'font-family': 'var(--font-mono)',
+                    'font-variant-numeric': 'tabular-nums',
+                  }}
+                >
+                  Retained {ctx().retainedCount} · Compacted {ctx().compactedCount} · Dead-Ends
+                  Pruned {ctx().prunedDeadEnds}
                 </span>
               </div>
               <div
@@ -428,7 +475,9 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
 
         {/* Bandit Exploration Leaderboard Table */}
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-          <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)' }}>
+          <div
+            style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)' }}
+          >
             UCB1 Strategy Arms
           </div>
           <div
@@ -448,13 +497,25 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
               }}
             >
               <thead>
-                <tr style={{ 'border-bottom': '1px solid var(--border)', color: 'var(--fg-subtle)' }}>
+                <tr
+                  style={{ 'border-bottom': '1px solid var(--border)', color: 'var(--fg-subtle)' }}
+                >
                   <th style={{ padding: '8px 12px', 'font-weight': '600' }}>Strategy Arm</th>
-                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>Pulls</th>
-                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>Mean Reward</th>
-                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>UCB1 Score</th>
-                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>Held-Out Delta</th>
-                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>Hacking Blocked</th>
+                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>
+                    Pulls
+                  </th>
+                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>
+                    Mean Reward
+                  </th>
+                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>
+                    UCB1 Score
+                  </th>
+                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>
+                    Held-Out Delta
+                  </th>
+                  <th style={{ padding: '8px 12px', 'font-weight': '600', 'text-align': 'right' }}>
+                    Hacking Blocked
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -554,7 +615,13 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
               gap: '8px',
             }}
           >
-            <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg-muted)' }}>
+            <div
+              style={{
+                'font-size': 'var(--fs-xs)',
+                'font-weight': '600',
+                color: 'var(--fg-muted)',
+              }}
+            >
               Generation Lineage Tree
             </div>
             <div
@@ -615,7 +682,8 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                   color: 'var(--fg-subtle)',
                 }}
               >
-                No generations match the selected filter. Run a search step to branch new candidates from the active baseline.
+                No generations match the selected filter. Run a search step to branch new candidates
+                from the active baseline.
               </div>
             }
           >
@@ -733,7 +801,13 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                         gap: '8px',
                       }}
                     >
-                      <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', color: 'var(--fg)' }}>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-sm)',
+                          'font-weight': '600',
+                          color: 'var(--fg)',
+                        }}
+                      >
                         {node().title}
                       </div>
                       <span
@@ -747,7 +821,13 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                       </span>
                     </div>
 
-                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', 'line-height': '1.5' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--fg-subtle)',
+                        'line-height': '1.5',
+                      }}
+                    >
                       {node().summary}
                     </div>
 
@@ -762,19 +842,37 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                       }}
                     >
                       <div>
-                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>Train Score</div>
-                        <div style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums', 'font-weight': '600' }}>
+                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>
+                          Train Score
+                        </div>
+                        <div
+                          style={{
+                            'font-family': 'var(--font-mono)',
+                            'font-variant-numeric': 'tabular-nums',
+                            'font-weight': '600',
+                          }}
+                        >
                           {fmtPct(node().trainScore)}
                         </div>
                       </div>
                       <div>
-                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>Held-Out Score</div>
-                        <div style={{ 'font-family': 'var(--font-mono)', 'font-variant-numeric': 'tabular-nums', 'font-weight': '600' }}>
+                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>
+                          Held-Out Score
+                        </div>
+                        <div
+                          style={{
+                            'font-family': 'var(--font-mono)',
+                            'font-variant-numeric': 'tabular-nums',
+                            'font-weight': '600',
+                          }}
+                        >
                           {fmtPct(node().heldOutScore)}
                         </div>
                       </div>
                       <div>
-                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>Hacking Risk</div>
+                        <div style={{ color: 'var(--fg-faint)', 'font-size': 'var(--fs-2xs)' }}>
+                          Hacking Risk
+                        </div>
                         <div
                           style={{
                             'font-family': 'var(--font-mono)',
@@ -840,7 +938,11 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                         }}
                       >
                         <For each={node().hackingFindings}>
-                          {(f) => <div>[{f.severity}] {f.category}: {f.detail}</div>}
+                          {(f) => (
+                            <div>
+                              [{f.severity}] {f.category}: {f.detail}
+                            </div>
+                          )}
                         </For>
                       </div>
                     </Show>
@@ -881,7 +983,11 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                           class="btn btn-danger-ghost"
                           disabled={busyAction() !== null}
                           onClick={() => void handleReject(node())}
-                          style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                          style={{
+                            padding: '7px 14px',
+                            'font-size': 'var(--fs-xs)',
+                            'min-height': '36px',
+                          }}
                         >
                           {busyAction() === `reject:${node().id}` ? 'Rejecting…' : 'Reject'}
                         </button>
@@ -920,7 +1026,11 @@ export function RecursiveLineagePanel(props: { onMutated?: () => void }) {
                           class="btn btn-danger-ghost"
                           disabled={busyAction() !== null}
                           onClick={() => void handleRollback(node())}
-                          style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'min-height': '36px' }}
+                          style={{
+                            padding: '7px 14px',
+                            'font-size': 'var(--fs-xs)',
+                            'min-height': '36px',
+                          }}
                         >
                           {busyAction() === `rollback:${node().id}`
                             ? 'Rolling Back…'

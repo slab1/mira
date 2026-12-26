@@ -18,14 +18,16 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  try { db.sqlite.close() } catch {}
+  try {
+    db.sqlite.close()
+  } catch {}
 })
 
 describe('GET /dashboard — real runtime', () => {
   test('returns 200 with all dashboard sections', async () => {
     const res = await app.request('/dashboard')
     expect(res.status).toBe(200)
-    const body = await res.json() as Record<string, unknown>
+    const body = (await res.json()) as Record<string, unknown>
     expect(body).toHaveProperty('agents')
     expect(body).toHaveProperty('governance')
     expect(body).toHaveProperty('learning')
@@ -36,7 +38,7 @@ describe('GET /dashboard — real runtime', () => {
 
   test('returns empty but valid data on fresh DB', async () => {
     const res = await app.request('/dashboard')
-    const body = await res.json() as {
+    const body = (await res.json()) as {
       agents: { total: number }
       governance: { totalProposals: number }
       learning: { totalMemories: number }
@@ -55,12 +57,52 @@ describe('GET /dashboard — real runtime', () => {
   test('reflects governance proposals in dashboard data', async () => {
     const governance = createGovernanceGate({ db, rootDir: process.cwd() })
     await governance.createProposal(
-      { id: 'p1', painPointId: 'latency', kind: 'latency', targetFile: 'src/a.ts', reason: 'slow', change: 'fix', verification: 'test', severity: 'medium', score: 0.5, createdAt: Date.now() },
+      {
+        id: 'p1',
+        painPointId: 'latency',
+        kind: 'latency',
+        targetFile: 'src/a.ts',
+        reason: 'slow',
+        change: 'fix',
+        verification: 'test',
+        severity: 'medium',
+        score: 0.5,
+        createdAt: Date.now(),
+      },
       { verified: true, reason: 'ok' },
     )
     const res = await app.request('/dashboard')
-    const body = await res.json() as { governance: { totalProposals: number; byState: Record<string, number> } }
+    const body = (await res.json()) as {
+      governance: { totalProposals: number; byState: Record<string, number> }
+    }
     expect(body.governance.totalProposals).toBe(1)
     expect(body.governance.byState.PROPOSED).toBe(1)
+  })
+
+  test('computes learning.byProvenance from knowledge_entries metadata (never a hardcoded empty map)', async () => {
+    const insert = db.sqlite.prepare(
+      'INSERT INTO knowledge_entries (id, content, created_at, metadata) VALUES (?, ?, ?, ?)',
+    )
+    insert.run('k1', 'a', Date.now(), JSON.stringify({ provenance: 'human-verified' }))
+    insert.run('k2', 'b', Date.now(), JSON.stringify({ provenance: 'agent-generated' }))
+    insert.run('k3', 'c', Date.now(), JSON.stringify({ provenance: 'agent-generated' }))
+    insert.run('k4', 'd', Date.now(), null) // no metadata -> honest 'unverified' bucket
+
+    const res = await app.request('/dashboard')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { learning: { byProvenance: Record<string, number> } }
+    expect(body.learning.byProvenance).toEqual({
+      'human-verified': 1,
+      'agent-generated': 2,
+      unverified: 1,
+    })
+  })
+
+  test('degrades learning.byProvenance to {} when the knowledge table is unreadable', async () => {
+    db.sqlite.exec('DROP TABLE knowledge_entries')
+    const res = await app.request('/dashboard')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { learning: { byProvenance: Record<string, number> } }
+    expect(body.learning.byProvenance).toEqual({})
   })
 })

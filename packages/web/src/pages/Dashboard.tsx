@@ -910,6 +910,58 @@ export default function DashboardPage() {
             <Show when={d()}>
               {(dash) => (
                 <>
+                  {/* Knowledge Provenance */}
+                  <DetailsSection
+                    title="Knowledge Provenance"
+                    sub="Trust tier distribution across the knowledge base"
+                  >
+                    <Show
+                      when={Object.keys(dash().learning?.byProvenance ?? {}).length > 0}
+                      fallback={
+                        <div
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                            padding: '6px 0',
+                          }}
+                        >
+                          No knowledge entries indexed yet.
+                        </div>
+                      }
+                    >
+                      <For
+                        each={Object.entries(dash().learning?.byProvenance ?? {}).sort(
+                          (a, b) => b[1] - a[1],
+                        )}
+                      >
+                        {([tier, count]) => (
+                          <div
+                            style={{
+                              display: 'flex',
+                              'justify-content': 'space-between',
+                              padding: '4px 0',
+                            }}
+                          >
+                            <span
+                              style={{
+                                'font-family': 'var(--font-mono)',
+                                'font-size': 'var(--fs-sm)',
+                              }}
+                            >
+                              {tier}
+                            </span>
+                            <span
+                              class="tabular-nums"
+                              style={{ 'font-size': 'var(--fs-sm)', color: 'var(--fg-subtle)' }}
+                            >
+                              {count}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </DetailsSection>
+
                   {/* Memory Quality */}
                   <DetailsSection title="Memory Quality" sub="Quality scores and recommendations">
                     <Show

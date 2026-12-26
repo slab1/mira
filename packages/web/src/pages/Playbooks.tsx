@@ -1,5 +1,5 @@
 import { createSignal, onMount, onCleanup, For, Show } from 'solid-js'
-import { req } from '../api/client'
+import { createSocket, req, type BusEvent } from '../api/client'
 import { toast } from '../components/Toast'
 
 interface PlaybookSummary {
@@ -186,38 +186,51 @@ export default function PlaybooksPage(_props: { store?: any }) {
     setLoading(true)
     setFetchError('')
     try {
-      const [regRes, pendingRes, histRes, propRes] = await Promise.all([
+      // Tolerant load: one failing endpoint (e.g. execution history) must not blank
+      // the whole page — mirror the Evolution page's allSettled pattern so each
+      // section degrades independently and the rest still renders.
+      const [regRes, pendingRes, histRes, propRes] = await Promise.allSettled([
         req<{ ok: boolean; playbooks: PlaybookSummary[]; callerRole?: string }>('/playbooks'),
         req<{ ok: boolean; pending: PlaybookRevisionRow[] }>('/playbooks/approvals/pending'),
         req<{ ok: boolean; history: any[] }>('/playbooks/history/executions'),
         req<{ ok: boolean; proposals: PlaybookRevisionRow[] }>('/playbooks/proposals/list'),
       ])
-      if (regRes?.ok && Array.isArray(regRes.playbooks)) {
-        setPlaybooks(regRes.playbooks)
-        if (regRes.callerRole) setCallerRole(regRes.callerRole)
+      const reg = regRes.status === 'fulfilled' ? regRes.value : null
+      const pending = pendingRes.status === 'fulfilled' ? pendingRes.value : null
+      const hist = histRes.status === 'fulfilled' ? histRes.value : null
+      const prop = propRes.status === 'fulfilled' ? propRes.value : null
+
+      if (reg?.ok && Array.isArray(reg.playbooks)) {
+        setPlaybooks(reg.playbooks)
+        if (reg.callerRole) setCallerRole(reg.callerRole)
         const currentId = selectedId()
         const knownIds = new Set([
-          ...regRes.playbooks.map((p) => p.id),
-          ...(pendingRes?.pending ?? []).map((r) => r.playbookId),
-          ...(propRes?.proposals ?? []).map((r) => r.playbookId),
+          ...reg.playbooks.map((p) => p.id),
+          ...(pending?.pending ?? []).map((r) => r.playbookId),
+          ...(prop?.proposals ?? []).map((r) => r.playbookId),
         ])
-        if ((!currentId || !knownIds.has(currentId)) && regRes.playbooks.length > 0) {
-          setSelectedId(regRes.playbooks[0].id)
+        if ((!currentId || !knownIds.has(currentId)) && reg.playbooks.length > 0) {
+          setSelectedId(reg.playbooks[0].id)
         }
       }
-      if (pendingRes?.ok && Array.isArray(pendingRes.pending)) {
-        setPendingApprovals(pendingRes.pending)
+      if (pending?.ok && Array.isArray(pending.pending)) {
+        setPendingApprovals(pending.pending)
       }
-      if (histRes?.ok && Array.isArray(histRes.history)) {
-        setHistoryRows(histRes.history)
+      if (hist?.ok && Array.isArray(hist.history)) {
+        setHistoryRows(hist.history)
       }
-      if (propRes?.ok && Array.isArray(propRes.proposals)) {
-        setProposals(propRes.proposals)
+      if (prop?.ok && Array.isArray(prop.proposals)) {
+        setProposals(prop.proposals)
       }
-    } catch (e) {
-      const msg = (e as Error).message
-      setFetchError(msg)
-      toast.error(`Failed to load playbooks: ${msg}`)
+
+      const failed = [regRes, pendingRes, histRes, propRes].filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      )
+      if (failed.length > 0) {
+        const msg = (failed[0]!.reason as Error)?.message ?? 'request failed'
+        setFetchError(msg)
+        toast.error(`Some playbook data failed to load: ${msg}`)
+      }
     } finally {
       setLoading(false)
     }
@@ -331,9 +344,19 @@ export default function PlaybooksPage(_props: { store?: any }) {
     }
     window.addEventListener('mira:open-playbook', onOpenPlaybook)
 
+    // Live governance: the server publishes `playbook.governance` on every
+    // proposal/decision, so refresh instead of forcing a manual reload.
+    const sock = createSocket({
+      event: (ev: BusEvent) => {
+        if (ev.type === 'playbook.governance') void fetchAll()
+      },
+    })
+    sock.connect()
+
     onCleanup(() => {
       window.removeEventListener('hashchange', onHashChange)
       window.removeEventListener('mira:open-playbook', onOpenPlaybook)
+      sock.disconnect()
     })
   })
 

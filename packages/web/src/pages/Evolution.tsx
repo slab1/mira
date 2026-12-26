@@ -682,20 +682,29 @@ export default function EvolutionPage() {
       if (rawId) {
         if (active.sourceKind === 'proposal') {
           await api.rollbackProposal(rawId, 'human rejected via Evolution UI')
+          toast.success(`Rejected ${rawId}`)
         } else {
-          await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' }).catch(
-            () => {},
-          )
-          await req('/memory/evolution/remember', {
+          // Rollback is the authoritative reject action — let its failures surface
+          // instead of being swallowed by a no-op catch.
+          await req(`/evolution/rollback/${encodeURIComponent(rawId)}`, { method: 'POST' })
+          // Memory recording is best-effort: a failure here must not mask the
+          // (already successful) rollback, but it should still be visible.
+          const remembered = await req('/memory/evolution/remember', {
             method: 'POST',
             body: JSON.stringify({
               type: 'rejected',
               proposal: { id: rawId, title: active.title },
               reason: 'human rejected via Evolution UI',
             }),
-          }).catch(() => {})
+          })
+            .then(() => true)
+            .catch(() => false)
+          if (remembered) {
+            toast.success(`Rejected ${rawId} — rolled back and recorded in memory`)
+          } else {
+            toast.error(`Rejected ${rawId} and rolled back, but failed to record in memory`)
+          }
         }
-        toast.success(`Rejected ${rawId} — recorded in memory and rolled back`)
       }
       void fetchAll()
     } catch (e) {
