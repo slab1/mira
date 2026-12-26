@@ -3,8 +3,8 @@
   "short_name": "Mira",
   "description": "Self-hosted coding agent with streaming, tools, and snapshot undo",
   "display": "standalone",
-  "background_color": "#09090b",
-  "theme_color": "#8b5cf6",
+  "background_color": "#07090e",
+  "theme_color": "#e5b842",
   "start_url": "./",
   "scope": "./",
   "icons": [

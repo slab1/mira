@@ -198,9 +198,9 @@
   --accent-soft: rgba(122, 90, 0, 0.1);
   --accent-border: rgba(122, 90, 0, 0.35);
   --on-accent: #ffffff;
-  /* Keep metallic-gold brand identity in light mode while staying AA on light surfaces */
-  --grad-brand: linear-gradient(135deg, #8a6508 0%, #7a5a00 100%);
-  --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(122, 90, 0, 0.18), transparent 70%);
+  /* Preserve previous bright metallic-gold brand gradient & glow */
+  --grad-brand: linear-gradient(135deg, #f5d061 0%, #d4af37 100%);
+  --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(229, 184, 66, 0.25), transparent 70%);
   --ok: #126d33;
   --ok-soft: rgba(18, 109, 51, 0.1);
   --ok-border: rgba(18, 109, 51, 0.32);
@@ -236,8 +236,8 @@
     --accent-soft: rgba(122, 90, 0, 0.1);
     --accent-border: rgba(122, 90, 0, 0.35);
     --on-accent: #ffffff;
-    --grad-brand: linear-gradient(135deg, #8a6508 0%, #7a5a00 100%);
-    --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(122, 90, 0, 0.18), transparent 70%);
+    --grad-brand: linear-gradient(135deg, #f5d061 0%, #d4af37 100%);
+    --grad-gold-glow: radial-gradient(circle at 50% 50%, rgba(229, 184, 66, 0.25), transparent 70%);
     --ok: #126d33;
     --ok-soft: rgba(18, 109, 51, 0.1);
     --ok-border: rgba(18, 109, 51, 0.32);
@@ -250,6 +250,18 @@
     --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08);
     --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
     --ring: 0 0 0 3px rgba(122, 90, 0, 0.25);
+  }
+}
+
+/* Ensure crisp dark text on bright metallic-gold gradient surfaces in light mode */
+[data-theme='light'] .logo-tile,
+[data-theme='light'] [style*='var(--grad-brand)'] {
+  color: #07090e !important;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .logo-tile,
+  :root:not([data-theme]) [style*='var(--grad-brand)'] {
+    color: #07090e !important;
   }
 }
 
