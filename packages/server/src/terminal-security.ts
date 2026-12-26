@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import type { Role } from './auth/roles.js'
+import { resolveWorkspaceCwd, type WorkspaceActor } from './workspace/permissions.js'
 
 export function terminalRoleAllowed(role: Role): boolean {
   return role === 'operator' || role === 'admin'
@@ -312,4 +313,38 @@ export function resolveSandboxCwd(
       error: `sandbox: cd failed: ${e instanceof Error ? e.message : String(e)}`,
     }
   }
+}
+
+/**
+ * Resolve the workspace directory for a terminal socket.
+ * Fails closed when an explicit cwd/projectId fails validation or ownership,
+ * and requires an explicit target when multi-tenant ownership is enabled.
+ */
+export function resolveTerminalWorkspaceRoot(opts: {
+  targetCwd?: string
+  projectId?: string
+  tenancyEnabled: boolean
+  actor?: WorkspaceActor
+  workspaceManager?: NonNullable<Parameters<typeof resolveWorkspaceCwd>[2]>['workspaceManager']
+  fallbackCwd?: string
+}): { ok: true; cwd: string; projectId?: string } | { ok: false; status: number; error: string } {
+  const hasExplicitTarget = Boolean(opts.targetCwd?.trim() || opts.projectId?.trim())
+  if (hasExplicitTarget) {
+    const resolved = resolveWorkspaceCwd(opts.targetCwd, opts.projectId, {
+      workspaceManager: opts.workspaceManager,
+      actor: opts.actor,
+    })
+    if (!resolved.ok) {
+      return { ok: false, status: resolved.status, error: resolved.error }
+    }
+    return {
+      ok: true,
+      cwd: resolved.cwdReal,
+      ...(resolved.projectId ? { projectId: resolved.projectId } : {}),
+    }
+  }
+  if (opts.tenancyEnabled) {
+    return { ok: false, status: 400, error: 'projectId or cwd is required' }
+  }
+  return { ok: true, cwd: opts.fallbackCwd ?? process.cwd() }
 }

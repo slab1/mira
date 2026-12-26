@@ -170,4 +170,98 @@ describe('Inbound MCP Server (/mcp/rpc)', () => {
     })
     expect(res.status).toBe(400)
   })
+
+  test('denies cross-owner projectId/workspaceId on codegraph and dispatch_task with 403', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { WorkspaceAuthorizationError } = await import('../workspace/permissions.js')
+    const bobDir = mkdtempSync(join(tmpdir(), 'mira-mcp-bob-'))
+    const projects = [{ id: 'proj-bob', canonicalPath: bobDir, ownerId: 'bob', orgId: 'org-bob' }]
+    const app = makeTestApp({
+      orgOfOwner: (o) => (o === 'bob' ? 'org-bob' : o === 'alice' ? 'org-alice' : undefined),
+      workspaceManager: {
+        getProject: (idOrPath: string) =>
+          projects.find((p) => p.id === idOrPath || p.canonicalPath === idOrPath),
+        listProjects: () => projects,
+        getWorkspace: (id: string, actor?: { ownerId?: string | null }) => {
+          if (id === 'ws-bob' && actor?.ownerId !== 'bob') {
+            throw new WorkspaceAuthorizationError('Access denied to workspace')
+          }
+          return undefined
+        },
+      } as any,
+    })
+
+    try {
+      const repoMapRes = await app.request('/mcp/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer alice-op' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: { name: 'mira_codegraph_repo_map', arguments: { projectId: 'proj-bob' } },
+        }),
+      })
+      expect(repoMapRes.status).toBe(403)
+
+      const impactRes = await app.request('/mcp/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer alice-op' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: {
+            name: 'mira_codegraph_impact',
+            arguments: { file: 'src/index.ts', projectId: 'proj-bob' },
+          },
+        }),
+      })
+      expect(impactRes.status).toBe(403)
+
+      const dispatchProjRes = await app.request('/mcp/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer alice-op' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'tools/call',
+          params: {
+            name: 'mira_dispatch_task',
+            arguments: {
+              sessionID: 'sess-alice',
+              description: 'steal',
+              prompt: 'read bob repo',
+              projectId: 'proj-bob',
+            },
+          },
+        }),
+      })
+      expect(dispatchProjRes.status).toBe(403)
+
+      const dispatchWsRes = await app.request('/mcp/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer alice-op' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/call',
+          params: {
+            name: 'mira_dispatch_task',
+            arguments: {
+              sessionID: 'sess-alice',
+              description: 'steal',
+              prompt: 'read bob ws',
+              workspaceId: 'ws-bob',
+            },
+          },
+        }),
+      })
+      expect(dispatchWsRes.status).toBe(403)
+    } finally {
+      rmSync(bobDir, { recursive: true, force: true })
+    }
+  })
 })

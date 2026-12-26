@@ -65,3 +65,60 @@ describe('resolveEffectiveAllowedRoots', () => {
     expect(resolveEffectiveAllowedRoots('/x')).toEqual([])
   })
 })
+
+describe('resolveWorkspaceCwd project ownership', () => {
+  test('enforces owner/org visibility for projectId, canonicalPath, subdirectories, and conflicts', () => {
+    process.env.MIRA_DEV_MODE = '1'
+    const baseDir = mkdtempSync(join(tmpdir(), 'mira-own-'))
+    const projADir = join(baseDir, 'proj-a')
+    const projBDir = join(baseDir, 'proj-b')
+    const projBSubDir = join(projBDir, 'nested', 'dir')
+    const projBSiblingDir = join(baseDir, 'proj-b-other')
+    mkdirSync(projADir, { recursive: true })
+    mkdirSync(projBSubDir, { recursive: true })
+    mkdirSync(projBSiblingDir, { recursive: true })
+
+    const projects = [
+      { id: 'proj-a', canonicalPath: projADir, ownerId: 'alice', orgId: 'org-a' },
+      { id: 'proj-b', canonicalPath: projBDir, ownerId: 'bob', orgId: 'org-b' },
+    ]
+    const workspaceManager = {
+      getProject: (idOrPath: string) =>
+        projects.find((p) => p.id === idOrPath || p.canonicalPath === idOrPath),
+      listProjects: () => projects,
+    }
+    const alice = { ownerId: 'alice', orgId: 'org-a', role: 'operator', ownershipEnabled: true }
+    const bob = { ownerId: 'bob', orgId: 'org-b', role: 'operator', ownershipEnabled: true }
+    const carolSameOrg = { ownerId: 'carol', orgId: 'org-b', role: 'operator', ownershipEnabled: true }
+
+    // Cross-owner denied via projectId, canonicalPath, and subdirectory
+    for (const args of [
+      [undefined, 'proj-b'] as const,
+      [projBDir, undefined] as const,
+      [projBSubDir, undefined] as const,
+      [projADir, 'proj-b'] as const,
+    ]) {
+      const res = resolveWorkspaceCwd(args[0], args[1], { workspaceManager, actor: alice })
+      expect(res.ok).toBe(false)
+      if (!res.ok) expect(res.status).toBe(403)
+    }
+
+    // Sibling path sharing string prefix does not collide with Bob's project
+    const siblingRes = resolveWorkspaceCwd(projBSiblingDir, undefined, {
+      workspaceManager,
+      actor: alice,
+    })
+    expect(siblingRes.ok).toBe(true)
+
+    // Owner and same-org collaborator are permitted
+    const bobRes = resolveWorkspaceCwd(undefined, 'proj-b', { workspaceManager, actor: bob })
+    expect(bobRes.ok).toBe(true)
+    const carolRes = resolveWorkspaceCwd(projBSubDir, undefined, {
+      workspaceManager,
+      actor: carolSameOrg,
+    })
+    expect(carolRes.ok).toBe(true)
+    if (carolRes.ok) expect(carolRes.projectId).toBe('proj-b')
+  })
+})
+

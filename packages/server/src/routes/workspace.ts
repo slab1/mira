@@ -20,6 +20,7 @@ import {
   isBlockedWorkspaceRoot,
   resolveEffectiveAllowedRoots,
   resolveWorkspaceCwd,
+  workspaceActorFromRequest,
   WorkspaceAuthorizationError,
   WorkspaceConfinementError,
   WorkspaceLifecycleError,
@@ -63,26 +64,7 @@ export function mountWorkspaceRoutes(
 
   const actorFromReq = (c: {
     req: { header: (name: string) => string | undefined }
-  }): WorkspaceActor | undefined => {
-    const bearer = extractBearer(c)
-    const resolvedOwner = deps?.resolveOwner?.(bearer)
-    const resolvedOrg = resolvedOwner ? deps?.orgOfOwner?.(resolvedOwner) : undefined
-    const resolvedRole = deps?.resolveRole?.(bearer)
-    const ownershipEnabled =
-      typeof deps?.OWNERSHIP_ENABLED === 'function'
-        ? deps.OWNERSHIP_ENABLED()
-        : Boolean(deps?.OWNERSHIP_ENABLED)
-
-    if (!resolvedOwner && !resolvedOrg && !resolvedRole && !ownershipEnabled) {
-      return undefined
-    }
-    return {
-      ownerId: resolvedOwner ?? null,
-      orgId: resolvedOrg ?? null,
-      role: resolvedRole ?? null,
-      ownershipEnabled,
-    }
-  }
+  }): WorkspaceActor | undefined => workspaceActorFromRequest(c.req, deps)
 
   const handleWorkspaceErr = (c: any, err: unknown) => {
     if (
@@ -369,12 +351,15 @@ export function mountWorkspaceRoutes(
     if (!body.repositoryPath) {
       return c.json({ error: 'repositoryPath is required' }, 400)
     }
-    const cwdRes = resolveWorkspaceCwd(body.repositoryPath)
+    const actor = actorFromReq(c)
+    const cwdRes = resolveWorkspaceCwd(body.repositoryPath, body.projectId, {
+      workspaceManager: manager,
+      actor,
+    })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
     try {
-      const actor = actorFromReq(c)
       const proj = manager.registerProject({
         id: body.projectId,
         name: body.projectName,
@@ -717,5 +702,5 @@ export function mountWorkspaceRoutes(
     }
   })
 
-  mountWorkspaceFileRoutes(app, { db: deps?.db, manager })
+  mountWorkspaceFileRoutes(app, { db: deps?.db, manager, actorFromReq })
 }

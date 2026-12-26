@@ -2,7 +2,12 @@ import type { Hono } from 'hono'
 import { sanitizePath } from '../guardrails/index.js'
 import { getSymbolIndex } from '../symbols/index.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
-import { resolveConfinedFile, resolveWorkspaceCwd } from '../workspace/permissions.js'
+import {
+  resolveConfinedFile,
+  resolveWorkspaceCwd,
+  workspaceActorFromRequest,
+  type WorkspaceActorDeps,
+} from '../workspace/permissions.js'
 import { createDatabase } from '../storage/db.js'
 import { createCodeGraph, type CodeGraph } from '../codegraph/index.js'
 
@@ -28,7 +33,7 @@ async function getWorkspaceCodeGraph(cwd: string): Promise<CodeGraph> {
 
 export function mountSymbolRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
-  deps?: { workspaceManager?: WorkspaceManager },
+  deps?: WorkspaceActorDeps & { workspaceManager?: WorkspaceManager },
 ) {
   // GET /workspace/symbol?cwd=/tmp/other&query=Foo  — workspace-aware symbol search
   // GET /workspace/symbol?projectId=proj_123&file=src/foo.ts — symbols in file
@@ -42,6 +47,7 @@ export function mountSymbolRoutes(
 
     const resolved = resolveWorkspaceCwd(cwdQuery, projectId, {
       workspaceManager: deps?.workspaceManager,
+      actor: workspaceActorFromRequest(c.req, deps),
     })
     if (!resolved.ok) {
       return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)
@@ -107,6 +113,7 @@ export function mountSymbolRoutes(
     const projectId = c.req.query('projectId')?.trim()
     const resolved = resolveWorkspaceCwd(cwdQuery, projectId, {
       workspaceManager: deps?.workspaceManager,
+      actor: workspaceActorFromRequest(c.req, deps),
     })
     if (!resolved.ok) {
       return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)
@@ -149,6 +156,7 @@ export function mountSymbolRoutes(
     const projectId = c.req.query('projectId')?.trim()
     const resolved = resolveWorkspaceCwd(cwdQuery, projectId, {
       workspaceManager: deps?.workspaceManager,
+      actor: workspaceActorFromRequest(c.req, deps),
     })
     if (!resolved.ok) {
       return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)

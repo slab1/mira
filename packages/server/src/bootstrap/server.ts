@@ -400,6 +400,11 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     bus,
     workspaceManager,
     authorizedSession,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => apiKeys.size > 0,
   })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
@@ -433,7 +438,14 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     orgOfOwner,
     OWNERSHIP_ENABLED: () => apiKeys.size > 0,
   })
-  mountSymbolRoutes(app, { workspaceManager })
+  mountSymbolRoutes(app, {
+    workspaceManager,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => apiKeys.size > 0,
+  })
   mountTelemetryRoutes(app, {
     db,
     bus,

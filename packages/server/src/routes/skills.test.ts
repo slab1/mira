@@ -154,4 +154,53 @@ describe('GET /skills and GET /skills/diagnostics', () => {
     )
     expect(res.status).toBe(400)
   })
+
+  test('GET /skills/diagnostics enforces project ownership for cross-owner callers', async () => {
+    const bobDir = mkdtempSync(join(tmpdir(), 'mira-skills-bob-'))
+    const bobSubDir = join(bobDir, 'sub')
+    mkdirSync(bobSubDir, { recursive: true })
+    const prevRoots = process.env.MIRA_WORKSPACE_ROOTS
+    delete process.env.MIRA_WORKSPACE_ROOTS
+    try {
+      const projects = [{ id: 'proj-bob', canonicalPath: bobDir, ownerId: 'bob', orgId: 'org-bob' }]
+      const tokens: Record<string, { owner: string; org: string }> = {
+        'tok-alice': { owner: 'alice', org: 'org-alice' },
+        'tok-bob': { owner: 'bob', org: 'org-bob' },
+        'tok-carol': { owner: 'carol', org: 'org-bob' },
+      }
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountToolsRoutes(app, {
+        tools: { list: () => [] } as unknown as ToolRegistry,
+        permissions: {} as PermissionManager,
+        guardrails: {} as GuardrailsManager,
+        gateway: {} as Gateway,
+        workspaceManager: {
+          getProject: (idOrPath: string) =>
+            projects.find((p) => p.id === idOrPath || p.canonicalPath === idOrPath),
+          listProjects: () => projects,
+        } as any,
+        resolveOwner: (t) => tokens[t]?.owner,
+        orgOfOwner: (o) => Object.values(tokens).find((v) => v.owner === o)?.org,
+        resolveRole: () => 'operator',
+        OWNERSHIP_ENABLED: true,
+      })
+
+      const auth = (tok: string) => ({ Authorization: `Bearer ${tok}` })
+      expect(
+        (await app.fetch(new Request('http://local/skills/diagnostics?projectId=proj-bob', { headers: auth('tok-alice') }))).status,
+      ).toBe(403)
+      expect(
+        (await app.fetch(new Request(`http://local/skills/diagnostics?cwd=${encodeURIComponent(bobSubDir)}`, { headers: auth('tok-alice') }))).status,
+      ).toBe(403)
+      expect(
+        (await app.fetch(new Request('http://local/skills/diagnostics?projectId=proj-bob', { headers: auth('tok-bob') }))).status,
+      ).toBe(200)
+      expect(
+        (await app.fetch(new Request(`http://local/skills/diagnostics?cwd=${encodeURIComponent(bobSubDir)}`, { headers: auth('tok-carol') }))).status,
+      ).toBe(200)
+    } finally {
+      if (prevRoots !== undefined) process.env.MIRA_WORKSPACE_ROOTS = prevRoots
+      rmSync(bobDir, { recursive: true, force: true })
+    }
+  })
 })

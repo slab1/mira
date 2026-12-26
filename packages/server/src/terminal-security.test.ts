@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   parseSandboxedCommand,
   resolveSandboxCwd,
+  resolveTerminalWorkspaceRoot,
   terminalExecutionAllowed,
   terminalRoleAllowed,
 } from './terminal-security.js'
@@ -82,6 +83,86 @@ describe('terminal security policy', () => {
       expect(escaped.ok).toBe(false)
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('resolveTerminalWorkspaceRoot fails closed on invalid/unauthorized targets and missing target in multi-tenant mode', () => {
+    const base = mkdtempSync(join(tmpdir(), 'mira-term-own-'))
+    const bobDir = join(base, 'bob')
+    const bobSub = join(bobDir, 'sub')
+    mkdirSync(bobSub, { recursive: true })
+    const projects = [{ id: 'proj-bob', canonicalPath: bobDir, ownerId: 'bob', orgId: 'org-bob' }]
+    const workspaceManager = {
+      getProject: (idOrPath: string) =>
+        projects.find((p) => p.id === idOrPath || p.canonicalPath === idOrPath),
+      listProjects: () => projects,
+    }
+    const alice = { ownerId: 'alice', orgId: 'org-alice', role: 'operator', ownershipEnabled: true }
+    const bob = { ownerId: 'bob', orgId: 'org-bob', role: 'operator', ownershipEnabled: true }
+    const carol = { ownerId: 'carol', orgId: 'org-bob', role: 'operator', ownershipEnabled: true }
+
+    try {
+      // Missing target fails closed in multi-tenant mode (never falls back to process.cwd())
+      const missingMulti = resolveTerminalWorkspaceRoot({
+        tenancyEnabled: true,
+        actor: alice,
+        workspaceManager,
+      })
+      expect(missingMulti.ok).toBe(false)
+
+      // Unknown explicit projectId fails closed even in single-tenant mode
+      const unknownSingle = resolveTerminalWorkspaceRoot({
+        projectId: 'does-not-exist',
+        tenancyEnabled: false,
+        workspaceManager,
+      })
+      expect(unknownSingle.ok).toBe(false)
+
+      // Cross-owner denied by projectId and subdirectory cwd
+      const deniedId = resolveTerminalWorkspaceRoot({
+        projectId: 'proj-bob',
+        tenancyEnabled: true,
+        actor: alice,
+        workspaceManager,
+      })
+      expect(deniedId.ok).toBe(false)
+      if (!deniedId.ok) expect(deniedId.status).toBe(403)
+
+      const deniedSub = resolveTerminalWorkspaceRoot({
+        targetCwd: bobSub,
+        tenancyEnabled: true,
+        actor: alice,
+        workspaceManager,
+      })
+      expect(deniedSub.ok).toBe(false)
+      if (!deniedSub.ok) expect(deniedSub.status).toBe(403)
+
+      // Owner and same-org collaborator allowed
+      const bobOk = resolveTerminalWorkspaceRoot({
+        projectId: 'proj-bob',
+        tenancyEnabled: true,
+        actor: bob,
+        workspaceManager,
+      })
+      expect(bobOk.ok).toBe(true)
+
+      const carolOk = resolveTerminalWorkspaceRoot({
+        targetCwd: bobSub,
+        tenancyEnabled: true,
+        actor: carol,
+        workspaceManager,
+      })
+      expect(carolOk.ok).toBe(true)
+
+      // Single-tenant mode without explicit target uses fallback cwd
+      const singleFallback = resolveTerminalWorkspaceRoot({
+        tenancyEnabled: false,
+        workspaceManager,
+        fallbackCwd: bobDir,
+      })
+      expect(singleFallback).toEqual({ ok: true, cwd: bobDir })
+    } finally {
+      rmSync(base, { recursive: true, force: true })
     }
   })
 })

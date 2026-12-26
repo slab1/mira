@@ -8,6 +8,7 @@ import { getAgentTemplates, AGENT_TEMPLATES } from '../agents/templates.js'
 import type { JsonValue, MiraConfig } from '../types/index.js'
 import { getConfig } from '../config/index.js'
 import type { WorkspaceManager } from '../workspace/manager.js'
+import type { WorkspaceActorDeps } from '../workspace/permissions.js'
 import { z } from 'zod'
 
 const BUILTIN_AGENT_KEYS: Record<string, true> = Object.fromEntries(
@@ -25,7 +26,7 @@ const completeSchema = z.object({
 
 export function mountToolsRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
-  deps: {
+  deps: WorkspaceActorDeps & {
     tools: ToolRegistry
     permissions: PermissionManager
     guardrails: GuardrailsManager
@@ -51,9 +52,12 @@ export function mountToolsRoutes(
     const projectId = c.req.query('projectId')?.trim()
     let targetCwd = process.cwd()
     if (rawCwd || projectId) {
-      const { resolveWorkspaceCwd } = await import('../workspace/permissions.js')
+      const { resolveWorkspaceCwd, workspaceActorFromRequest } = await import(
+        '../workspace/permissions.js'
+      )
       const resolved = resolveWorkspaceCwd(rawCwd, projectId, {
         workspaceManager: deps.workspaceManager,
+        actor: workspaceActorFromRequest(c.req, deps),
       })
       if (!resolved.ok) {
         return c.json({ error: resolved.error }, resolved.status as 400 | 403 | 404)

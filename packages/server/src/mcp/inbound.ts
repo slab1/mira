@@ -21,7 +21,12 @@ import type { ToolContext } from '../tools/registry.js'
 import { codeGraphFor } from '../codegraph/index.js'
 import { ensureCodeGraphBuilt } from '../tools/codegraph.js'
 import { sanitizePath } from '../guardrails/index.js'
-import { resolveWorkspaceCwd } from '../workspace/permissions.js'
+import {
+  canAccessWorkspace,
+  resolveWorkspaceCwd,
+  workspaceActorFromRequest,
+  WorkspaceAuthorizationError,
+} from '../workspace/permissions.js'
 
 export interface InboundMcpDeps {
   db: MiraDB
@@ -267,6 +272,7 @@ export async function handleInboundMcpRequest(
     typeof deps.OWNERSHIP_ENABLED === 'function'
       ? deps.OWNERSHIP_ENABLED()
       : Boolean(deps.OWNERSHIP_ENABLED)
+  const actor = workspaceActorFromRequest(c.req, deps)
 
   if (name === 'mira_list_sessions') {
     const args = listSessionsArgsSchema.safeParse(rawArgs ?? {})
@@ -353,10 +359,33 @@ export async function handleInboundMcpRequest(
     if (!args.success) return { status: 200, body: rpcErr(id, -32602, 'Invalid arguments') }
     const parent = await deps.authorizedSession(args.data.sessionID, c)
     if (!parent) return { status: 404, body: rpcErr(id, -32004, 'Session not found or forbidden') }
-    const wsCtx =
-      deps.workspaceManager && parent.workspaceId
-        ? deps.workspaceManager.getWorkspace(parent.workspaceId)
-        : undefined
+    if (args.data.projectId && deps.workspaceManager && actor) {
+      const requestedProject = deps.workspaceManager.getProject(args.data.projectId)
+      if (requestedProject && !canAccessWorkspace(requestedProject, actor)) {
+        return { status: 403, body: rpcErr(id, -32003, 'Access denied to project') }
+      }
+    }
+    if (args.data.workspaceId && deps.workspaceManager && actor) {
+      try {
+        deps.workspaceManager.getWorkspace(args.data.workspaceId, actor)
+      } catch (e) {
+        if (e instanceof WorkspaceAuthorizationError) {
+          return { status: 403, body: rpcErr(id, -32003, e.message) }
+        }
+        throw e
+      }
+    }
+    let wsCtx: ToolContext['workspaceContext'] = undefined
+    if (deps.workspaceManager && parent.workspaceId) {
+      try {
+        wsCtx = deps.workspaceManager.getWorkspace(parent.workspaceId, actor)
+      } catch (e) {
+        if (e instanceof WorkspaceAuthorizationError) {
+          return { status: 403, body: rpcErr(id, -32003, e.message) }
+        }
+        throw e
+      }
+    }
     const toolCtx: ToolContext = {
       sessionID: parent.id,
       messageID: `mcp-${crypto.randomUUID().slice(0, 8)}`,
@@ -415,9 +444,14 @@ export async function handleInboundMcpRequest(
     if (!args.success) return { status: 200, body: rpcErr(id, -32602, 'Invalid arguments') }
     const resolved = resolveWorkspaceCwd(undefined, args.data.projectId, {
       workspaceManager: deps.workspaceManager,
+      actor,
     })
     if (!resolved.ok) {
-      return { status: resolved.status === 404 ? 404 : 400, body: rpcErr(id, -32004, resolved.error) }
+      const status = resolved.status === 404 ? 404 : resolved.status === 403 ? 403 : 400
+      return {
+        status,
+        body: rpcErr(id, resolved.status === 403 ? -32003 : -32004, resolved.error),
+      }
     }
     const graph = codeGraphFor(deps.db)
     await ensureCodeGraphBuilt(graph, resolved.cwdReal)
@@ -435,9 +469,14 @@ export async function handleInboundMcpRequest(
     if (!san.ok) return { status: 200, body: rpcErr(id, -32602, `Invalid file path: ${san.reason}`) }
     const resolved = resolveWorkspaceCwd(undefined, args.data.projectId, {
       workspaceManager: deps.workspaceManager,
+      actor,
     })
     if (!resolved.ok) {
-      return { status: resolved.status === 404 ? 404 : 400, body: rpcErr(id, -32004, resolved.error) }
+      const status = resolved.status === 404 ? 404 : resolved.status === 403 ? 403 : 400
+      return {
+        status,
+        body: rpcErr(id, resolved.status === 403 ? -32003 : -32004, resolved.error),
+      }
     }
     const graph = codeGraphFor(deps.db)
     await ensureCodeGraphBuilt(graph, resolved.cwdReal)

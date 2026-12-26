@@ -60,23 +60,52 @@ export function resolveEffectiveAllowedRoots(requestedCwd: string): string[] {
   return isEnforceEnabled() ? [resolve(requestedCwd)] : []
 }
 
+type ProjectOwnershipRef = {
+  id?: string
+  canonicalPath: string
+  ownerId?: string | null
+  ownerID?: string | null
+  orgId?: string | null
+  orgID?: string | null
+}
+
 export function resolveWorkspaceCwd(
   cwdQuery?: string,
   projectId?: string,
   opts?: {
-    workspaceManager?: { getProject(idOrPath: string): { canonicalPath: string } | undefined }
+    workspaceManager?: {
+      getProject(idOrPath: string): ProjectOwnershipRef | undefined
+      listProjects?: (filter?: { includeArchived?: boolean }) => ProjectOwnershipRef[]
+    }
     projectLookup?: (id: string) => string | undefined
+    actor?: WorkspaceActor | null
   },
 ):
-  | { ok: true; cwd: string; cwdReal: string; isExplicitCwd: boolean; allowedRoots: string[] }
+  | {
+      ok: true
+      cwd: string
+      cwdReal: string
+      isExplicitCwd: boolean
+      allowedRoots: string[]
+      projectId?: string
+    }
   | { ok: false; status: number; error: string } {
+  const actor = opts?.actor
+  let resolvedProjectId: string | undefined
+
+  const requestedProject = projectId ? opts?.workspaceManager?.getProject(projectId) : undefined
+  if (projectId && requestedProject && actor && !canAccessWorkspace(requestedProject, actor)) {
+    return { ok: false, status: 403, error: 'Access denied to project' }
+  }
+  if (requestedProject?.id) {
+    resolvedProjectId = requestedProject.id
+  }
+
   let cwd: string | undefined
   if (cwdQuery) {
     cwd = cwdQuery
   } else if (projectId) {
-    const resolvedByLookup =
-      opts?.projectLookup?.(projectId) ??
-      opts?.workspaceManager?.getProject(projectId)?.canonicalPath
+    const resolvedByLookup = opts?.projectLookup?.(projectId) ?? requestedProject?.canonicalPath
     if (resolvedByLookup) {
       cwd = resolvedByLookup
     } else if (opts?.workspaceManager || opts?.projectLookup) {
@@ -135,6 +164,39 @@ export function resolveWorkspaceCwd(
     return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
   }
 
+  // Enforce project ownership for direct path matches and subdirectories of registered projects
+  if (actor && opts?.workspaceManager) {
+    let matchedProject: ProjectOwnershipRef | undefined =
+      opts.workspaceManager.getProject(cwdReal) ?? opts.workspaceManager.getProject(cwd)
+    if (!matchedProject && opts.workspaceManager.listProjects) {
+      const allProjects = opts.workspaceManager.listProjects({ includeArchived: true })
+      let longestLen = -1
+      for (const proj of allProjects) {
+        if (!proj.canonicalPath) continue
+        let projReal = proj.canonicalPath
+        try {
+          if (existsSync(projReal)) projReal = realpathSync(projReal)
+        } catch {}
+        projReal = projReal.replace(/\/+/g, '/').replace(/\/$/, '') || '/'
+        const prefix = projReal.endsWith(sep) ? projReal : projReal + sep
+        if (cwdReal === projReal || cwdReal.startsWith(prefix)) {
+          if (projReal.length > longestLen) {
+            longestLen = projReal.length
+            matchedProject = proj
+          }
+        }
+      }
+    }
+    if (matchedProject) {
+      if (!canAccessWorkspace(matchedProject, actor)) {
+        return { ok: false, status: 403, error: 'Access denied to project' }
+      }
+      if (!resolvedProjectId && matchedProject.id) {
+        resolvedProjectId = matchedProject.id
+      }
+    }
+  }
+
   const isExplicitCwd = !!cwdQuery || !!projectId
   const allowedRoots = resolveEffectiveAllowedRoots(cwd)
 
@@ -142,7 +204,14 @@ export function resolveWorkspaceCwd(
     return { ok: false, status: 403, error: `cwd not allowed: ${cwd}` }
   }
 
-  return { ok: true, cwd, cwdReal, isExplicitCwd, allowedRoots }
+  return {
+    ok: true,
+    cwd,
+    cwdReal,
+    isExplicitCwd,
+    allowedRoots,
+    ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+  }
 }
 
 export function resolveConfinedFile(
@@ -366,6 +435,46 @@ export interface WorkspaceActor {
   orgId?: string | null
   role?: string | null
   ownershipEnabled?: boolean
+}
+
+export interface WorkspaceActorDeps {
+  resolveOwner?: (token: string) => string | undefined
+  orgOfOwner?: (owner: string | null | undefined) => string | undefined
+  resolveRole?: (token: string) => string | undefined
+  bearerOf?: (authHeader?: string) => string
+  OWNERSHIP_ENABLED?: boolean | (() => boolean)
+}
+
+export function workspaceActorFromRequest(
+  req: { header: (name: string) => string | undefined },
+  deps?: WorkspaceActorDeps,
+): WorkspaceActor | undefined {
+  if (!deps) return undefined
+  const raw = req.header('Authorization')
+  const bearer = deps.bearerOf
+    ? deps.bearerOf(raw)
+    : raw
+      ? raw.startsWith('Bearer ')
+        ? raw.slice(7).trim()
+        : raw.trim()
+      : ''
+  const resolvedOwner = deps.resolveOwner?.(bearer)
+  const resolvedOrg = resolvedOwner ? deps.orgOfOwner?.(resolvedOwner) : undefined
+  const resolvedRole = deps.resolveRole?.(bearer)
+  const ownershipEnabled =
+    typeof deps.OWNERSHIP_ENABLED === 'function'
+      ? deps.OWNERSHIP_ENABLED()
+      : Boolean(deps.OWNERSHIP_ENABLED)
+
+  if (!resolvedOwner && !resolvedOrg && !resolvedRole && !ownershipEnabled) {
+    return undefined
+  }
+  return {
+    ownerId: resolvedOwner ?? null,
+    orgId: resolvedOrg ?? null,
+    role: resolvedRole ?? null,
+    ownershipEnabled,
+  }
 }
 
 export function canAccessWorkspace(

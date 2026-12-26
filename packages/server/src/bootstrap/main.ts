@@ -41,10 +41,11 @@ import {
   DEFAULT_SANDBOX_ALLOWED_COMMANDS,
   parseSandboxedCommand,
   resolveSandboxCwd,
+  resolveTerminalWorkspaceRoot,
   terminalExecutionAllowed,
   terminalRoleAllowed,
 } from '../terminal-security.js'
-import { resolveWorkspaceCwd } from '../workspace/permissions.js'
+import type { WorkspaceActor } from '../workspace/permissions.js'
 import { ENV_OVERRIDES_FILE_WARNING, resolveTokenPrecedence } from '../token-provisioning.js'
 import { Bus } from '../bus/index.js'
 import { createDatabase, migrate } from '../storage/db.js'
@@ -1079,6 +1080,11 @@ async function main() {
     bus,
     workspaceManager,
     authorizedSession,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
   })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
@@ -1115,7 +1121,14 @@ async function main() {
     orgOfOwner,
     OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
   })
-  mountSymbolRoutes(app, { workspaceManager })
+  mountSymbolRoutes(app, {
+    workspaceManager,
+    resolveOwner,
+    orgOfOwner,
+    resolveRole,
+    bearerOf,
+    OWNERSHIP_ENABLED: () => API_KEY_OWNERS.size > 0,
+  })
   mountTelemetryRoutes(app, {
     db: db as unknown as import('../storage/db.js').MiraDB,
     bus,
@@ -1830,16 +1843,48 @@ async function main() {
     projectId?: string,
   ) {
     if (ws.__active) return
+    clearTimeout(ws.__authTimer)
+
+    const tenancyEnabled = API_KEY_OWNERS.size > 0
+    const actor: WorkspaceActor | undefined =
+      tenancyEnabled || owner || token
+        ? {
+            ownerId: owner ?? null,
+            orgId: owner ? (orgOfOwner(owner) ?? null) : null,
+            role: token ? resolveRole(token) : null,
+            ownershipEnabled: tenancyEnabled,
+          }
+        : undefined
+    const resolvedRoot = resolveTerminalWorkspaceRoot({
+      targetCwd,
+      projectId,
+      tenancyEnabled,
+      actor,
+      workspaceManager,
+    })
+    if (!resolvedRoot.ok) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'terminal.output',
+            payload: {
+              stream: 'stderr',
+              data: `\r\n[terminal denied: ${resolvedRoot.error}]\r\n`,
+            },
+            timestamp: Date.now(),
+          }),
+        )
+      } catch {}
+      try {
+        ws.close(WS_CLOSE_UNAUTHORIZED, resolvedRoot.error.slice(0, 120))
+      } catch {}
+      return
+    }
+    const workspaceRoot = resolvedRoot.cwd
+
     ws.__active = true
     ws.__owner = owner ?? null
     ws.__token = token
-    clearTimeout(ws.__authTimer)
-
-    let workspaceRoot = process.cwd()
-    const resolvedCwd = resolveWorkspaceCwd(targetCwd, projectId, { workspaceManager })
-    if (resolvedCwd.ok) {
-      workspaceRoot = resolvedCwd.cwdReal
-    }
     let sandboxCwd = workspaceRoot
     const decoder = new TextDecoder()
     const sendChunk = (streamName: string, text: string) => {

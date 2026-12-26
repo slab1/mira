@@ -11,6 +11,7 @@ import {
   isSensitiveRelativePath,
   resolveConfinedFile,
   resolveWorkspaceCwd,
+  type WorkspaceActor,
 } from '../workspace/permissions.js'
 
 export const MAX_PREVIEW_BYTES = 512 * 1024
@@ -59,13 +60,14 @@ function recordBrowserEditSnapshot(
 export interface WorkspaceFileRouteDeps {
   db?: MiraDB
   manager: WorkspaceManager
+  actorFromReq?: (c: { req: { header: (name: string) => string | undefined } }) => WorkspaceActor | undefined
 }
 
 export function mountWorkspaceFileRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   deps: WorkspaceFileRouteDeps,
 ) {
-  const { manager } = deps
+  const { manager, actorFromReq } = deps
 
   app.get('/workspace/tree', async (c) => {
     const cwdQuery = c.req.query('cwd')
@@ -74,7 +76,10 @@ export function mountWorkspaceFileRoutes(
     const cursor = c.req.query('cursor')
     const includeDirsStr = c.req.query('includeDirs')
 
-    const cwdRes = resolveWorkspaceCwd(cwdQuery, projectId, { workspaceManager: manager })
+    const cwdRes = resolveWorkspaceCwd(cwdQuery, projectId, {
+      workspaceManager: manager,
+      actor: actorFromReq?.(c),
+    })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
@@ -165,6 +170,7 @@ export function mountWorkspaceFileRoutes(
   app.get('/workspace/file', async (c) => {
     const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'), {
       workspaceManager: manager,
+      actor: actorFromReq?.(c),
     })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
@@ -245,7 +251,10 @@ export function mountWorkspaceFileRoutes(
     } catch {
       return c.json({ error: 'invalid JSON body' }, 400)
     }
-    const cwdRes = resolveWorkspaceCwd(body.cwd, body.projectId, { workspaceManager: manager })
+    const cwdRes = resolveWorkspaceCwd(body.cwd, body.projectId, {
+      workspaceManager: manager,
+      actor: actorFromReq?.(c),
+    })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
     }
@@ -307,6 +316,7 @@ export function mountWorkspaceFileRoutes(
   app.get('/workspace/git-status', async (c) => {
     const cwdRes = resolveWorkspaceCwd(c.req.query('cwd'), c.req.query('projectId'), {
       workspaceManager: manager,
+      actor: actorFromReq?.(c),
     })
     if (!cwdRes.ok) {
       return c.json({ error: cwdRes.error }, cwdRes.status as 400 | 403 | 404)
