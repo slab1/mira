@@ -60,6 +60,7 @@ export interface EventBus {
     },
   ): Promise<'allow' | 'deny'>
   listPendingPermissions(sessionID?: SessionID): PendingPermissionInfo[]
+  getPendingPermission(toolCallID: string): PendingPermissionInfo | undefined
   resolvePermissionReply(opts: {
     toolCallID: string
     nonce: string
@@ -114,8 +115,12 @@ export class Bus implements EventBus {
       }
       const key = payload?.toolCallID ?? payload?.id ?? ''
       const waiter = this.waiters.get(key)
-      // Verify nonce — prevents spoofed replies from attacker who knows toolCallID
-      if (waiter && payload?.nonce === waiter.nonce) {
+      // Verify nonce and session binding — prevents spoofed/cross-session replies
+      if (
+        waiter &&
+        payload?.nonce === waiter.nonce &&
+        (!event.sessionID || event.sessionID === waiter.meta.sessionID)
+      ) {
         clearTimeout(waiter.timer)
         this.waiters.delete(key)
         waiter.resolve(payload.decision ?? payload.action ?? 'deny')
@@ -238,6 +243,11 @@ export class Bus implements EventBus {
         },
       })
     })
+  }
+
+  /** Look up a single pending permission prompt by toolCallID */
+  getPendingPermission(toolCallID: string): PendingPermissionInfo | undefined {
+    return this.waiters.get(toolCallID)?.meta
   }
 
   /** List pending permission prompts (optionally filtered by sessionID) */

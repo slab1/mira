@@ -32,6 +32,7 @@ export function mountToolsRoutes(
     gateway: Gateway
     bus?: Bus
     workspaceManager?: WorkspaceManager
+    authorizedSession?: (id: string, c: Context) => Promise<unknown | null>
   },
 ) {
   const { tools, permissions, guardrails, gateway } = deps
@@ -203,9 +204,30 @@ export function mountToolsRoutes(
   })
 
   // Pending permission prompts (reconcile on reconnect / reload)
-  app.get('/permission/pending', (c: Context) => {
+  app.get('/permission/pending', async (c: Context) => {
     const sessionID = c.req.query('sessionID') || undefined
-    return c.json({ pending: bus.listPendingPermissions(sessionID) })
+    if (sessionID && deps.authorizedSession) {
+      if (!(await deps.authorizedSession(sessionID, c))) {
+        return c.json({ error: 'not found' }, 404)
+      }
+      return c.json({ pending: bus.listPendingPermissions(sessionID) })
+    }
+    const items = bus.listPendingPermissions(sessionID)
+    if (!deps.authorizedSession) {
+      return c.json({ pending: items })
+    }
+    const visible: typeof items = []
+    const cache = new Map<string, boolean>()
+    for (const item of items) {
+      if (!item.sessionID) continue
+      let allowed = cache.get(item.sessionID)
+      if (allowed === undefined) {
+        allowed = Boolean(await deps.authorizedSession(item.sessionID, c))
+        cache.set(item.sessionID, allowed)
+      }
+      if (allowed) visible.push(item)
+    }
+    return c.json({ pending: visible })
   })
 
   // Reply to a pending permission prompt over REST (paired with WS permission.reply)
@@ -225,6 +247,29 @@ export function mountToolsRoutes(
         { ok: false, error: 'toolCallID, nonce, and decision ("allow"|"deny") required' },
         400,
       )
+    }
+    const pending = bus.getPendingPermission(toolCallID)
+    if (!pending) {
+      return c.json(
+        {
+          ok: false,
+          status: 'not_found',
+          error: 'Permission request not found or already resolved',
+        },
+        404,
+      )
+    }
+    if (deps.authorizedSession) {
+      if (!pending.sessionID || !(await deps.authorizedSession(pending.sessionID, c))) {
+        return c.json(
+          {
+            ok: false,
+            status: 'not_found',
+            error: 'Permission request not found or already resolved',
+          },
+          404,
+        )
+      }
     }
     const result = bus.resolvePermissionReply({ toolCallID, nonce, decision })
     if (!result.ok) {

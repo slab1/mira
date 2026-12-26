@@ -143,6 +143,222 @@ describe('Bus permission waiters and REST endpoints', () => {
       } catch {}
     }
   })
+
+  test('enforces multi-owner and same-org authorization on REST permission endpoints and WS replies', async () => {
+    const { authorizeClientReply } = await import('../auth/approval-auth.js')
+    const { sessionVisibleTo } = await import('../auth/session-access.js')
+    const { questionTool, getPendingQuestion } = await import('../tools/question.js')
+
+    const dir = mkdtempSync(join(tmpdir(), 'mira-perm-mt-'))
+    try {
+      const db = createDatabase(join(dir, 'mt.db'))
+      await migrate(db)
+      const permissions = new PermissionManager({})
+      const stubGateway = {
+        stream: async () => (async function* () {})(),
+        complete: async () => ({ text: '' }),
+        summarize: async () => '',
+        listModels: async () => [],
+        stats: () => ({
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUSD: 0,
+          avgLatencyMs: 0,
+          byModel: {},
+        }),
+      } as unknown as Gateway
+
+      // ownerA (org1), ownerB (org2), ownerC (org2 — same org as B)
+      const owners: Record<string, string> = {
+        'tok-a': 'ownerA',
+        'tok-b': 'ownerB',
+        'tok-c': 'ownerC',
+      }
+      const orgs: Record<string, string> = {
+        ownerA: 'org1',
+        ownerB: 'org2',
+        ownerC: 'org2',
+      }
+      const sessions = new Map<string, { ownerID: string | null; orgID: string | null }>([
+        ['sess-a', { ownerID: 'ownerA', orgID: 'org1' }],
+        ['sess-b', { ownerID: 'ownerB', orgID: 'org2' }],
+      ])
+      const orgOfOwner = (o: string | null | undefined) => (o ? orgs[o] : undefined)
+      const canOwnerAccess = async (sid: string, caller: string | undefined) => {
+        const row = sessions.get(sid)
+        if (!row) return false
+        return sessionVisibleTo(row, caller, orgOfOwner)
+      }
+      const authorizedSession = async (id: string, c: { req: { header: (n: string) => string | undefined } }) => {
+        const auth = c.req.header('Authorization') ?? ''
+        const token = auth.replace(/^Bearer\s+/i, '').trim()
+        const caller = owners[token]
+        if (!caller) return null
+        return (await canOwnerAccess(id, caller)) ? { id } : null
+      }
+
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountToolsRoutes(app, {
+        tools: new ToolRegistry({ db, bus, permissions, gateway: stubGateway }),
+        permissions,
+        guardrails: new GuardrailsManager(),
+        gateway: stubGateway,
+        bus,
+        authorizedSession,
+      })
+
+      // Owner B has a pending permission request
+      const waitB = bus.waitForPermissionReply('tc-b', 'secret-nonce-b', 10_000, {
+        sessionID: 'sess-b',
+        tool: 'bash',
+        args: { command: 'rm -rf temp' },
+      })
+
+      // Owner A cannot list Owner B's pending request or see its nonce
+      const listAAll = await app.fetch(
+        new Request('http://local/permission/pending', {
+          headers: { Authorization: 'Bearer tok-a' },
+        }),
+      )
+      expect(listAAll.status).toBe(200)
+      const listAAllBody = (await listAAll.json()) as { pending: Array<{ toolCallID: string; nonce: string }> }
+      expect(listAAllBody.pending).toHaveLength(0)
+
+      const listABySession = await app.fetch(
+        new Request('http://local/permission/pending?sessionID=sess-b', {
+          headers: { Authorization: 'Bearer tok-a' },
+        }),
+      )
+      expect(listABySession.status).toBe(404)
+
+      // Owner A cannot reply to Owner B's permission even if Owner A obtains the valid nonce
+      const replyA = await app.fetch(
+        new Request('http://local/permission/reply', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-a' },
+          body: JSON.stringify({ toolCallID: 'tc-b', nonce: 'secret-nonce-b', decision: 'allow' }),
+        }),
+      )
+      expect(replyA.status).toBe(404)
+      expect(bus.getPendingPermission('tc-b')).toBeDefined()
+
+      // Owner A cannot reply via WebSocket either (even with valid toolCallID + nonce and spoofed sessionID)
+      const wsDenyA = await authorizeClientReply(
+        {
+          type: 'permission.reply',
+          sessionID: 'sess-a',
+          payload: { toolCallID: 'tc-b', nonce: 'secret-nonce-b', decision: 'allow' },
+          timestamp: Date.now(),
+        },
+        {
+          getPendingPermission: (id) => bus.getPendingPermission(id),
+          getPendingQuestion,
+          canAccessSession: (sid) => canOwnerAccess(sid, 'ownerA'),
+        },
+      )
+      expect(wsDenyA.ok).toBe(false)
+      if (!wsDenyA.ok) expect(wsDenyA.code).toBe('forbidden')
+
+      // Same-org member (Owner C in org2) CAN list and reply per sessionVisibleTo org policy
+      const listC = await app.fetch(
+        new Request('http://local/permission/pending?sessionID=sess-b', {
+          headers: { Authorization: 'Bearer tok-c' },
+        }),
+      )
+      expect(listC.status).toBe(200)
+      const listCBody = (await listC.json()) as { pending: Array<{ toolCallID: string; nonce: string }> }
+      expect(listCBody.pending).toHaveLength(1)
+      expect(listCBody.pending[0]?.nonce).toBe('secret-nonce-b')
+
+      const replyC = await app.fetch(
+        new Request('http://local/permission/reply', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Authorization: 'Bearer tok-c' },
+          body: JSON.stringify({ toolCallID: 'tc-b', nonce: 'secret-nonce-b', decision: 'deny' }),
+        }),
+      )
+      expect(replyC.status).toBe(200)
+      expect(await waitB).toBe('deny')
+
+      // WebSocket question.reply authorization + sessionID binding
+      let askedQuestionID = ''
+      const unsub = bus.subscribe('question.ask', (ev) => {
+        const p = ev.payload as { questionID?: string }
+        if (p?.questionID) askedQuestionID = p.questionID
+      })
+      const qPromise = questionTool.execute(
+        {
+          questions: [
+            {
+              question: 'Proceed?',
+              header: 'Confirm',
+              options: [
+                { label: 'Yes', description: 'Continue' },
+                { label: 'No', description: 'Stop' },
+              ],
+            },
+          ],
+        },
+        { sessionID: 'sess-b', messageID: 'm-1', bus } as never,
+      )
+      unsub()
+      expect(askedQuestionID).not.toBe('')
+
+      // Owner A is forbidden from answering Owner B's question over WS
+      const qDenyA = await authorizeClientReply(
+        {
+          type: 'question.reply',
+          sessionID: 'sess-a',
+          payload: { questionID: askedQuestionID, answers: ['No'] },
+          timestamp: Date.now(),
+        },
+        {
+          getPendingPermission: (id) => bus.getPendingPermission(id),
+          getPendingQuestion,
+          canAccessSession: (sid) => canOwnerAccess(sid, 'ownerA'),
+        },
+      )
+      expect(qDenyA.ok).toBe(false)
+      if (!qDenyA.ok) expect(qDenyA.code).toBe('forbidden')
+
+      // Publishing a mismatched sessionID directly on bus must NOT resolve questionTool
+      bus.publish({
+        type: 'question.reply',
+        sessionID: 'sess-a',
+        payload: { questionID: askedQuestionID, answers: ['Spoofed'] },
+        timestamp: Date.now(),
+      })
+      expect(getPendingQuestion(askedQuestionID)).toBeDefined()
+
+      // Owner B is authorized, and authoritative sessionID 'sess-b' is stamped onto the event
+      const qAllowB = await authorizeClientReply(
+        {
+          type: 'question.reply',
+          sessionID: 'spoofed-ignored',
+          payload: { questionID: askedQuestionID, answers: ['Yes'] },
+          timestamp: Date.now(),
+        },
+        {
+          getPendingPermission: (id) => bus.getPendingPermission(id),
+          getPendingQuestion,
+          canAccessSession: (sid) => canOwnerAccess(sid, 'ownerB'),
+        },
+      )
+      expect(qAllowB.ok).toBe(true)
+      if (qAllowB.ok) {
+        expect(qAllowB.event.sessionID).toBe('sess-b')
+        bus.publish(qAllowB.event)
+      }
+      const qResult = (await qPromise) as { answered?: boolean; answers?: string[] }
+      expect(qResult.answered).toBe(true)
+      expect(qResult.answers).toEqual(['Yes'])
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {}
+    }
+  })
 })
 
 describe('Voice routes status & validation', () => {

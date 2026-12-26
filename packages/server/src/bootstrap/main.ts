@@ -100,6 +100,8 @@ import {
 } from '../ws-auth.js'
 import { deliveryModeFor, referencedSessionIds } from '../ws-events.js'
 import { mountToolsRoutes } from '../routes/tools-routes.js'
+import { authorizeClientReply } from '../auth/approval-auth.js'
+import { getPendingQuestion } from '../tools/question.js'
 import { mountVoiceRoutes } from '../routes/voice.js'
 import { mountWorkspaceRoutes } from '../routes/workspace.js'
 import { WorkspaceManager } from '../workspace/manager.js'
@@ -1069,7 +1071,15 @@ async function main() {
     workspaceManager,
   })
   mountConfigRoutes(app, { bus, gateway, resolveOwner, resolveRole, bearerOf })
-  mountToolsRoutes(app, { tools, permissions, guardrails, gateway, bus, workspaceManager })
+  mountToolsRoutes(app, {
+    tools,
+    permissions,
+    guardrails,
+    gateway,
+    bus,
+    workspaceManager,
+    authorizedSession,
+  })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
     resolveOwner,
@@ -1726,6 +1736,41 @@ async function main() {
     return enforceActiveSocketAuth(ws, wsAuthCtx(), { extraInvalid: roleDenied })
   }
 
+  async function publishAuthorizedClientReply(ws: MiraWS, event: BusEvent): Promise<void> {
+    if (!ws.__active || !revalidateSocketOrClose(ws)) return
+    const tenancyEnabled = API_KEY_OWNERS.size > 0
+    const res = await authorizeClientReply(event, {
+      getPendingPermission: (toolCallID) => bus.getPendingPermission(toolCallID),
+      getPendingQuestion: (questionID) => getPendingQuestion(questionID),
+      canAccessSession: async (sessionID) => {
+        const s = await prompt.getSession(sessionID)
+        if (!s || !ws.__active) return false
+        if (!tenancyEnabled) return true
+        const row = {
+          ownerID: (s as { ownerID?: string | null }).ownerID ?? null,
+          orgID: ((s as { orgID?: string | null }).orgID ??
+            (await orgOfSession(sessionID))) as string | null,
+        }
+        return sessionVisibleTo(row, ws.__owner, orgOfOwner)
+      },
+    })
+    if (!ws.__active) return
+    if (!res.ok) {
+      if (res.code === 'forbidden') {
+        sendToSocket(
+          ws,
+          JSON.stringify({
+            type: 'server.error',
+            payload: { error: res.message, source: 'ws_reply_auth' },
+            timestamp: Date.now(),
+          }),
+        )
+      }
+      return
+    }
+    bus.publish(res.event)
+  }
+
   function activateSocket(ws: MiraWS, owner?: string, token?: string) {
     if (ws.__active) return
     ws.__active = true
@@ -2360,8 +2405,9 @@ async function main() {
                 w.__armIdle?.()
                 w.__write?.(event.data)
               }
-              if (event?.type === 'permission.reply' || event?.type === 'question.reply')
-                bus.publish(event as BusEvent)
+              if (event?.type === 'permission.reply' || event?.type === 'question.reply') {
+                void publishAuthorizedClientReply(w, event as BusEvent)
+              }
               return
             }
             if (event?.type === 'ping') {
@@ -2443,7 +2489,7 @@ async function main() {
               return
             }
             if (event?.type !== 'permission.reply' && event?.type !== 'question.reply') return
-            bus.publish(event as BusEvent)
+            void publishAuthorizedClientReply(w, event as BusEvent)
           },
           close(ws) {
             const w = ws as object as MiraWS

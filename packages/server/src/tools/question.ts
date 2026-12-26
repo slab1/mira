@@ -33,6 +33,14 @@ export function getPendingQuestionsForSession(sessionID: string): PendingQuestio
   return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
 }
 
+export function getPendingQuestion(questionID: string): PendingQuestionRecord | undefined {
+  for (const map of pendingQuestionsBySession.values()) {
+    const rec = map.get(questionID)
+    if (rec) return rec
+  }
+  return undefined
+}
+
 export const questionTool = {
   name: "question",
   description: "Ask the user a clarifying question. Use when requirements are ambiguous or you need a decision before proceeding. Pauses execution until user replies.",
@@ -65,9 +73,10 @@ export const questionTool = {
       timestamp: now,
     })
 
-    // Pause the loop until the user replies via WS (question.reply with matching id)
+    // Pause the loop until the user replies via WS (question.reply with matching id + session)
     const isReply = (e: BusEvent): boolean =>
       e.type === "question.reply" &&
+      e.sessionID === ctx.sessionID &&
       typeof e.payload === "object" && e.payload !== null && !Array.isArray(e.payload) &&
       e.payload.questionID === questionID
     try {

@@ -399,6 +399,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     gateway,
     bus,
     workspaceManager,
+    authorizedSession,
   })
   mountVoiceRoutes(app)
   mountLearningRoutes(app, learning, {
