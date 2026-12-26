@@ -575,6 +575,132 @@ describe("orchestrate execute", () => {
     expect(blockedOut.results?.[0]?.preview).toContain("retry denied: mission budget exhausted (max-tool-calls)")
     expect(blockedOut.missionBudget?.usage.toolCalls).toBe(4)
   }, 10_000)
+
+  test("taskTool and orchestrateTool enforce ctx.ownerId/orgId when workspaceContext is absent", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const { WorkspaceManager } = await import("../workspace/manager.js")
+    const { taskTool } = await import("./task.js")
+
+    const regDir = mkdtempSync(join(tmpdir(), "mira-deleg-reg-"))
+    const aliceDir = mkdtempSync(join(tmpdir(), "mira-deleg-alice-"))
+    const bobDir = mkdtempSync(join(tmpdir(), "mira-deleg-bob-"))
+    const manager = new WorkspaceManager({ registryDir: regDir })
+    const aliceProj = manager.registerProject({
+      id: "proj-alice",
+      name: "Alice Project",
+      repoPath: aliceDir,
+      ownerId: "alice",
+      orgId: "org-alice",
+    })
+    const bobProj = manager.registerProject({
+      id: "proj-bob",
+      name: "Bob Project",
+      repoPath: bobDir,
+      ownerId: "bob",
+      orgId: "org-bob",
+    })
+
+    const aliceCtxOverrides = {
+      workspaceManager: manager,
+      workspaceContext: undefined,
+      ownerId: "alice",
+      orgId: "org-alice",
+      projectId: aliceProj.id,
+      bus: makeBus([]),
+    } as unknown as Partial<ToolContext>
+
+    try {
+      // taskTool denies Alice accessing Bob's project even with no parent workspaceContext
+      let taskErr: unknown
+      try {
+        await taskTool.execute(
+          {
+            description: "cross owner task",
+            prompt: "read bob repo",
+            projectId: bobProj.id,
+            background: false,
+          },
+          baseCtx({
+            ...aliceCtxOverrides,
+            subagentRunner: async () => ({ sessionID: "c-bob", text: "should-not-run" }),
+          }),
+        )
+      } catch (e) {
+        taskErr = e
+      }
+      expect(String(taskErr)).toMatch(/Access denied/i)
+
+      // taskTool propagates Alice's ownerId/orgId onto child workspace when parent workspaceContext is absent
+      let taskChildWsId: string | undefined
+      await taskTool.execute(
+        {
+          description: "own task",
+          prompt: "work on alice repo",
+          projectId: aliceProj.id,
+          background: false,
+        },
+        baseCtx({
+          ...aliceCtxOverrides,
+          subagentRunner: async (opts) => {
+            taskChildWsId = opts.workspaceId
+            return { sessionID: "c-alice", text: "ok" }
+          },
+        }),
+      )
+      expect(taskChildWsId).toBeDefined()
+      const taskChildWs = manager.getWorkspace(taskChildWsId!)
+      expect(taskChildWs?.ownerId).toBe("alice")
+      expect(taskChildWs?.orgId).toBe("org-alice")
+
+      // orchestrateTool denies Alice targeting Bob's project even with no parent workspaceContext
+      let orchErr: unknown
+      try {
+        await orchestrateTool.execute(
+          {
+            goal: "cross owner orch",
+            tasks: [{ id: "o1", prompt: "read bob", projectId: bobProj.id, budgetSteps: 5 }],
+            mergeStrategy: "lead-synthesis",
+          },
+          baseCtx({
+            ...aliceCtxOverrides,
+            subagentRunner: async () => ({ sessionID: "o-bob", text: "should-not-run" }),
+          }),
+        )
+      } catch (e) {
+        orchErr = e
+      }
+      expect(String(orchErr)).toMatch(/Access denied/i)
+
+      // orchestrateTool propagates Alice's ownerId/orgId onto child workspace when parent workspaceContext is absent
+      let orchChildWsId: string | undefined
+      const okOrch = (await orchestrateTool.execute(
+        {
+          goal: "own orch",
+          tasks: [{ id: "o2", prompt: "work on alice", projectId: aliceProj.id, budgetSteps: 5 }],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({
+          ...aliceCtxOverrides,
+          subagentRunner: async (opts) => {
+            orchChildWsId = opts.workspaceId
+            return { sessionID: "o-alice", text: "ok" }
+          },
+        }),
+      )) as { completed?: number }
+      expect(okOrch.completed).toBe(1)
+      expect(orchChildWsId).toBeDefined()
+      const orchChildWs = manager.getWorkspace(orchChildWsId!)
+      expect(orchChildWs?.ownerId).toBe("alice")
+      expect(orchChildWs?.orgId).toBe("org-alice")
+    } finally {
+      rmSync(regDir, { recursive: true, force: true })
+      rmSync(aliceDir, { recursive: true, force: true })
+      rmSync(bobDir, { recursive: true, force: true })
+    }
+  }, 15_000)
 })
+
 
 

@@ -51,7 +51,11 @@ import type { WorkspaceManager } from '../workspace/manager.js'
 import { maxAutonomyForRole } from '../workspace/agent-capabilities.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { assertCoreProtectedForWorkspace } from '../workspace/integrity-monitor.js'
-import { confineToolPath, WorkspaceConfinementError } from '../workspace/permissions.js'
+import {
+  confineToolPath,
+  WorkspaceConfinementError,
+  type WorkspaceActor,
+} from '../workspace/permissions.js'
 import { reviewEditPreExecution, editCriticEnabled } from './edit-critic.js'
 import {
   isPathInAllowlist,
@@ -231,6 +235,9 @@ export interface ToolContext {
   workspaceId?: string
   projectId?: string
   targetFolder?: string
+  ownerId?: string | null
+  orgId?: string | null
+  actor?: WorkspaceActor
   workspaceContext?: WorkspaceContext
   projectContext?: AgentProjectContext
   workspaceManager?: WorkspaceManager

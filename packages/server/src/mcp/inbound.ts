@@ -359,15 +359,25 @@ export async function handleInboundMcpRequest(
     if (!args.success) return { status: 200, body: rpcErr(id, -32602, 'Invalid arguments') }
     const parent = await deps.authorizedSession(args.data.sessionID, c)
     if (!parent) return { status: 404, body: rpcErr(id, -32004, 'Session not found or forbidden') }
-    if (args.data.projectId && deps.workspaceManager && actor) {
-      const requestedProject = deps.workspaceManager.getProject(args.data.projectId)
-      if (requestedProject && !canAccessWorkspace(requestedProject, actor)) {
+    const effectiveActor =
+      actor ??
+      (parent.ownerID
+        ? {
+            ownerId: parent.ownerID,
+            orgId: parent.orgID ?? null,
+            ownershipEnabled: isOwnershipEnabled,
+          }
+        : undefined)
+    const targetProjectId = args.data.projectId ?? parent.projectId ?? undefined
+    if (targetProjectId && deps.workspaceManager && effectiveActor) {
+      const targetProject = deps.workspaceManager.getProject(targetProjectId)
+      if (targetProject && !canAccessWorkspace(targetProject, effectiveActor)) {
         return { status: 403, body: rpcErr(id, -32003, 'Access denied to project') }
       }
     }
-    if (args.data.workspaceId && deps.workspaceManager && actor) {
+    if (args.data.workspaceId && deps.workspaceManager && effectiveActor) {
       try {
-        deps.workspaceManager.getWorkspace(args.data.workspaceId, actor)
+        deps.workspaceManager.getWorkspace(args.data.workspaceId, effectiveActor)
       } catch (e) {
         if (e instanceof WorkspaceAuthorizationError) {
           return { status: 403, body: rpcErr(id, -32003, e.message) }
@@ -378,7 +388,7 @@ export async function handleInboundMcpRequest(
     let wsCtx: ToolContext['workspaceContext'] = undefined
     if (deps.workspaceManager && parent.workspaceId) {
       try {
-        wsCtx = deps.workspaceManager.getWorkspace(parent.workspaceId, actor)
+        wsCtx = deps.workspaceManager.getWorkspace(parent.workspaceId, effectiveActor)
       } catch (e) {
         if (e instanceof WorkspaceAuthorizationError) {
           return { status: 403, body: rpcErr(id, -32003, e.message) }
@@ -393,7 +403,10 @@ export async function handleInboundMcpRequest(
       bus: deps.bus,
       workspaceManager: deps.workspaceManager,
       workspaceContext: wsCtx,
-      projectId: args.data.projectId ?? parent.projectId ?? undefined,
+      ownerId: parent.ownerID ?? effectiveActor?.ownerId ?? wsCtx?.ownerId ?? null,
+      orgId: parent.orgID ?? effectiveActor?.orgId ?? wsCtx?.orgId ?? null,
+      actor: effectiveActor,
+      projectId: targetProjectId,
       subagentRunner: (subOpts) => deps.prompt.runSubagent(subOpts),
     }
     try {

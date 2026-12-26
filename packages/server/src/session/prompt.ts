@@ -4440,6 +4440,11 @@ export class SessionPrompt {
                 sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
               }
             }
+            const sessionOwnerId = s?.ownerID ?? sessionWorkspaceContext?.ownerId ?? null
+            const sessionOrgId =
+              (s as { orgID?: string | null } | undefined)?.orgID ??
+              sessionWorkspaceContext?.orgId ??
+              null
             const runTool = () =>
               this.deps.tools.execute(tc.name, tc.args, {
                 sessionID,
@@ -4449,6 +4454,11 @@ export class SessionPrompt {
                 agent: opts.agent ?? null,
                 projectId: sessionProjectContext?.projectId ?? s?.projectId ?? undefined,
                 projectContext: sessionProjectContext,
+                ownerId: sessionOwnerId,
+                orgId: sessionOrgId,
+                actor: sessionOwnerId
+                  ? { ownerId: sessionOwnerId, orgId: sessionOrgId, ownershipEnabled: true }
+                  : undefined,
                 workspaceId: sessionWorkspaceId,
                 workspaceContext: sessionWorkspaceContext,
                 workspaceManager: this.deps.workspaceManager,

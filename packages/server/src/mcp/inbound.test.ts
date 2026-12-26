@@ -264,4 +264,56 @@ describe('Inbound MCP Server (/mcp/rpc)', () => {
       rmSync(bobDir, { recursive: true, force: true })
     }
   })
+
+  test('denies mira_dispatch_task when a legacy session without workspaceId points at another owner project', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const bobDir = mkdtempSync(join(tmpdir(), 'mira-mcp-legacy-bob-'))
+    const projects = [{ id: 'proj-bob', canonicalPath: bobDir, ownerId: 'bob', orgId: 'org-bob' }]
+    const app = makeTestApp({
+      orgOfOwner: (o) => (o === 'bob' ? 'org-bob' : o === 'alice' ? 'org-alice' : undefined),
+      authorizedSession: async (id) => {
+        if (id === 'sess-legacy-alice') {
+          return {
+            id: 'sess-legacy-alice',
+            title: 'Legacy Alice',
+            ownerID: 'alice',
+            orgID: 'org-alice',
+            projectId: 'proj-bob',
+            workspaceId: null,
+          }
+        }
+        return null
+      },
+      workspaceManager: {
+        getProject: (idOrPath: string) =>
+          projects.find((p) => p.id === idOrPath || p.canonicalPath === idOrPath),
+        listProjects: () => projects,
+      } as any,
+    })
+
+    try {
+      const res = await app.request('/mcp/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer alice-op' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: {
+            name: 'mira_dispatch_task',
+            arguments: {
+              sessionID: 'sess-legacy-alice',
+              description: 'implicit parent project',
+              prompt: 'inspect bob repo without explicit projectId',
+            },
+          },
+        }),
+      })
+      expect(res.status).toBe(403)
+    } finally {
+      rmSync(bobDir, { recursive: true, force: true })
+    }
+  })
 })

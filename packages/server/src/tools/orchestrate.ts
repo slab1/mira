@@ -620,9 +620,15 @@ export const orchestrateTool = {
           try {
             const { clampChildAutonomy, defaultAutonomyForPolicy } =
               await import('../workspace/agent-capabilities.js')
-            const actor = parentWs?.ownerId
-              ? { ownerId: parentWs.ownerId, orgId: parentWs.orgId ?? null, ownershipEnabled: true }
-              : undefined
+            const effectiveOwnerId = ctx.ownerId ?? parentWs?.ownerId ?? ctx.actor?.ownerId ?? null
+            const effectiveOrgId = ctx.orgId ?? parentWs?.orgId ?? ctx.actor?.orgId ?? null
+            const actorOwnerId = ctx.actor?.ownerId ?? ctx.ownerId ?? parentWs?.ownerId ?? null
+            const actorOrgId = ctx.actor?.orgId ?? ctx.orgId ?? parentWs?.orgId ?? null
+            const actor =
+              ctx.actor ??
+              (actorOwnerId
+                ? { ownerId: actorOwnerId, orgId: actorOrgId, ownershipEnabled: true }
+                : undefined)
             const requestedProjectId = t.projectId?.trim() || projectId?.trim() || undefined
             const requestedProjectName = t.projectName?.trim() || projectName?.trim() || undefined
             const effectiveProjectId =
@@ -701,8 +707,8 @@ export const orchestrateTool = {
               missionId: mission.missionID,
               rolePolicy: clampedPolicy,
               autonomyLevel: childLevel,
-              ownerId: parentWs?.ownerId ?? null,
-              orgId: parentWs?.orgId ?? null,
+              ownerId: effectiveOwnerId,
+              orgId: effectiveOrgId,
               metadata: {
                 selectedWorkingDirectory: resolved.selectedWorkingDirectory,
                 ...(resolved.selectedSubpath ? { selectedSubpath: resolved.selectedSubpath } : {}),
