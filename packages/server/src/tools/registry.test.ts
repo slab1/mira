@@ -112,6 +112,63 @@ describe('ToolRegistry.execute — timeout wrapper', () => {
     expect(payload.success).toBe(false)
     expect(payload.errorCode).toBe('TOOL_TIMEOUT')
   })
+
+  test('clears timeout timer when tool finishes early so signal is never aborted later', async () => {
+    const reg = makeRegistry()
+    let capturedSignal: AbortSignal | undefined
+    reg.register(
+      fakeTool({
+        name: 'fast_signal_tool',
+        metadata: {
+          riskLevel: 'low',
+          sideEffect: 'none',
+          isReadOnly: true,
+          isIdempotent: true,
+          timeoutMs: 40,
+        },
+        execute: async (_args, toolCtx) => {
+          capturedSignal = toolCtx.signal
+          return { ok: true }
+        },
+      }),
+    )
+    const out = await reg.execute('fast_signal_tool', {}, ctx())
+    expect(out).toEqual({ ok: true })
+    await new Promise((r) => setTimeout(r, 70))
+    expect(capturedSignal?.aborted).toBe(false)
+  })
+
+  test('swallows late rejection from timed-out tool without unhandledRejection', async () => {
+    const reg = makeRegistry()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      reg.register(
+        fakeTool({
+          name: 'late_reject_tool',
+          metadata: {
+            riskLevel: 'low',
+            sideEffect: 'none',
+            isReadOnly: true,
+            isIdempotent: true,
+            timeoutMs: 25,
+          },
+          execute: () =>
+            new Promise((_resolve, reject) => {
+              setTimeout(() => reject(new Error('late boom after timeout')), 60)
+            }),
+        }),
+      )
+      await expect(reg.execute('late_reject_tool', {}, ctx())).rejects.toThrow('timed out')
+      await new Promise((r) => setTimeout(r, 90))
+      expect(unhandled).toHaveLength(0)
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
 
 describe('ToolRegistry.execute — maxCallsPerRun rate limit', () => {

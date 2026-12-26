@@ -301,5 +301,280 @@ describe("orchestrate execute", () => {
     )
     expect(busHandoffEvent).toBeDefined()
   }, 10_000)
+
+  const makeMockCostDb = (
+    sessionCosts: Map<string, number>,
+    sessionToolCalls: Map<string, number> = new Map(),
+  ) => {
+    const makeChain = () => {
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
+        set: () => chain,
+        values: () => chain,
+        returning: () => Promise.resolve([]),
+        then: (resolve: (v: unknown[]) => unknown) => Promise.resolve([]).then(resolve),
+      }
+      return chain
+    }
+    return {
+      sqlite: {
+        prepare: (sql: string) => ({
+          get: (id: string) =>
+            sql.includes("FROM parts")
+              ? { cnt: sessionToolCalls.get(id) ?? 0 }
+              : { cost_usd: sessionCosts.get(id) ?? 0 },
+        }),
+      },
+      select: () => makeChain(),
+      insert: () => makeChain(),
+      update: () => makeChain(),
+    }
+  }
+
+  test("reconciles real child sessions.cost_usd into MissionBudget and blocks wave 2 when maxCostUSD is exhausted", async () => {
+    const { MissionBudget, withAmbientMission } = await import("../orchestration/mission-budget.js")
+    const sessionCosts = new Map<string, number>()
+    const mockDb = makeMockCostDb(sessionCosts)
+    const executed: string[] = []
+    const runner = async (opts: {
+      prompt: string
+      parentID: string
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      const m = opts.prompt.match(/:: ([a-z0-9_-]+)\]/i)
+      const id = m?.[1] ?? "x"
+      executed.push(id)
+      const childId = `child-cost-${id}`
+      await opts.onSessionCreated?.(childId)
+      // Wave 1 spends $0.95 of a $1.00 mission cap (reserve for wave 2 exceeds remaining headroom).
+      sessionCosts.set(childId, id === "w1" ? 0.95 : 0.2)
+      return { sessionID: childId, text: `done-${id}` }
+    }
+    const events: CapturedEvent[] = []
+    const mission = new MissionBudget({
+      missionID: "mission-cost-test",
+      caps: { maxAgents: 10, maxCostUSD: 1.0 },
+    })
+
+    const raw = (await withAmbientMission(mission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "cost cap goal",
+          tasks: [
+            { id: "w1", prompt: "expensive first step", budgetSteps: 5 },
+            { id: "w2", prompt: "blocked second step", budgetSteps: 5, dependsOn: ["w1"] },
+          ],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: runner, bus: makeBus(events), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as {
+      completed?: number
+      skipped?: number
+      results?: Array<{ id: string; status: string; preview?: string }>
+      missionBudget?: { usage: { costUSD: number }; blockedBy?: string }
+    }
+
+    expect(executed).toEqual(["w1"])
+    expect(raw.completed).toBe(1)
+    expect(raw.skipped).toBe(1)
+    expect(raw.missionBudget?.usage.costUSD).toBeCloseTo(0.95, 6)
+    expect(raw.missionBudget?.blockedBy).toBe("cost")
+    expect(
+      events.some(
+        (e) =>
+          e.type === "cost.warning" &&
+          (e.payload as { reason?: string } | undefined)?.reason === "cost",
+      ),
+    ).toBe(true)
+  }, 10_000)
+
+  test("reconciles incremental retry spend without double-counting and blocks retry after cost exhaustion", async () => {
+    const { MissionBudget, withAmbientMission } = await import("../orchestration/mission-budget.js")
+    const sessionCosts = new Map<string, number>()
+    const mockDb = makeMockCostDb(sessionCosts)
+    let calls = 0
+    const runner = async (opts: {
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      calls += 1
+      const childId = "child-retry-cost"
+      await opts.onSessionCreated?.(childId)
+      if (calls === 1) {
+        sessionCosts.set(childId, 0.25)
+        throw new Error("transient failure")
+      }
+      sessionCosts.set(childId, 0.6)
+      return { sessionID: childId, text: "recovered" }
+    }
+    const mission = new MissionBudget({
+      missionID: "mission-retry-delta",
+      caps: { maxAgents: 10, maxCostUSD: 1.0 },
+    })
+
+    const raw = (await withAmbientMission(mission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "retry delta",
+          tasks: [{ id: "r1", prompt: "flaky step", budgetSteps: 5 }],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: runner, bus: makeBus([]), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as { completed?: number; missionBudget?: { usage: { costUSD: number } } }
+
+    expect(calls).toBe(2)
+    expect(raw.completed).toBe(1)
+    // Exact accumulated spend is $0.60, not $0.25 + $0.60 = $0.85.
+    expect(raw.missionBudget?.usage.costUSD).toBeCloseTo(0.6, 6)
+
+    // Now test retry refusal when the first failed attempt already exhausts the cost cap.
+    let exhaustedCalls = 0
+    const expensiveFailRunner = async (opts: {
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      exhaustedCalls += 1
+      const childId = "child-retry-exhausted"
+      await opts.onSessionCreated?.(childId)
+      sessionCosts.set(childId, 0.98)
+      throw new Error("expensive failure")
+    }
+    const tightMission = new MissionBudget({
+      missionID: "mission-retry-exhausted",
+      caps: { maxAgents: 10, maxCostUSD: 1.0 },
+    })
+    const out2 = (await withAmbientMission(tightMission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "retry blocked",
+          tasks: [{ id: "r2", prompt: "too expensive", budgetSteps: 5 }],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: expensiveFailRunner, bus: makeBus([]), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as { failed?: number; results?: Array<{ preview?: string }>; missionBudget?: { usage: { costUSD: number } } }
+
+    expect(exhaustedCalls).toBe(1)
+    expect(out2.failed).toBe(1)
+    expect(out2.results?.[0]?.preview).toContain("retry denied: mission budget exhausted (cost)")
+    expect(out2.missionBudget?.usage.costUSD).toBeCloseTo(0.98, 6)
+  }, 10_000)
+
+  test("reconciles actual child tool calls from parts without double-counting and blocks wave 2 and retries when maxToolCalls is exhausted", async () => {
+    const { MissionBudget, withAmbientMission } = await import("../orchestration/mission-budget.js")
+    const sessionCosts = new Map<string, number>()
+    const sessionToolCalls = new Map<string, number>()
+    const mockDb = makeMockCostDb(sessionCosts, sessionToolCalls)
+    const executed: string[] = []
+    const runner = async (opts: {
+      prompt: string
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      const m = opts.prompt.match(/:: ([a-z0-9_-]+)\]/i)
+      const id = m?.[1] ?? "x"
+      executed.push(id)
+      const childId = `child-tc-${id}`
+      await opts.onSessionCreated?.(childId)
+      // Wave 1 makes 5 actual tool calls against a cap of 5 (not approximated as 1).
+      sessionToolCalls.set(childId, id === "w1" ? 5 : 2)
+      return { sessionID: childId, text: `done-${id}` }
+    }
+    const mission = new MissionBudget({
+      missionID: "mission-tc-wave",
+      caps: { maxAgents: 10, maxToolCalls: 5 },
+    })
+    const raw = (await withAmbientMission(mission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "tool call cap goal",
+          tasks: [
+            { id: "w1", prompt: "five tool calls", budgetSteps: 10 },
+            { id: "w2", prompt: "blocked wave two", budgetSteps: 10, dependsOn: ["w1"] },
+          ],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: runner, bus: makeBus([]), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as {
+      completed?: number
+      skipped?: number
+      missionBudget?: { usage: { toolCalls: number }; blockedBy?: string }
+    }
+
+    expect(executed).toEqual(["w1"])
+    expect(raw.completed).toBe(1)
+    expect(raw.skipped).toBe(1)
+    expect(raw.missionBudget?.usage.toolCalls).toBe(5)
+    expect(raw.missionBudget?.blockedBy).toBe("max-tool-calls")
+
+    // Retry delta test: attempt 1 executes 2 calls and fails; attempt 2 brings total to 5 (delta = 3, not 7).
+    let retryCalls = 0
+    const retryRunner = async (opts: {
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      retryCalls += 1
+      const childId = "child-tc-retry"
+      await opts.onSessionCreated?.(childId)
+      if (retryCalls === 1) {
+        sessionToolCalls.set(childId, 2)
+        throw new Error("transient tool failure")
+      }
+      sessionToolCalls.set(childId, 5)
+      return { sessionID: childId, text: "recovered" }
+    }
+    const retryMission = new MissionBudget({
+      missionID: "mission-tc-retry",
+      caps: { maxAgents: 10, maxToolCalls: 10 },
+    })
+    const retryOut = (await withAmbientMission(retryMission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "retry tool delta",
+          tasks: [{ id: "r1", prompt: "flaky tool task", budgetSteps: 10 }],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: retryRunner, bus: makeBus([]), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as { completed?: number; missionBudget?: { usage: { toolCalls: number } } }
+
+    expect(retryCalls).toBe(2)
+    expect(retryOut.completed).toBe(1)
+    expect(retryOut.missionBudget?.usage.toolCalls).toBe(5)
+
+    // Retry blocked immediately when first failed attempt hits maxToolCalls.
+    let blockedRetryCalls = 0
+    const exhaustedRetryRunner = async (opts: {
+      onSessionCreated?: (id: string) => void | Promise<void>
+    }) => {
+      blockedRetryCalls += 1
+      const childId = "child-tc-exhausted"
+      await opts.onSessionCreated?.(childId)
+      sessionToolCalls.set(childId, 4)
+      throw new Error("too many tool calls")
+    }
+    const tightMission = new MissionBudget({
+      missionID: "mission-tc-tight",
+      caps: { maxAgents: 10, maxToolCalls: 4 },
+    })
+    const blockedOut = (await withAmbientMission(tightMission, () =>
+      orchestrateTool.execute(
+        {
+          goal: "retry blocked by tools",
+          tasks: [{ id: "r2", prompt: "exhausted tool task", budgetSteps: 10 }],
+          mergeStrategy: "lead-synthesis",
+        },
+        baseCtx({ subagentRunner: exhaustedRetryRunner, bus: makeBus([]), db: mockDb } as unknown as Partial<ToolContext>),
+      ),
+    )) as { failed?: number; results?: Array<{ preview?: string }>; missionBudget?: { usage: { toolCalls: number } } }
+
+    expect(blockedRetryCalls).toBe(1)
+    expect(blockedOut.failed).toBe(1)
+    expect(blockedOut.results?.[0]?.preview).toContain("retry denied: mission budget exhausted (max-tool-calls)")
+    expect(blockedOut.missionBudget?.usage.toolCalls).toBe(4)
+  }, 10_000)
 })
+
 

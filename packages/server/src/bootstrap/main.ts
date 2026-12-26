@@ -856,6 +856,16 @@ async function main() {
     forkRunner: (opts) => prompt.forkSession(opts),
   })
 
+  const recoveredFollowUps = prompt.startFollowUpWorker({
+    pollIntervalMs: 5_000,
+    maxConcurrency: 2,
+  })
+  if (recoveredFollowUps.requeued > 0 || recoveredFollowUps.deadLettered > 0) {
+    log(
+      `follow-up queue: recovered ${recoveredFollowUps.requeued} stale item(s), dead-lettered ${recoveredFollowUps.deadLettered}`,
+    )
+  }
+
   // ── HTTP + WebSocket RPC (Hono) ─────────────────────────────────
   const app = new Hono<{ Variables: { requestId: string } }>()
 
@@ -2530,6 +2540,9 @@ async function main() {
         defaultSandboxSessionManager.disposeAll().catch(() => {}),
         defaultEgressProxyRegistry.disposeAll().catch(() => {}),
       ])
+    } catch {}
+    try {
+      await prompt.stopFollowUpWorker()
     } catch {}
     try {
       await exportAllSessions(db)

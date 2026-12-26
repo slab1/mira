@@ -34,9 +34,47 @@ export interface PendingPermissionInfo {
   expiresAt: number
 }
 
+/**
+ * Replaceable event-bus contract. The default `Bus` implementation is
+ * process-local (in-memory subscribers, ring buffer, and permission waiters).
+ * Multi-instance deployments can provide a distributed implementation matching
+ * this interface without changing callers.
+ */
+export interface EventBus {
+  publish<T>(event: BusEvent<T>): void
+  subscribeAll(handler: Handler): Unsubscribe
+  subscribe<T>(type: BusEventType, handler: Handler<T>): Unsubscribe
+  subscribeSession(sessionID: SessionID, handler: Handler): Unsubscribe
+  waitForPermissionReply(
+    toolCallID: string,
+    nonce: string,
+    timeoutMs?: number,
+    meta?: {
+      sessionID?: SessionID
+      tool?: string
+      args?: JsonValue
+      reason?: string
+      risk?: string
+      blastRadius?: string
+      canUndo?: boolean
+    },
+  ): Promise<'allow' | 'deny'>
+  listPendingPermissions(sessionID?: SessionID): PendingPermissionInfo[]
+  resolvePermissionReply(opts: {
+    toolCallID: string
+    nonce: string
+    decision: 'allow' | 'deny'
+  }): { ok: boolean; status: 'resolved' | 'not_found' | 'nonce_mismatch'; sessionID?: SessionID }
+  cancelPermissionWait(toolCallID: string, decision?: 'allow' | 'deny'): boolean
+  waitFor(predicate: (e: BusEvent) => boolean, timeoutMs?: number): Promise<BusEvent>
+  currentSequence(): number
+  recent(limit?: number, filter?: BusEventType, sinceSequence?: number): BusEvent[]
+  clear(): void
+}
+
 // ── GlobalBus ──────────────────────────────────────────────────────
 
-export class Bus {
+export class Bus implements EventBus {
   private handlers = new Set<Handler>()
   private typedHandlers = new Map<BusEventType, Set<Handler>>()
   private sessionHandlers = new Map<SessionID, Set<Handler>>()

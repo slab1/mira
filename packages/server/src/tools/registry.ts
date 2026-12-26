@@ -254,7 +254,7 @@ export interface ToolContext {
     workspaceId?: string
     signal?: AbortSignal
     onSessionCreated?: (childSessionID: string) => void | Promise<void>
-  }) => Promise<{ sessionID: string; text: string }>
+  }) => Promise<{ sessionID: string; text: string; costUsd?: number; toolCalls?: number }>
   /** injected by ToolRegistry — forks a session at a message boundary */
   forkRunner?: (opts: {
     sourceSessionID: string
@@ -1515,14 +1515,22 @@ export class ToolRegistry {
       // Inject the combined signal into the execution context
       fullCtx.signal = timeoutSignal
       const execPromise = tool.execute(parsedArgs, fullCtx)
+      // Observe late rejections after timeout so they cannot trigger unhandledRejection
+      void execPromise.catch(() => {})
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
+        timeoutHandle = setTimeout(() => {
           timeoutController.abort()
           const err = toolError('TOOL_TIMEOUT', `Tool ${name} timed out after ${timeoutMs}ms`)
           reject(err)
         }, timeoutMs)
+        timeoutHandle.unref?.()
       })
-      result = await Promise.race([execPromise, timeoutPromise])
+      try {
+        result = await Promise.race([execPromise, timeoutPromise])
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+      }
       // Track successful reads so later mutations of the same path are permitted
       if (name === 'read') {
         const p =

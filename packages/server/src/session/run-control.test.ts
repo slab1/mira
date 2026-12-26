@@ -333,4 +333,81 @@ describe('RunInbox and FollowUpQueue (Phase C-4)', () => {
     expect(errors.filter((e) => e.includes('Cannot use a closed database'))).toEqual([])
     expect(errors.filter((e) => e.includes('[mira] loop error'))).toEqual([])
   })
+
+  test('durable FollowUpQueue worker recovers stale claims on startup and dispatches only autoDispatch items', async () => {
+    const db = createDatabase(join(dir, 'worker-recovery.db'))
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({})
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+
+    const seenTexts: string[] = []
+    const gateway: Gateway = {
+      ...stubGateway,
+      stream: ({ messages }) => {
+        const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+        if (lastUser && typeof lastUser.content === 'string') {
+          seenTexts.push(lastUser.content)
+        }
+        const chunks: GatewayChunk[] = [
+          { type: 'text-delta', text: 'Recovered and completed.' },
+          { type: 'finish', finishReason: 'stop' },
+        ]
+        return Promise.resolve(
+          (async function* () {
+            yield* chunks
+          })(),
+        )
+      },
+    }
+
+    const sp1 = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const sess1 = await sp1.createSession({ title: 'Stale Recovery Session 1' })
+    const sess2 = await sp1.createSession({ title: 'Same-Session Serialized' })
+
+    // Simulate a follow-up that was mid-flight when the previous server crashed (lease not yet expired)
+    const stale = sp1.enqueueFollowUp({
+      sessionID: sess1.id,
+      prompt: 'Finish interrupted follow-up',
+      autoDispatch: true,
+      maxAttempts: 3,
+    })
+    const crashedClaim = sp1.followUpQueue.claimNext({
+      owner: 'dead-worker',
+      sessionID: sess1.id,
+      leaseTtlMs: 60_000,
+    })
+    expect(crashedClaim?.id).toBe(stale.id)
+    expect(sp1.followUpQueue.get(stale.id)?.status).toBe('claimed')
+
+    // Manual (autoDispatch: false) item must NOT be auto-claimed by background worker
+    const manual = sp1.enqueueFollowUp({
+      sessionID: sess2.id,
+      prompt: 'Wait for manual trigger',
+      autoDispatch: false,
+    })
+
+    // Fresh SessionPrompt simulating restart
+    const sp2 = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const recovered = sp2.startFollowUpWorker({
+      pollIntervalMs: 500,
+      maxConcurrency: 2,
+      leaseTtlMs: 5_000,
+      ownerPrefix: 'boot-2',
+    })
+    expect(recovered.requeued).toBe(1)
+
+    try {
+      for (let i = 0; i < 40; i++) {
+        if (sp2.followUpQueue.get(stale.id)?.status === 'completed') break
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(sp2.followUpQueue.get(stale.id)?.status).toBe('completed')
+      expect(seenTexts).toContain('Finish interrupted follow-up')
+      expect(sp2.followUpQueue.get(manual.id)?.status).toBe('pending')
+      expect(seenTexts).not.toContain('Wait for manual trigger')
+    } finally {
+      await sp2.stopFollowUpWorker()
+    }
+  })
 })

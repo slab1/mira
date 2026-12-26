@@ -308,34 +308,76 @@ export class FollowUpQueue {
     sessionID?: string
     leaseTtlMs?: number
     now?: number
+    autoDispatchOnly?: boolean
+    excludeSessionIDs?: string[]
   }): FollowUpItem | null {
     const now = input.now ?? Date.now()
     const ttl = Math.max(500, input.leaseTtlMs ?? this.defaultLeaseTtlMs)
     const sqlite = this.deps.db.sqlite
+    const excludeSet =
+      input.excludeSessionIDs && input.excludeSessionIDs.length > 0
+        ? new Set(input.excludeSessionIDs)
+        : null
+    const needsFilter = Boolean(input.autoDispatchOnly || excludeSet)
 
     this.requeueStale(now)
 
     sqlite.exec('BEGIN IMMEDIATE')
     try {
-      const row = (
-        input.sessionID
-          ? sqlite
-              .prepare(
-                `SELECT * FROM follow_up_queue
-                 WHERE status = 'pending' AND session_id = ? AND run_after <= ?
-                 ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
-                 LIMIT 1`,
-              )
-              .get(input.sessionID, now)
-          : sqlite
-              .prepare(
-                `SELECT * FROM follow_up_queue
-                 WHERE status = 'pending' AND run_after <= ?
-                 ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
-                 LIMIT 1`,
-              )
-              .get(now)
-      ) as FollowUpRow | undefined
+      let row: FollowUpRow | undefined
+      if (!needsFilter) {
+        row = (
+          input.sessionID
+            ? sqlite
+                .prepare(
+                  `SELECT * FROM follow_up_queue
+                   WHERE status = 'pending' AND session_id = ? AND run_after <= ?
+                   ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
+                   LIMIT 1`,
+                )
+                .get(input.sessionID, now)
+            : sqlite
+                .prepare(
+                  `SELECT * FROM follow_up_queue
+                   WHERE status = 'pending' AND run_after <= ?
+                   ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
+                   LIMIT 1`,
+                )
+                .get(now)
+        ) as FollowUpRow | undefined
+      } else {
+        const candidates = (
+          input.sessionID
+            ? sqlite
+                .prepare(
+                  `SELECT * FROM follow_up_queue
+                   WHERE status = 'pending' AND session_id = ? AND run_after <= ?
+                   ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
+                   LIMIT 100`,
+                )
+                .all(input.sessionID, now)
+            : sqlite
+                .prepare(
+                  `SELECT * FROM follow_up_queue
+                   WHERE status = 'pending' AND run_after <= ?
+                   ORDER BY priority DESC, run_after ASC, created_at ASC, rowid ASC
+                   LIMIT 100`,
+                )
+                .all(now)
+        ) as FollowUpRow[]
+        row = candidates.find((c) => {
+          if (excludeSet?.has(c.session_id)) return false
+          if (input.autoDispatchOnly) {
+            try {
+              const meta = JSON.parse(c.metadata_json) as Record<string, unknown> | null
+              return meta?.autoDispatch === true
+            } catch {
+              return false
+            }
+          }
+          return true
+        })
+      }
 
       if (!row) {
         sqlite.exec('COMMIT')

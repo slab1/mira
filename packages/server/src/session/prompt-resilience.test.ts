@@ -247,4 +247,104 @@ describe('SessionPrompt resilience (reasoning nudge & CIRCUIT_OPEN fail-fast)', 
     expect(errors.length).toBeGreaterThanOrEqual(1)
     db.sqlite.close()
   })
+
+  test('records success:false in usage.recordSession on error and cancellation (not just doom loops)', async () => {
+    const db = createDatabase(join(dir, 'finish-success.db'))
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({ '*': 'deny' })
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+
+    const recorded: Array<{ sessionID: string; success: boolean; doomLoops: number }> = []
+    const usageStub = {
+      recordSession: async (entry: { sessionID: string; success: boolean; doomLoops: number }) => {
+        recorded.push(entry)
+      },
+    }
+
+    const failingGateway: Gateway = {
+      ...stubGateway,
+      stream: () =>
+        Promise.reject(
+          new SubgatewayError({
+            message: 'Provider unavailable',
+            code: 'CIRCUIT_OPEN',
+            provider: 'google',
+            lane: 'default',
+            status: 503,
+            retryable: true,
+          }),
+        ),
+    }
+
+    const spFail = new SessionPrompt({
+      db,
+      bus,
+      gateway: failingGateway,
+      tools,
+      permissions,
+      usage: usageStub as never,
+    })
+    const sessFail = await spFail.createSession({ title: 'Fail Outcome', cwd: dir })
+    const msgFail = crypto.randomUUID()
+    await db.insert(db.schema.messages).values([
+      { id: crypto.randomUUID(), sessionID: sessFail.id, role: 'user', createdAt: Date.now() },
+      { id: msgFail, sessionID: sessFail.id, role: 'assistant', createdAt: Date.now() },
+    ])
+    await (spFail as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }).runLoop({
+      sessionID: sessFail.id,
+      assistantMessageID: msgFail,
+      userText: 'trigger fail',
+      model: 'openai/gpt-4o',
+      systemPrompt: 'test prompt',
+      send: () => {},
+      writer: noopWriter,
+    })
+
+    // Aborted turn with zero doom loops must also record success: false
+    const ac = new AbortController()
+    const abortGateway: Gateway = {
+      ...stubGateway,
+      stream: () =>
+        Promise.resolve(
+          (async function* () {
+            yield { type: 'text-delta', text: 'partial' } as GatewayChunk
+            ac.abort()
+            yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+          })(),
+        ),
+    }
+    const spAbort = new SessionPrompt({
+      db,
+      bus,
+      gateway: abortGateway,
+      tools,
+      permissions,
+      usage: usageStub as never,
+    })
+    const sessAbort = await spAbort.createSession({ title: 'Abort Outcome', cwd: dir })
+    const msgAbort = crypto.randomUUID()
+    await db.insert(db.schema.messages).values([
+      { id: crypto.randomUUID(), sessionID: sessAbort.id, role: 'user', createdAt: Date.now() },
+      { id: msgAbort, sessionID: sessAbort.id, role: 'assistant', createdAt: Date.now() },
+    ])
+    await (spAbort as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }).runLoop({
+      sessionID: sessAbort.id,
+      assistantMessageID: msgAbort,
+      userText: 'trigger abort',
+      model: 'openai/gpt-4o',
+      systemPrompt: 'test prompt',
+      send: () => {},
+      writer: noopWriter,
+      signal: ac.signal,
+    })
+
+    const failRec = recorded.find((r) => r.sessionID === sessFail.id)
+    const abortRec = recorded.find((r) => r.sessionID === sessAbort.id)
+    expect(failRec?.doomLoops).toBe(0)
+    expect(failRec?.success).toBe(false)
+    expect(abortRec?.doomLoops).toBe(0)
+    expect(abortRec?.success).toBe(false)
+    db.sqlite.close()
+  })
 })

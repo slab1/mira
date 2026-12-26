@@ -900,6 +900,88 @@ export const orchestrateTool = {
                   })
                 }
               }
+              const chargedByChildSession = new Map<string, number>()
+              const chargedToolCallsByChildSession = new Map<string, number>()
+              const readChildSessionCost = async (childID: string): Promise<number> => {
+                if (!db || !childID) return 0
+                try {
+                  const sqlite = (
+                    db as unknown as {
+                      sqlite?: {
+                        prepare: (sql: string) => { get: (id: string) => { cost_usd?: number | null } | null }
+                      }
+                    }
+                  ).sqlite
+                  if (sqlite) {
+                    const row = sqlite
+                      .prepare('SELECT COALESCE(cost_usd, 0) AS cost_usd FROM sessions WHERE id = ?')
+                      .get(childID)
+                    const v = Number(row?.cost_usd ?? 0)
+                    return Number.isFinite(v) && v > 0 ? v : 0
+                  }
+                } catch {}
+                return 0
+              }
+              const readChildSessionToolCalls = async (childID: string): Promise<number> => {
+                if (!db || !childID) return 0
+                try {
+                  const sqlite = (
+                    db as unknown as {
+                      sqlite?: {
+                        prepare: (sql: string) => { get: (id: string) => { cnt?: number | null } | null }
+                      }
+                    }
+                  ).sqlite
+                  if (sqlite) {
+                    const row = sqlite
+                      .prepare(
+                        "SELECT COUNT(*) AS cnt FROM parts WHERE session_id = ? AND type = 'tool-call'",
+                      )
+                      .get(childID)
+                    const v = Number(row?.cnt ?? 0)
+                    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0
+                  }
+                } catch {}
+                return 0
+              }
+              const reconcileChildSpend = async (
+                childID: string | undefined,
+                reportedCostUsd?: number,
+              ): Promise<void> => {
+                if (!childID) return
+                const dbCost = await readChildSessionCost(childID)
+                const reported =
+                  typeof reportedCostUsd === 'number' &&
+                  Number.isFinite(reportedCostUsd) &&
+                  reportedCostUsd > 0
+                    ? reportedCostUsd
+                    : 0
+                const measured = Math.max(dbCost, reported)
+                const prev = chargedByChildSession.get(childID) ?? 0
+                if (measured > prev) {
+                  chargedByChildSession.set(childID, measured)
+                  mission.chargeSpend(measured - prev)
+                }
+              }
+              const reconcileChildToolCalls = async (
+                childID: string | undefined,
+                reportedToolCalls?: number,
+              ): Promise<void> => {
+                if (!childID) return
+                const dbCount = await readChildSessionToolCalls(childID)
+                const reported =
+                  typeof reportedToolCalls === 'number' &&
+                  Number.isFinite(reportedToolCalls) &&
+                  reportedToolCalls > 0
+                    ? Math.floor(reportedToolCalls)
+                    : 0
+                const measured = Math.max(dbCount, reported)
+                const prev = chargedToolCallsByChildSession.get(childID) ?? 0
+                if (measured > prev) {
+                  chargedToolCallsByChildSession.set(childID, measured)
+                  mission.chargeToolCalls(measured - prev)
+                }
+              }
               const attempt = async (): Promise<NodeResult> => {
                 try {
                   const nodeSubpath = taskSubpaths.get(t.id)
@@ -912,7 +994,7 @@ export const orchestrateTool = {
                   const nodeCwd = nodeProjectCtx
                     ? getEffectiveIsolatedCwd(nodeProjectCtx)
                     : (nodeWs?.workingDirectory ?? ctx.cwd)
-                  const { sessionID: childID, text } = await runner({
+                  const runnerResult = await runner({
                     prompt: fullPrompt,
                     parentID: sessionID,
                     agent,
@@ -925,6 +1007,9 @@ export const orchestrateTool = {
                     signal: ac.signal,
                     onSessionCreated,
                   })
+                  const { sessionID: childID, text, costUsd, toolCalls } = runnerResult
+                  await reconcileChildSpend(childID, costUsd)
+                  await reconcileChildToolCalls(childID, toolCalls)
                   return {
                     id: t.id,
                     agent,
@@ -934,6 +1019,8 @@ export const orchestrateTool = {
                     text,
                   }
                 } catch (e) {
+                  await reconcileChildSpend(createdChildSessionID)
+                  await reconcileChildToolCalls(createdChildSessionID)
                   return {
                     id: t.id,
                     agent,
@@ -966,6 +1053,17 @@ export const orchestrateTool = {
                 res = await attempt()
                 workspaceSettlementSource = res
                 if (res.status === 'failed' && !ac.signal.aborted) {
+                  const snap = mission.snapshot()
+                  if (snap.blockedBy) {
+                    return {
+                      id: t.id,
+                      agent,
+                      jobID,
+                      status: 'failed',
+                      ...(res.sessionID ? { sessionID: res.sessionID } : {}),
+                      error: `retry denied: mission budget exhausted (${snap.blockedBy})`,
+                    }
+                  }
                   // Retry once (doom-loop guard: exactly one retry, no replanning here)
                   // Charge retry against mission budget
                   const retryAdmission = mission.admitRetries(1)
@@ -975,6 +1073,7 @@ export const orchestrateTool = {
                       agent,
                       jobID,
                       status: 'failed',
+                      ...(res.sessionID ? { sessionID: res.sessionID } : {}),
                       error: `retry denied: ${retryAdmission.detail}`,
                     }
                   }
@@ -1088,10 +1187,6 @@ export const orchestrateTool = {
                 verification,
               })
               res.handoff = handoff
-              // Charge tool calls (approximate: 1 per completed node)
-              if (res.status === 'completed') {
-                mission.chargeToolCalls(1)
-              }
               if (publishTerminal) {
                 bus?.publish({
                   type: res.status === 'cancelled' ? 'job.cancelled' : 'job.updated',

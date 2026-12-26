@@ -483,6 +483,16 @@ export class SessionPrompt {
   readonly runInbox: RunInbox
   /** Mika-inspired durable follow-up work queue persisted in SQLite. */
   readonly followUpQueue: FollowUpQueue
+  private followUpWorkerTimer: ReturnType<typeof setInterval> | null = null
+  private followUpWorkerRunning = false
+  private followUpWorkerStopping = false
+  private followUpWorkerInFlight = new Set<Promise<void>>()
+  private followUpWorkerActiveSessions = new Set<string>()
+  private followUpWorkerRenewTimers = new Set<ReturnType<typeof setInterval>>()
+  private followUpWorkerOwnerPrefix = 'worker'
+  private followUpWorkerMaxConcurrency = 2
+  private followUpWorkerLeaseTtlMs = 5 * 60_000
+  private followUpWorkerRenewIntervalMs = 60_000
 
   /** Queues persist in SQLite (message_queue) — survive restarts */
 
@@ -935,6 +945,156 @@ export class SessionPrompt {
     limit?: number
   }): FollowUpItem[] {
     return this.followUpQueue.list(filter)
+  }
+
+  /**
+   * Explicitly recover stale/claimed follow-up items after server startup/restart.
+   * Items under `maxAttempts` return to `'pending'`; exhausted items transition to `'failed'`.
+   */
+  recoverFollowUpsOnStartup(now = Date.now()): { requeued: number; deadLettered: number } {
+    try {
+      return this.followUpQueue.requeueStale(now, { includeAllClaimedOnRestart: true })
+    } catch (e) {
+      console.warn(`[session] recoverFollowUpsOnStartup failed:`, String(e))
+      return { requeued: 0, deadLettered: 0 }
+    }
+  }
+
+  /**
+   * Start the durable background FollowUpQueue worker.
+   * Performs startup stale-lease recovery, polls periodically, renews leases while
+   * turns run, enforces bounded concurrency, and skips sessions with live loops.
+   */
+  startFollowUpWorker(opts: {
+    pollIntervalMs?: number
+    maxConcurrency?: number
+    leaseTtlMs?: number
+    renewIntervalMs?: number
+    ownerPrefix?: string
+    recoverOnStart?: boolean
+  } = {}): { requeued: number; deadLettered: number } {
+    if (this.followUpWorkerRunning) {
+      return { requeued: 0, deadLettered: 0 }
+    }
+    this.followUpWorkerRunning = true
+    this.followUpWorkerStopping = false
+    this.followUpWorkerMaxConcurrency = Math.max(1, Math.floor(opts.maxConcurrency ?? 2))
+    this.followUpWorkerLeaseTtlMs = Math.max(1_000, Math.floor(opts.leaseTtlMs ?? 5 * 60_000))
+    const defaultRenew = Math.max(500, Math.floor(this.followUpWorkerLeaseTtlMs / 3))
+    this.followUpWorkerRenewIntervalMs = Math.max(
+      250,
+      Math.floor(opts.renewIntervalMs ?? defaultRenew),
+    )
+    this.followUpWorkerOwnerPrefix = opts.ownerPrefix ?? `worker:${process.pid}`
+    const pollMs = Math.max(500, Math.floor(opts.pollIntervalMs ?? 5_000))
+
+    const recovered =
+      opts.recoverOnStart === false
+        ? { requeued: 0, deadLettered: 0 }
+        : this.recoverFollowUpsOnStartup()
+
+    void this.drainFollowUpsOnce()
+
+    this.followUpWorkerTimer = setInterval(() => {
+      void this.drainFollowUpsOnce()
+    }, pollMs)
+    this.followUpWorkerTimer.unref?.()
+
+    return recovered
+  }
+
+  /**
+   * Claim and dispatch due `autoDispatch: true` follow-ups up to `maxConcurrency`,
+   * renewing leases while each turn executes.
+   */
+  async drainFollowUpsOnce(): Promise<number> {
+    if (this.followUpWorkerStopping) return 0
+    let dispatched = 0
+    while (
+      !this.followUpWorkerStopping &&
+      this.followUpWorkerInFlight.size < this.followUpWorkerMaxConcurrency
+    ) {
+      const busySessions = new Set<string>(this.followUpWorkerActiveSessions)
+      for (const [sid, set] of this.activeLoops) {
+        if (set.size > 0) busySessions.add(sid)
+      }
+      const owner = `${this.followUpWorkerOwnerPrefix}:${crypto.randomUUID().slice(0, 8)}`
+      let claimed: FollowUpItem | null = null
+      try {
+        claimed = this.followUpQueue.claimNext({
+          owner,
+          leaseTtlMs: this.followUpWorkerLeaseTtlMs,
+          autoDispatchOnly: true,
+          excludeSessionIDs: [...busySessions],
+        })
+      } catch (e) {
+        console.warn(`[session] follow-up worker claimNext failed:`, String(e))
+        break
+      }
+      if (!claimed) break
+
+      dispatched += 1
+      const item = claimed
+      this.followUpWorkerActiveSessions.add(item.sessionID)
+      const task = this.executeClaimedFollowUp(item, owner)
+      this.followUpWorkerInFlight.add(task)
+      void task.finally(() => {
+        this.followUpWorkerInFlight.delete(task)
+        this.followUpWorkerActiveSessions.delete(item.sessionID)
+      })
+    }
+    return dispatched
+  }
+
+  private async executeClaimedFollowUp(item: FollowUpItem, owner: string): Promise<void> {
+    const renewTimer = setInterval(() => {
+      if (this.followUpWorkerStopping) return
+      try {
+        this.followUpQueue.renewLease(item.id, owner, this.followUpWorkerLeaseTtlMs)
+      } catch {}
+    }, this.followUpWorkerRenewIntervalMs)
+    renewTimer.unref?.()
+    this.followUpWorkerRenewTimers.add(renewTimer)
+    try {
+      const resp = await this.streamResponse(item.sessionID, item.prompt)
+      const bodyText = await resp.text()
+      if (bodyText.includes('event: error\n') || bodyText.includes('event: aborted\n')) {
+        this.followUpQueue.fail(item.id, 'follow-up turn did not finish cleanly', { owner })
+      } else {
+        this.followUpQueue.complete(item.id, 'completed', owner)
+      }
+    } catch (err) {
+      try {
+        this.followUpQueue.fail(item.id, String(err), { owner })
+      } catch {}
+      console.error(`[mira] follow-up worker dispatch failed (session ${item.sessionID}):`, err)
+    } finally {
+      clearInterval(renewTimer)
+      this.followUpWorkerRenewTimers.delete(renewTimer)
+    }
+  }
+
+  /** Gracefully stop the FollowUpQueue worker and wait briefly for in-flight items. */
+  async stopFollowUpWorker(timeoutMs = 3_000): Promise<void> {
+    this.followUpWorkerStopping = true
+    this.followUpWorkerRunning = false
+    if (this.followUpWorkerTimer) {
+      clearInterval(this.followUpWorkerTimer)
+      this.followUpWorkerTimer = null
+    }
+    for (const t of this.followUpWorkerRenewTimers) {
+      clearInterval(t)
+    }
+    this.followUpWorkerRenewTimers.clear()
+    if (this.followUpWorkerInFlight.size === 0) return
+    const pending = Promise.allSettled([...this.followUpWorkerInFlight])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, timeoutMs))
+      timer.unref?.()
+    })
+    await Promise.race([pending, timeout])
+    if (timer) clearTimeout(timer)
   }
 
   /** Abort all active prompt loops running in a session. Returns count aborted. */
@@ -4799,7 +4959,11 @@ export class SessionPrompt {
         payload: { id: assistantMessageID, text: accumulatedText, done: true },
         timestamp: Date.now(),
       })
-      const finishSuccess = doomLoopCount === 0
+      const finishSuccess =
+        completionReport.status === 'completed' &&
+        doomLoopCount === 0 &&
+        completionReport.verificationState !== 'FAILED_VERIFICATION' &&
+        (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true)
       if (this.deps.usage) {
         this.deps.usage
           .recordSession({
@@ -4820,12 +4984,7 @@ export class SessionPrompt {
           .catch(() => {})
       }
       // Phase 4: settle utility & provenance for any knowledge entries we injected into this turn
-      this.settleInjectedMemories(
-        sessionID,
-        finishSuccess &&
-          (playbookProofSettlement ? playbookProofSettlement.verdict === 'VERIFIED' : true),
-        playbookProofSettlement,
-      )
+      this.settleInjectedMemories(sessionID, finishSuccess, playbookProofSettlement)
       const turnCostUSD =
         totalTokensIn || totalTokensOut
           ? estimateCostUSD(model, totalTokensIn, totalTokensOut)
