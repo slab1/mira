@@ -345,7 +345,13 @@ describe('engines registry', () => {
     expect(hj.ok).toBe(true)
     expect(hj.health.id).toBe('agent')
 
-    // GET /engines/registry/health
+    // GET /engines/registry/health — rolls up honestly from governed member engines
+    const memberHealth = await r.healthAll()
+    const expectedRegistryStatus = Object.values(memberHealth).some(
+      (h) => h.status === 'unhealthy' || h.status === 'degraded',
+    )
+      ? 'degraded'
+      : 'healthy'
     res = await app.fetch(new Request('http://x/engines/registry/health'))
     expect(res.status).toBe(200)
     const rhj = (await res.json()) as {
@@ -354,7 +360,7 @@ describe('engines registry', () => {
     }
     expect(rhj.ok).toBe(true)
     expect(rhj.health.id).toBe('registry')
-    expect(rhj.health.status).toBe('healthy')
+    expect(rhj.health.status).toBe(expectedRegistryStatus)
     expect(rhj.health.capabilities).toContain('registry-core')
 
     // GET /engines/health
@@ -368,7 +374,10 @@ describe('engines registry', () => {
     expect(allH.ok).toBe(true)
     expect(allH.count).toBe(15)
     expect(allH.health.registry).toBeDefined()
-    expect(allH.health.registry.status).toBe('healthy')
+    const hasMemberIssue = Object.entries(allH.health).some(
+      ([k, v]) => k !== 'registry' && (v.status === 'unhealthy' || v.status === 'degraded'),
+    )
+    expect(allH.health.registry.status).toBe(hasMemberIssue ? 'degraded' : 'healthy')
 
     // POST /engines/:id/benchmark
     res = await app.fetch(new Request('http://x/engines/model/benchmark', { method: 'POST' }))
