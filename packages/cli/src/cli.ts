@@ -101,13 +101,16 @@ function readMiraEnvFile(): string | undefined {
     const { readFileSync, existsSync } = require('node:fs') as typeof import('node:fs')
     const { homedir } = require('node:os') as typeof import('node:os')
     const { join } = require('node:path') as typeof import('node:path')
-    const cands = [
-      process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
-      process.env.XDG_CONFIG_HOME?.trim()
-        ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
-        : null,
-      join(homedir(), '.mira', 'mira.env'),
-    ].filter(Boolean) as string[]
+    const override = process.env.MIRA_DIR?.trim()
+    const cands = override
+      ? [join(override, 'mira.env')]
+      : ([
+          join(process.cwd(), '.mira', 'mira.env'),
+          process.env.XDG_CONFIG_HOME?.trim()
+            ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+            : null,
+          join(homedir(), '.mira', 'mira.env'),
+        ].filter(Boolean) as string[])
     for (const p of cands) {
       try {
         if (!existsSync(p)) continue

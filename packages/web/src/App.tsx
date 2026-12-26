@@ -315,6 +315,7 @@ function AuthGate(props: { onReady: () => void }) {
           </summary>
           <div style={{ 'padding-top': '6px' }}>
             Look up <code style={{ 'font-family': 'var(--font-mono)' }}>MIRA_TOKEN</code> in{' '}
+            <code style={{ 'font-family': 'var(--font-mono)' }}>.mira/mira.env</code> or{' '}
             <code style={{ 'font-family': 'var(--font-mono)' }}>~/.mira/mira.env</code> on your host
             machine, or paste the remote tunnel URL (e.g.{' '}
             <code style={{ 'font-family': 'var(--font-mono)' }}>trycloudflare.com</code>) above.

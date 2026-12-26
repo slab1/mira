@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bunx vite",
+    "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "test": "bun test",

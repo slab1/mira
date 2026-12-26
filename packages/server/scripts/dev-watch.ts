@@ -15,13 +15,18 @@ import { homedir } from 'node:os'
 
 // Mirror serve-local.sh: source ~/.mira/mira.env into process.env before spawning server
 function loadMiraEnv() {
-  const cands = [
-    process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
-    process.env.XDG_CONFIG_HOME?.trim()
-      ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
-      : null,
-    join(homedir(), '.mira', 'mira.env'),
-  ].filter(Boolean) as string[]
+  const override = process.env.MIRA_DIR?.trim()
+  const repoRoot = resolve(import.meta.dir, '../../..')
+  const cands = override
+    ? [join(override, 'mira.env')]
+    : ([
+        join(repoRoot, '.mira', 'mira.env'),
+        resolve(import.meta.dir, '..', '.mira', 'mira.env'),
+        process.env.XDG_CONFIG_HOME?.trim()
+          ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+          : null,
+        join(homedir(), '.mira', 'mira.env'),
+      ].filter(Boolean) as string[])
   for (const p of cands) {
     try {
       if (!existsSync(p)) continue

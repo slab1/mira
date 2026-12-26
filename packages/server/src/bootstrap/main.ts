@@ -27,7 +27,7 @@ import { createCredentialResolver } from './credential-resolver.js'
 import { createOriginPolicy } from './origin-policy.js'
 import { terminalEnabled, terminalSandboxed, terminalTimeoutMs } from './terminal-policy.js'
 import { homedir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import {
   existsSync,
   mkdirSync,
@@ -204,20 +204,43 @@ if (!GIT_SHA) {
 // with a generated secret so web/CLI/TUI auth works out of the box.
 // Production without auth still refuses below; this never overwrites an
 // existing file and never fails startup (opt out: MIRA_NO_AUTOPROVISION=1).
+function findRepoRoot(): string | null {
+  try {
+    const dir = import.meta.dir
+    if (dir) {
+      const cands = [resolve(dir, '../../../..'), resolve(dir, '../../..')]
+      for (const cand of cands) {
+        if (existsSync(join(cand, 'packages', 'server', 'package.json'))) return cand
+      }
+    }
+  } catch {}
+  return null
+}
+function miraEnvCandidates(): string[] {
+  const override = process.env.MIRA_DIR?.trim()
+  if (override) return [join(override, 'mira.env')]
+  const repoRoot = findRepoRoot()
+  const raw = [
+    repoRoot ? join(repoRoot, '.mira', 'mira.env') : null,
+    join(process.cwd(), '.mira', 'mira.env'),
+    process.env.XDG_CONFIG_HOME?.trim()
+      ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+      : null,
+    join(homedir(), '.mira', 'mira.env'),
+  ].filter(Boolean) as string[]
+  return [...new Set(raw)]
+}
 function miraEnvFile(): string {
-  const dir = process.env.MIRA_DIR?.trim() || join(homedir(), '.mira')
-  return join(dir, 'mira.env')
+  const override = process.env.MIRA_DIR?.trim()
+  if (override) return join(override, 'mira.env')
+  const existing = miraEnvCandidates().find((p) => existsSync(p))
+  if (existing) return existing
+  return join(homedir(), '.mira', 'mira.env')
 }
 function readMiraEnvFile(): Record<string, string> {
   const out: Record<string, string> = {}
   try {
-    const cands = [
-      process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
-      process.env.XDG_CONFIG_HOME?.trim()
-        ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
-        : null,
-      join(homedir(), '.mira', 'mira.env'),
-    ].filter(Boolean) as string[]
+    const cands = miraEnvCandidates()
     for (const p of cands) {
       try {
         if (!existsSync(p)) continue

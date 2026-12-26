@@ -56,37 +56,54 @@ function miraPortFallback(): string {
 // frontend authenticates without manual copy-paste. An explicit
 // VITE_MIRA_TOKEN and sessionStorage `mira_token` still take precedence
 // (see client getToken order).
+const PLACEHOLDER_TOKENS = new Set([
+  'dev-local-token-not-secret',
+  'change-me-to-a-long-random-secret',
+])
+
 function miraEnvToken(): string {
   const override = process.env.MIRA_DIR?.trim()
-  const cands = [
-    ...(override ? [join(override, 'mira.env')] : []),
-    ...(process.env.XDG_CONFIG_HOME?.trim()
-      ? [join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')]
-      : []),
-    join(homedir(), '.mira', 'mira.env'),
-    '/root/.mira/mira.env',
-    resolve(__dirname, '../../.mira/mira.env'),
-  ]
+  const cands = override
+    ? [join(override, 'mira.env')]
+    : [
+        resolve(REPO_ROOT, '.mira/mira.env'),
+        resolve(REPO_ROOT, 'packages/server/.mira/mira.env'),
+        ...(process.env.XDG_CONFIG_HOME?.trim()
+          ? [join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')]
+          : []),
+        join(homedir(), '.mira', 'mira.env'),
+        '/root/.mira/mira.env',
+      ]
   for (const p of cands) {
     try {
       if (!existsSync(p)) continue
       const raw = readFileSync(p, 'utf-8')
-      const m = raw.match(/MIRA_TOKEN\s*=\s*(['"]?)([0-9a-fA-F]{32,64})/)
-      const tok = m?.[2]
-      if (tok) return tok
+      for (const line of raw.split('\n')) {
+        const m = line.match(/^\s*MIRA_TOKEN\s*=\s*(.*)\s*$/)
+        if (!m) continue
+        const tok = (m[1] ?? '').replace(/^(['"])(.*)\1$/, '$2').trim()
+        if (tok && !PLACEHOLDER_TOKENS.has(tok)) return tok
+      }
     } catch {}
   }
   return ''
 }
 
-// Dev-server only: resolve a same-machine token so local developers don't need
-// to copy it from ~/.mira/mira.env. This is NEVER injected into client bundles;
-// the vite middleware that uses it is restricted to loopback requests below.
+function isPlaceholderToken(tok: string): boolean {
+  return !tok || PLACEHOLDER_TOKENS.has(tok) || /^MY_[A-Z0-9_]+$/.test(tok)
+}
+
+// Dev-server only: resolve the active token matching the server's precedence:
+// explicit process.env.MIRA_TOKEN → repo .mira/mira.env → ~/.mira/mira.env.
+// This is NEVER injected into client bundles; the vite middleware that uses it
+// is restricted to loopback or exact hosted dev-preview hosts below.
 function resolveActiveToken(): string {
+  const serverEnvToken = process.env.MIRA_TOKEN?.trim() || ''
+  if (!isPlaceholderToken(serverEnvToken)) return serverEnvToken
   const fileToken = miraEnvToken()
-  if (fileToken) return fileToken
-  const envToken = process.env.VITE_MIRA_TOKEN?.trim()
-  if (envToken && envToken !== 'dev-local-token-not-secret') return envToken
+  if (!isPlaceholderToken(fileToken)) return fileToken
+  const viteEnvToken = process.env.VITE_MIRA_TOKEN?.trim() || ''
+  if (!isPlaceholderToken(viteEnvToken)) return viteEnvToken
   return ''
 }
 
@@ -306,43 +323,106 @@ function hostnameFromHostHeader(raw: string): string {
   return host.replace(/:\d+$/, '')
 }
 
+const HOSTED_DEV_ALLOWED_HOSTS = new Set(
+  (process.env.NG_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h && !h.includes('*')),
+)
+
 // Modeled on the server's isLoopbackTokenRequest(): real socket peer + Host +
-// Origin + Sec-Fetch-Site, and reject any proxied/forwarded request. A tunnel
-// or LAN client (public Host / forwarded headers / non-loopback peer) is denied.
+// Origin + Sec-Fetch-Site, and reject any proxied/forwarded request. In the
+// hosted dev preview (IS_HOSTED_PREVIEW with NODE_ENV !== 'production'), the
+// container nginx rewrites Host to localhost:3000 and preserves the real host in
+// X-Forwarded-Host after verifying user auth; allow ONLY exact allowlisted
+// preview hosts or loopback requests where every forwarding hop is loopback.
 function isLoopbackDevTokenRequest(req: any): boolean {
+  if (process.env.NODE_ENV === 'production' || process.env.MIRA_STRICT_AUTH === '1') return false
+  if (!isLoopbackIp(req?.socket?.remoteAddress)) return false
   const headers = req?.headers ?? {}
-  if (
-    headers['x-forwarded-for'] ||
-    headers.forwarded ||
-    headers['x-forwarded-host'] ||
-    headers['x-real-ip']
-  ) {
-    return false
-  }
-  const host = hostnameFromHostHeader(String(headers.host ?? ''))
-  if (!host || (!DEV_LOOPBACK_HOSTS.has(host) && !isLoopbackIp(host))) return false
   if (
     String(headers['sec-fetch-site'] ?? '')
       .trim()
       .toLowerCase() === 'cross-site'
-  )
+  ) {
     return false
+  }
+  const host = hostnameFromHostHeader(String(headers.host ?? ''))
+  if (!host) return false
+  const rawForwardedHost = String(headers['x-forwarded-host'] ?? '')
+    .split(',')[0]
+    .trim()
+  const forwardedHost = rawForwardedHost ? hostnameFromHostHeader(rawForwardedHost) : ''
+  const forwardedFor = String(headers['x-forwarded-for'] ?? '').trim()
+  const realIp = String(headers['x-real-ip'] ?? '').trim()
+  const hasForwarded = Boolean(
+    forwardedFor || headers.forwarded || rawForwardedHost || realIp,
+  )
+  const allLoopbackHops = (() => {
+    if (headers.forwarded) return false
+    if (realIp && !isLoopbackIp(realIp)) return false
+    if (!forwardedFor) return true
+    const hops = forwardedFor
+      .split(',')
+      .map((h) => h.trim())
+      .filter(Boolean)
+    return hops.length > 0 && hops.every((h) => isLoopbackIp(h))
+  })()
   const origin = String(headers.origin ?? '').trim()
-  if (origin) {
-    try {
-      const u = new URL(origin)
-      const h = u.hostname.toLowerCase()
-      if (
-        (u.protocol !== 'http:' && u.protocol !== 'https:') ||
-        (h !== 'localhost' && !isLoopbackIp(h) && h !== '::1' && h !== '[::1]')
-      ) {
+  const isLoopbackHostname = (h: string) =>
+    DEV_LOOPBACK_HOSTS.has(h) || isLoopbackIp(h) || h === 'localhost'
+
+  if (!hasForwarded && isLoopbackHostname(host)) {
+    if (origin) {
+      try {
+        const u = new URL(origin)
+        const h = u.hostname.toLowerCase()
+        if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !isLoopbackHostname(h)) {
+          return false
+        }
+      } catch {
         return false
       }
-    } catch {
-      return false
+    }
+    return true
+  }
+
+  if (IS_HOSTED_PREVIEW) {
+    const effectiveHost = forwardedHost || host
+    if (HOSTED_DEV_ALLOWED_HOSTS.size > 0 && HOSTED_DEV_ALLOWED_HOSTS.has(effectiveHost)) {
+      if (origin) {
+        try {
+          const u = new URL(origin)
+          const h = u.hostname.toLowerCase()
+          if (
+            (u.protocol !== 'http:' && u.protocol !== 'https:') ||
+            !HOSTED_DEV_ALLOWED_HOSTS.has(h)
+          ) {
+            return false
+          }
+        } catch {
+          return false
+        }
+      }
+      return true
+    }
+    if (allLoopbackHops && isLoopbackHostname(effectiveHost) && isLoopbackHostname(host)) {
+      if (origin) {
+        try {
+          const u = new URL(origin)
+          const h = u.hostname.toLowerCase()
+          if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !isLoopbackHostname(h)) {
+            return false
+          }
+        } catch {
+          return false
+        }
+      }
+      return true
     }
   }
-  return isLoopbackIp(req?.socket?.remoteAddress)
+
+  return false
 }
 
 const mountTokenMiddlewares = (middlewares: any) => {

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,6 +9,8 @@ const ROOT_DIR = resolve(__dirname, '..')
 const STALE_PATTERNS = [
   'packages/web/node_modules/.bin/vite',
   'packages/tui/node_modules/.bin/vite',
+  'node_modules/.bin/vite',
+  'node_modules/vite/bin/vite.js',
   'packages/cli/node_modules/.bin/tsc --watch',
   './scripts/dev-watch.ts',
   'src/index.ts --port=4096',
@@ -93,7 +95,11 @@ async function main() {
   await cleanupStaleDevProcesses()
   resetPortFiles()
 
-  const child = spawn('bunx', ['turbo', 'dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'], {
+  const turboBin = existsSync(resolve(ROOT_DIR, 'node_modules/.bin/turbo'))
+    ? resolve(ROOT_DIR, 'node_modules/.bin/turbo')
+    : 'turbo'
+
+  const child = spawn(turboBin, ['dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'], {
     cwd: ROOT_DIR,
     stdio: 'inherit',
     detached: true,

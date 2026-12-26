@@ -7,18 +7,33 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 export function readMiraEnv(): Record<string, string> {
   const out: Record<string, string> = {}
   try {
-    const cands = [
-      process.env.MIRA_DIR?.trim() ? join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
-      process.env.XDG_CONFIG_HOME?.trim()
-        ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
-        : null,
-      join(homedir(), '.mira', 'mira.env'),
-    ].filter(Boolean) as string[]
+    const override = process.env.MIRA_DIR?.trim()
+    const repoRoot = (() => {
+      try {
+        const dir = import.meta.dir
+        if (dir) {
+          for (const cand of [resolve(dir, '../../../..'), resolve(dir, '../../..')]) {
+            if (existsSync(join(cand, 'packages', 'server', 'package.json'))) return cand
+          }
+        }
+      } catch {}
+      return null
+    })()
+    const cands = override
+      ? [join(override, 'mira.env')]
+      : ([
+          repoRoot ? join(repoRoot, '.mira', 'mira.env') : null,
+          join(process.cwd(), '.mira', 'mira.env'),
+          process.env.XDG_CONFIG_HOME?.trim()
+            ? join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+            : null,
+          join(homedir(), '.mira', 'mira.env'),
+        ].filter(Boolean) as string[])
     for (const p of cands) {
       try {
         if (!existsSync(p)) continue
