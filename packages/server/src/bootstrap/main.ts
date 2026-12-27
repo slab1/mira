@@ -776,32 +776,13 @@ async function main() {
     `learning ready — knowledge=${learning.knowledge.size()} scheduler=${learning.scheduler.status().running ? 'running' : 'idle'}`,
   )
 
-  // Repo knowledge graph + semantic graphs — build on startup
+  // Repo knowledge graph + semantic graphs + code graph — created here. The
+  // heavy builds are deferred until after the server is listening (see the
+  // deferred graph-build block near the end of main) so the CPU-bound
+  // code-graph AST parse does not starve tool registration and slow boot.
   const repoGraph = createRepoGraph({ db, rootDir: miraRepoRoot })
   const semanticGraph = createSemanticGraph({ db, rootDir: miraRepoRoot })
-  void repoGraph
-    .build()
-    .then((r) => log(`repo graph built — ${r.nodes} nodes, ${r.edges} edges`))
-    .catch((e) => warn('repo graph build failed:', String(e)))
-  void semanticGraph
-    .build()
-    .then((r) =>
-      log(
-        `semantic graph built — ${r.services} services, ${r.dependencyEdges} deps, ${r.callEdges} calls`,
-      ),
-    )
-    .catch((e) => warn('semantic graph build failed:', String(e)))
-
-  // Code graph (AST call graph) — built on startup, queried via findCallers/findDependencies tools
   const codeGraph = codeGraphFor(db)
-  void codeGraph
-    .buildGraph()
-    .then((r) =>
-      log(
-        `code graph built — ${r.files} files, ${r.symbols} symbols, ${r.imports} imports, ${r.calls} calls`,
-      ),
-    )
-    .catch((e) => warn('code graph build failed:', String(e)))
 
   // Memory eviction — opt-in via MIRA_EVICT_ON_STARTUP=1
   if (process.env.MIRA_EVICT_ON_STARTUP === '1') {
@@ -1761,8 +1742,8 @@ async function main() {
         if (!tenancyEnabled) return true
         const row = {
           ownerID: (s as { ownerID?: string | null }).ownerID ?? null,
-          orgID: ((s as { orgID?: string | null }).orgID ??
-            (await orgOfSession(sessionID))) as string | null,
+          orgID: ((s as { orgID?: string | null }).orgID ?? (await orgOfSession(sessionID))) as
+            string | null,
         }
         return sessionVisibleTo(row, ws.__owner, orgOfOwner)
       },
@@ -2606,6 +2587,31 @@ async function main() {
     `  ws:      WS   /  (BusEvent stream)${terminalEnabled() ? ' · WS /terminal (pty)' : ' · terminal disabled'}`,
   )
   log(`  terminal: GET /terminal → {enabled:${terminalEnabled()}, sandbox:${terminalSandboxed()}}`)
+
+  // Deferred graph builds — run AFTER the server is listening so the CPU-bound
+  // code-graph AST parse (662 files) no longer blocks boot. Fire-and-forget: a
+  // query arriving before a build finishes simply sees an empty graph, exactly
+  // as it could during the old startup-time build window.
+  void repoGraph
+    .build()
+    .then((r) => log(`repo graph built — ${r.nodes} nodes, ${r.edges} edges`))
+    .catch((e) => warn('repo graph build failed:', String(e)))
+  void semanticGraph
+    .build()
+    .then((r) =>
+      log(
+        `semantic graph built — ${r.services} services, ${r.dependencyEdges} deps, ${r.callEdges} calls`,
+      ),
+    )
+    .catch((e) => warn('semantic graph build failed:', String(e)))
+  void codeGraph
+    .buildGraph()
+    .then((r) =>
+      log(
+        `code graph built — ${r.files} files, ${r.symbols} symbols, ${r.imports} imports, ${r.calls} calls`,
+      ),
+    )
+    .catch((e) => warn('code graph build failed:', String(e)))
 
   // Graceful shutdown
   let shuttingDown = false
