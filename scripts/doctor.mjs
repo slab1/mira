@@ -53,15 +53,31 @@ function detectPlatformInfo() {
   return { plat, isTermux, isWsl, label, arch: process.arch }
 }
 
+function quoteWinArg(a) {
+  // Keep cmd.exe-safe: only quote when the arg has characters the shell would
+  // otherwise interpret. Used solely for the Windows shell fallback below.
+  return /^[A-Za-z0-9_./:=@+-]+$/.test(a) ? a : `"${String(a).replace(/"/g, '')}"`
+}
+
 function commandVersion(bin, args = ['--version']) {
+  const opts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }
   try {
-    const out = execFileSync(bin, args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
-    }).trim()
+    const out = execFileSync(bin, args, opts).trim()
     return out.split(/\r?\n/)[0] || 'ok'
   } catch {
+    // Windows: tools installed through npm (e.g. `bun`) are .cmd/.ps1 shims that
+    // execFileSync cannot launch directly (ENOENT, and .cmd raises EINVAL). Fall
+    // back to the shell, which resolves the shim from PATH. Passing a single
+    // command string (no args array) avoids Node's args+shell deprecation warning.
+    if (process.platform === 'win32') {
+      try {
+        const cmd = [bin, ...args].map(quoteWinArg).join(' ')
+        const out = execFileSync(cmd, { ...opts, shell: true }).trim()
+        return out.split(/\r?\n/)[0] || 'ok'
+      } catch {
+        return null
+      }
+    }
     return null
   }
 }
@@ -97,21 +113,49 @@ function findPlaywrightChromium() {
   return null
 }
 
+function parseEnvText(text, keys) {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const idx = trimmed.indexOf('=')
+    if (idx === -1) continue
+    const k = trimmed.slice(0, idx).trim()
+    const v = trimmed
+      .slice(idx + 1)
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+    // First writer wins — callers load higher-precedence sources first.
+    if (k && !keys.has(k)) keys.set(k, v)
+  }
+}
+
 function readEnvStatus() {
+  const keys = new Map()
   const envPath = path.join(ROOT, '.env')
   const exists = fs.existsSync(envPath)
-  const keys = new Map()
   if (exists) {
-    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/)
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith('#')) continue
-      const idx = trimmed.indexOf('=')
-      if (idx === -1) continue
-      const k = trimmed.slice(0, idx).trim()
-      const v = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-      keys.set(k, v)
-    }
+    try {
+      parseEnvText(fs.readFileSync(envPath, 'utf8'), keys)
+    } catch {}
+  }
+  // The server reads its config from ~/.mira/mira.env (or MIRA_DIR /
+  // XDG_CONFIG_HOME), not the repo .env. Check those too so token/provider
+  // detection reflects what a running Mira instance actually uses.
+  const miraEnvPaths = [
+    process.env.MIRA_DIR?.trim() ? path.join(process.env.MIRA_DIR.trim(), 'mira.env') : null,
+    process.env.XDG_CONFIG_HOME?.trim()
+      ? path.join(process.env.XDG_CONFIG_HOME.trim(), 'mira', 'mira.env')
+      : null,
+    path.join(os.homedir(), '.mira', 'mira.env'),
+  ].filter(Boolean)
+  let miraEnvExists = false
+  for (const p of miraEnvPaths) {
+    try {
+      if (fs.existsSync(p)) {
+        miraEnvExists = true
+        parseEnvText(fs.readFileSync(p, 'utf8'), keys)
+      }
+    } catch {}
   }
   const get = (k) => (process.env[k] ?? keys.get(k) ?? '').trim()
   const miraToken = get('MIRA_TOKEN')
@@ -124,9 +168,11 @@ function readEnvStatus() {
     'OPENROUTER_API_KEY',
     'GROQ_API_KEY',
     'DEEPSEEK_API_KEY',
+    'NVIDIA_API_KEY',
   ].filter((k) => Boolean(get(k)))
   return {
     envFileExists: exists,
+    miraEnvExists,
     hasRealMiraToken,
     placeholderToken: miraToken === 'change-me-to-a-long-random-secret',
     configuredProviderKeys: providerKeys,
@@ -193,7 +239,8 @@ function installHint(platformLabel, item) {
       docker: 'Install Docker Engine or Podman (optional for local dev)',
     },
   }
-  const bucket = platformLabel === 'windows-wsl' ? hints.linux : (hints[platformLabel] ?? hints.linux)
+  const bucket =
+    platformLabel === 'windows-wsl' ? hints.linux : (hints[platformLabel] ?? hints.linux)
   return bucket[item] ?? ''
 }
 
@@ -248,8 +295,12 @@ async function main() {
       name: 'disk',
       level: 'required',
       ok: freeDiskGb === null ? true : freeDiskGb >= MIN_FREE_GB,
-      detail: freeDiskGb === null ? 'unable to query' : `${freeDiskGb} GB free (min ${MIN_FREE_GB} GB)`,
-      hint: freeDiskGb !== null && freeDiskGb < MIN_FREE_GB ? 'Free disk space before running install.sh' : '',
+      detail:
+        freeDiskGb === null ? 'unable to query' : `${freeDiskGb} GB free (min ${MIN_FREE_GB} GB)`,
+      hint:
+        freeDiskGb !== null && freeDiskGb < MIN_FREE_GB
+          ? 'Free disk space before running install.sh'
+          : '',
     },
     {
       name: 'ripgrep (rg)',
@@ -262,7 +313,9 @@ async function main() {
       name: 'playwright-chromium',
       level: 'recommended',
       ok: Boolean(chromiumDir),
-      detail: chromiumDir ? `installed (${chromiumDir})` : 'not installed (browser uses fetch fallback)',
+      detail: chromiumDir
+        ? `installed (${chromiumDir})`
+        : 'not installed (browser uses fetch fallback)',
       hint: chromiumDir ? '' : installHint(platform.label, 'playwright'),
     },
     {
@@ -302,19 +355,19 @@ async function main() {
       hint: python3 ? '' : installHint(platform.label, 'python3'),
     },
     {
-      name: '.env & MIRA_TOKEN',
+      name: 'MIRA_TOKEN',
       level: 'recommended',
       ok: envStatus.hasRealMiraToken,
       detail: envStatus.hasRealMiraToken
         ? 'configured'
         : envStatus.placeholderToken
           ? 'placeholder value still set — run ./scripts/gen-mira-token.sh'
-          : envStatus.envFileExists
-            ? 'MIRA_TOKEN unset in .env (ok only for local dev)'
-            : '.env missing — copy .env.example to .env',
+          : envStatus.envFileExists || envStatus.miraEnvExists
+            ? 'MIRA_TOKEN unset in .env / ~/.mira/mira.env (ok only for local dev)'
+            : 'no token yet — start Mira once (auto-creates ~/.mira/mira.env) or copy .env.example to .env',
       hint: envStatus.hasRealMiraToken
         ? ''
-        : 'Copy .env.example to .env and run ./scripts/gen-mira-token.sh',
+        : 'Start Mira once to auto-generate ~/.mira/mira.env, or run ./scripts/gen-mira-token.sh --append ~/.mira/mira.env',
     },
     {
       name: 'AI provider',
@@ -331,7 +384,7 @@ async function main() {
               .filter(Boolean)
               .join(' | ')
           : 'no cloud API key or local model server detected',
-      hint: 'Set a provider API key in .env OR start Ollama/LM Studio/vLLM locally',
+      hint: 'Set a provider API key (in ~/.mira/mira.env or .env) OR start Ollama/LM Studio/vLLM locally',
     },
     ...(envStatus.hasSlackTokens && !envStatus.hasSlackRelayToken
       ? [
@@ -350,7 +403,8 @@ async function main() {
   let profileNotes = 'Balanced local setup — SQLite built-in, ready for cloud or local models.'
   if (hasContainerRuntime && chromiumDir && rg && git && totalRamGb >= 14) {
     profile = 'full'
-    profileNotes = 'Full workstation — container sandbox (MIRA_SANDBOX=1), Chromium, and fast search available.'
+    profileNotes =
+      'Full workstation — container sandbox (MIRA_SANDBOX=1), Chromium, and fast search available.'
   } else if (platform.isTermux || totalRamGb < 8 || (!chromiumDir && !hasContainerRuntime)) {
     profile = 'lite'
     profileNotes =

@@ -58,7 +58,19 @@ afterEach(() => {
   try {
     db.sqlite.close()
   } catch {}
-  if (dir) rmSync(dir, { recursive: true, force: true })
+  if (dir) {
+    // Windows can keep the SQLite file handle alive briefly after close(), so a
+    // plain rmSync intermittently throws EBUSY/ENOTEMPTY and fails an otherwise
+    // passing test. Retry through the transient-lock window, and never let
+    // temp-dir cleanup itself fail the suite (a leaked temp dir is harmless).
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 50 })
+    } catch {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {}
+    }
+  }
   dir = ''
 })
 

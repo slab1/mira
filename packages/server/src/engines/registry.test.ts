@@ -632,21 +632,25 @@ describe('MemoryEngine and RetrievalEngine non-mutating probes', () => {
       expect((await memory.health()).status).toBe('degraded')
       expect((await retrieval.health()).status).toBe('degraded')
 
-      // 6. Unreadable file (mode 000) is degraded
-      const unreadableStore = join(sandbox, 'unreadable-store')
-      mkdirSync(unreadableStore)
-      const unreadableEp = join(unreadableStore, 'episodic_memory.jsonl')
-      writeFileSync(unreadableEp, '', 'utf-8')
-      chmodSync(unreadableEp, 0o000)
-      process.env.MIRA_MEMORY_DIR = unreadableStore
-      try {
-        const unrdMem = await memory.health()
-        const unrdRet = await retrieval.health()
-        expect(unrdMem.status).toBe('degraded')
-        expect(unrdRet.status).toBe('degraded')
-        expect((unrdMem.details as Record<string, unknown>).hasEpisodic).toBe(false)
-      } finally {
-        chmodSync(unreadableEp, 0o600)
+      // 6. Unreadable file (mode 000) is degraded. POSIX mode bits do not deny
+      // access on Windows — chmodSync(0o000) still leaves the file readable — so
+      // this probe is only meaningful on POSIX platforms and is skipped on win32.
+      if (process.platform !== 'win32') {
+        const unreadableStore = join(sandbox, 'unreadable-store')
+        mkdirSync(unreadableStore)
+        const unreadableEp = join(unreadableStore, 'episodic_memory.jsonl')
+        writeFileSync(unreadableEp, '', 'utf-8')
+        chmodSync(unreadableEp, 0o000)
+        process.env.MIRA_MEMORY_DIR = unreadableStore
+        try {
+          const unrdMem = await memory.health()
+          const unrdRet = await retrieval.health()
+          expect(unrdMem.status).toBe('degraded')
+          expect(unrdRet.status).toBe('degraded')
+          expect((unrdMem.details as Record<string, unknown>).hasEpisodic).toBe(false)
+        } finally {
+          chmodSync(unreadableEp, 0o600)
+        }
       }
 
       // 7. Valid populated store reports healthy and measures benchmark
@@ -1072,5 +1076,3 @@ describe('Engine diagnostics & readonly bash allowlist', () => {
     expect(json.health.remediation.some((r) => r.includes('PLAN_BASH_ALLOWLIST'))).toBe(true)
   })
 })
-
-
