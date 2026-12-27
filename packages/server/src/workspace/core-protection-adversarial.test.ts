@@ -1187,6 +1187,44 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(unkWs.trustClass).toBe('restricted')
   })
 
+  test('MIRA_ALLOW_HOST_SHELL opts trusted-local shell into scoped-host in dev but never in production/strict', () => {
+    const savedFlag = process.env.MIRA_ALLOW_HOST_SHELL
+    const savedStrict = process.env.MIRA_SANDBOX_STRICT
+    try {
+      // Default (flag unset): trusted-local shell stays fail-closed (OS boundary).
+      delete process.env.MIRA_ALLOW_HOST_SHELL
+      const def = evaluateIsolationPolicy({ trustClass: 'trusted-local', operation: 'shell' })
+      expect(def.trustClass).toBe('trusted-local')
+      expect(def.requiresOsBoundary).toBe(true)
+      expect(def.allowHostFallback).toBe(false)
+      expect(def.preferredProviders).toContain('bwrap')
+
+      // Flag on, non-strict dev: scoped-host fallback permitted for trusted-local shell.
+      process.env.MIRA_ALLOW_HOST_SHELL = '1'
+      const dev = evaluateIsolationPolicy({ trustClass: 'trusted-local', operation: 'shell' })
+      expect(dev.requiresOsBoundary).toBe(false)
+      expect(dev.allowHostFallback).toBe(true)
+      expect(dev.preferredProviders).toEqual(['scoped-host'])
+
+      // The opt-in must NOT leak to other trust classes — restricted stays fail-closed.
+      const restricted = evaluateIsolationPolicy({ trustClass: 'restricted', operation: 'shell' })
+      expect(restricted.requiresOsBoundary).toBe(true)
+      expect(restricted.allowHostFallback).toBe(false)
+
+      // Flag on BUT a strict/production env forces the production class and stays fail-closed.
+      process.env.MIRA_SANDBOX_STRICT = '1'
+      const strict = evaluateIsolationPolicy({ trustClass: 'trusted-local', operation: 'shell' })
+      expect(strict.trustClass).toBe('production')
+      expect(strict.requiresOsBoundary).toBe(true)
+      expect(strict.allowHostFallback).toBe(false)
+    } finally {
+      if (savedFlag === undefined) delete process.env.MIRA_ALLOW_HOST_SHELL
+      else process.env.MIRA_ALLOW_HOST_SHELL = savedFlag
+      if (savedStrict === undefined) delete process.env.MIRA_SANDBOX_STRICT
+      else process.env.MIRA_SANDBOX_STRICT = savedStrict
+    }
+  })
+
   test('Closure Finding 5 & 6: ChangeGate rejects missing evidence, admin self-approval & auto-drift, and copy promotion is transactional & deletion-aware', () => {
     const ws = manager.allocateForSession({
       repositoryPath: projectA,

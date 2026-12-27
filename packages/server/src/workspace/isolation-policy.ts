@@ -18,11 +18,7 @@ export type WorkloadTrustClass =
   'trusted-local' | 'restricted' | 'untrusted' | 'external' | 'self-improvement' | 'production'
 
 export type IsolationProviderKind =
-  | 'sidecar'
-  | 'container'
-  | 'embedded-rootfs'
-  | 'bwrap'
-  | 'scoped-host'
+  'sidecar' | 'container' | 'embedded-rootfs' | 'bwrap' | 'scoped-host'
 
 export interface IsolationPolicyDecision {
   trustClass: WorkloadTrustClass
@@ -180,6 +176,22 @@ export function evaluateIsolationPolicy(input: {
           preferredProviders: ['scoped-host'],
           networkMode: 'local-proxy',
           reason: 'Trusted local file tools confined to isolated workspace root',
+        }
+      }
+      // Opt-in dev escape hatch: MIRA_ALLOW_HOST_SHELL=1 permits scoped-host
+      // shell execution for trusted-local workloads in NON-production only.
+      // The default stays fail-closed (OS boundary required); production and
+      // strict environments can never relax this, and every host run is still
+      // audit-logged (exec_scoped_host) by the execution boundary.
+      if (process.env.MIRA_ALLOW_HOST_SHELL === '1' && !isStrictProductionEnv()) {
+        return {
+          trustClass: 'trusted-local',
+          requiresOsBoundary: false,
+          allowHostFallback: true,
+          preferredProviders: ['scoped-host'],
+          networkMode: 'local-proxy',
+          reason:
+            'MIRA_ALLOW_HOST_SHELL=1 — dev-only trusted-local host shell fallback without an OS boundary (audited)',
         }
       }
       return {
