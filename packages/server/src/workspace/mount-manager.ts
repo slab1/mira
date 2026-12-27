@@ -28,9 +28,22 @@ export interface BuildMountsResult {
   bwrapMountFlags: string[]
 }
 
-function validateSafeMountHostPath(hostPath: string, label: string, allowMiraCore: boolean): string {
-  if (!hostPath || hostPath.includes(':') || /[\0\n\r]/.test(hostPath)) {
-    throw new WorkspaceConfinementError(`${label} contains unsafe characters for mount specification`)
+function validateSafeMountHostPath(
+  hostPath: string,
+  label: string,
+  allowMiraCore: boolean,
+): string {
+  // A colon can inject extra fields into Docker's `-v host:container:mode`
+  // mount spec, so colons are rejected — EXCEPT a single leading Windows drive
+  // letter (`C:\` or `C:/`), which is a legitimate part of a Windows host path.
+  // Without this exception every Windows workingDirectory (which always carries
+  // the `C:` drive) was refused, breaking isolated container/bwrap mounts on
+  // Windows. Any colon after the drive letter is still rejected.
+  const withoutDriveLetter = hostPath.replace(/^[A-Za-z]:[\\/]/, '')
+  if (!hostPath || withoutDriveLetter.includes(':') || /[\0\n\r]/.test(hostPath)) {
+    throw new WorkspaceConfinementError(
+      `${label} contains unsafe characters for mount specification`,
+    )
   }
   const abs = resolve(hostPath)
   const real = existsSync(abs) ? realpathSync(abs) : abs
@@ -62,7 +75,11 @@ export function buildIsolatedMounts(opts: {
     Boolean(opts.isMiraCoreDev),
   )
 
-  const scratchHomeHostDir = join(tmpdir(), 'mira-agent-homes', opts.workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_'))
+  const scratchHomeHostDir = join(
+    tmpdir(),
+    'mira-agent-homes',
+    opts.workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_'),
+  )
   const workspaceMount: MountSpec = {
     hostPath: safeWsDir,
     containerPath: '/workspace',

@@ -29,6 +29,7 @@ import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import type { Gateway } from '../gateway/index.js'
 import { buildAgentExecutionEnv } from './credential-broker.js'
 import { ExecutionBoundary } from './execution-boundary.js'
+import { buildIsolatedMounts } from './mount-manager.js'
 import { promoteCopyTreeTransactional } from './integration.js'
 import { SandboxIsolationError } from './isolation.js'
 import { isolationAudit } from './isolation-audit.js'
@@ -1222,6 +1223,36 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       else process.env.MIRA_ALLOW_HOST_SHELL = savedFlag
       if (savedStrict === undefined) delete process.env.MIRA_SANDBOX_STRICT
       else process.env.MIRA_SANDBOX_STRICT = savedStrict
+    }
+  })
+
+  test('buildIsolatedMounts rejects mount-spec colon injection but allows a Windows drive letter', () => {
+    // Extra colons (beyond a leading drive letter) can inject fields into the
+    // Docker `-v host:container:mode` spec and must stay rejected.
+    expect(() =>
+      buildIsolatedMounts({
+        workspaceId: 'ws_inject',
+        workingDirectory: '/x/evil:/etc:ro',
+        writable: true,
+      }),
+    ).toThrow(/unsafe characters/)
+    expect(() =>
+      buildIsolatedMounts({
+        workspaceId: 'ws_inject2',
+        workingDirectory: 'C:/evil:/etc',
+        writable: true,
+      }),
+    ).toThrow(/unsafe characters/)
+
+    // A leading Windows drive letter is legitimate and must be accepted.
+    if (process.platform === 'win32') {
+      expect(() =>
+        buildIsolatedMounts({
+          workspaceId: 'ws_win',
+          workingDirectory: path.join(os.tmpdir(), 'mira-ws-drive'),
+          writable: true,
+        }),
+      ).not.toThrow()
     }
   })
 
