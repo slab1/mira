@@ -401,6 +401,12 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       expect(blockedShell.stderr.toLowerCase()).toMatch(/fail-closed|container or os namespace/)
     }
 
+    // bwrap is Linux-only: the bash-shim provider below cannot spawn on Windows
+    // (a shebang script is not an executable there), and the fail-closed guard
+    // above already covers the Windows execution path. Skip the bwrap-provider
+    // section on Windows; it still runs in full on Linux/macOS CI.
+    if (process.platform === 'win32') return
+
     // Exercise real child process spawn through ExecutionBoundary bwrap provider to confirm scrubbed env
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-mock-bwrap-'))
     extraDirs.push(binDir)
