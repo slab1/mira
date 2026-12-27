@@ -540,7 +540,10 @@ export async function saveConfig(
   const merged = mergePartialMiraConfig(existing, parsed)
   await Bun.write(targetPath, JSON.stringify(merged, null, 2) + '\n')
   cached = null
-  configCache.delete(cwd)
+  // Clear the whole cache, not just delete(cwd): the same directory can be keyed
+  // by different path strings (sanitizePath rewrites Windows '\' to '/'), so a
+  // scoped delete would strand a sibling key and serve a stale read.
+  configCache.clear()
   return loadConfig(cwd)
 }
 
@@ -556,7 +559,7 @@ export async function removeMcpFromConfig(name: string, cwd = process.cwd()): Pr
     delete existing.mcp[name]
     await Bun.write(targetPath, JSON.stringify(existing, null, 2) + '\n')
     cached = null
-    configCache.delete(cwd)
+    configCache.clear()
     await loadConfig(cwd)
   }
 }
@@ -573,7 +576,7 @@ export async function removeProviderFromConfig(name: string, cwd = process.cwd()
     delete existing.provider[name]
     await Bun.write(targetPath, JSON.stringify(existing, null, 2) + '\n')
     cached = null
-    configCache.delete(cwd)
+    configCache.clear()
     await loadConfig(cwd)
   }
 }
@@ -594,7 +597,9 @@ export async function removeAgentFromConfig(name: string, cwd = process.cwd()): 
   delete existing.agents[name]
   await Bun.write(targetPath, JSON.stringify(existing, null, 2) + '\n')
   cached = null
-  configCache.delete(cwd)
+  // clear() not delete(cwd): see saveConfig — path-form variants of one directory
+  // must not strand a sibling cache key and serve a stale read.
+  configCache.clear()
   await loadConfig(cwd)
   return true
 }
