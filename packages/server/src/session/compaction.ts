@@ -177,7 +177,7 @@ export async function compactMessages(
       toolCallID: m.toolCallID,
       toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
     }))
-    summary = await gateway.summarize(gatewayMessages, smallModel)
+    summary = await gateway.summarize(gatewayMessages, smallModel, { slot: 'compact' })
   } catch (e) {
     // ProviderError (no key) → extractive fallback so compaction still works offline
     const msg = (e as Error).message ?? ''
@@ -361,7 +361,7 @@ export async function smartCompact(
           toolCallID: m.toolCallID,
           toolCalls: m.toolCalls?.map((tc) => ({ id: tc.id, name: tc.name })),
         }))
-        summary = await gateway.summarize(gatewayMessages, opts.smallModel)
+        summary = await gateway.summarize(gatewayMessages, opts.smallModel, { slot: 'compact' })
       } catch (e) {
         const msg = (e as Error).message ?? ''
         if (

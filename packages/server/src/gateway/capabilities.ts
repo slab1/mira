@@ -121,11 +121,19 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
   },
 }
 
+export type CapabilityMode = 'llm' | 'rule-based' | 'extractive' | 'keyword-fallback'
+
+export interface CapabilityHealthEntry {
+  status?: string
+  state?: string
+}
+
 export interface CapabilityCandidate {
   tier: FallbackTier
   provider: string
   model: string | null
   available: boolean
+  mode: CapabilityMode
   reason?: string
 }
 
@@ -135,6 +143,8 @@ export interface ResolvedCapability {
   provider: string
   model: string | null
   available: boolean
+  mode: CapabilityMode
+  isRuleBasedFallback: boolean
   source: 'env' | 'cloud' | 'local' | 'offline'
   note?: string
   fallbackOrder: FallbackTier[]
@@ -163,6 +173,8 @@ export interface CapabilityDeps {
   localProviders?: DiscoveredLocalProvider[]
   /** Pre-scanned offline model inventory (used by tests to avoid filesystem scans). */
   offlineInventory?: OfflineInventory
+  /** Live provider health / circuit breaker state from SubgatewayRegistry. */
+  providersHealth?: Record<string, CapabilityHealthEntry>
   /** Timeout for loopback local discovery when `localProviders` is omitted. */
   localTimeoutMs?: number
 }
@@ -241,7 +253,28 @@ function envOverrideForSlot(
   return null
 }
 
-function findCloudCandidate(slot: CapabilitySlot, config: MiraConfig): CapabilityCandidate | null {
+function isCircuitOpenInHealth(
+  providerId: string,
+  providersHealth?: Record<string, CapabilityHealthEntry>,
+  isLocal = false,
+): boolean {
+  if (!providersHealth) return false
+  const key = providerId.toLowerCase()
+  const entry =
+    providersHealth[providerId] ??
+    providersHealth[key] ??
+    Object.entries(providersHealth).find(([k]) => k.toLowerCase() === key)?.[1]
+  if (!entry) return false
+  if (entry.state === 'OPEN') return true
+  if (!isLocal && entry.status === 'down') return true
+  return false
+}
+
+function findCloudCandidate(
+  slot: CapabilitySlot,
+  config: MiraConfig,
+  providersHealth?: Record<string, CapabilityHealthEntry>,
+): CapabilityCandidate | null {
   const configuredKeys = new Set<string>()
   for (const [rawKey, entry] of Object.entries(config.provider ?? {})) {
     const key = rawKey.toLowerCase()
@@ -253,9 +286,10 @@ function findCloudCandidate(slot: CapabilitySlot, config: MiraConfig): Capabilit
 
   for (const p of CLOUD_PROVIDER_PRIORITY) {
     if (!configuredKeys.has(p)) continue
+    if (isCircuitOpenInHealth(p, providersHealth, false)) continue
     const model = CLOUD_DEFAULTS[p]?.[slot]
     if (model) {
-      return { tier: 'cloud', provider: p, model, available: true }
+      return { tier: 'cloud', provider: p, model, available: true, mode: 'llm' }
     }
   }
 
@@ -263,20 +297,35 @@ function findCloudCandidate(slot: CapabilitySlot, config: MiraConfig): Capabilit
   for (const [rawKey, entry] of Object.entries(config.provider ?? {})) {
     const key = rawKey.toLowerCase()
     if (!configuredKeys.has(key)) continue
+    if (isCircuitOpenInHealth(key, providersHealth, false)) continue
     const modelIds = Object.keys(entry.models ?? {})
     if (modelIds.length === 0) continue
     if (slot === 'embed') {
       const embedModel = modelIds.find((m) => EMBED_MODEL_RE.test(m))
       if (!embedModel) continue
       const fullId = embedModel.startsWith(`${key}/`) ? embedModel : `${key}/${embedModel}`
-      return { tier: 'cloud', provider: key, model: fullId, available: true }
+      return { tier: 'cloud', provider: key, model: fullId, available: true, mode: 'llm' }
     }
     const chosen =
       slot === 'compact' || slot === 'classify' || slot === 'extract'
         ? (modelIds.find((m) => SMALL_MODEL_RE.test(m)) ?? modelIds[0])
         : modelIds[0]
     const fullId = chosen.startsWith(`${key}/`) ? chosen : `${key}/${chosen}`
-    return { tier: 'cloud', provider: key, model: fullId, available: true }
+    return { tier: 'cloud', provider: key, model: fullId, available: true, mode: 'llm' }
+  }
+
+  // Finally check configured top-level model / smallModel on a keyed custom cloud provider.
+  if (slot !== 'embed') {
+    const configuredModel =
+      slot === 'compact' || slot === 'classify' || slot === 'extract'
+        ? (config.smallModel ?? config.model)
+        : config.model
+    if (configuredModel && configuredModel !== 'auto') {
+      const p = providerIdFromModel(configuredModel)
+      if (p && configuredKeys.has(p) && !isCircuitOpenInHealth(p, providersHealth, false)) {
+        return { tier: 'cloud', provider: p, model: configuredModel, available: true, mode: 'llm' }
+      }
+    }
   }
 
   return null
@@ -285,8 +334,11 @@ function findCloudCandidate(slot: CapabilitySlot, config: MiraConfig): Capabilit
 function findLocalCandidate(
   slot: CapabilitySlot,
   localProviders: DiscoveredLocalProvider[],
+  providersHealth?: Record<string, CapabilityHealthEntry>,
 ): CapabilityCandidate | null {
-  const reachable = localProviders.filter((p) => p.reachable && p.models.length > 0)
+  const reachable = localProviders.filter(
+    (p) => p.reachable && p.models.length > 0 && !isCircuitOpenInHealth(p.id, providersHealth, true),
+  )
   for (const rt of reachable) {
     if (slot === 'embed') {
       const embedModel = rt.models.find((m) => EMBED_MODEL_RE.test(m.id) || EMBED_MODEL_RE.test(m.name))
@@ -296,6 +348,7 @@ function findLocalCandidate(
           provider: rt.id,
           model: embedModel.id,
           available: true,
+          mode: 'llm',
         }
       }
       continue
@@ -312,6 +365,7 @@ function findLocalCandidate(
         provider: rt.id,
         model: picked.id,
         available: true,
+        mode: 'llm',
       }
     }
   }
@@ -325,7 +379,18 @@ function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
       provider: 'offline',
       model: null,
       available: false,
+      mode: 'keyword-fallback',
       reason: 'keyword-fallback',
+    }
+  }
+  if (slot === 'compact') {
+    return {
+      tier: 'offline',
+      provider: 'offline',
+      model: OFFLINE_MODEL_ID,
+      available: true,
+      mode: 'extractive',
+      reason: 'extractive-fallback',
     }
   }
   return {
@@ -333,7 +398,8 @@ function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
     provider: 'offline',
     model: OFFLINE_MODEL_ID,
     available: true,
-    ...(slot === 'reasoning' ? { reason: 'limited-rule-based' } : {}),
+    mode: 'rule-based',
+    reason: slot === 'reasoning' ? 'limited-rule-based' : 'rule-based-fallback',
   }
 }
 
@@ -359,7 +425,14 @@ export async function resolveCapability(
   const env = deps.env ?? process.env
   const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
   const localProviders = await getLocalProviders(deps)
-  return resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder)
+  return resolveCapabilitySync(
+    slot,
+    deps.config,
+    localProviders,
+    env,
+    fallbackOrder,
+    deps.providersHealth,
+  )
 }
 
 function resolveCapabilitySync(
@@ -368,30 +441,33 @@ function resolveCapabilitySync(
   localProviders: DiscoveredLocalProvider[],
   env: Record<string, string | undefined>,
   fallbackOrder: FallbackTier[],
+  providersHealth?: Record<string, CapabilityHealthEntry>,
 ): ResolvedCapability {
   const candidates: CapabilityCandidate[] = []
 
   // Build ordered tier candidates first so callers can inspect the full chain.
   for (const tier of fallbackOrder) {
     if (tier === 'cloud') {
-      const c = findCloudCandidate(slot, config)
+      const c = findCloudCandidate(slot, config, providersHealth)
       candidates.push(
         c ?? {
           tier: 'cloud',
           provider: 'none',
           model: null,
           available: false,
+          mode: 'llm',
           reason: 'no-configured-key',
         },
       )
     } else if (tier === 'local') {
-      const l = findLocalCandidate(slot, localProviders)
+      const l = findLocalCandidate(slot, localProviders, providersHealth)
       candidates.push(
         l ?? {
           tier: 'local',
           provider: 'none',
           model: null,
           available: false,
+          mode: 'llm',
           reason:
             slot === 'embed' ? 'no-local-embedding-model' : 'no-reachable-local-runtime',
         },
@@ -407,12 +483,26 @@ function resolveCapabilitySync(
     const tier = tierForModelId(override, config)
     const provider = providerIdFromModel(override) || (tier === 'offline' ? 'offline' : 'unknown')
     const available =
-      tier === 'offline' || tier === 'local' ? true : isKeyedProvider(config, provider)
+      tier === 'offline'
+        ? true
+        : tier === 'local'
+          ? !isCircuitOpenInHealth(provider, providersHealth, true)
+          : isKeyedProvider(config, provider) &&
+            !isCircuitOpenInHealth(provider, providersHealth, false)
+    const mode: CapabilityMode =
+      tier === 'offline'
+        ? slot === 'embed'
+          ? 'keyword-fallback'
+          : slot === 'compact'
+            ? 'extractive'
+            : 'rule-based'
+        : 'llm'
     const overrideCandidate: CapabilityCandidate = {
       tier,
       provider,
       model: override,
       available,
+      mode,
       ...(available ? {} : { reason: 'missing-api-key' }),
     }
     return {
@@ -421,6 +511,8 @@ function resolveCapabilitySync(
       provider,
       model: available ? override : null,
       available,
+      mode,
+      isRuleBasedFallback: tier === 'offline',
       source: 'env',
       ...(!available ? { note: 'explicit-override-missing-key' } : {}),
       fallbackOrder,
@@ -436,6 +528,8 @@ function resolveCapabilitySync(
     provider: winner.provider,
     model: winner.model,
     available: winner.available,
+    mode: winner.mode,
+    isRuleBasedFallback: winner.tier === 'offline',
     source: winner.tier,
     ...(winner.reason ? { note: winner.reason } : {}),
     fallbackOrder,
@@ -452,7 +546,7 @@ export async function describeCapabilities(deps: CapabilityDeps): Promise<Capabi
   const slots = Object.fromEntries(
     CAPABILITY_SLOTS.map((slot) => [
       slot,
-      resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder),
+      resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder, deps.providersHealth),
     ]),
   ) as Record<CapabilitySlot, ResolvedCapability>
 

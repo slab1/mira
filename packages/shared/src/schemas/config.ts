@@ -75,7 +75,7 @@ export const providerOptionsSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider kind: openrouter|anthropic|openai|google|deepseek|nvidia. For a custom provider key, declares which known provider it behaves like (drives capability + cost routing).',
+      'Provider kind: openrouter|anthropic|openai|google|deepseek|nvidia|ollama|lmstudio|vllm|colibri|instinct|local. For a custom provider key, declares which known provider it behaves like (drives capability + cost routing).',
     ),
 })
 export type ProviderOptions = z.infer<typeof providerOptionsSchema>

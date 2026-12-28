@@ -136,22 +136,61 @@ function suggestRuntime(format: OfflineModelFormat, source: OfflineModelSource):
   return 'vllm'
 }
 
-function isExecutableInPath(bin: string, pathEnv: string): boolean {
-  if (!pathEnv) return false
-  const sep = process.platform === 'win32' ? ';' : ':'
-  for (const dir of pathEnv.split(sep)) {
-    const trimmed = dir.trim()
-    if (!trimmed) continue
-    const candidate = join(trimmed, bin)
-    try {
-      const st = statSync(candidate)
-      if (!st.isFile()) continue
-      if (process.platform !== 'win32') {
-        accessSync(candidate, constants.X_OK)
+const DEFAULT_WIN_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD']
+
+function parseWindowsPathExts(pathExt?: string): string[] {
+  const raw = (pathExt ?? '').trim()
+  const parts = (raw ? raw.split(';') : DEFAULT_WIN_PATHEXT)
+    .map((e) => e.trim())
+    .filter(Boolean)
+    .map((e) => (e.startsWith('.') ? e : `.${e}`))
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const ext of parts) {
+    for (const variant of [ext, ext.toLowerCase()]) {
+      if (!seen.has(variant)) {
+        seen.add(variant)
+        out.push(variant)
       }
-      return true
-    } catch {
-      // not present or not executable here
+    }
+  }
+  return out
+}
+
+function candidateBinNames(bin: string, platform: NodeJS.Platform, pathExt?: string): string[] {
+  if (platform !== 'win32') return [bin]
+  const exts = parseWindowsPathExts(pathExt)
+  const lowerBin = bin.toLowerCase()
+  if (exts.some((ext) => lowerBin.endsWith(ext.toLowerCase()))) {
+    return [bin]
+  }
+  return [bin, ...exts.map((ext) => `${bin}${ext}`)]
+}
+
+function isExecutableInPath(
+  bin: string,
+  pathEnv: string,
+  opts?: { platform?: NodeJS.Platform; pathExt?: string },
+): boolean {
+  if (!pathEnv) return false
+  const platform = opts?.platform ?? process.platform
+  const sep = platform === 'win32' ? ';' : ':'
+  const names = candidateBinNames(bin, platform, opts?.pathExt)
+  for (const dir of pathEnv.split(sep)) {
+    const trimmed = dir.trim().replace(/^"(.*)"$/, '$1')
+    if (!trimmed) continue
+    for (const name of names) {
+      const candidate = join(trimmed, name)
+      try {
+        const st = statSync(candidate)
+        if (!st.isFile()) continue
+        if (platform !== 'win32') {
+          accessSync(candidate, constants.X_OK)
+        }
+        return true
+      } catch {
+        // not present or not executable here
+      }
     }
   }
   return false
@@ -160,12 +199,14 @@ function isExecutableInPath(bin: string, pathEnv: string): boolean {
 /** Detect installed local LLM runtime binaries by scanning PATH without spawning processes. */
 export function detectLocalRuntimes(
   env: Record<string, string | undefined> = process.env,
+  opts?: { platform?: NodeJS.Platform },
 ): InstalledLocalRuntime[] {
   const pathEnv = env.PATH ?? env.Path ?? ''
+  const pathExt = env.PATHEXT ?? env.Pathext
   return RUNTIME_BINS.map(({ id, bin }) => ({
     id,
     bin,
-    installed: isExecutableInPath(bin, pathEnv),
+    installed: isExecutableInPath(bin, pathEnv, { platform: opts?.platform, pathExt }),
   }))
 }
 

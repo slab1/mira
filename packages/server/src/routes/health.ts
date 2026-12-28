@@ -339,7 +339,19 @@ export function mountHealthRoutes(
   // Canonical: GET /gateway/health  — lane + provider health with circuit/rateLimit/costCap
   app.get('/gateway/health', (c) => c.json(gatewayHealthResponse()))
   // Capability-slot routing status (chat, reasoning, embed, compact, classify, extract) — secret-free
-  app.get('/gateway/capabilities', async (c) => c.json(await describeCapabilities({ config: deps.config })))
+  app.get('/gateway/capabilities', async (c) => {
+    const reg = (
+      deps.gateway as {
+        registry?: { providersHealth?: () => Record<string, { status?: string; state?: string }> }
+      }
+    )?.registry
+    return c.json(
+      await describeCapabilities({
+        config: deps.config,
+        providersHealth: reg?.providersHealth?.(),
+      }),
+    )
+  })
   // Aliases required by spec: GET /provider/health and GET /providers/health
   app.get('/provider/health', (c) => c.json(gatewayHealthResponse()))
   app.get('/providers/health', (c) => c.json(gatewayHealthResponse()))

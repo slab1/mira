@@ -20,6 +20,10 @@ import { analyzeRemovalSafety } from '../codegraph/analysis.js'
 const buildCache = new WeakMap<CodeGraph, Promise<unknown>>()
 
 export async function ensureCodeGraphBuilt(graph: CodeGraph, cwd?: string): Promise<void> {
+  if (typeof graph.ensureBuilt === 'function') {
+    await graph.ensureBuilt(cwd)
+    return
+  }
   if (graph.stats().files > 0) return
   let p = buildCache.get(graph)
   if (!p) {

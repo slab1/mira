@@ -13,7 +13,7 @@
     "build:bin": "bun build packages/cli/src/cli.ts --compile --outfile dist/mira",
     "test": "turbo test",
     "eval": "turbo eval --",
-    "typecheck": "bun install --frozen-lockfile && turbo typecheck",
+    "typecheck": "turbo typecheck",
     "lint": "eslint . --max-warnings 0",
     "deps:install": "scripts/install.sh",
     "deps:check": "node scripts/verify-install.js",

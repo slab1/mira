@@ -8,6 +8,7 @@ import type { GatewayMessage } from './types.js'
 import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 import { chatCompletionsUrl, isValidApiKey } from '../providers/auth.js'
+import { isTrustedLocalProviderEndpoint } from './models.js'
 
 export interface SummarizeDeps {
   baseURL: string
@@ -61,9 +62,11 @@ export async function summarizeWithFallback(
     })
     .join('\n\n')
 
-  const keysToTry = allKeys.length ? allKeys : [deps.apiKey]
+  const allowKeylessLocal = isTrustedLocalProviderEndpoint(deps.providerKey, deps.baseURL)
+  const rawKeys = allKeys.length ? allKeys : [deps.apiKey]
+  const keysToTry = allowKeylessLocal && rawKeys.every((k) => !isValidApiKey(k)) ? [''] : rawKeys
   const fetchUrl = chatCompletionsUrl(deps.baseURL)
-  const ssrfBlock = isBlockedFetchUrl(fetchUrl)
+  const ssrfBlock = allowKeylessLocal ? null : isBlockedFetchUrl(fetchUrl)
   if (ssrfBlock) {
     throw new ProviderError({
       message: `Gateway SSRF blocked: ${ssrfBlock}`,
@@ -74,7 +77,7 @@ export async function summarizeWithFallback(
   }
 
   for (const key of keysToTry) {
-    if (!isValidApiKey(key)) continue
+    if (!allowKeylessLocal && !isValidApiKey(key)) continue
     try {
       const controller = new AbortController()
       let response: Response | undefined
@@ -92,12 +95,15 @@ export async function summarizeWithFallback(
       }, timeoutMs)
 
       try {
+        const authHeader: Record<string, string> = key.trim()
+          ? { Authorization: `Bearer ${key}` }
+          : {}
         response = await Promise.race([
           fetch(fetchUrl, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${key}`,
+              ...authHeader,
               'HTTP-Referer': 'https://mira.ai',
               'X-Title': 'Mira',
               ...deps.headers,

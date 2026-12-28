@@ -1302,7 +1302,8 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const bases = baseUrlCandidates()
   const method = (init?.method || 'GET').toUpperCase()
-  const canRetryGatewayStatus = IDEMPOTENT_HTTP_METHODS.has(method)
+  const hasIdempotencyKey = Boolean(new Headers(init?.headers).get('idempotency-key')?.trim())
+  const canRetryRequest = IDEMPOTENT_HTTP_METHODS.has(method) || hasIdempotencyKey
   let lastErr: Error | null = null
   for (const base of bases) {
     const timeoutMs = 300_000
@@ -1358,7 +1359,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
           )
           const apiErr = new ApiError(res.status, parsed.message, text, parsed.code)
           if (
-            canRetryGatewayStatus &&
+            canRetryRequest &&
             isTransientGatewayStatus(res.status) &&
             attempt < maxRetries
           ) {
@@ -1388,15 +1389,16 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
         const callerAborted = init?.signal ? (init.signal as AbortSignal).aborted : false
         if (callerAborted && err.name === 'AbortError') throw e
         const isAbort = err.name === 'AbortError'
-        const shouldRetry = attempt < maxRetries && !isAbort && err instanceof TypeError
+        const shouldRetry =
+          canRetryRequest && attempt < maxRetries && !isAbort && err instanceof TypeError
         if (shouldRetry) {
           lastErr = err
           await sleepWithAbort(Math.min(400 * 2 ** attempt, 3000), init?.signal)
           continue
         }
         if (isAbort) throw new Error(`request timeout after ${timeoutMs}ms: ${path}`)
-        // Network TypeError — try next port candidate if any remain
-        if (err instanceof TypeError && bases.indexOf(base) < bases.length - 1) {
+        // Network TypeError — try next port candidate only when safe to replay
+        if (canRetryRequest && err instanceof TypeError && bases.indexOf(base) < bases.length - 1) {
           lastErr = err
           break
         }
@@ -1873,6 +1875,43 @@ export function getMessagePageMeta(
   return messagePageMeta.get(msgs)
 }
 
+export type GatewayCapabilitiesResponse = {
+  ok: boolean
+  fallbackOrder: Array<'cloud' | 'local' | 'offline'>
+  localRuntimes: Array<{
+    id: string
+    name: string
+    baseURL: string
+    reachable: boolean
+    modelCount: number
+  }>
+  offlineModels: {
+    installedRuntimes: Array<{ id: string; bin: string; installed: boolean }>
+    onDiskModels: Array<{ id: string; path: string; source: string }>
+    builtIn: {
+      id: string
+      name: string
+      status: string
+      capabilities: string[]
+    }
+  }
+  slots: Record<
+    string,
+    {
+      slot: string
+      tier: 'cloud' | 'local' | 'offline'
+      provider: string
+      model: string | null
+      available: boolean
+      mode: 'llm' | 'rule-based' | 'extractive' | 'keyword-fallback'
+      isRuleBasedFallback: boolean
+      source: 'env-override' | 'config' | 'discovered-local' | 'offline'
+      note?: string
+      fallbackOrder: Array<'cloud' | 'local' | 'offline'>
+    }
+  >
+}
+
 export const api = {
   health: () =>
     req<{
@@ -2339,6 +2378,7 @@ export const api = {
       >
       timestamp: number
     }>('/gateway/health'),
+  getGatewayCapabilities: () => req<GatewayCapabilitiesResponse>('/gateway/capabilities'),
   getProviderHealth: () =>
     req<{
       ok: boolean

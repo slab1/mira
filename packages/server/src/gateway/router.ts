@@ -14,12 +14,21 @@
  */
 
 import type { MiraConfig } from '../types/index.js'
-import type { Gateway, GatewayMessage, StreamOptions, GatewayStats } from './types.js'
+import type { Gateway, GatewayMessage, StreamOptions, GatewayStats, GatewayChunk } from './types.js'
 import type { SubgatewayRegistry } from './registry.js'
 import { getAgentTemplates } from '../agents/templates.js'
+import {
+  resolveCapability as resolveCapabilitySlot,
+  type CapabilitySlot,
+  type CapabilityDeps,
+  type ResolvedCapability,
+} from './capabilities.js'
+import { generateOfflineReply, isOfflineLocalModel } from '../session/offline.js'
+import { extractiveFallback } from './summarize.js'
 
 export interface RouteContext {
   model?: string
+  slot?: CapabilitySlot
   agent?: string | null
   messages?: GatewayMessage[]
   task?: 'summarize' | 'stream' | 'complete' | 'vision'
@@ -107,6 +116,29 @@ export class GatewayRouter {
     this.config = config
   }
 
+  getConfig(): MiraConfig {
+    return this.config
+  }
+
+  async resolveCapability(
+    slot: CapabilitySlot,
+    depsOverrides?: Partial<CapabilityDeps>,
+  ): Promise<ResolvedCapability> {
+    let providersHealth: CapabilityDeps['providersHealth']
+    try {
+      const reg = this.registry as unknown as {
+        providersHealth?: () => CapabilityDeps['providersHealth']
+      }
+      providersHealth = reg.providersHealth?.()
+    } catch {}
+    return resolveCapabilitySlot(slot, {
+      config: this.config,
+      providersHealth,
+      localTimeoutMs: 250,
+      ...depsOverrides,
+    })
+  }
+
   /**
    * Is a lane enabled? `subgateways.<lane>.enabled === false` disables it.
    * The field was declared in the schema and defaulted to `true` for every lane
@@ -146,11 +178,14 @@ export class GatewayRouter {
     const override = ctx.task ? lanes?.[ctx.task] : undefined
     if (override) return override
 
-    // 1. summarize → compaction
-    if (ctx.task === 'summarize') return 'compaction'
+    // 1. summarize / compact slot → compaction
+    if (ctx.task === 'summarize' || ctx.slot === 'compact') return 'compaction'
 
     // 1b. complete → cheap (autocomplete)
-    if (ctx.task === 'complete') return 'cheap'
+    if (ctx.task === 'complete' && (!ctx.slot || ctx.slot === 'classify' || ctx.slot === 'extract')) {
+      // keep vision/explicit model checks below unless already local/explicit
+      if (!ctx.model) return 'cheap'
+    }
 
     // 2. vision → vision
     if (ctx.task === 'vision') return 'vision'
@@ -196,9 +231,22 @@ export class GatewayRouter {
       if (tpl?.model && /deepseek|haiku|flash|cheap/i.test(tpl.model)) return 'cheap'
     }
 
-    // 4. model prefix → cheap tier
+    // 4. model prefix → local first (so local names like ollama/qwen-mini stay local), then cheap tier
     if (ctx.model) {
       const m = ctx.model.toLowerCase()
+      if (
+        m.startsWith('local/') ||
+        m.startsWith('ollama/') ||
+        m.startsWith('lmstudio/') ||
+        m.startsWith('vllm/') ||
+        m.startsWith('omlx/') ||
+        m.startsWith('colibri/') ||
+        m.startsWith('instinct/') ||
+        m.includes('ollama') ||
+        m.includes('lmstudio')
+      ) {
+        return 'local'
+      }
       if (
         m.includes('deepseek') ||
         m.includes('haiku') ||
@@ -208,9 +256,10 @@ export class GatewayRouter {
       ) {
         return 'cheap'
       }
-      // local models
-      if (m.startsWith('local/') || m.includes('ollama') || m.includes('lmstudio')) return 'local'
     }
+
+    if (ctx.task === 'complete') return 'cheap'
+    if (ctx.slot === 'classify' || ctx.slot === 'extract') return 'cheap'
 
     // 5. cheap tier via autoModel
     if (ctx.cheapTier) return 'cheap'
@@ -223,13 +272,13 @@ export class GatewayRouter {
     return 'default'
   }
 
-  /** Resolve model — auto picks nvidia healthiest when model is empty or 'auto' */
+  /** Resolve model — auto picks nvidia/healthiest when model is empty or 'auto' */
   resolveModel(ctx: RouteContext): string {
     const model = ctx.model?.trim() ?? ''
     if (!model || model === 'auto') {
       const lane = this.resolve(ctx)
-      // Detect reasoning intent from task/agent (future: capability param)
-      const capability = ctx.task === 'vision' ? 'default' : 'default'
+      const capability =
+        ctx.slot === 'reasoning' || lane.includes('reasoning') ? 'reasoning' : 'default'
       return pickNvidiaAutoModel(
         lane,
         ctx.task,
@@ -270,27 +319,91 @@ export function createRoutingGateway(
   registry: SubgatewayRegistry,
   router: GatewayRouter,
 ): Gateway & { registry: SubgatewayRegistry; router: GatewayRouter } {
+  async function resolveAutoModel(
+    slot: CapabilitySlot,
+    requestedModel: string | undefined,
+    task: RouteContext['task'],
+    messages?: GatewayMessage[],
+    isVision = false,
+  ): Promise<{ effectiveModel: string; resolvedCapability?: ResolvedCapability }> {
+    const trimmed = requestedModel?.trim() ?? ''
+    if (trimmed && trimmed !== 'auto') {
+      return { effectiveModel: trimmed }
+    }
+    const cap = await router.resolveCapability(slot)
+    if (cap.available && cap.model && cap.tier !== 'offline') {
+      return { effectiveModel: cap.model, resolvedCapability: cap }
+    }
+    if (isVision) {
+      return {
+        effectiveModel: router.resolveModel({ model: requestedModel, slot, messages, task: 'vision' }),
+        resolvedCapability: cap,
+      }
+    }
+    return {
+      effectiveModel: router.resolveModel({ model: requestedModel, slot, messages, task }),
+      resolvedCapability: cap,
+    }
+  }
+
+  function promptTextFromMessages(messages: GatewayMessage[]): string {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+    if (!lastUser) return ''
+    if (typeof lastUser.content === 'string') return lastUser.content
+    if (Array.isArray(lastUser.content)) {
+      return lastUser.content
+        .map((p) => (p.type === 'text' ? p.text : ''))
+        .filter(Boolean)
+        .join('\n')
+    }
+    return ''
+  }
+
+  function offlineChunks(text: string): AsyncIterable<GatewayChunk> {
+    return (async function* () {
+      yield { type: 'text-delta', text }
+      yield { type: 'finish', finishReason: 'stop', usage: { inputTokens: 0, outputTokens: 0 } }
+    })()
+  }
+
   const facade: Gateway & { registry: SubgatewayRegistry; router: GatewayRouter } = {
     registry,
     router,
-    async stream(opts: StreamOptions): Promise<AsyncIterable<import('./types.js').GatewayChunk>> {
-      // Detect vision from messages
+    async resolveCapability(slot: CapabilitySlot): Promise<ResolvedCapability> {
+      return router.resolveCapability(slot)
+    },
+    async stream(opts: StreamOptions): Promise<AsyncIterable<GatewayChunk>> {
       const isVision = opts.messages.some((m) => {
         const c: unknown = m.content
         if (typeof c === 'string' && c.includes('image_url')) return true
+        if (Array.isArray(c) && c.some((p: unknown) => (p as { type?: string })?.type === 'image_url'))
+          return true
         return false
       })
-      // Auto-pick nvidia healthiest when model is empty or 'auto'
-      const effectiveModel =
-        !opts.model || opts.model === 'auto'
-          ? router.resolveModel({
-              model: opts.model,
-              messages: opts.messages as GatewayMessage[],
-              task: isVision ? 'vision' : 'stream',
-            })
-          : opts.model
+      if (isOfflineLocalModel(opts.model)) {
+        const reply = await generateOfflineReply(promptTextFromMessages(opts.messages as GatewayMessage[]))
+        return offlineChunks(reply)
+      }
+      const slot: CapabilitySlot = opts.slot ?? 'chat'
+      const { effectiveModel, resolvedCapability } = await resolveAutoModel(
+        slot,
+        opts.model,
+        isVision ? 'vision' : 'stream',
+        opts.messages as GatewayMessage[],
+        isVision,
+      )
+      if (
+        (!opts.model || opts.model === 'auto') &&
+        resolvedCapability?.tier === 'offline' &&
+        process.env.MIRA_OFFLINE_FALLBACK === '1' &&
+        !isVision
+      ) {
+        const reply = await generateOfflineReply(promptTextFromMessages(opts.messages as GatewayMessage[]))
+        return offlineChunks(reply)
+      }
       const lane = router.resolve({
         model: effectiveModel,
+        slot,
         messages: opts.messages as GatewayMessage[],
         task: isVision ? 'vision' : 'stream',
       })
@@ -299,6 +412,7 @@ export function createRoutingGateway(
     },
     async complete(opts: {
       model: string
+      slot?: CapabilitySlot
       system?: string
       prompt: string | import('./types.js').GatewayContentPart[]
       maxTokens?: number
@@ -307,21 +421,68 @@ export function createRoutingGateway(
       const isVision =
         Array.isArray(opts.prompt) &&
         opts.prompt.some((p) => (p as { type?: string }).type === 'image_url')
-      const effectiveModel =
-        !opts.model || opts.model === 'auto'
-          ? router.resolveModel({ model: opts.model, task: isVision ? 'vision' : 'complete' })
-          : opts.model
+      const promptStr =
+        typeof opts.prompt === 'string'
+          ? opts.prompt
+          : opts.prompt
+              .map((p) => (p.type === 'text' ? p.text : ''))
+              .filter(Boolean)
+              .join('\n')
+      if (isOfflineLocalModel(opts.model)) {
+        const reply = await generateOfflineReply(promptStr)
+        return { text: reply, inputTokens: 0, outputTokens: 0 }
+      }
+      const slot: CapabilitySlot = opts.slot ?? 'chat'
+      const { effectiveModel, resolvedCapability } = await resolveAutoModel(
+        slot,
+        opts.model,
+        isVision ? 'vision' : 'complete',
+        undefined,
+        isVision,
+      )
+      if (
+        (!opts.model || opts.model === 'auto') &&
+        resolvedCapability?.tier === 'offline' &&
+        process.env.MIRA_OFFLINE_FALLBACK === '1' &&
+        !isVision
+      ) {
+        const reply = await generateOfflineReply(promptStr)
+        return { text: reply, inputTokens: 0, outputTokens: 0 }
+      }
       const lane = router.resolve({
         model: effectiveModel,
+        slot,
         task: isVision ? 'vision' : 'complete',
       })
       const gw = registry.getOrDefault(lane)
       return gw.complete({ ...opts, model: effectiveModel })
     },
-    async summarize(messages: GatewayMessage[], smallModel?: string): Promise<string> {
-      // summarize always goes to compaction lane
-      const gw = registry.getOrDefault('compaction')
-      return gw.summarize(messages, smallModel)
+    async summarize(
+      messages: GatewayMessage[],
+      smallModel?: string,
+      opts?: { slot?: CapabilitySlot },
+    ): Promise<string> {
+      const slot: CapabilitySlot = opts?.slot ?? 'compact'
+      const pinned = smallModel?.trim()
+      if (pinned && isOfflineLocalModel(pinned)) {
+        return extractiveFallback(messages)
+      }
+      let effectiveModel = pinned && pinned !== 'auto' ? pinned : undefined
+      if (!effectiveModel) {
+        const cap = await router.resolveCapability(slot)
+        if (cap.tier === 'offline' || !cap.available || !cap.model) {
+          return extractiveFallback(messages)
+        }
+        effectiveModel = cap.model
+      }
+      const lane = router.resolve({
+        model: effectiveModel,
+        slot,
+        messages,
+        task: 'summarize',
+      })
+      const gw = registry.getOrDefault(lane)
+      return gw.summarize(messages, effectiveModel)
     },
     async listModels(): Promise<Array<{ id: string; name: string; context: number }>> {
       const gw = registry.getOrDefault('default')

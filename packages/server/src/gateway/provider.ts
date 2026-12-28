@@ -61,6 +61,31 @@ export function buildRegistry(config: MiraConfig): ProviderRegistry {
       }
     }
   }
+  const DEFAULT_LOCAL_PROVIDERS: Record<string, ProviderConfig> = {
+    ollama: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'Ollama (Local)',
+      options: { baseURL: 'http://127.0.0.1:11434/v1', apiKey: '', timeout: 180_000, kind: 'ollama' },
+      models: {},
+    },
+    lmstudio: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'LM Studio (Local)',
+      options: { baseURL: 'http://127.0.0.1:1234/v1', apiKey: '', timeout: 180_000, kind: 'lmstudio' },
+      models: {},
+    },
+    vllm: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'vLLM (Local)',
+      options: { baseURL: 'http://127.0.0.1:8000/v1', apiKey: '', timeout: 180_000, kind: 'vllm' },
+      models: {},
+    },
+  }
+  for (const [id, def] of Object.entries(DEFAULT_LOCAL_PROVIDERS)) {
+    if (!providerMap[id]) {
+      providerMap[id] = def
+    }
+  }
   const routing = (
     config as MiraConfig & {
       routing?: {

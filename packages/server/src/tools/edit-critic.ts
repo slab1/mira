@@ -116,6 +116,7 @@ export async function reviewEditPreExecution(
     const smallModel = getConfig().smallModel
     const call = gateway.complete({
       model: smallModel || 'auto',
+      slot: 'classify',
       system: CRITIC_SYSTEM_PRE,
       prompt:
         `TASK:\n${clip(taskText, 1500)}\n\n` +
@@ -188,6 +189,7 @@ export async function reviewEdit(
     const smallModel = getConfig().smallModel
     const call = gateway.complete({
       model: smallModel || 'auto',
+      slot: 'classify',
       system: CRITIC_SYSTEM_POST,
       prompt:
         `TASK:\n${clip(taskText, 1500)}\n\n` +

@@ -909,8 +909,13 @@ function authHeaders(extra?: HeadersInit): HeadersInit {
   return { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...(extra || {}) }
 }
 
+const IDEMPOTENT_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const bases = getBaseUrlCandidates()
+  const method = (init?.method || 'GET').toUpperCase()
+  const hasIdempotencyKey = Boolean(new Headers(init?.headers).get('idempotency-key')?.trim())
+  const canRetryRequest = IDEMPOTENT_HTTP_METHODS.has(method) || hasIdempotencyKey
   let lastErr: unknown = null
   for (const base of bases) {
     try {
@@ -938,15 +943,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch (e) {
       if (e instanceof ApiError) throw e
       const msg = String((e as Error)?.message ?? e)
+      const isConnRefused = msg.includes('ECONNREFUSED') || msg.includes('Connection refused')
       const isConn =
         e instanceof TypeError ||
-        msg.includes('ECONNREFUSED') ||
+        isConnRefused ||
         msg.includes('Failed to fetch') ||
-        msg.includes('Connection refused') ||
         msg.includes('fetch failed')
       if (!isConn) throw e
       lastErr = e
-      if (bases.indexOf(base) < bases.length - 1) continue
+      if ((canRetryRequest || isConnRefused) && bases.indexOf(base) < bases.length - 1) continue
       throw e
     }
   }
@@ -1130,6 +1135,25 @@ export const rpc = {
         avgLatencyMs: number
       }
     }>('/dev/health'),
+  gatewayCapabilities: () =>
+    req<{
+      ok: boolean
+      fallbackOrder: Array<'cloud' | 'local' | 'offline'>
+      slots: Record<
+        string,
+        {
+          slot: string
+          tier: 'cloud' | 'local' | 'offline'
+          provider: string
+          model: string | null
+          available: boolean
+          mode: 'llm' | 'rule-based' | 'extractive' | 'keyword-fallback'
+          isRuleBasedFallback: boolean
+          source: string
+          note?: string
+        }
+      >
+    }>('/gateway/capabilities'),
 
   listSessions: () => req<Session[]>('/session'),
   createSession: (

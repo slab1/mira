@@ -11,12 +11,14 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import type { CandidateSynthesisContext, SynthesizedCandidate } from './coordinator.js'
+import type { CapabilitySlot } from '../gateway/capabilities.js'
 import { protectedWriteReason } from './apply-guard.js'
 import { isProtectedControlPlanePath } from './control-plane.js'
 
 export interface SynthesizerGateway {
   complete(opts: {
     model: string
+    slot?: CapabilitySlot
     system?: string
     prompt: string
     maxTokens?: number
@@ -136,6 +138,7 @@ export function createLlmCandidateSynthesizer(opts: SynthesizerOptions) {
     try {
       out = await opts.gateway.complete({
         model: opts.model ?? 'auto',
+        slot: 'reasoning',
         system: SYSTEM,
         prompt,
         maxTokens: 3000,

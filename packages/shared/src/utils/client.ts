@@ -44,6 +44,8 @@ export interface ReqInit extends RequestInit {
   noRetry?: boolean
 }
 
+const IDEMPOTENT_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
 /**
  * Create an HTTP client with the given options.
  */
@@ -57,21 +59,32 @@ export function createClient(options: ClientOptions) {
 
   async function req<T>(path: string, init?: ReqInit): Promise<T> {
     const retries = init?.noRetry ? 0 : maxRetries
+    const method = (init?.method || 'GET').toUpperCase()
+    const hasIdempotencyKey = Boolean(new Headers(init?.headers).get('idempotency-key')?.trim())
+    const canRetryRequest = IDEMPOTENT_HTTP_METHODS.has(method) || hasIdempotencyKey
     let lastErr: Error | null = null
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-      // Combine caller signal + timeout signal
-      const signal: AbortSignal = controller.signal
-      if (init?.signal) {
-        const caller = init.signal as AbortSignal
+      // Combine caller signal + timeout signal without leaking listeners across retries
+      let signal: AbortSignal = controller.signal
+      let onCallerAbort: (() => void) | null = null
+      const caller = init?.signal as AbortSignal | undefined
+      if (caller) {
         if (caller.aborted) {
           clearTimeout(timer)
-          controller.abort(caller.reason)
+          controller.abort((caller as AbortSignal & { reason?: unknown }).reason)
         } else {
-          caller.addEventListener('abort', () => controller.abort(caller.reason), { once: true })
+          const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any
+          if (typeof anyFn === 'function') {
+            signal = anyFn([controller.signal, caller])
+          } else {
+            onCallerAbort = () =>
+              controller.abort((caller as AbortSignal & { reason?: unknown }).reason)
+            caller.addEventListener('abort', onCallerAbort, { once: true })
+          }
         }
       }
 
@@ -83,6 +96,7 @@ export function createClient(options: ClientOptions) {
           headers: { 'Content-Type': 'application/json', ...authHeaders(init?.headers) },
         })
         clearTimeout(timer)
+        if (onCallerAbort && caller) caller.removeEventListener('abort', onCallerAbort)
 
         if (res.status === 401) {
           onUnauthorized?.()
@@ -105,6 +119,7 @@ export function createClient(options: ClientOptions) {
         return (await res.json().catch(() => ({}) as T)) as T
       } catch (e) {
         clearTimeout(timer)
+        if (onCallerAbort && caller) caller.removeEventListener('abort', onCallerAbort)
         if (e instanceof ApiError) throw e
 
         const err = e as Error
@@ -113,8 +128,8 @@ export function createClient(options: ClientOptions) {
         // Don't retry if caller aborted or if it's an abort error
         if (init?.signal?.aborted || err.name === 'AbortError') throw e
 
-        // Only retry on transient network errors (TypeError from fetch)
-        const shouldRetry = attempt < retries && err instanceof TypeError
+        // Only retry safe/idempotent requests (or those carrying an Idempotency-Key) on transient network errors
+        const shouldRetry = canRetryRequest && attempt < retries && err instanceof TypeError
         if (shouldRetry) {
           await new Promise((r) => setTimeout(r, 200 * 2 ** attempt))
           continue

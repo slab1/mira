@@ -1,5 +1,11 @@
 import { createSignal, onMount, Show, For } from 'solid-js'
-import { req, type EngineHealthReport, type SandboxStatusReport } from '../api/client'
+import {
+  api,
+  req,
+  type EngineHealthReport,
+  type GatewayCapabilitiesResponse,
+  type SandboxStatusReport,
+} from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
 import { AuditTrail } from '../components/AuditTrail'
 import { Card, SectionHeader, StatusRow } from '../components/DesignSystem'
@@ -45,6 +51,30 @@ interface EngineHealthMap {
   health: Record<string, EngineHealthReport>
 }
 
+const SLOT_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'chat', label: 'Chat' },
+  { key: 'reasoning', label: 'Reasoning' },
+  { key: 'embed', label: 'Embedding' },
+  { key: 'compact', label: 'Compaction' },
+  { key: 'classify', label: 'Classification' },
+  { key: 'extract', label: 'Extraction' },
+]
+
+function formatCapabilityMode(mode: string): string {
+  switch (mode) {
+    case 'llm':
+      return 'LLM'
+    case 'rule-based':
+      return 'Rule-based fallback'
+    case 'extractive':
+      return 'Extractive fallback'
+    case 'keyword-fallback':
+      return 'Keyword fallback'
+    default:
+      return mode
+  }
+}
+
 export default function SystemPage() {
   const [health, setHealth] = createSignal<HealthStatus | null>(null)
   const [config, setConfig] = createSignal<SystemConfig | null>(null)
@@ -52,6 +82,7 @@ export default function SystemPage() {
   const [engines, setEngines] = createSignal<EngineEntry[]>([])
   const [engineHealth, setEngineHealth] = createSignal<Record<string, EngineHealthReport>>({})
   const [sandboxStatus, setSandboxStatus] = createSignal<SandboxStatusReport | null>(null)
+  const [capabilities, setCapabilities] = createSignal<GatewayCapabilitiesResponse | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
 
@@ -59,7 +90,7 @@ export default function SystemPage() {
     setState('loading')
     setError(null)
     try {
-      const [h, c, d, engRes, healthRes, sandboxRes] = await Promise.all([
+      const [h, c, d, engRes, healthRes, sandboxRes, capRes] = await Promise.all([
         req<HealthStatus>('/health').catch(() => null),
         req<SystemConfig>('/config').catch(() => null),
         req<DashboardData>('/dashboard').catch(() => null),
@@ -73,6 +104,7 @@ export default function SystemPage() {
           health: {},
         })),
         req<SandboxStatusReport>('/sandbox/status').catch(() => null),
+        api.getGatewayCapabilities().catch(() => null),
       ])
       setHealth(
         h && typeof h === 'object' && ('status' in h || 'ok' in h || 'healthy' in h) ? h : null,
@@ -108,6 +140,7 @@ export default function SystemPage() {
             }
           : null,
       )
+      setCapabilities(capRes && typeof capRes === 'object' && capRes.slots ? capRes : null)
       if (Array.isArray(engRes?.engines)) setEngines(engRes.engines)
       const healthMap = healthRes?.health
       if (healthMap && typeof healthMap === 'object' && !Array.isArray(healthMap)) {
@@ -117,7 +150,8 @@ export default function SystemPage() {
         (h && ('status' in h || 'ok' in h || 'healthy' in h)) ||
           (c && ('model' in c || 'provider' in c)) ||
           engRes?.ok ||
-          (sandboxRes && typeof sandboxRes.preferredProvider === 'string')
+          (sandboxRes && typeof sandboxRes.preferredProvider === 'string') ||
+          Boolean(capRes?.slots)
           ? 'live'
           : 'empty',
       )
@@ -261,6 +295,76 @@ export default function SystemPage() {
               </Show>
             </Card>
           )}
+        </Show>
+
+        {/* Model Capabilities & Fallback Routing */}
+        <Show when={capabilities()}>
+          {(cap) => {
+            const installedBins = () =>
+              (cap().offlineModels?.installedRuntimes ?? [])
+                .filter((r) => r.installed)
+                .map((r) => r.id)
+            const reachableRuntimes = () =>
+              (cap().localRuntimes ?? []).filter((r) => r.reachable)
+            const hasRuleBased = () =>
+              Object.values(cap().slots ?? {}).some((slot) => slot.isRuleBasedFallback)
+            return (
+              <Card padding="16px">
+                <SectionHeader
+                  title="Model Capabilities & Routing"
+                  sub={`Priority: ${(cap().fallbackOrder ?? ['cloud', 'local', 'offline']).join(' → ')}`}
+                />
+                <Show when={hasRuleBased()}>
+                  <div
+                    style={{
+                      'margin-bottom': '8px',
+                      'font-size': 'var(--fs-xs)',
+                      color: 'var(--fg-subtle)',
+                    }}
+                  >
+                    Offline slots use built-in rule-based or extractive heuristics rather than a live language model.
+                  </div>
+                </Show>
+                <For each={SLOT_LABELS}>
+                  {(entry) => {
+                    const info = () => cap().slots?.[entry.key]
+                    return (
+                      <Show when={info()}>
+                        {(slot) => (
+                          <StatusRow
+                            label={entry.label}
+                            value={`${slot().tier} · ${slot().model ?? 'unavailable'} (${formatCapabilityMode(slot().mode)})`}
+                            ok={
+                              !slot().available
+                                ? false
+                                : slot().isRuleBasedFallback
+                                  ? undefined
+                                  : true
+                            }
+                          />
+                        )}
+                      </Show>
+                    )
+                  }}
+                </For>
+                <StatusRow
+                  label="Local Runtimes"
+                  value={
+                    reachableRuntimes().length > 0
+                      ? reachableRuntimes()
+                          .map((r) => `${r.name} (${r.modelCount})`)
+                          .join(', ')
+                      : 'None active on loopback'
+                  }
+                  ok={reachableRuntimes().length > 0 ? true : undefined}
+                />
+                <StatusRow
+                  label="Offline Runtimes & Models"
+                  value={`${installedBins().length > 0 ? installedBins().join(', ') : 'No local CLI binaries'} · ${(cap().offlineModels?.onDiskModels ?? []).length} on-disk model(s)`}
+                />
+              </Card>
+            )
+          }}
         </Show>
 
         {/* Operations Category */}

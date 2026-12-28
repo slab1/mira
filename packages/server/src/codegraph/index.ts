@@ -45,14 +45,49 @@ const RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.json']
 
 export class CodeGraph {
   private store: CodeGraphStore
+  private inFlightBuild: { root: string; promise: Promise<BuildResult> } | null = null
+  private builtRoots = new Set<string>()
 
   constructor(private deps: CodeGraphDeps = {}) {
     this.store = new CodeGraphStore(deps.db)
   }
 
+  /**
+   * Ensure the graph has been built at least once for `cwd`, sharing any
+   * in-flight startup or tool build promise so concurrent callers do not run
+   * duplicate parses or competing SQLite transactions.
+   */
+  async ensureBuilt(cwd?: string): Promise<void> {
+    const root = cwd ?? this.deps.rootDir ?? process.cwd()
+    if (this.inFlightBuild && this.inFlightBuild.root === root) {
+      await this.inFlightBuild.promise
+      return
+    }
+    if (this.stats().files > 0 || this.builtRoots.has(root)) return
+    await this.buildGraph(root)
+  }
+
   /** Full rebuild: scan project → parse → resolve imports → persist (transactional). */
   async buildGraph(cwd?: string): Promise<BuildResult> {
     const root = cwd ?? this.deps.rootDir ?? process.cwd()
+    if (this.inFlightBuild && this.inFlightBuild.root === root) {
+      return this.inFlightBuild.promise
+    }
+    const promise = this._runBuildGraph(root)
+      .then((result) => {
+        this.builtRoots.add(root)
+        return result
+      })
+      .finally(() => {
+        if (this.inFlightBuild?.promise === promise) {
+          this.inFlightBuild = null
+        }
+      })
+    this.inFlightBuild = { root, promise }
+    return promise
+  }
+
+  private async _runBuildGraph(root: string): Promise<BuildResult> {
     const started = performance.now()
     this.store.clear()
 

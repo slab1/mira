@@ -31,7 +31,7 @@ import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.
 import { sessionScopeFromDb } from '../memory/scope.js'
 import { DoomLoopDetector } from './doom-loop-detector.js'
 import { needsCompaction, compactMessages } from './compaction.js'
-import { searchKnowledge, sharedKnowledge } from '../learning/knowledge.js'
+import { sharedKnowledge } from '../learning/knowledge.js'
 import { openFindingsForContext } from '../tools/findings.js'
 import { sharedGoals } from '../strategic/goals.js'
 import { getWorkflowTrace, upsertActiveTask, updateTaskStatus } from '../learning/ledger.js'
@@ -421,13 +421,21 @@ export class SessionPrompt {
         kind: 'doom_loop',
       },
     }
-    const p = (this.deps.knowledge as unknown as { store?: (input: unknown) => Promise<unknown> })
-      ?.store
-      ? (this.deps.knowledge as unknown as { store: (input: unknown) => Promise<unknown> })
-          .store(storeInput as never)
+    const doomScope = sessionScopeFromDb(this.deps.db, input.sessionID)
+    const p = (
+      this.deps.knowledge as unknown as {
+        store?: (input: unknown, scope?: unknown) => Promise<unknown>
+      }
+    )?.store
+      ? (
+          this.deps.knowledge as unknown as {
+            store: (input: unknown, scope?: unknown) => Promise<unknown>
+          }
+        )
+          .store(storeInput as never, doomScope)
           .catch(() => {})
       : sharedKnowledge()
-          .store(storeInput as never)
+          .store(storeInput as never, doomScope)
           .catch(() => {})
     // also publish learning signal for scheduler visibility, ignore errors
     void p
@@ -2263,6 +2271,10 @@ export class SessionPrompt {
       // Enforce local provider credential check for explicit model selection or synced session model
       const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
       const requestedOffline = isOfflineLocalModel(modelOverride) || isOfflineLocalModel(model)
+      const streamSlot =
+        effectiveAgent && /architect|plan|reason|security/i.test(effectiveAgent)
+          ? ('reasoning' as const)
+          : ('chat' as const)
       let useOfflineMode = requestedOffline
       if (!useOfflineMode && hasLiveGateway) {
         const cfg = getConfig()
@@ -2320,7 +2332,14 @@ export class SessionPrompt {
           const reg = buildRegistry(cfg)
           const hasAnyConfiguredKey = reg.keys().some((key) => reg.hasKey(key))
           if (!hasAnyConfiguredKey) {
-            const cap = await resolveCapability('chat', { config: cfg, localTimeoutMs: 250 })
+            const subReg = (this.deps.registry ?? getRegistry(this.deps.gateway)) as
+              | { providersHealth?: () => Record<string, { status?: string; state?: string }> }
+              | undefined
+            const cap = await resolveCapability(streamSlot, {
+              config: cfg,
+              providersHealth: subReg?.providersHealth?.(),
+              localTimeoutMs: 250,
+            })
             if (cap.tier === 'local' && cap.available && cap.model) {
               model = cap.model
             } else if (process.env.MIRA_OFFLINE_FALLBACK === '1') {
@@ -3816,6 +3835,10 @@ export class SessionPrompt {
           lastPersistedReasoningLen = stepReasoning.length
         }
 
+        const streamSlot =
+          opts.agent && /architect|plan|reason|security/i.test(opts.agent)
+            ? ('reasoning' as const)
+            : ('chat' as const)
         const maxStreamAttempts = 5
         let streamDone = false
         for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
@@ -3825,6 +3848,7 @@ export class SessionPrompt {
           try {
             const stream = await this.deps.gateway.stream({
               model,
+              slot: streamSlot,
               messages: streamMessages,
               tools: offeredTools,
               system: effectiveSystemPrompt,
@@ -5445,18 +5469,22 @@ export class SessionPrompt {
           .join(' ') ??
         '')
       : ''
+    const memoryScope = sessionScopeFromDb(this.deps.db, sessionID)
     if (lastUserText) {
       try {
         const docs = this.deps.knowledge
           ? await this.deps.knowledge.retrieve(
               { query: lastUserText, limit: 3, verifiedOnly: opts?.verifiedMemoryOnly },
-              sessionScopeFromDb(this.deps.db, sessionID),
+              memoryScope,
             )
-          : await sharedKnowledge().retrieve({
-              query: lastUserText,
-              limit: 3,
-              verifiedOnly: opts?.verifiedMemoryOnly,
-            })
+          : await sharedKnowledge().retrieve(
+              {
+                query: lastUserText,
+                limit: 3,
+                verifiedOnly: opts?.verifiedMemoryOnly,
+              },
+              memoryScope,
+            )
         if (docs.length) {
           // Phase 4 utility-feedback: remember which memory rows entered the
           // prompt; after the turn resolves we credit/blame them on success.
@@ -5471,18 +5499,20 @@ export class SessionPrompt {
     // Doom-loop anti-patterns (HCM write-back recall): surface prior loop
     // patterns so the model avoids repeating them. Fire-and-forget safe.
     try {
+      const doomQuery = {
+        query: 'doom-loop anti-pattern avoid repeat',
+        limit: 2,
+        tier: 'semantic' as const,
+        minScore: 0.05,
+      }
       const doomDocs = this.deps.knowledge
         ? await (
             this.deps.knowledge.retrieve as (
               o: unknown,
+              s?: unknown,
             ) => Promise<Array<{ id: string; title: string; content: string; tags?: string[] }>>
-          )({
-            query: 'doom-loop anti-pattern avoid repeat',
-            limit: 2,
-            tier: 'semantic',
-            minScore: 0.05,
-          } as never)
-        : await searchKnowledge('doom-loop anti-pattern avoid repeat', 2)
+          )(doomQuery as never, memoryScope)
+        : await sharedKnowledge().retrieve(doomQuery, memoryScope)
       const loops = (doomDocs ?? []).filter(
         (d) =>
           (d.tags ?? []).some((t) => t.toLowerCase().includes('doom')) ||

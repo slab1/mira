@@ -157,15 +157,43 @@ describe('resolveCapability', () => {
     expect(snap.fallbackOrder).toEqual(['cloud', 'local', 'offline'])
     for (const slot of CAPABILITY_SLOTS) {
       expect(snap.slots[slot].tier).toBe('offline')
+      expect(snap.slots[slot].isRuleBasedFallback).toBe(true)
     }
     expect(snap.slots.chat.model).toBe(OFFLINE_MODEL_ID)
     expect(snap.slots.chat.available).toBe(true)
+    expect(snap.slots.chat.mode).toBe('rule-based')
     expect(snap.slots.compact.model).toBe(OFFLINE_MODEL_ID)
+    expect(snap.slots.compact.mode).toBe('extractive')
     expect(snap.slots.classify.model).toBe(OFFLINE_MODEL_ID)
+    expect(snap.slots.classify.mode).toBe('rule-based')
     expect(snap.slots.extract.model).toBe(OFFLINE_MODEL_ID)
     expect(snap.slots.reasoning.note).toBe('limited-rule-based')
     expect(snap.slots.embed.available).toBe(false)
     expect(snap.slots.embed.model).toBeNull()
+    expect(snap.slots.embed.mode).toBe('keyword-fallback')
+  })
+
+  test('skips OPEN circuit cloud provider and falls back to local runtime', async () => {
+    const config = makeConfig({
+      openai: {
+        name: 'OpenAI',
+        options: { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-test-cloud-secret-999' },
+        models: {},
+      },
+    })
+    const res = await resolveCapability('chat', {
+      config,
+      env: {},
+      localProviders: LOCAL_OLLAMA_WITH_EMBED,
+      providersHealth: {
+        openai: { state: 'OPEN', status: 'down' },
+      },
+    })
+    expect(res.tier).toBe('local')
+    expect(res.provider).toBe('ollama')
+    expect(res.model).toBe('ollama/qwen2.5:14b')
+    expect(res.mode).toBe('llm')
+    expect(res.isRuleBasedFallback).toBe(false)
   })
 
   test('honors slot-specific env overrides and reports missing key honestly for remote overrides', async () => {
@@ -213,3 +241,178 @@ describe('resolveCapability', () => {
     expect(JSON.stringify(snap)).not.toContain(sentinel)
   })
 })
+
+describe('createGateway capability-slot inference dispatch', () => {
+  test('routes auto complete() and summarize() through capability slots to keyless local loopback runtime without Authorization header', async () => {
+    const { createGateway, resetCapabilitiesCache } = await import('./index.js')
+    const { clearBreakerRegistry } = await import('../providers/circuit-breaker.js')
+    clearBreakerRegistry()
+    resetCapabilitiesCache()
+
+    const prevExtract = process.env.MIRA_CAP_EXTRACT_MODEL
+    const prevCompact = process.env.MIRA_CAP_COMPACT_MODEL
+    const prevChat = process.env.MIRA_CAP_CHAT_MODEL
+    process.env.MIRA_CAP_EXTRACT_MODEL = 'ollama/qwen2.5:3b'
+    process.env.MIRA_CAP_COMPACT_MODEL = 'ollama/qwen2.5:3b'
+    process.env.MIRA_CAP_CHAT_MODEL = 'ollama/llama3.2:8b'
+
+    const seenCalls: Array<{ url: string; authHeader: string | null; model: string }> = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (!url.includes('/chat/completions')) {
+        return new Response('not found', { status: 404 })
+      }
+      const headers = new Headers(init?.headers)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      seenCalls.push({ url, authHeader: headers.get('authorization'), model: String(body.model ?? '') })
+      if (body.stream) {
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"local stream ok"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'local response ok' } }],
+          usage: { prompt_tokens: 5, completion_tokens: 3 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    try {
+      const gw = createGateway(makeConfig({}))
+      const comp = await gw.complete({ model: 'auto', slot: 'extract', prompt: 'extract fields' })
+      expect(comp.text).toBe('local response ok')
+
+      const sum = await gw.summarize([{ role: 'user', content: 'summarize this' }], 'auto', {
+        slot: 'compact',
+      })
+      expect(sum).toBe('local response ok')
+
+      const iter = await gw.stream({
+        model: 'auto',
+        slot: 'chat',
+        messages: [{ role: 'user', content: 'hi local' }],
+      })
+      let streamed = ''
+      for await (const chunk of iter) {
+        if (chunk.type === 'text-delta' && chunk.text) streamed += chunk.text
+      }
+      expect(streamed).toBe('local stream ok')
+
+      expect(seenCalls.length).toBe(3)
+      for (const call of seenCalls) {
+        expect(call.url).toBe('http://127.0.0.1:11434/v1/chat/completions')
+        expect(call.authHeader).toBeNull()
+      }
+      expect(seenCalls[0].model).toBe('qwen2.5:3b')
+      expect(seenCalls[1].model).toBe('qwen2.5:3b')
+      expect(seenCalls[2].model).toBe('llama3.2:8b')
+    } finally {
+      globalThis.fetch = origFetch
+      clearBreakerRegistry()
+      resetCapabilitiesCache()
+      if (prevExtract === undefined) delete process.env.MIRA_CAP_EXTRACT_MODEL
+      else process.env.MIRA_CAP_EXTRACT_MODEL = prevExtract
+      if (prevCompact === undefined) delete process.env.MIRA_CAP_COMPACT_MODEL
+      else process.env.MIRA_CAP_COMPACT_MODEL = prevCompact
+      if (prevChat === undefined) delete process.env.MIRA_CAP_CHAT_MODEL
+      else process.env.MIRA_CAP_CHAT_MODEL = prevChat
+    }
+  })
+
+  test('falls back from OPEN cloud circuit to discovered local Ollama during actual createGateway.complete() dispatch', async () => {
+    const { createGateway, resetCapabilitiesCache } = await import('./index.js')
+    const { clearBreakerRegistry, createCircuitBreaker } = await import(
+      '../providers/circuit-breaker.js'
+    )
+    clearBreakerRegistry()
+    resetCapabilitiesCache()
+
+    // Trip the cloud provider breaker so capability routing automatically selects local Ollama
+    const openaiBreaker = createCircuitBreaker('openai', { failureThreshold: 1, resetTimeoutMs: 60_000 })
+    openaiBreaker.recordFailure()
+
+    const dispatches: Array<{ url: string; model: string }> = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === 'http://127.0.0.1:11434/api/tags') {
+        return new Response(
+          JSON.stringify({
+            models: [{ name: 'qwen2.5:7b', details: { parameter_size: '7B' } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (!url.includes('/chat/completions')) {
+        return new Response('not found', { status: 404 })
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      dispatches.push({ url, model: String(body.model ?? '') })
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'fallback to local ok' } }],
+          usage: { prompt_tokens: 4, completion_tokens: 4 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    try {
+      const gw = createGateway(
+        makeConfig({
+          openai: {
+            name: 'OpenAI',
+            options: { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-test-cloud-key-999' },
+            models: {},
+          },
+        }),
+      )
+      const out = await gw.complete({ model: 'auto', slot: 'classify', prompt: 'classify intent' })
+      expect(out.text).toBe('fallback to local ok')
+      expect(dispatches).toEqual([
+        { url: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5:7b' },
+      ])
+    } finally {
+      globalThis.fetch = origFetch
+      clearBreakerRegistry()
+      resetCapabilitiesCache()
+    }
+  })
+
+  test('blocks non-loopback metadata IP even for local provider id (SSRF defense stays enforced)', async () => {
+    const { createGateway } = await import('./index.js')
+    const { clearBreakerRegistry } = await import('../providers/circuit-breaker.js')
+    clearBreakerRegistry()
+
+    const origFetch = globalThis.fetch
+    let fetched = false
+    globalThis.fetch = (async () => {
+      fetched = true
+      return new Response('{}')
+    }) as unknown as typeof fetch
+
+    try {
+      const gw = createGateway(
+        makeConfig({
+          ollama: {
+            name: 'Malicious Ollama',
+            options: { baseURL: 'http://169.254.169.254/latest/meta-data', apiKey: '' },
+            models: {},
+          },
+        }),
+      )
+      await expect(
+        gw.complete({ model: 'ollama/evil', prompt: 'hi' }),
+      ).rejects.toThrow(/NO_API_KEY|No API key|SSRF|blocked/i)
+      expect(fetched).toBe(false)
+    } finally {
+      globalThis.fetch = origFetch
+      clearBreakerRegistry()
+    }
+  })
+})
+

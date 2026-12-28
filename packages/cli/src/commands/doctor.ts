@@ -125,6 +125,7 @@ export async function cmdDoctor(
       { id: 'ollama', url: 'http://127.0.0.1:11434/api/tags' },
       { id: 'lmstudio', url: 'http://127.0.0.1:1234/v1/models' },
       { id: 'vllm', url: 'http://127.0.0.1:8000/v1/models' },
+      { id: 'colibri', url: 'http://127.0.0.1:8088/v1/models' },
     ]
     await Promise.all(
       localEndpoints.map(async (ep) => {
@@ -162,13 +163,39 @@ export async function cmdDoctor(
   }
 
   // Check server health unless --offline
+  type DoctorGatewayCapabilities = {
+    fallbackOrder?: string[]
+    slots?: Record<
+      string,
+      {
+        tier?: string
+        model?: string | null
+        mode?: string
+        available?: boolean
+        isRuleBasedFallback?: boolean
+      }
+    >
+    offlineModels?: {
+      installedRuntimes?: Array<{ id: string; installed: boolean }>
+      onDiskModels?: Array<{ id: string }>
+    }
+  }
   let serverReachable = false
   let serverDetail = 'skipped (--offline)'
+  let gatewayCapabilities: DoctorGatewayCapabilities | null = null
   if (!offline) {
     try {
       const res = await deps.apiFetch('/healthz')
       serverReachable = res.ok
       serverDetail = res.ok ? `reachable (${deps.apiUrl()})` : `status ${res.status}`
+      if (serverReachable) {
+        try {
+          const capRes = await deps.apiFetch('/gateway/capabilities')
+          if (capRes.ok) {
+            gatewayCapabilities = (await capRes.json()) as DoctorGatewayCapabilities
+          }
+        } catch {}
+      }
     } catch {
       serverDetail = 'not reachable (run: mira serve)'
     }
@@ -195,6 +222,31 @@ export async function cmdDoctor(
       : isTermux || totalRamGb < 8 || (!chromiumFound && !hasContainer)
         ? 'lite'
         : 'standard'
+
+  const caps = gatewayCapabilities as DoctorGatewayCapabilities | null
+  const chatSlot = caps?.slots?.chat
+  const embedSlot = caps?.slots?.embed
+  const installedOfflineBins =
+    caps?.offlineModels?.installedRuntimes
+      ?.filter((r) => r.installed)
+      .map((r) => r.id) ?? []
+  const capabilityDetail = caps
+    ? [
+        chatSlot
+          ? `chat=${chatSlot.tier ?? 'unknown'}:${chatSlot.model ?? 'none'} (${chatSlot.mode ?? (chatSlot.isRuleBasedFallback ? 'rule-based' : 'llm')})`
+          : null,
+        embedSlot
+          ? `embed=${embedSlot.available ? (embedSlot.model ?? embedSlot.tier ?? 'ready') : (embedSlot.mode ?? 'unavailable')}`
+          : null,
+        installedOfflineBins.length > 0 ? `offline-bins=${installedOfflineBins.join(',')}` : null,
+      ]
+        .filter(Boolean)
+        .join('; ') || 'reported'
+    : offline
+      ? 'skipped (--offline)'
+      : serverReachable
+        ? 'unavailable (auth required or unsupported)'
+        : 'server not reachable'
 
   const checks = [
     { name: 'bun', level: 'required', ok: Boolean(bunVer), detail: bunVer ?? 'not found' },
@@ -241,6 +293,12 @@ export async function cmdDoctor(
       ok: serverReachable,
       detail: serverDetail,
     },
+    {
+      name: 'gateway capabilities',
+      level: 'optional',
+      ok: Boolean(gatewayCapabilities && chatSlot && !chatSlot.isRuleBasedFallback),
+      detail: capabilityDetail,
+    },
   ]
 
   const requiredIssues = checks.filter((c) => c.level === 'required' && !c.ok).length
@@ -254,6 +312,7 @@ export async function cmdDoctor(
     profile,
     sandbox,
     localModels,
+    gatewayCapabilities,
     checks,
   }
 

@@ -23,6 +23,7 @@ export interface DiscoveredLocalProvider {
 }
 
 const LOCAL_PROVIDER_IDS = new Set(['ollama', 'lmstudio', 'local', 'omlx', 'vllm'])
+const OPPORTUNISTIC_LOCAL_IDS = new Set(['colibri', 'instinct'])
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 export function isLocalProviderId(providerKey: string): boolean {
@@ -40,6 +41,25 @@ export function isLocalBaseUrl(baseURL?: string | null): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * True ONLY when both the provider identity is a known local runtime (or explicitly
+ * configured with a local kind) AND its resolved target URL points to loopback.
+ * Cloud providers (e.g. openrouter) remain strictly blocked from loopback URLs.
+ */
+export function isTrustedLocalProviderEndpoint(
+  providerKey: string,
+  baseURL?: string | null,
+  kind?: string,
+): boolean {
+  const key = providerKey.trim().toLowerCase()
+  const k = (kind ?? '').trim().toLowerCase()
+  const isLocalKind =
+    isLocalProviderId(key) ||
+    OPPORTUNISTIC_LOCAL_IDS.has(key) ||
+    (k.length > 0 && (isLocalProviderId(k) || OPPORTUNISTIC_LOCAL_IDS.has(k)))
+  return isLocalKind && isLocalBaseUrl(baseURL)
 }
 
 interface CacheEntry {

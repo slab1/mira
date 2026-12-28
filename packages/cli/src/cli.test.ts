@@ -273,6 +273,32 @@ describe('mira CLI basics', () => {
               headers: { 'Content-Type': 'text/markdown' },
             })
           }
+          if (url.pathname === '/gateway/capabilities') {
+            return Response.json({
+              ok: true,
+              fallbackOrder: ['cloud', 'local', 'offline'],
+              slots: {
+                chat: {
+                  tier: 'local',
+                  model: 'ollama/qwen3:8b',
+                  mode: 'llm',
+                  available: true,
+                  isRuleBasedFallback: false,
+                },
+                embed: {
+                  tier: 'offline',
+                  model: null,
+                  mode: 'keyword-fallback',
+                  available: false,
+                  isRuleBasedFallback: true,
+                },
+              },
+              offlineModels: {
+                installedRuntimes: [{ id: 'ollama', installed: true }],
+                onDiskModels: [],
+              },
+            })
+          }
           if (url.pathname === '/evolution/proposals') {
             return Response.json({
               proposals: [
@@ -285,6 +311,21 @@ describe('mira CLI basics', () => {
       })
       try {
         const base = `http://127.0.0.1:${server.port}`
+        const doctorRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'doctor',
+          '--json',
+        )
+        expect(doctorRes.code).toBe(0)
+        const doctorParsed = JSON.parse(doctorRes.out) as {
+          checks: Array<{ name: string; ok: boolean; detail: string }>
+          gatewayCapabilities?: { slots?: { chat?: { model?: string | null } } } | null
+        }
+        const capCheck = doctorParsed.checks.find((c) => c.name === 'gateway capabilities')
+        expect(capCheck?.ok).toBe(true)
+        expect(capCheck?.detail).toContain('chat=local:ollama/qwen3:8b (llm)')
+        expect(doctorParsed.gatewayCapabilities?.slots?.chat?.model).toBe('ollama/qwen3:8b')
+
         const approveRes = await runCliWithEnv(
           { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
           'evolution',

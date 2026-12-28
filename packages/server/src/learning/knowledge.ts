@@ -679,13 +679,14 @@ export class KnowledgeBase {
     const limit = opts.limit ?? 8
     const minScore = opts.minScore ?? 0.15
     const now = Date.now()
+    const effectiveScope = opts.scope ?? scope
 
     // 1. Vector score (cosine) + tag overlap + temporal decay + access bonus
     const scored: Array<MemoryEntry & { _score: number; _rawScore: number }> = []
     for (const e of this.entries.values()) {
       if (opts.tier && e.tier !== opts.tier) continue
       if (e.metadata.tombstone === 1) continue // expired — hidden from retrieval
-      if (!entryReadableBy(e, opts.scope ?? scope)) continue
+      if (!entryReadableBy(e, effectiveScope)) continue
       // §4 optional provenance gate — unset by default (flag, don't hide)
       if (opts.minConfidence !== undefined && effectiveConfidence(e, now) < opts.minConfidence)
         continue
@@ -743,7 +744,9 @@ export class KnowledgeBase {
         for (const linkId of (t.graphLinks ?? []).slice(0, 3)) {
           if (seen.has(linkId)) continue
           const n = this.entries.get(linkId)
-          if (n && n.metadata.tombstone !== 1) {
+          if (n && n.metadata.tombstone !== 1 && entryReadableBy(n, effectiveScope)) {
+            if (opts.minConfidence !== undefined && effectiveConfidence(n, now) < opts.minConfidence)
+              continue
             if (opts.verifiedOnly) {
               const cv = provenanceDimensions(n, now).claimVerification
               if (cv !== 'verified' && cv !== 'corroborated') continue
@@ -767,7 +770,13 @@ export class KnowledgeBase {
           for (const eid of ids) {
             if (seen.has(eid)) continue
             const n = this.entries.get(eid)
-            if (!n || n.metadata.tombstone === 1) continue
+            if (!n || n.metadata.tombstone === 1 || !entryReadableBy(n, effectiveScope)) continue
+            if (opts.minConfidence !== undefined && effectiveConfidence(n, now) < opts.minConfidence)
+              continue
+            if (opts.verifiedOnly) {
+              const cv = provenanceDimensions(n, now).claimVerification
+              if (cv !== 'verified' && cv !== 'corroborated') continue
+            }
             seen.add(eid)
             const nEmb = n.embedding ?? embedKeyword(n.title + ' ' + n.content)
             const raw = cosine(qEmb, nEmb) * 0.6
@@ -788,14 +797,14 @@ export class KnowledgeBase {
     // memoryController.kb.onRetrieveFromKnowledgeBase, which bridges back into
     // knowledge.retrieve() and would cause infinite async recursion).
     const memoryController = getSharedMemoryController()
-    if (memoryController && scope) {
+    if (memoryController && effectiveScope) {
       try {
         const tierFilter = opts.tier
         const mergedFileEntries: Array<MemoryEntry & { _score: number; _rawScore: number }> = []
         if (!tierFilter || tierFilter === 'episodic') {
           const episodes = await memoryController.retrieve_similar_experiences(
             opts.query,
-            scope,
+            effectiveScope,
             limit,
           )
           for (const ep of episodes) {
@@ -830,7 +839,7 @@ export class KnowledgeBase {
           }
         }
         if (!tierFilter || tierFilter === 'semantic') {
-          const facts = await memoryController.query_semantic(opts.query, scope)
+          const facts = await memoryController.query_semantic(opts.query, effectiveScope)
           for (const fact of facts.slice(0, limit)) {
             const ts = fact.timestamp ? fact.timestamp * 1000 : now
             const rawScore = fact.score ?? 0.5
@@ -864,6 +873,7 @@ export class KnowledgeBase {
         }
         if (mergedFileEntries.length) {
           for (const entry of mergedFileEntries) {
+            if (!entryReadableBy(entry, effectiveScope)) continue
             if (top.some((t) => t.id === entry.id)) continue
             top.push(entry)
           }
@@ -1029,8 +1039,8 @@ export class KnowledgeBase {
   }
 
   /** Build a cognitive packet for prompt injection (HCM-style) */
-  async buildCognitivePacket(query: string, limit = 6): Promise<string> {
-    const memories = await this.retrieve({ query, limit })
+  async buildCognitivePacket(query: string, limit = 6, scope?: MemoryScope): Promise<string> {
+    const memories = await this.retrieve({ query, limit }, scope)
     if (!memories.length) return ''
     const now = Date.now()
     // §4: provenance becomes visible — level + effective confidence + ⚠ caution
@@ -1464,6 +1474,6 @@ export function sharedKnowledge(deps?: KnowledgeBaseDeps): KnowledgeBase {
 }
 
 /** Simple helper for prompt injection */
-export async function searchKnowledge(query: string, limit = 3) {
-  return sharedKnowledge().retrieve({ query, limit })
+export async function searchKnowledge(query: string, limit = 3, scope?: MemoryScope) {
+  return sharedKnowledge().retrieve({ query, limit }, scope)
 }

@@ -436,5 +436,27 @@ export function Panel() {
     )) as { impactedProdFiles: Array<{ file: string }> }
     expect(impactOut.impactedProdFiles.map((e) => e.file)).toEqual(['src/b.ts', 'src/c.ts'])
   })
+
+  test('startup buildGraph and lazy ensureCodeGraphBuilt share one in-flight build and readiness state', async () => {
+    const { ensureCodeGraphBuilt } = await import('../tools/codegraph.js')
+    const { graph } = makeGraph()
+    let runCount = 0
+    const origRun = (graph as unknown as { _runBuildGraph: (r: string) => Promise<unknown> })._runBuildGraph.bind(graph)
+    ;(graph as unknown as { _runBuildGraph: (r: string) => Promise<unknown> })._runBuildGraph = async (
+      r: string,
+    ) => {
+      runCount += 1
+      return origRun(r)
+    }
+
+    const pStartup = graph.buildGraph(dir)
+    const pTool = ensureCodeGraphBuilt(graph, dir)
+    const [res] = await Promise.all([pStartup, pTool])
+    expect(runCount).toBe(1)
+    expect((res as { files: number }).files).toBe(3)
+
+    await ensureCodeGraphBuilt(graph, dir)
+    expect(runCount).toBe(1)
+  })
 })
 

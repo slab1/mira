@@ -43,6 +43,25 @@ describe('detectLocalRuntimes', () => {
     expect(byId['llama-server']).toBe(false)
     expect(byId.vllm).toBe(false)
   })
+
+  test('detects Windows .exe and .cmd runtimes via PATHEXT including quoted PATH entries', () => {
+    const binDir1 = makeTempDir()
+    const binDir2 = makeTempDir()
+    writeFileSync(join(binDir1, 'ollama.exe'), 'MZ')
+    writeFileSync(join(binDir2, 'coli.cmd'), '@echo off\n')
+
+    const runtimes = detectLocalRuntimes(
+      {
+        PATH: `${binDir1};"${binDir2}"`,
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+      },
+      { platform: 'win32' },
+    )
+    const byId = Object.fromEntries(runtimes.map((r) => [r.id, r.installed]))
+    expect(byId.ollama).toBe(true)
+    expect(byId.colibri).toBe(true)
+    expect(byId['llama-server']).toBe(false)
+  })
 })
 
 describe('scanOfflineModelFiles', () => {

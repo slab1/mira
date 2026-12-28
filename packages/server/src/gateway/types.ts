@@ -4,6 +4,7 @@
 
 import type { z } from 'zod'
 import type { JsonValue } from '../types/index.js'
+import type { CapabilitySlot, ResolvedCapability } from './capabilities.js'
 
 export type ChunkUsage = {
   inputTokens?: number
@@ -60,6 +61,7 @@ export interface GatewayMessage {
 
 export interface StreamOptions {
   model: string
+  slot?: CapabilitySlot
   messages: Array<GatewayMessage>
   tools?: Record<string, { description: string; parameters: z.ZodTypeAny }>
   system?: string
@@ -86,11 +88,18 @@ export interface Gateway {
   stream(opts: StreamOptions): Promise<AsyncIterable<GatewayChunk>>
   complete(opts: {
     model: string
+    slot?: CapabilitySlot
     system?: string
     prompt: string | GatewayContentPart[]
     maxTokens?: number
+    sessionID?: string
   }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }>
-  summarize(messages: GatewayMessage[], smallModel?: string): Promise<string>
+  summarize(
+    messages: GatewayMessage[],
+    smallModel?: string,
+    opts?: { slot?: CapabilitySlot },
+  ): Promise<string>
   listModels(): Promise<Array<{ id: string; name: string; context: number }>>
   stats(): GatewayStats
+  resolveCapability?(slot: CapabilitySlot): Promise<ResolvedCapability>
 }

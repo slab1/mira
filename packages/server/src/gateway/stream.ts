@@ -65,9 +65,10 @@ export async function liveOpenAIStream(ctx: {
   headers?: Record<string, string>
   timeout?: number
   modelID: string
+  allowKeylessLocal?: boolean
   opts: StreamOptions
 }): Promise<AsyncIterable<GatewayChunk>> {
-  const { baseURL, apiKey, headers, timeout, modelID, opts } = ctx
+  const { baseURL, apiKey, headers, timeout, modelID, allowKeylessLocal, opts } = ctx
 
   const isClaude = /claude|anthropic/i.test(modelID)
   const claudeCacheEntry: Record<string, JsonValue> = opts.system
@@ -223,8 +224,9 @@ export async function liveOpenAIStream(ctx: {
   const combinedSignal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal
 
   // SSRF protection: validate the full URL against private ranges before fetch
+  // (explicit loopback local runtimes like Ollama/LM Studio/Colibri are trusted locally)
   const fetchUrl = chatCompletionsUrl(baseURL)
-  const ssrfBlock = isBlockedFetchUrl(fetchUrl)
+  const ssrfBlock = allowKeylessLocal ? null : isBlockedFetchUrl(fetchUrl)
   if (ssrfBlock) {
     throw new ProviderError({
       message: `Gateway SSRF blocked: ${ssrfBlock}`,
@@ -236,11 +238,14 @@ export async function liveOpenAIStream(ctx: {
 
   let res: Response
   try {
+    const authHeader: Record<string, string> = apiKey.trim()
+      ? { Authorization: `Bearer ${apiKey}` }
+      : {}
     res = await fetch(fetchUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+        ...authHeader,
         'HTTP-Referer': 'https://mira.ai',
         'X-Title': 'Mira',
         ...headers,

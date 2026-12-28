@@ -25,6 +25,7 @@ import {
 import { priceFor } from './pricing.js'
 import { RateLimiter } from './rate-limiter.js'
 import { createCircuitBreaker } from './circuit-breaker.js'
+import { isTrustedLocalProviderEndpoint } from '../gateway/models.js'
 
 // ── Capability → ordered fallback chain (best → cheapest) ─────────────────
 
@@ -222,7 +223,8 @@ export class ProviderRegistry {
     const apiKey =
       ring?.current || expandApiKey(cfg.options.apiKey as string | string[], providerKey)[0] || ''
 
-    if (!apiKey) {
+    const allowKeylessLocal = isTrustedLocalProviderEndpoint(providerKey, baseURL, kind)
+    if (!apiKey && !allowKeylessLocal) {
       throw new ProviderError({
         message: `No API key configured for provider "${providerKey}" (model "${modelStr}")`,
         code: 'NO_API_KEY',

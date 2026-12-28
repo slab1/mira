@@ -54,12 +54,15 @@ if [ "${MIRA_SKIP_DISK_CHECK:-0}" != "1" ]; then
 fi
 
 # --- sanitize script & npm-style args for Bun ---
+FORCE_INSTALL=0
 SANITIZED_ARGS=()
 for arg in "$@"; do
   if [[ "$arg" == "--skip-browsers" ]]; then
     SKIP_BROWSERS=1
   elif [[ "$arg" == "--with-system" ]]; then
     INSTALL_SYSTEM_TOOLS=1
+  elif [[ "$arg" == "--force" ]]; then
+    FORCE_INSTALL=1
   elif [[ "$arg" == --production=false* ]] || [[ "$arg" == --production=no* ]]; then
     continue
   elif [[ "$arg" == --production=true* ]] || [[ "$arg" == --production=yes* ]]; then
@@ -96,12 +99,47 @@ if [ "${MIRA_NO_AUTOPROVISION:-0}" != "1" ] && [ "$INSTALL_SYSTEM_TOOLS" = "1" ]
   fi
 fi
 
-# --- install (exactly one backend flag; sanitized extra args appended) ---
+# --- short-circuit if node_modules already matches lockfile + manifests and passes integrity check ---
 cd "$REPO_DIR"
-if [ -n "$BACKEND" ]; then
-  bun install --backend="$BACKEND" "${SANITIZED_ARGS[@]}"
-else
-  bun install "${SANITIZED_ARGS[@]}"
+STAMP_FILE="$REPO_DIR/node_modules/.mira-install.stamp"
+LOCK_HASH="$(
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
+    const h = crypto.createHash("sha256");
+    const files = ["bun.lock", "package.json", "bunfig.toml"];
+    const pkgsDir = "packages";
+    if (fs.existsSync(pkgsDir)) {
+      for (const entry of fs.readdirSync(pkgsDir).sort()) {
+        const p = path.join(pkgsDir, entry, "package.json");
+        if (fs.existsSync(p)) files.push(p);
+      }
+    }
+    for (const f of files) {
+      h.update(f + "\0");
+      if (fs.existsSync(f)) h.update(fs.readFileSync(f));
+    }
+    process.stdout.write(h.digest("hex"));
+  ' 2>/dev/null || true
+)"
+
+SKIP_BUN_INSTALL=0
+if [ "$FORCE_INSTALL" != "1" ] && [ "${#SANITIZED_ARGS[@]}" -eq 0 ] && [ -n "$LOCK_HASH" ] && [ -f "$STAMP_FILE" ]; then
+  CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+  if [ "$CURRENT_STAMP" = "$LOCK_HASH" ] && node scripts/verify-install.js >/dev/null 2>&1; then
+    SKIP_BUN_INSTALL=1
+    echo "install.sh: dependencies up to date and verified (pass --force to reinstall)."
+  fi
+fi
+
+# --- install (exactly one backend flag; sanitized extra args appended) ---
+if [ "$SKIP_BUN_INSTALL" != "1" ]; then
+  if [ -n "$BACKEND" ]; then
+    bun install --backend="$BACKEND" "${SANITIZED_ARGS[@]}"
+  else
+    bun install "${SANITIZED_ARGS[@]}"
+  fi
 fi
 
 # --- ensure Playwright Chromium is provisioned for browser tool capacity ---
@@ -122,3 +160,6 @@ fi
 
 # --- verify integrity + runtime readiness matrix ---
 node scripts/verify-install.js
+if [ -n "$LOCK_HASH" ] && [ -d "$REPO_DIR/node_modules" ]; then
+  printf '%s' "$LOCK_HASH" > "$STAMP_FILE" 2>/dev/null || true
+fi

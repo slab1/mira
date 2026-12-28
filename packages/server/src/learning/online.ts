@@ -310,7 +310,8 @@ export class OnlineLearner {
 For each insight return JSON: { summary, pattern, tags: string[], relevance: 0..1 }.
 Docs:\n${docs.map((d, i) => `## Doc ${i + 1}: ${d.title} (${d.url})\n${d.markdown.slice(0, 4000)}`).join('\n\n')}`
       const out = await gateway.complete({
-        model: 'openrouter/deepseek/deepseek-v3.2-exp',
+        model: 'auto',
+        slot: 'extract',
         prompt,
         maxTokens: 2000,
       })

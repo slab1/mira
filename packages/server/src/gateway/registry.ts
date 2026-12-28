@@ -116,12 +116,12 @@ export class SubgatewayRegistry {
         }
       case 'local':
         return {
-          provider: 'anthropic',
+          provider: 'ollama',
           model: config.model,
           fallback: [],
           rateLimit: { rps: 10, burst: 20 },
           retry: { maxAttempts: 2, baseMs: 500, maxMs: 5_000 },
-          timeout: 30_000,
+          timeout: 180_000,
           circuitBreaker: { failureThreshold: 3, resetTimeoutMs: 10_000 },
         }
       default:

@@ -20,7 +20,7 @@ import {
 import { liveOpenAIStream } from './stream.js'
 import { backoffWithJitter, parseRetryAfter } from './retry.js'
 import { summarizeWithFallback, extractiveFallback } from './summarize.js'
-import { listModels as listModelsWithCache } from './models.js'
+import { listModels as listModelsWithCache, isTrustedLocalProviderEndpoint } from './models.js'
 import { buildRegistry } from './provider.js'
 import { TokenBucket } from './rate-limiter.js'
 import { SubgatewayStatsCollector } from './stats.js'
@@ -667,12 +667,19 @@ export class Subgateway implements Gateway {
         // fall through to the next candidate rather than failing outright
         continue
       }
+      const allowKeylessLocal = isTrustedLocalProviderEndpoint(
+        cand.providerKey,
+        cand.baseURL,
+        cand.kind,
+      )
       const allKeys = this.registry.getAllKeys(cand.providerKey)
-      const keysToTry = allKeys.length ? allKeys : [cand.apiKey]
+      const rawKeys = allKeys.length ? allKeys : [cand.apiKey]
+      const keysToTry =
+        allowKeylessLocal && rawKeys.every((k) => !isValidApiKey(k)) ? [''] : rawKeys
       // Try each key with retries before moving to next candidate
       let candidateFailed = false
       for (const key of keysToTry) {
-        if (!isValidApiKey(key)) {
+        if (!allowKeylessLocal && !isValidApiKey(key)) {
           lastError = new SubgatewayError({
             message: `No API key configured for provider "${cand.providerKey}" (model "${opts.model}") lane "${this.lane}"`,
             code: 'NO_API_KEY',
@@ -701,6 +708,7 @@ export class Subgateway implements Gateway {
               headers: cand.headers,
               timeout: laneTimeout ?? cand.timeout ?? timeout,
               modelID: cand.modelID,
+              allowKeylessLocal,
               opts,
             })
             this.recordSuccess()
@@ -1089,7 +1097,12 @@ export class Subgateway implements Gateway {
 
     let lastError: Error | null = null
     for (const resolved of candidates) {
-      if (!isValidApiKey(resolved.apiKey)) {
+      const allowKeylessLocal = isTrustedLocalProviderEndpoint(
+        resolved.providerKey,
+        resolved.baseURL,
+        resolved.kind,
+      )
+      if (!allowKeylessLocal && !isValidApiKey(resolved.apiKey)) {
         lastError = new SubgatewayError({
           message: `No API key configured for provider "${resolved.providerKey}" lane "${this.lane}"`,
           code: 'NO_API_KEY',
@@ -1110,13 +1123,15 @@ export class Subgateway implements Gateway {
         continue
       }
       const allKeys = this.registry.getAllKeys(resolved.providerKey)
-      const keysToTry = allKeys.length ? allKeys : [resolved.apiKey]
+      const rawKeys = allKeys.length ? allKeys : [resolved.apiKey]
+      const keysToTry =
+        allowKeylessLocal && rawKeys.every((k) => !isValidApiKey(k)) ? [''] : rawKeys
       const timeout = this.subConfig.timeout ?? resolved.timeout
       for (const key of keysToTry) {
-        if (!isValidApiKey(key)) continue
+        if (!allowKeylessLocal && !isValidApiKey(key)) continue
         try {
           const fetchUrl = chatCompletionsUrl(resolved.baseURL)
-          const ssrfBlock = isBlockedFetchUrl(fetchUrl)
+          const ssrfBlock = allowKeylessLocal ? null : isBlockedFetchUrl(fetchUrl)
           if (ssrfBlock) {
             throw new SubgatewayError({
               message: `Gateway SSRF blocked: ${ssrfBlock}`,
@@ -1140,12 +1155,15 @@ export class Subgateway implements Gateway {
             else if (res?.body) void res.body.cancel().catch(() => {})
           }, timeout)
           try {
+            const authHeader: Record<string, string> = key.trim()
+              ? { Authorization: `Bearer ${key}` }
+              : {}
             res = await Promise.race([
               fetch(fetchUrl, {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  Authorization: `Bearer ${key}`,
+                  ...authHeader,
                   'HTTP-Referer': 'https://mira.ai',
                   'X-Title': 'Mira',
                   ...resolved.headers,
@@ -1294,7 +1312,12 @@ export class Subgateway implements Gateway {
         lane: this.lane,
       })
     }
-    if (!resolved.apiKey) {
+    const allowKeylessLocal = isTrustedLocalProviderEndpoint(
+      resolved.providerKey,
+      resolved.baseURL,
+      resolved.kind,
+    )
+    if (!resolved.apiKey && !allowKeylessLocal) {
       console.warn(
         `[subgateway:${this.lane}] summarize: no API key for ${resolved.providerKey}, using extractive fallback`,
       )

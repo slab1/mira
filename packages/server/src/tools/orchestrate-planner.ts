@@ -305,7 +305,7 @@ export async function planDAG(
     : basePrompt
   let text: string
   try {
-    const res = await gateway.complete({ model, prompt, maxTokens: 4000 })
+    const res = await gateway.complete({ model, slot: 'reasoning', prompt, maxTokens: 4000 })
     text = res.text
   } catch (e) {
     return {
