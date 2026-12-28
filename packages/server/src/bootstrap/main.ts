@@ -1350,13 +1350,14 @@ async function main() {
       }
     }
     const resolveColibriBaseURL = (): string => {
+      const fallback = process.env.COLI_BASE_URL?.trim() || 'http://127.0.0.1:8088/v1'
       try {
         const raw = (
           getConfig() as unknown as { provider?: { colibri?: { options?: { baseURL?: string } } } }
         ).provider?.colibri?.options?.baseURL
-        return raw?.trim() || 'http://127.0.0.1:8000/v1'
+        return process.env.COLI_BASE_URL?.trim() || raw?.trim() || fallback
       } catch {
-        return 'http://127.0.0.1:8000/v1'
+        return fallback
       }
     }
     engineRegistry.register(new AgentEngine())

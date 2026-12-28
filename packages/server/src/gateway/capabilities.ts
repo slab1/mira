@@ -1,0 +1,479 @@
+/**
+ * Gateway — Capability-Slot Routing Contract (Phase 1)
+ *
+ * Decouples callers from specific model vendors/providers by mapping work to
+ * abstract capability slots:
+ *   - chat       — interactive conversation and tool orchestration
+ *   - reasoning  — complex planning, architecture, and debugging
+ *   - embed      — semantic vectors (returns unavailable + keyword fallback when offline)
+ *   - compact    — transcript/context summarization and compaction
+ *   - classify   — fast intent/risk/relevance classification
+ *   - extract    — structured field/entity extraction
+ *
+ * Each slot resolves through a unified fallback chain (default:
+ * `cloud -> local -> offline`, overridable via `MIRA_FALLBACK_ORDER`).
+ *
+ * Honesty & secret-safety rules:
+ *   - Never exposes, logs, or returns API keys, tokens, or auth headers.
+ *   - Never reports a remote cloud slot available without a valid API key.
+ *   - Never pretends a chat model is an embedder when no embedding model exists.
+ */
+
+import type { MiraConfig } from '../types/index.js'
+import { expandEnv, isValidApiKey } from '../providers/auth.js'
+import {
+  discoverLocalProviders,
+  isLocalBaseUrl,
+  isLocalProviderId,
+  type DiscoveredLocalProvider,
+} from './models.js'
+import {
+  detectOfflineModels,
+  resetOfflineModelCache,
+  type OfflineInventory,
+} from './offline-models.js'
+
+export const CAPABILITY_SLOTS = [
+  'chat',
+  'reasoning',
+  'embed',
+  'compact',
+  'classify',
+  'extract',
+] as const
+
+export type CapabilitySlot = (typeof CAPABILITY_SLOTS)[number]
+
+export const FALLBACK_TIERS = ['cloud', 'local', 'offline'] as const
+export type FallbackTier = (typeof FALLBACK_TIERS)[number]
+
+export const DEFAULT_FALLBACK_ORDER: readonly FallbackTier[] = ['cloud', 'local', 'offline']
+export const OFFLINE_MODEL_ID = 'offline/mira-local'
+
+const OPPORTUNISTIC_LOCAL_IDS = new Set(['colibri', 'instinct'])
+const EMBED_MODEL_RE = /embed|bge|e5-|nomic|mxbai|snowflake|gte-|jina-embed/i
+const SMALL_MODEL_RE = /flash|mini|haiku|small|bolt|lite|instant|nano|\be4b\b|\b[1-8]b\b/i
+
+const SLOT_ENV_KEYS: Record<CapabilitySlot, readonly string[]> = {
+  chat: ['MIRA_CAP_CHAT_MODEL'],
+  reasoning: ['MIRA_CAP_REASONING_MODEL'],
+  embed: ['MIRA_CAP_EMBED_MODEL', 'MIRA_EMBEDDING_MODEL'],
+  compact: ['MIRA_CAP_COMPACT_MODEL', 'MIRA_SMALL_MODEL'],
+  classify: ['MIRA_CAP_CLASSIFY_MODEL'],
+  extract: ['MIRA_CAP_EXTRACT_MODEL'],
+}
+
+const CLOUD_PROVIDER_PRIORITY = [
+  'nvidia',
+  'anthropic',
+  'openai',
+  'google',
+  'openrouter',
+  'deepseek',
+] as const
+
+const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = {
+  nvidia: {
+    chat: 'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+    reasoning: 'nvidia/nvidia/nemotron-3-ultra-550b-a55b',
+    embed: 'nvidia/nvidia/nv-embedqa-e5-v5',
+    compact: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
+    classify: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
+    extract: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
+  },
+  anthropic: {
+    chat: 'anthropic/claude-sonnet-4',
+    reasoning: 'anthropic/claude-sonnet-4',
+    compact: 'anthropic/claude-3-5-haiku-20241022',
+    classify: 'anthropic/claude-3-5-haiku-20241022',
+    extract: 'anthropic/claude-3-5-haiku-20241022',
+  },
+  openai: {
+    chat: 'openai/gpt-4o-mini',
+    reasoning: 'openai/gpt-4o',
+    embed: 'openai/text-embedding-3-small',
+    compact: 'openai/gpt-4o-mini',
+    classify: 'openai/gpt-4o-mini',
+    extract: 'openai/gpt-4o-mini',
+  },
+  google: {
+    chat: 'google/gemini-2.5-flash',
+    reasoning: 'google/gemini-2.5-pro',
+    embed: 'google/text-embedding-004',
+    compact: 'google/gemini-2.5-flash-lite',
+    classify: 'google/gemini-2.5-flash-lite',
+    extract: 'google/gemini-2.5-flash-lite',
+  },
+  openrouter: {
+    chat: 'openrouter/anthropic/claude-sonnet-4',
+    reasoning: 'openrouter/anthropic/claude-sonnet-4',
+    embed: 'openrouter/openai/text-embedding-3-small',
+    compact: 'openrouter/google/gemini-2.5-flash-lite',
+    classify: 'openrouter/google/gemini-2.5-flash-lite',
+    extract: 'openrouter/google/gemini-2.5-flash-lite',
+  },
+  deepseek: {
+    chat: 'deepseek/deepseek-chat',
+    reasoning: 'deepseek/deepseek-reasoner',
+    compact: 'deepseek/deepseek-chat',
+    classify: 'deepseek/deepseek-chat',
+    extract: 'deepseek/deepseek-chat',
+  },
+}
+
+export interface CapabilityCandidate {
+  tier: FallbackTier
+  provider: string
+  model: string | null
+  available: boolean
+  reason?: string
+}
+
+export interface ResolvedCapability {
+  slot: CapabilitySlot
+  tier: FallbackTier
+  provider: string
+  model: string | null
+  available: boolean
+  source: 'env' | 'cloud' | 'local' | 'offline'
+  note?: string
+  fallbackOrder: FallbackTier[]
+  candidates: CapabilityCandidate[]
+}
+
+export interface CapabilitiesSnapshot {
+  ok: true
+  fallbackOrder: FallbackTier[]
+  localRuntimes: Array<{
+    id: string
+    name: string
+    baseURL: string
+    reachable: boolean
+    modelCount: number
+  }>
+  offlineModels: OfflineInventory
+  slots: Record<CapabilitySlot, ResolvedCapability>
+  timestamp: number
+}
+
+export interface CapabilityDeps {
+  config: MiraConfig
+  env?: Record<string, string | undefined>
+  /** Pre-discovered local runtimes (used by tests to avoid loopback network calls). */
+  localProviders?: DiscoveredLocalProvider[]
+  /** Pre-scanned offline model inventory (used by tests to avoid filesystem scans). */
+  offlineInventory?: OfflineInventory
+  /** Timeout for loopback local discovery when `localProviders` is omitted. */
+  localTimeoutMs?: number
+}
+
+/** Parse `MIRA_FALLBACK_ORDER` (comma-separated tiers), defaulting to `cloud -> local -> offline`. */
+export function parseFallbackOrder(raw?: string | null): FallbackTier[] {
+  const value = (raw ?? '').trim()
+  if (!value) return [...DEFAULT_FALLBACK_ORDER]
+  const seen = new Set<FallbackTier>()
+  const out: FallbackTier[] = []
+  for (const part of value.split(',')) {
+    const tier = part.trim().toLowerCase() as FallbackTier
+    if ((FALLBACK_TIERS as readonly string[]).includes(tier) && !seen.has(tier)) {
+      seen.add(tier)
+      out.push(tier)
+    }
+  }
+  return out.length > 0 ? out : [...DEFAULT_FALLBACK_ORDER]
+}
+
+function providerIdFromModel(modelId: string): string {
+  const idx = modelId.indexOf('/')
+  return (idx > 0 ? modelId.slice(0, idx) : '').trim().toLowerCase()
+}
+
+function resolveRawApiKey(rawKey: unknown): string {
+  if (Array.isArray(rawKey)) {
+    for (const item of rawKey) {
+      if (typeof item === 'string') {
+        const expanded = expandEnv(item)
+        if (isValidApiKey(expanded)) return expanded
+      }
+    }
+    return ''
+  }
+  return typeof rawKey === 'string' ? expandEnv(rawKey) : ''
+}
+
+function isKeyedProvider(config: MiraConfig, providerId: string): boolean {
+  const key = providerId.toLowerCase()
+  const entry = Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === key)?.[1]
+  if (!entry) return false
+  return isValidApiKey(resolveRawApiKey(entry.options?.apiKey))
+}
+
+function isConfiguredLocalProvider(config: MiraConfig, providerId: string): boolean {
+  const key = providerId.toLowerCase()
+  if (isLocalProviderId(key) || OPPORTUNISTIC_LOCAL_IDS.has(key)) return true
+  const entry = Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === key)?.[1]
+  return Boolean(entry?.options?.baseURL && isLocalBaseUrl(entry.options.baseURL))
+}
+
+/** Classify a model id into `offline`, `local`, or `cloud`. */
+export function tierForModelId(modelId: string, config?: MiraConfig): FallbackTier {
+  const id = modelId.trim()
+  const provider = providerIdFromModel(id)
+  if (provider === 'offline' || id.toLowerCase() === OFFLINE_MODEL_ID) return 'offline'
+  if (isLocalProviderId(provider) || OPPORTUNISTIC_LOCAL_IDS.has(provider)) return 'local'
+  if (config) {
+    const entry = Object.entries(config.provider ?? {}).find(
+      ([k]) => k.toLowerCase() === provider,
+    )?.[1]
+    if (entry?.options?.baseURL && isLocalBaseUrl(entry.options.baseURL)) return 'local'
+  }
+  return 'cloud'
+}
+
+function envOverrideForSlot(
+  slot: CapabilitySlot,
+  env: Record<string, string | undefined>,
+): string | null {
+  for (const key of SLOT_ENV_KEYS[slot]) {
+    const val = (env[key] ?? '').trim()
+    if (val) return val
+  }
+  return null
+}
+
+function findCloudCandidate(slot: CapabilitySlot, config: MiraConfig): CapabilityCandidate | null {
+  const configuredKeys = new Set<string>()
+  for (const [rawKey, entry] of Object.entries(config.provider ?? {})) {
+    const key = rawKey.toLowerCase()
+    if (isConfiguredLocalProvider(config, key)) continue
+    if (isValidApiKey(resolveRawApiKey(entry.options?.apiKey))) {
+      configuredKeys.add(key)
+    }
+  }
+
+  for (const p of CLOUD_PROVIDER_PRIORITY) {
+    if (!configuredKeys.has(p)) continue
+    const model = CLOUD_DEFAULTS[p]?.[slot]
+    if (model) {
+      return { tier: 'cloud', provider: p, model, available: true }
+    }
+  }
+
+  // Fallback to any other keyed cloud provider that lists a model.
+  for (const [rawKey, entry] of Object.entries(config.provider ?? {})) {
+    const key = rawKey.toLowerCase()
+    if (!configuredKeys.has(key)) continue
+    const modelIds = Object.keys(entry.models ?? {})
+    if (modelIds.length === 0) continue
+    if (slot === 'embed') {
+      const embedModel = modelIds.find((m) => EMBED_MODEL_RE.test(m))
+      if (!embedModel) continue
+      const fullId = embedModel.startsWith(`${key}/`) ? embedModel : `${key}/${embedModel}`
+      return { tier: 'cloud', provider: key, model: fullId, available: true }
+    }
+    const chosen =
+      slot === 'compact' || slot === 'classify' || slot === 'extract'
+        ? (modelIds.find((m) => SMALL_MODEL_RE.test(m)) ?? modelIds[0])
+        : modelIds[0]
+    const fullId = chosen.startsWith(`${key}/`) ? chosen : `${key}/${chosen}`
+    return { tier: 'cloud', provider: key, model: fullId, available: true }
+  }
+
+  return null
+}
+
+function findLocalCandidate(
+  slot: CapabilitySlot,
+  localProviders: DiscoveredLocalProvider[],
+): CapabilityCandidate | null {
+  const reachable = localProviders.filter((p) => p.reachable && p.models.length > 0)
+  for (const rt of reachable) {
+    if (slot === 'embed') {
+      const embedModel = rt.models.find((m) => EMBED_MODEL_RE.test(m.id) || EMBED_MODEL_RE.test(m.name))
+      if (embedModel) {
+        return {
+          tier: 'local',
+          provider: rt.id,
+          model: embedModel.id,
+          available: true,
+        }
+      }
+      continue
+    }
+    const nonEmbed = rt.models.filter((m) => !EMBED_MODEL_RE.test(m.id))
+    const pool = nonEmbed.length > 0 ? nonEmbed : rt.models
+    const picked =
+      slot === 'compact' || slot === 'classify' || slot === 'extract'
+        ? (pool.find((m) => SMALL_MODEL_RE.test(m.id) || SMALL_MODEL_RE.test(m.name)) ?? pool[0])
+        : pool[0]
+    if (picked) {
+      return {
+        tier: 'local',
+        provider: rt.id,
+        model: picked.id,
+        available: true,
+      }
+    }
+  }
+  return null
+}
+
+function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
+  if (slot === 'embed') {
+    return {
+      tier: 'offline',
+      provider: 'offline',
+      model: null,
+      available: false,
+      reason: 'keyword-fallback',
+    }
+  }
+  return {
+    tier: 'offline',
+    provider: 'offline',
+    model: OFFLINE_MODEL_ID,
+    available: true,
+    ...(slot === 'reasoning' ? { reason: 'limited-rule-based' } : {}),
+  }
+}
+
+let cachedLocalProviders: { value: DiscoveredLocalProvider[]; expiresAt: number } | null = null
+const LOCAL_CACHE_TTL_MS = 5_000
+
+async function getLocalProviders(deps: CapabilityDeps): Promise<DiscoveredLocalProvider[]> {
+  if (deps.localProviders !== undefined) return deps.localProviders
+  const now = Date.now()
+  if (cachedLocalProviders && now < cachedLocalProviders.expiresAt) {
+    return cachedLocalProviders.value
+  }
+  const value = await discoverLocalProviders({ timeoutMs: deps.localTimeoutMs ?? 400 })
+  cachedLocalProviders = { value, expiresAt: now + LOCAL_CACHE_TTL_MS }
+  return value
+}
+
+/** Resolve one capability slot against the configured fallback order. */
+export async function resolveCapability(
+  slot: CapabilitySlot,
+  deps: CapabilityDeps,
+): Promise<ResolvedCapability> {
+  const env = deps.env ?? process.env
+  const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
+  const localProviders = await getLocalProviders(deps)
+  return resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder)
+}
+
+function resolveCapabilitySync(
+  slot: CapabilitySlot,
+  config: MiraConfig,
+  localProviders: DiscoveredLocalProvider[],
+  env: Record<string, string | undefined>,
+  fallbackOrder: FallbackTier[],
+): ResolvedCapability {
+  const candidates: CapabilityCandidate[] = []
+
+  // Build ordered tier candidates first so callers can inspect the full chain.
+  for (const tier of fallbackOrder) {
+    if (tier === 'cloud') {
+      const c = findCloudCandidate(slot, config)
+      candidates.push(
+        c ?? {
+          tier: 'cloud',
+          provider: 'none',
+          model: null,
+          available: false,
+          reason: 'no-configured-key',
+        },
+      )
+    } else if (tier === 'local') {
+      const l = findLocalCandidate(slot, localProviders)
+      candidates.push(
+        l ?? {
+          tier: 'local',
+          provider: 'none',
+          model: null,
+          available: false,
+          reason:
+            slot === 'embed' ? 'no-local-embedding-model' : 'no-reachable-local-runtime',
+        },
+      )
+    } else {
+      candidates.push(offlineCandidate(slot))
+    }
+  }
+
+  // Explicit env override takes precedence when configured.
+  const override = envOverrideForSlot(slot, env)
+  if (override) {
+    const tier = tierForModelId(override, config)
+    const provider = providerIdFromModel(override) || (tier === 'offline' ? 'offline' : 'unknown')
+    const available =
+      tier === 'offline' || tier === 'local' ? true : isKeyedProvider(config, provider)
+    const overrideCandidate: CapabilityCandidate = {
+      tier,
+      provider,
+      model: override,
+      available,
+      ...(available ? {} : { reason: 'missing-api-key' }),
+    }
+    return {
+      slot,
+      tier,
+      provider,
+      model: available ? override : null,
+      available,
+      source: 'env',
+      ...(!available ? { note: 'explicit-override-missing-key' } : {}),
+      fallbackOrder,
+      candidates: [overrideCandidate, ...candidates],
+    }
+  }
+
+  // Otherwise pick the first available candidate in `fallbackOrder`.
+  const winner = candidates.find((c) => c.available) ?? candidates[candidates.length - 1]
+  return {
+    slot,
+    tier: winner.tier,
+    provider: winner.provider,
+    model: winner.model,
+    available: winner.available,
+    source: winner.tier,
+    ...(winner.reason ? { note: winner.reason } : {}),
+    fallbackOrder,
+    candidates,
+  }
+}
+
+/** Return a secret-free snapshot of all capability slots and local runtime reachability. */
+export async function describeCapabilities(deps: CapabilityDeps): Promise<CapabilitiesSnapshot> {
+  const env = deps.env ?? process.env
+  const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
+  const localProviders = await getLocalProviders(deps)
+  const offlineModels = deps.offlineInventory ?? detectOfflineModels({ env })
+  const slots = Object.fromEntries(
+    CAPABILITY_SLOTS.map((slot) => [
+      slot,
+      resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder),
+    ]),
+  ) as Record<CapabilitySlot, ResolvedCapability>
+
+  return {
+    ok: true,
+    fallbackOrder,
+    localRuntimes: localProviders.map((rt) => ({
+      id: rt.id,
+      name: rt.name,
+      baseURL: rt.baseURL,
+      reachable: rt.reachable,
+      modelCount: rt.models.length,
+    })),
+    offlineModels,
+    slots,
+    timestamp: Date.now(),
+  }
+}
+
+/** Reset the cached local runtime probe result (tests / manual refresh). */
+export function resetCapabilitiesCache(): void {
+  cachedLocalProviders = null
+  resetOfflineModelCache()
+}

@@ -68,19 +68,20 @@ export class ModelEngine implements MiraEngine {
   }
 
   private resolveColibriBaseURL(): string {
+    const fallback = process.env.COLI_BASE_URL?.trim() || 'http://127.0.0.1:8088/v1'
     const raw =
       typeof this.deps?.colibriBaseURL === 'function'
         ? this.deps.colibriBaseURL()
         : this.deps?.colibriBaseURL
-    const candidate = raw?.trim() || 'http://127.0.0.1:8000/v1'
+    const candidate = process.env.COLI_BASE_URL?.trim() || raw?.trim() || fallback
     try {
       const parsed = new URL(candidate)
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return 'http://127.0.0.1:8000/v1'
+        return fallback
       }
       return parsed.toString().replace(/\/+$/, '')
     } catch {
-      return 'http://127.0.0.1:8000/v1'
+      return fallback
     }
   }
 

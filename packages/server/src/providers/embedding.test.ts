@@ -80,11 +80,39 @@ describe('embedText', () => {
     expect(last!.headers['x-nvidia']).toBe('n')
   })
 
-  test('no API key → null without touching the network', async () => {
+  test('no API key on remote host → null without touching the network', async () => {
+    const originalFetch = globalThis.fetch
+    let called = false
+    globalThis.fetch = (async () => {
+      called = true
+      throw new Error('should not be called')
+    }) as unknown as typeof fetch
+    try {
+      const vec = await embedText({
+        baseURL: 'https://api.openai.com/v1',
+        apiKey: '',
+        modelID: 'text-embedding-3-small',
+        input: 'x',
+      })
+      expect(vec).toBeNull()
+      expect(called).toBe(false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test('no API key on loopback host → succeeds and omits authorization header', async () => {
     start()
-    const vec = await embedText({ baseURL: BASE, apiKey: '', modelID: 'm', input: 'x' })
-    expect(vec).toBeNull()
-    expect(last).toBeNull()
+    const vec = await embedText({
+      baseURL: BASE,
+      apiKey: '',
+      modelID: 'nomic-embed-text',
+      input: 'local',
+    })
+    expect(vec).toEqual([0.1, 0.2, 0.3])
+    expect(last!.url).toBe(`${BASE}/embeddings`)
+    expect(last!.headers.authorization).toBeUndefined()
+    expect(last!.body).toEqual({ model: 'nomic-embed-text', input: 'local' })
   })
 
   test('HTTP error → null (never a fabricated vector)', async () => {

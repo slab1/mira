@@ -377,4 +377,29 @@ describe('provider model discovery fallback and mira.env support', () => {
       if (prevInstinct !== undefined) process.env.INSTINCT_API_KEY = prevInstinct
     }
   })
+
+  test('GET /providers/local returns offline runtime and model inventory alongside providers', async () => {
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountConfigRoutes(app)
+    server = Bun.serve({ port: 0, fetch: app.fetch })
+    BASE = `http://127.0.0.1:${server.port}`
+
+    const res = await fetch(`${BASE}/providers/local`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      ok: boolean
+      providers: unknown[]
+      offline?: {
+        installedRuntimes: unknown[]
+        onDiskModels: unknown[]
+        builtIn: { id: string; status: string }
+      }
+    }
+    expect(body.ok).toBe(true)
+    expect(Array.isArray(body.providers)).toBe(true)
+    expect(body.offline?.builtIn.id).toBe('offline/mira-local')
+    expect(body.offline?.builtIn.status).toBe('ready')
+    expect(Array.isArray(body.offline?.installedRuntimes)).toBe(true)
+    expect(Array.isArray(body.offline?.onDiskModels)).toBe(true)
+  })
 })

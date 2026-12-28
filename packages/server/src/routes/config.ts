@@ -466,9 +466,13 @@ export function mountConfigRoutes(
   // Discover loopback local LLM runtimes (Ollama, LM Studio) without requiring API keys.
   app.get('/providers/local', async (c: Context) => {
     try {
-      const { discoverLocalProviders } = await import('../gateway/models.js')
+      const [{ discoverLocalProviders }, { detectOfflineModels }] = await Promise.all([
+        import('../gateway/models.js'),
+        import('../gateway/offline-models.js'),
+      ])
       const providers = await discoverLocalProviders()
-      return c.json({ ok: true, providers })
+      const offline = detectOfflineModels()
+      return c.json({ ok: true, providers, offline })
     } catch (e) {
       return c.json(
         { ok: false, error: e instanceof Error ? e.message : String(e), providers: [] },

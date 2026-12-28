@@ -17,6 +17,7 @@ import {
   extractMessageDisplayText,
   extractSlashTokenQuery,
   findMissingKeyProvider,
+  OFFLINE_LOCAL_MODEL,
   pickFirstConfiguredModel,
 } from './promptHelpers'
 import { BranchExplorerDrawer } from './BranchExplorerDrawer'
@@ -45,6 +46,7 @@ function ErrorCard(props: {
   errorCode?: string | null
   fallbackModel?: string
   onSwitchModel?: () => void
+  onUseOfflineMode?: () => void
   onResetWorkspace?: () => void
   onReconnect?: () => void
   onRetry?: () => void
@@ -129,6 +131,19 @@ function ErrorCard(props: {
           >
             Connect API Key
           </button>
+          <Show when={props.onUseOfflineMode}>
+            <button
+              type="button"
+              class="btn btn-outline"
+              onClick={() => {
+                props.onUseOfflineMode?.()
+                props.onDismiss()
+              }}
+              style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+            >
+              Use Offline Mode
+            </button>
+          </Show>
         </Show>
         <Show
           when={(isMissingKey() || isRateLimit()) && props.onSwitchModel && props.fallbackModel}
@@ -2997,6 +3012,25 @@ export function ChatView(props: {
                         >
                           Switch to {fallbackModel()}
                         </button>
+                        <button
+                          type="button"
+                          class="btn btn-outline"
+                          onClick={() => {
+                            setSelectedModel(OFFLINE_LOCAL_MODEL)
+                            const sid = s().currentId
+                            if (sid) void props.store.updateSession(sid, { model: OFFLINE_LOCAL_MODEL })
+                            toast.info('Switched to Offline Mode (no API key required)')
+                          }}
+                          style={{
+                            padding: '4px 10px',
+                            'font-size': 'var(--fs-xs)',
+                            'border-radius': 'var(--r-md)',
+                            'min-height': '28px',
+                            flex: 'none',
+                          }}
+                        >
+                          Use Offline Mode
+                        </button>
                       </div>
                     )
                   }}
@@ -3205,6 +3239,12 @@ export function ChatView(props: {
                 const sid = s().currentId
                 if (sid) void props.store.updateSession(sid, { model: next })
                 toast.info(`Switched model to ${next}`)
+              }}
+              onUseOfflineMode={() => {
+                setSelectedModel(OFFLINE_LOCAL_MODEL)
+                const sid = s().currentId
+                if (sid) void props.store.updateSession(sid, { model: OFFLINE_LOCAL_MODEL })
+                toast.info('Switched to Offline Mode (no API key required)')
               }}
               onResetWorkspace={() => {
                 props.store.startDraft()

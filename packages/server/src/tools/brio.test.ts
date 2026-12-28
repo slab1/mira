@@ -43,9 +43,7 @@ describe('brio tool (colibri)', () => {
   test('single question: state + options → ok + entropy', async () => {
     const orig = process.env.COLI_API_KEY
     process.env.COLI_API_KEY = 'local'
-    // Point brio at mock by overriding base via env — provider config default is http://127.0.0.1:8000/v1
-    // We temporarily patch fetch to hit mock port: set COLI_API_BASE via provider override is not exposed,
-    // so we monkey the global fetch for this test to redirect 8000 → mock.
+    // Point brio at mock by intercepting default Colibri port http://127.0.0.1:8088/v1
     const realFetch = globalThis.fetch
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       const u =
@@ -54,8 +52,8 @@ describe('brio tool (colibri)', () => {
           : input instanceof URL
             ? input.toString()
             : (input as Request).url
-      if (u.includes('127.0.0.1:8000'))
-        return realFetch(u.replace('127.0.0.1:8000', `127.0.0.1:${PORT}`), init)
+      if (u.includes('127.0.0.1:8088'))
+        return realFetch(u.replace('127.0.0.1:8088', `127.0.0.1:${PORT}`), init)
       return realFetch(input as RequestInfo, init)
     }) as typeof fetch
 

@@ -98,7 +98,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
       npm: '@ai-sdk/openai-compatible',
       name: 'Colibri Local (MoE streamed from disk)',
       options: {
-        baseURL: 'http://127.0.0.1:8000/v1',
+        baseURL: 'http://127.0.0.1:8088/v1',
         apiKey: '{env:COLI_API_KEY}',
         headers: {},
         timeout: 180_000,

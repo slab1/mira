@@ -79,12 +79,12 @@ const brioSchema = z
 type BrioInput = z.output<typeof brioSchema>
 
 function colibriBaseURL(): { base: string; apiKey: string } {
-  let base = 'http://127.0.0.1:8000/v1'
+  let base = process.env.COLI_BASE_URL?.trim() || 'http://127.0.0.1:8088/v1'
   let apiKey = 'local'
   try {
     const cfg = getConfig() as unknown as { provider?: Record<string, { options?: { baseURL?: string; apiKey?: string | string[] } }> }
     const p = cfg.provider?.colibri?.options
-    if (p?.baseURL) base = expandEnv(p.baseURL)
+    if (!process.env.COLI_BASE_URL?.trim() && p?.baseURL) base = expandEnv(p.baseURL)
     if (p?.apiKey) {
       const raw = Array.isArray(p.apiKey) ? p.apiKey[0] : p.apiKey
       if (raw) apiKey = expandEnv(raw)

@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { pickFirstConfiguredModel } from '../components/promptHelpers'
+import {
+  findMissingKeyProvider,
+  OFFLINE_LOCAL_MODEL,
+  pickFirstConfiguredModel,
+} from '../components/promptHelpers'
 import type { ProviderEntry } from '../api/client'
 
 describe('pickFirstConfiguredModel', () => {
@@ -77,5 +81,18 @@ describe('pickFirstConfiguredModel', () => {
     ]
 
     expect(pickFirstConfiguredModel(providers)).toBe('ollama/llama3.3')
+  })
+
+  test('findMissingKeyProvider treats offline/mira-local as always available', () => {
+    const providers: ProviderEntry[] = [
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        hasKey: false,
+        status: 'missing-key',
+        models: [{ id: 'openrouter/anthropic/claude-sonnet-4', name: 'Claude' }],
+      },
+    ]
+    expect(findMissingKeyProvider(OFFLINE_LOCAL_MODEL, providers)).toBeNull()
   })
 })

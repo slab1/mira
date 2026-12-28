@@ -76,6 +76,8 @@ import {
 } from '../orchestration/mission-budget.js'
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
+import { resolveCapability } from '../gateway/capabilities.js'
+import { isLocalBaseUrl, isLocalProviderId } from '../gateway/models.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
 import type { ReplayToolCallEntry } from '../telemetry/genai-tracer.js'
@@ -84,6 +86,7 @@ import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { generateOfflineReply, isOfflineLocalModel, OFFLINE_LOCAL_MODEL } from './offline.js'
 import { relative } from 'node:path'
 import {
   clampChildAutonomy,
@@ -2163,7 +2166,7 @@ export class SessionPrompt {
       console.warn(`[session] unknown agent "${effectiveAgent}" — nullifying`)
       effectiveAgent = null
     }
-    const model = resolveEffectiveModel({
+    let model = resolveEffectiveModel({
       explicitModel: modelOverride,
       agent: effectiveAgent,
       sessionModel: session.model,
@@ -2259,48 +2262,163 @@ export class SessionPrompt {
       }
       // Enforce local provider credential check for explicit model selection or synced session model
       const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
-      if (hasLiveGateway) {
+      const requestedOffline = isOfflineLocalModel(modelOverride) || isOfflineLocalModel(model)
+      let useOfflineMode = requestedOffline
+      if (!useOfflineMode && hasLiveGateway) {
+        const cfg = getConfig()
         const targetModel = modelOverride || session.model
         if (targetModel && targetModel !== 'auto') {
-          const reg = buildRegistry(getConfig())
+          const reg = buildRegistry(cfg)
+          const targetProviderPrefix = targetModel.includes('/')
+            ? targetModel.slice(0, targetModel.indexOf('/')).toLowerCase()
+            : ''
+          const sessionProviderKey = (session.provider ?? '').toLowerCase()
+          const targetIsLocal =
+            isLocalProviderId(targetProviderPrefix) ||
+            isLocalBaseUrl(cfg.provider?.[targetProviderPrefix]?.options?.baseURL)
           if (
             !modelOverride &&
             session.provider &&
             session.provider !== 'openrouter' &&
+            !isLocalProviderId(sessionProviderKey) &&
+            !targetIsLocal &&
             !reg.hasKey(session.provider)
           ) {
-            throw new ProviderError({
-              message: `No API key configured for provider "${session.provider}" (model "${targetModel}"). Configure a key for "${session.provider}" on this device or switch to a configured model.`,
-              code: 'NO_API_KEY',
-              provider: session.provider,
-            })
-          }
-          try {
-            const resolved = reg.resolve(targetModel)
-            if (!reg.hasKey(resolved.providerKey)) {
+            if (process.env.MIRA_OFFLINE_FALLBACK === '1') {
+              useOfflineMode = true
+            } else {
               throw new ProviderError({
-                message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
+                message: `No API key configured for provider "${session.provider}" (model "${targetModel}"). Configure a key for "${session.provider}" on this device or switch to a configured model.`,
                 code: 'NO_API_KEY',
-                provider: resolved.providerKey,
+                provider: session.provider,
               })
             }
-          } catch (err) {
-            if (err instanceof ProviderError && err.code === 'NO_API_KEY') {
-              throw err
+          }
+          if (!useOfflineMode) {
+            try {
+              const resolved = reg.resolve(targetModel)
+              const resolvedIsLocal =
+                isLocalProviderId(resolved.providerKey) || isLocalBaseUrl(resolved.baseURL)
+              if (!resolvedIsLocal && !reg.hasKey(resolved.providerKey)) {
+                if (process.env.MIRA_OFFLINE_FALLBACK === '1') {
+                  useOfflineMode = true
+                } else {
+                  throw new ProviderError({
+                    message: `No API key configured for provider "${resolved.providerKey}" (model "${targetModel}"). Configure a key for "${resolved.providerKey}" on this device or switch to a configured model.`,
+                    code: 'NO_API_KEY',
+                    provider: resolved.providerKey,
+                  })
+                }
+              }
+            } catch (err) {
+              if (err instanceof ProviderError && err.code === 'NO_API_KEY') {
+                throw err
+              }
             }
           }
         } else {
-          const reg = buildRegistry(getConfig())
+          const reg = buildRegistry(cfg)
           const hasAnyConfiguredKey = reg.keys().some((key) => reg.hasKey(key))
           if (!hasAnyConfiguredKey) {
-            throw new ProviderError({
-              message:
-                'No API key configured for any provider. Add an API key in Connect / Settings to start chatting.',
-              code: 'NO_API_KEY',
-              provider: 'none',
-            })
+            const cap = await resolveCapability('chat', { config: cfg, localTimeoutMs: 250 })
+            if (cap.tier === 'local' && cap.available && cap.model) {
+              model = cap.model
+            } else if (process.env.MIRA_OFFLINE_FALLBACK === '1') {
+              useOfflineMode = true
+            } else {
+              throw new ProviderError({
+                message:
+                  'No API key configured for any provider. Add an API key in Connect / Settings to start chatting, or switch to Offline Mode.',
+                code: 'NO_API_KEY',
+                provider: 'none',
+              })
+            }
           }
         }
+      }
+
+      if (useOfflineMode) {
+        const now = Date.now()
+        const userMessageID = crypto.randomUUID()
+        const assistantMessageID = crypto.randomUUID()
+        const streamId = crypto.randomUUID()
+        const replyText = await generateOfflineReply(cleanText)
+
+        await this.deps.db.insert(this.deps.db.schema.messages).values({
+          id: userMessageID,
+          sessionID,
+          role: 'user',
+          createdAt: now,
+        })
+        await this.deps.db.insert(this.deps.db.schema.parts).values({
+          id: crypto.randomUUID(),
+          messageID: userMessageID,
+          sessionID,
+          type: 'text',
+          text: cleanText,
+          createdAt: now,
+        })
+        await maybeAutoTitle(this.deps.db, this.deps.bus, sessionID, session.title, cleanText)
+        await this.deps.db.insert(this.deps.db.schema.messages).values({
+          id: assistantMessageID,
+          sessionID,
+          role: 'assistant',
+          createdAt: now + 1,
+        })
+        await this.deps.db.insert(this.deps.db.schema.parts).values({
+          id: crypto.randomUUID(),
+          messageID: assistantMessageID,
+          sessionID,
+          type: 'text',
+          text: replyText,
+          createdAt: now + 1,
+        })
+        this.deps.bus.publish({
+          type: 'message.created',
+          sessionID,
+          payload: { id: userMessageID, text: cleanText },
+          timestamp: now,
+        })
+        this.deps.bus.publish({
+          type: 'message.created',
+          sessionID,
+          payload: { id: assistantMessageID, text: replyText },
+          timestamp: now + 1,
+        })
+
+        const encoder = new TextEncoder()
+        const readable = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const emit = (seq: number, event: string, data: Record<string, unknown>) => {
+              const eventId = `${streamId}:${seq}`
+              const payload = {
+                ...data,
+                conversation_id: sessionID,
+                message_id: assistantMessageID,
+                stream_id: streamId,
+                event_id: eventId,
+                event_sequence: seq,
+                created_at: Date.now(),
+              }
+              controller.enqueue(
+                encoder.encode(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
+              )
+            }
+            emit(1, 'stream_status', { status: 'running', model: OFFLINE_LOCAL_MODEL })
+            emit(2, 'text_delta', { delta: replyText, step: 0 })
+            emit(3, 'stream_status', { status: 'completed', model: OFFLINE_LOCAL_MODEL })
+            controller.close()
+          },
+        })
+
+        return new Response(readable, {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          },
+        })
       }
       const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'
       const presentOwner = options?.callerOwner ?? undefined

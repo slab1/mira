@@ -237,7 +237,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
     const raw = (
       config as unknown as { provider?: { colibri?: { options?: { baseURL?: string } } } }
     ).provider?.colibri?.options?.baseURL
-    return raw?.trim() || 'http://127.0.0.1:8000/v1'
+    return process.env.COLI_BASE_URL?.trim() || raw?.trim() || 'http://127.0.0.1:8088/v1'
   }
   engineRegistry.register(new AgentEngine())
   engineRegistry.register(new MemoryEngine())

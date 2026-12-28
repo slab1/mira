@@ -45,6 +45,36 @@ export { SubgatewayRegistry } from './registry.js'
 export { GatewayRouter, createRoutingGateway } from './router.js'
 export { TokenBucket } from './rate-limiter.js'
 export { SubgatewayStatsCollector } from './stats.js'
+export {
+  CAPABILITY_SLOTS,
+  FALLBACK_TIERS,
+  DEFAULT_FALLBACK_ORDER,
+  OFFLINE_MODEL_ID,
+  parseFallbackOrder,
+  tierForModelId,
+  resolveCapability,
+  describeCapabilities,
+  resetCapabilitiesCache,
+  type CapabilitySlot,
+  type FallbackTier,
+  type CapabilityCandidate,
+  type ResolvedCapability,
+  type CapabilitiesSnapshot,
+  type CapabilityDeps,
+} from './capabilities.js'
+export {
+  detectLocalRuntimes,
+  scanOfflineModelFiles,
+  detectOfflineModels,
+  resetOfflineModelCache,
+  type OfflineModelFormat,
+  type OfflineModelSource,
+  type OfflineModelFamily,
+  type InstalledLocalRuntime,
+  type DetectedOfflineModel,
+  type OfflineInventory,
+  type OfflineDetectOptions,
+} from './offline-models.js'
 
 import type { Gateway } from './types.js'
 

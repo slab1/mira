@@ -343,13 +343,15 @@ export function resolveModelProvider(
   return null
 }
 
+export const OFFLINE_LOCAL_MODEL = 'offline/mira-local'
+
 export function findMissingKeyProvider(
   modelId: string,
   providers: ProviderEntry[],
   sessionProvider?: string,
 ): ProviderEntry | null {
   const clean = modelId.trim()
-  if (!clean || clean === 'auto' || providers.length === 0) return null
+  if (!clean || clean === 'auto' || clean.startsWith('offline/') || providers.length === 0) return null
 
   const matched = resolveModelProvider(clean, providers, sessionProvider)
   if (matched) {

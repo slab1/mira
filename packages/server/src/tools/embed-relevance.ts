@@ -21,6 +21,8 @@
  */
 import { createHash } from 'node:crypto'
 import { getConfig } from '../config/index.js'
+import { resolveCapability, type CapabilityDeps } from '../gateway/capabilities.js'
+import { isLocalBaseUrl } from '../gateway/models.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { embedText } from '../providers/embedding.js'
 import type { MiraDB } from '../storage/db.js'
@@ -86,12 +88,46 @@ let cachedEmbedder: Embedder | null | undefined
 export function getEmbedder(cwd?: string): Embedder | null {
   if (cachedEmbedder !== undefined) return cachedEmbedder
   try {
-    const requested = process.env.MIRA_EMBEDDING_MODEL || DEFAULT_EMBEDDING_MODEL
+    const requested =
+      process.env.MIRA_CAP_EMBED_MODEL ||
+      process.env.MIRA_EMBEDDING_MODEL ||
+      DEFAULT_EMBEDDING_MODEL
     // Same registry the chat path uses: longest-prefix resolution, alias
     // expansion, circuit breaker, rate limit, and env-expanded keys/headers.
-    const registry = buildRegistry(getConfig(cwd))
-    const target = registry.resolve(requested)
-    if (!target.apiKey) {
+    const cfg = getConfig(cwd)
+    const registry = buildRegistry(cfg)
+    let target: {
+      providerKey: string
+      baseURL: string
+      apiKey: string
+      modelID: string
+      headers?: Record<string, string>
+      timeout?: number
+    }
+    try {
+      target = registry.resolve(requested)
+    } catch (resolveErr) {
+      const slash = requested.indexOf('/')
+      const reqProvider = slash > 0 ? requested.slice(0, slash).toLowerCase() : ''
+      const bareModel = slash > 0 ? requested.slice(slash + 1) : ''
+      const matchedEntry = reqProvider
+        ? Object.entries(cfg.provider ?? {}).find(([k]) => k.toLowerCase() === reqProvider)?.[1]
+        : undefined
+      const baseURL = matchedEntry?.options?.baseURL ?? ''
+      if (reqProvider && bareModel && isLocalBaseUrl(baseURL)) {
+        target = {
+          providerKey: reqProvider,
+          baseURL,
+          apiKey: '',
+          modelID: bareModel,
+          headers: matchedEntry?.options?.headers,
+          timeout: matchedEntry?.options?.timeout,
+        }
+      } else {
+        throw resolveErr
+      }
+    }
+    if (!target.apiKey && !isLocalBaseUrl(target.baseURL)) {
       cachedEmbedder = null
       return null
     }
@@ -116,6 +152,79 @@ export function getEmbedder(cwd?: string): Embedder | null {
     cachedEmbedder = null
   }
   return cachedEmbedder
+}
+
+/**
+ * Resolve an embedder through the Phase 1 capability-slot fallback chain
+ * (`cloud -> local -> offline`, honoring `MIRA_FALLBACK_ORDER`).
+ * Explicit `MIRA_CAP_EMBED_MODEL` / `MIRA_EMBEDDING_MODEL` always wins via
+ * `getEmbedder()`. Returns null when no cloud or reachable local embedder exists.
+ */
+export async function resolveEmbedder(
+  cwd?: string,
+  depsOverride?: Partial<CapabilityDeps>,
+): Promise<Embedder | null> {
+  if (process.env.MIRA_CAP_EMBED_MODEL || process.env.MIRA_EMBEDDING_MODEL) {
+    return getEmbedder(cwd)
+  }
+  const sync = getEmbedder(cwd)
+  if (sync) return sync
+
+  try {
+    const config = depsOverride?.config ?? getConfig(cwd)
+    const resolved = await resolveCapability('embed', {
+      config,
+      env: depsOverride?.env,
+      localProviders: depsOverride?.localProviders,
+      localTimeoutMs: depsOverride?.localTimeoutMs ?? 300,
+    })
+    if (!resolved.available || !resolved.model) return null
+
+    if (resolved.tier === 'local') {
+      const localBaseURL =
+        depsOverride?.localProviders?.find((p) => p.id === resolved.provider)?.baseURL ??
+        (resolved.provider === 'lmstudio'
+          ? 'http://127.0.0.1:1234/v1'
+          : 'http://127.0.0.1:11434/v1')
+      const slash = resolved.model.indexOf('/')
+      const bareModel = slash > 0 ? resolved.model.slice(slash + 1) : resolved.model
+      return {
+        fn: (text: string) =>
+          embedText({
+            baseURL: localBaseURL,
+            apiKey: '',
+            modelID: bareModel,
+            input: text,
+          }),
+        id: resolved.model,
+        provider: resolved.provider,
+        model: bareModel,
+      }
+    }
+
+    if (resolved.tier === 'cloud') {
+      const registry = buildRegistry(config)
+      const target = registry.resolve(resolved.model)
+      if (!target.apiKey && !isLocalBaseUrl(target.baseURL)) return null
+      return {
+        fn: (text: string) =>
+          embedText({
+            baseURL: target.baseURL,
+            apiKey: target.apiKey,
+            modelID: target.modelID,
+            input: text,
+            headers: target.headers,
+            timeoutMs: target.timeout,
+          }),
+        id: `${target.providerKey}/${target.modelID}`,
+        provider: target.providerKey,
+        model: target.modelID,
+      }
+    }
+  } catch (e) {
+    console.warn('[edit-target] capability embedder resolution failed:', String(e))
+  }
+  return null
 }
 
 /** The embed function alone (tests and callers that only need to embed). */
@@ -167,7 +276,7 @@ export async function analyzeEmbeddingRelevance(
   const task = input.taskText.trim()
   if (task.length < 20) return { similarity: null } // too little intent to judge
 
-  const embedder = input.embedFn ? null : getEmbedder()
+  const embedder = input.embedFn ? null : await resolveEmbedder()
   const embedFn = input.embedFn ?? embedder?.fn ?? null
   if (!embedFn) return { similarity: null }
 

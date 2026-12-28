@@ -8,6 +8,7 @@ import {
   cosineSimilarity,
   DEFAULT_SIMILARITY_THRESHOLD,
   getEmbedder,
+  resolveEmbedder,
   resetEmbedFn,
 } from './embed-relevance.js'
 
@@ -203,25 +204,71 @@ describe('gateway-routed embedder', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  test('a provider with no key → signal absent', () => {
+  test('a remote provider with no key → signal absent; loopback keyless → allowed', () => {
     resetEmbedFn()
     const dir = mkdtempSync(join(tmpdir(), 'mira-embed-'))
-    writeFileSync(
-      join(dir, 'mira.json'),
-      JSON.stringify({
-        provider: {
-          keyless: {
-            npm: '@ai-sdk/openai-compatible',
-            options: { baseURL: 'http://127.0.0.1:9999/v1', apiKey: '' },
+    try {
+      writeFileSync(
+        join(dir, 'mira.json'),
+        JSON.stringify({
+          provider: {
+            remoteKeyless: {
+              npm: '@ai-sdk/openai-compatible',
+              options: { baseURL: 'https://embed.example.com/v1', apiKey: '' },
+            },
+            localKeyless: {
+              npm: '@ai-sdk/openai-compatible',
+              options: { baseURL: 'http://127.0.0.1:9999/v1', apiKey: '' },
+            },
           },
-        },
-      }),
-    )
-    process.env.MIRA_EMBEDDING_MODEL = 'keyless/some-model'
-    expect(getEmbedder(dir)).toBeNull()
-    delete process.env.MIRA_EMBEDDING_MODEL
+        }),
+      )
+      process.env.MIRA_EMBEDDING_MODEL = 'remoteKeyless/some-model'
+      expect(getEmbedder(dir)).toBeNull()
+      resetEmbedFn()
+      process.env.MIRA_EMBEDDING_MODEL = 'localKeyless/nomic-embed-text'
+      const local = getEmbedder(dir)
+      expect(local).toBeTruthy()
+      expect(local?.provider).toBe('localkeyless')
+    } finally {
+      delete process.env.MIRA_EMBEDDING_MODEL
+      resetEmbedFn()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('resolveEmbedder falls back to reachable keyless local embedding runtime', async () => {
     resetEmbedFn()
-    rmSync(dir, { recursive: true, force: true })
+    const stub = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(JSON.stringify({ data: [{ embedding: [0.5, 0.5, 0] }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    })
+    try {
+      const embedder = await resolveEmbedder(undefined, {
+        config: { provider: {} } as never,
+        env: {},
+        localProviders: [
+          {
+            id: 'ollama',
+            name: 'Ollama (Local)',
+            baseURL: `http://127.0.0.1:${stub.port}/v1`,
+            status: 'local',
+            reachable: true,
+            models: [{ id: 'ollama/nomic-embed-text', name: 'nomic-embed-text', context: 8192 }],
+          },
+        ],
+      })
+      expect(embedder).toBeTruthy()
+      expect(embedder!.id).toBe('ollama/nomic-embed-text')
+      const vec = await embedder!.fn('hello world')
+      expect(vec).toEqual([0.5, 0.5, 0])
+    } finally {
+      stub.stop(true)
+    }
   })
 
   test('an unprefixed model resolves via the default provider (same rule as chat)', () => {

@@ -106,23 +106,21 @@ async function main() {
   }
   const turboBin = existsSync(turboCandidate) ? turboCandidate : 'turbo'
 
-  const child = spawn(turboBin, ['dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'], {
-    cwd: ROOT_DIR,
-    stdio: 'inherit',
-    detached: true,
-    env: { ...process.env, MIRA_DEV_MODE: process.env.MIRA_DEV_MODE ?? '1' },
-  })
-
+  const MAX_CONSECUTIVE_CRASHES = 5
+  const HEALTHY_UPTIME_MS = 60_000
   let shuttingDown = false
+  let activeChild = null
+  let consecutiveCrashes = 0
+
   const terminate = (signal) => {
     if (shuttingDown) return
     shuttingDown = true
-    if (child.pid) {
+    if (activeChild?.pid) {
       try {
-        process.kill(-child.pid, signal)
+        process.kill(-activeChild.pid, signal)
       } catch {
         try {
-          child.kill(signal)
+          activeChild.kill(signal)
         } catch {}
       }
     }
@@ -132,9 +130,9 @@ async function main() {
     process.on(sig, () => {
       terminate(sig)
       setTimeout(() => {
-        if (child.pid) {
+        if (activeChild?.pid) {
           try {
-            process.kill(-child.pid, 'SIGKILL')
+            process.kill(-activeChild.pid, 'SIGKILL')
           } catch {}
         }
         process.exit(0)
@@ -142,12 +140,53 @@ async function main() {
     })
   }
 
-  child.on('exit', (code, signal) => {
-    if (signal) {
-      process.exit(1)
-    }
-    process.exit(code ?? 0)
-  })
+  const startChild = async () => {
+    if (shuttingDown) return
+    const startedAt = Date.now()
+    const child = spawn(
+      turboBin,
+      ['dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'],
+      {
+        cwd: ROOT_DIR,
+        stdio: 'inherit',
+        detached: true,
+        env: { ...process.env, MIRA_DEV_MODE: process.env.MIRA_DEV_MODE ?? '1' },
+      },
+    )
+    activeChild = child
+
+    child.on('exit', async (code, signal) => {
+      if (shuttingDown) {
+        process.exit(code ?? 0)
+        return
+      }
+      const uptime = Date.now() - startedAt
+      if (uptime >= HEALTHY_UPTIME_MS) {
+        consecutiveCrashes = 0
+      } else {
+        consecutiveCrashes += 1
+      }
+      if (consecutiveCrashes >= MAX_CONSECUTIVE_CRASHES) {
+        console.error(
+          `[dev-supervisor] dev stack exited ${consecutiveCrashes} times rapidly (code=${code ?? 'null'}, signal=${signal ?? 'none'}); stopping auto-restart.`,
+        )
+        process.exit(code || 1)
+        return
+      }
+      const delayMs = Math.min(15_000, 1000 * 2 ** (consecutiveCrashes - 1))
+      console.warn(
+        `[dev-supervisor] dev stack exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'}); restarting in ${delayMs}ms (attempt ${consecutiveCrashes}/${MAX_CONSECUTIVE_CRASHES})`,
+      )
+      await new Promise((r) => setTimeout(r, delayMs))
+      if (!shuttingDown) {
+        await cleanupStaleDevProcesses()
+        resetPortFiles()
+        void startChild()
+      }
+    })
+  }
+
+  void startChild()
 }
 
 void main()

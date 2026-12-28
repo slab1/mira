@@ -20,9 +20,12 @@
  *   - A response is only accepted when it carries a finite numeric vector.
  */
 
+import { isLocalBaseUrl } from '../gateway/models.js'
+
 export interface EmbedRequest {
-  /** Provider baseURL, e.g. https://api.openai.com/v1 */
+  /** Provider baseURL, e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1 */
   baseURL: string
+  /** Provider API key. May be empty only for HTTP(S) loopback local runtimes (Ollama / LM Studio). */
   apiKey: string
   /** Bare model id (provider prefix already stripped), e.g. text-embedding-3-small */
   modelID: string
@@ -53,20 +56,24 @@ function parseVector(raw: unknown): number[] | null {
 }
 
 /**
- * Embed one string. Returns null on any failure (no key, HTTP error, malformed
- * body, timeout) — callers degrade to "no semantic signal", never a fake score.
+ * Embed one string. Returns null on any failure (no key for remote host, HTTP
+ * error, malformed body, timeout) — callers degrade to "no semantic signal",
+ * never a fake score. Keyless requests are allowed only for loopback URLs.
  */
 export async function embedText(req: EmbedRequest): Promise<number[] | null> {
-  if (!req.apiKey || !req.baseURL || !req.modelID) return null
+  if (!req.baseURL || !req.modelID) return null
+  const trimmedKey = (req.apiKey ?? '').trim()
+  if (!trimmedKey && !isLocalBaseUrl(req.baseURL)) return null
   const timeout = Math.min(req.timeoutMs ?? EMBED_TIMEOUT_MS, EMBED_TIMEOUT_MS)
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...(trimmedKey ? { authorization: `Bearer ${trimmedKey}` } : {}),
+    ...(req.headers ?? {}),
+  }
   try {
     const res = await fetch(embeddingsUrl(req.baseURL), {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${req.apiKey}`,
-        ...(req.headers ?? {}),
-      },
+      headers,
       body: JSON.stringify({ model: req.modelID, input: req.input }),
       signal: AbortSignal.timeout(timeout),
     })

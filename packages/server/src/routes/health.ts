@@ -3,6 +3,7 @@ import type { MiraConfig, JsonValue } from '../types/index.js'
 import type { Bus } from '../bus/index.js'
 import { DURATION_BUCKETS_SECONDS } from '../metrics.js'
 import type { GatewayStats } from '../gateway/types.js'
+import { describeCapabilities } from '../gateway/capabilities.js'
 import { isProduction } from '../auth/dev-mode.js'
 import { choosePeerIP } from '../rate-limit.js'
 
@@ -158,13 +159,22 @@ export function mountHealthRoutes(
   }
   app.get('/auth/token', handleDevTokenRequest)
   app.get('/__mira/token', handleDevTokenRequest)
-  // Non-blocking colibri probe for /health (800ms cap, never fails health)
+  // Non-blocking colibri probe for /health (800ms cap, never fails health).
+  // Skips loopback probing unless MIRA_COLIBRI_ENABLED=1 or COLI_BASE_URL is explicitly set
+  // so unconfigured environments do not collide with unrelated local services.
   async function colibriStatus(): Promise<{ ok: boolean; baseURL: string; latencyMs?: number; error?: string }> {
+    const defaultBase = process.env.COLI_BASE_URL?.trim() || 'http://127.0.0.1:8088/v1'
     try {
-      const raw =
+      const configuredBase =
         (deps.config as unknown as { provider?: Record<string, { options?: { baseURL?: string } }> }).provider
-          ?.colibri?.options?.baseURL ?? 'http://127.0.0.1:8000/v1'
+          ?.colibri?.options?.baseURL
+      const raw = process.env.COLI_BASE_URL?.trim() || configuredBase || defaultBase
       const base = String(raw).replace(/\/$/, '').replace(/\/v1$/, '')
+      const probeEnabled =
+        process.env.MIRA_COLIBRI_ENABLED === '1' || Boolean(process.env.COLI_BASE_URL?.trim())
+      if (!probeEnabled) {
+        return { ok: false, baseURL: `${base}/v1`, error: 'disabled' }
+      }
       const url = `${base}/v1/models`
       const t0 = Date.now()
       const ctl = new AbortController()
@@ -180,12 +190,15 @@ export function mountHealthRoutes(
         return { ok: false, baseURL: `${base}/v1`, error: isAbort ? 'timeout' : 'unreachable' }
       }
     } catch {
-      return { ok: false, baseURL: 'http://127.0.0.1:8000/v1', error: 'unreachable' }
+      return { ok: false, baseURL: defaultBase, error: 'unreachable' }
     }
   }
 
   app.get('/health', async (c) => {
     const colibri = await colibriStatus()
+    const mem = process.memoryUsage()
+    const memoryRssMB = Math.round(mem.rss / (1024 * 1024))
+    const warnMB = Number(process.env.MIRA_MEMORY_WARN_MB) || 2048
     return c.json({
       ok: true,
       version: '0.1.0',
@@ -201,7 +214,9 @@ export function mountHealthRoutes(
         cors: deps.CORS_ORIGIN_LIST.length ? deps.CORS_ORIGIN_LIST : ['*'],
       },
       uptime: process.uptime(),
-      memory: process.memoryUsage(),
+      memory: mem,
+      memoryRssMB,
+      memoryPressure: memoryRssMB >= warnMB,
     })
   })
   // Helpers: extract lane/provider health if gateway is a routing gateway (has registry)
@@ -323,6 +338,8 @@ export function mountHealthRoutes(
 
   // Canonical: GET /gateway/health  — lane + provider health with circuit/rateLimit/costCap
   app.get('/gateway/health', (c) => c.json(gatewayHealthResponse()))
+  // Capability-slot routing status (chat, reasoning, embed, compact, classify, extract) — secret-free
+  app.get('/gateway/capabilities', async (c) => c.json(await describeCapabilities({ config: deps.config })))
   // Aliases required by spec: GET /provider/health and GET /providers/health
   app.get('/provider/health', (c) => c.json(gatewayHealthResponse()))
   app.get('/providers/health', (c) => c.json(gatewayHealthResponse()))
