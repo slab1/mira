@@ -159,6 +159,9 @@ const bypassSpaNavigation = (req: any) => {
   }
 }
 
+const TRANSIENT_PROXY_ERROR_RE =
+  /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|socket hang up/i
+
 const httpProxyOpts = {
   target: API_TARGET,
   changeOrigin: true,
@@ -166,18 +169,12 @@ const httpProxyOpts = {
   proxyTimeout: 0,
   configure: (proxy: any) => {
     proxy.on('error', (err: Error & { code?: string }, _req: any, res: any) => {
-      const code = err?.code ?? ''
+      const code = String(err?.code ?? '')
       const msg = String(err?.message ?? err)
-      if (
-        (code === 'ECONNREFUSED' ||
-          code === 'ECONNRESET' ||
-          msg.includes('ECONNREFUSED') ||
-          msg.includes('ECONNRESET')) &&
-        res &&
-        typeof res.writeHead === 'function' &&
-        !res.headersSent &&
-        !res.writableEnded
-      ) {
+      const isTransient =
+        TRANSIENT_PROXY_ERROR_RE.test(code) || TRANSIENT_PROXY_ERROR_RE.test(msg)
+      if (!res || res.writableEnded) return
+      if (isTransient && typeof res.writeHead === 'function' && !res.headersSent) {
         res.writeHead(503, {
           'Content-Type': 'application/json',
           'Retry-After': '1',
@@ -189,6 +186,12 @@ const httpProxyOpts = {
             error: 'Mira server is starting or restarting — retrying shortly.',
           }),
         )
+        return
+      }
+      if (res.headersSent && typeof res.end === 'function') {
+        try {
+          res.end()
+        } catch {}
       }
     })
   },

@@ -95,9 +95,15 @@ async function main() {
   await cleanupStaleDevProcesses()
   resetPortFiles()
 
-  const turboBin = existsSync(resolve(ROOT_DIR, 'node_modules/.bin/turbo'))
-    ? resolve(ROOT_DIR, 'node_modules/.bin/turbo')
-    : 'turbo'
+  const turboCandidate = resolve(ROOT_DIR, 'node_modules/.bin/turbo')
+  if (!existsSync(turboCandidate)) {
+    console.log('[dev-supervisor] waiting for node_modules/.bin/turbo…')
+    const deadline = Date.now() + 90_000
+    while (!existsSync(turboCandidate) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+  }
+  const turboBin = existsSync(turboCandidate) ? turboCandidate : 'turbo'
 
   const child = spawn(turboBin, ['dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'], {
     cwd: ROOT_DIR,

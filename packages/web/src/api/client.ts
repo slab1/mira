@@ -1264,8 +1264,45 @@ function authHeaders(extra?: HeadersInit): HeadersInit {
   return { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...(extra || {}) }
 }
 
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504])
+const IDEMPOTENT_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+export function isTransientGatewayStatus(status: number): boolean {
+  return TRANSIENT_GATEWAY_STATUSES.has(status)
+}
+
+function parseRetryAfterMs(header: string | null, fallbackMs: number, maxMs = 3000): number {
+  if (header) {
+    const sec = Number(header.trim())
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(Math.round(sec * 1000), maxMs)
+    }
+  }
+  return Math.min(fallbackMs, maxMs)
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  if (signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const bases = baseUrlCandidates()
+  const method = (init?.method || 'GET').toUpperCase()
+  const canRetryGatewayStatus = IDEMPOTENT_HTTP_METHODS.has(method)
   let lastErr: Error | null = null
   for (const base of bases) {
     const timeoutMs = 300_000
@@ -1319,7 +1356,21 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
             text,
             res.headers.get('content-type') || '',
           )
-          throw new ApiError(res.status, parsed.message, text, parsed.code)
+          const apiErr = new ApiError(res.status, parsed.message, text, parsed.code)
+          if (
+            canRetryGatewayStatus &&
+            isTransientGatewayStatus(res.status) &&
+            attempt < maxRetries
+          ) {
+            lastErr = apiErr
+            const delayMs = parseRetryAfterMs(
+              res.headers.get('retry-after'),
+              400 * 2 ** attempt,
+            )
+            await sleepWithAbort(delayMs, init?.signal)
+            continue
+          }
+          throw apiErr
         }
         const ct = res.headers.get('content-type') || ''
         if (ct.includes('application/json')) return (await res.json()) as T
@@ -1340,7 +1391,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
         const shouldRetry = attempt < maxRetries && !isAbort && err instanceof TypeError
         if (shouldRetry) {
           lastErr = err
-          await new Promise((r) => setTimeout(r, 300))
+          await sleepWithAbort(Math.min(400 * 2 ** attempt, 3000), init?.signal)
           continue
         }
         if (isAbort) throw new Error(`request timeout after ${timeoutMs}ms: ${path}`)
@@ -2915,11 +2966,20 @@ export const api = {
       await runInitialPost()
     } catch (err) {
       if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
-      if (err instanceof ApiError) throw err
+      const isTransientGateway =
+        err instanceof ApiError && isTransientGatewayStatus(err.status)
+      if (err instanceof ApiError && !isTransientGateway) throw err
       initialErr = err
-      // Connection dropped before the first SSE id: frame arrived — check if the server
+      // Connection dropped (or transient 502/503/504 gateway response) before the first SSE id: frame arrived — check if the server
       // already accepted and started the turn under this Idempotency-Key before retrying POST.
-      if (!progress.lastEventId) {
+      let postRetry = 0
+      const maxInitialPostRetries = 4
+      while (
+        !progress.lastEventId &&
+        !progress.sawTerminal &&
+        !opts.signal?.aborted &&
+        postRetry < maxInitialPostRetries
+      ) {
         const statusCheck = await api.getStreamStatus(id, { idempotencyKey }).catch(() => null)
         if (statusCheck?.activeStream) {
           progress.streamId = statusCheck.activeStream.streamId
@@ -2951,32 +3011,46 @@ export const api = {
           }
           progress.lastEventId = `${statusCheck.activeStream.streamId}:0`
           initialErr = null
-        } else {
-          // Server never registered the turn — retry POST once with identical Idempotency-Key
-          await new Promise((r) => setTimeout(r, 300))
-          if (opts.signal?.aborted) throw err
-          try {
-            await runInitialPost()
-            initialErr = null
-          } catch (retryErr) {
-            if (opts.signal?.aborted || (retryErr as Error)?.name === 'AbortError') throw retryErr
-            if (retryErr instanceof ApiError) throw retryErr
-            initialErr = retryErr
-          }
+          break
+        }
+        postRetry++
+        const delayMs = Math.min(400 * 2 ** (postRetry - 1), 2500)
+        await sleepWithAbort(delayMs, opts.signal)
+        try {
+          await runInitialPost()
+          initialErr = null
+          break
+        } catch (retryErr) {
+          if (opts.signal?.aborted || (retryErr as Error)?.name === 'AbortError') throw retryErr
+          const retryTransientGateway =
+            retryErr instanceof ApiError && isTransientGatewayStatus(retryErr.status)
+          if (retryErr instanceof ApiError && !retryTransientGateway) throw retryErr
+          initialErr = retryErr
         }
       }
     }
 
-    let attempt = 0
+    let consecutiveFailures = 0
+    let totalReconnects = 0
+    const maxConsecutiveFailures = 6
+    const maxTotalReconnects = 24
     while (
       !progress.sawTerminal &&
       !opts.signal?.aborted &&
       (progress.lastEventId || progress.streamId) &&
-      attempt < 3
+      consecutiveFailures < maxConsecutiveFailures &&
+      totalReconnects < maxTotalReconnects
     ) {
-      attempt++
-      await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
+      const attemptNum = consecutiveFailures + 1
+      const delayMs = Math.min(400 * 2 ** (attemptNum - 1), 3000)
+      try {
+        await sleepWithAbort(delayMs, opts.signal)
+      } catch {
+        break
+      }
       if (opts.signal?.aborted) break
+      totalReconnects++
+      const prevEventId = progress.lastEventId
       const cursor = progress.lastEventId ?? `${progress.streamId}:0`
       try {
         const resumed = await api.resumeStream(id, cursor, {
@@ -2990,15 +3064,25 @@ export const api = {
         })
         initialErr = null
         if (resumed.notFound) break
+        if (progress.lastEventId !== prevEventId) {
+          consecutiveFailures = 0
+        } else {
+          consecutiveFailures++
+        }
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') break
         initialErr = err
         if (
           err instanceof ApiError &&
-          (err.status === 400 || err.status === 404 || err.status === 409)
+          (err.status === 400 ||
+            err.status === 401 ||
+            err.status === 403 ||
+            err.status === 404 ||
+            err.status === 409)
         ) {
           break
         }
+        consecutiveFailures++
       }
     }
 
@@ -3121,15 +3205,23 @@ export const api = {
       lastAppliedSeqByStream: new Map(),
     }
     let lastErr: unknown = null
-    for (
-      let attempt = 0;
-      attempt < 4 && !progress.sawTerminal && !opts.signal?.aborted;
-      attempt++
+    let consecutiveFailures = 0
+    let totalReconnects = 0
+    const maxConsecutiveFailures = 6
+    const maxTotalReconnects = 24
+    while (
+      !progress.sawTerminal &&
+      !opts.signal?.aborted &&
+      consecutiveFailures < maxConsecutiveFailures &&
+      totalReconnects < maxTotalReconnects
     ) {
-      if (attempt > 0) {
-        await new Promise((r) => setTimeout(r, 300 * 2 ** (attempt - 1)))
-        if (opts.signal?.aborted) break
+      if (totalReconnects > 0) {
+        const attemptNum = Math.max(1, consecutiveFailures)
+        const delayMs = Math.min(400 * 2 ** (attemptNum - 1), 3000)
+        await sleepWithAbort(delayMs, opts.signal)
       }
+      totalReconnects++
+      const prevEventId = progress.lastEventId
       const cursor = progress.lastEventId ?? `${opts.streamId}:0`
       try {
         const res = await api.resumeStream(id, cursor, {
@@ -3143,15 +3235,25 @@ export const api = {
         })
         lastErr = null
         if (res.notFound) break
+        if (progress.lastEventId !== prevEventId) {
+          consecutiveFailures = 0
+        } else {
+          consecutiveFailures++
+        }
       } catch (err) {
         if (opts.signal?.aborted || (err as Error)?.name === 'AbortError') throw err
         lastErr = err
         if (
           err instanceof ApiError &&
-          (err.status === 400 || err.status === 404 || err.status === 409)
+          (err.status === 400 ||
+            err.status === 401 ||
+            err.status === 403 ||
+            err.status === 404 ||
+            err.status === 409)
         ) {
           break
         }
+        consecutiveFailures++
       }
     }
     if (!progress.sawTerminal && !opts.signal?.aborted) {

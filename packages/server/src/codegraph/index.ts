@@ -74,12 +74,50 @@ export class CodeGraph {
 
     const now = Date.now()
     const files = parsed.map((p) => p.rel)
-    const parsedFiles = parsed.map((p) => parseFile(p.rel, p.text))
+    const parsedFiles: ReturnType<typeof parseFile>[] = []
+    for (let i = 0; i < parsed.length; i += 30) {
+      const batchEnd = Math.min(i + 30, parsed.length)
+      for (let j = i; j < batchEnd; j++) {
+        const entry = parsed[j]!
+        parsedFiles.push(parseFile(entry.rel, entry.text))
+      }
+      if (batchEnd < parsed.length) {
+        await Bun.sleep(0)
+      }
+    }
 
     // Global symbol name set — call sites are only kept for names that are
     // declared somewhere in the project or imported by the calling file.
     const globalNames = new Set<string>()
     for (const pf of parsedFiles) for (const sym of pf.symbols) globalNames.add(sym.name)
+
+    // Pre-resolve relative imports outside the SQLite transaction, yielding
+    // periodically and memoizing filesystem checks so startup does not block
+    // HTTP/SSE handlers on large workspaces.
+    const existsCache = new Map<string, boolean>()
+    const resolvedImportsByFile = new Map<
+      string,
+      Array<{ resolved: string; specifier: string; line: number }>
+    >()
+    const localNamesByFile = new Map<string, Set<string>>()
+    for (let i = 0; i < parsedFiles.length; i++) {
+      const pf = parsedFiles[i]!
+      const baseDir = pf.path.split('/').slice(0, -1)
+      const localNames = new Set<string>()
+      const resolvedList: Array<{ resolved: string; specifier: string; line: number }> = []
+      for (const imp of pf.imports) {
+        for (const n of imp.names) localNames.add(n)
+        const resolved = resolveImport(root, baseDir, imp.specifier, existsCache)
+        if (resolved) {
+          resolvedList.push({ resolved, specifier: imp.specifier, line: imp.line })
+        }
+      }
+      localNamesByFile.set(pf.path, localNames)
+      resolvedImportsByFile.set(pf.path, resolvedList)
+      if ((i + 1) % 60 === 0 && i + 1 < parsedFiles.length) {
+        await Bun.sleep(0)
+      }
+    }
 
     let symbolCount = 0
     let importCount = 0
@@ -95,18 +133,13 @@ export class CodeGraph {
           symbolCount++
         }
 
-        // Resolve this file's imports to project-relative paths
-        const baseDir = pf.path.split('/').slice(0, -1)
-        const localNames = new Set<string>()
-        for (const imp of pf.imports) {
-          for (const n of imp.names) localNames.add(n)
-          const resolved = resolveImport(root, baseDir, imp.specifier)
-          if (resolved) {
-            store.insertImport(pf.path, resolved, imp.specifier, imp.line)
-            importCount++
-          }
+        const resolvedList = resolvedImportsByFile.get(pf.path) ?? []
+        for (const imp of resolvedList) {
+          store.insertImport(pf.path, imp.resolved, imp.specifier, imp.line)
+          importCount++
         }
 
+        const localNames = localNamesByFile.get(pf.path) ?? new Set<string>()
         // Call sites: keep identifiers that are project symbols or imported
         // names (locally declared names are already in globalNames)
         for (const call of pf.calls) {
@@ -194,7 +227,12 @@ export class CodeGraph {
 }
 
 /** Resolve a relative import specifier to a project-relative file path (best effort). */
-function resolveImport(root: string, baseDir: string[], specifier: string): string | null {
+function resolveImport(
+  root: string,
+  baseDir: string[],
+  specifier: string,
+  existsCache?: Map<string, boolean>,
+): string | null {
   if (!specifier.startsWith('.')) return null // bare module — not a file dependency
   const parts: string[] = []
   for (const seg of [...baseDir, ...specifier.split('/')]) {
@@ -211,7 +249,13 @@ function resolveImport(root: string, baseDir: string[], specifier: string): stri
     ...RESOLVE_EXTS.map((e) => `${joined}/index${e}`),
   ]
   for (const cand of candidates) {
-    if (existsSync(`${root}/${cand}`)) return cand
+    const full = `${root}/${cand}`
+    let hit = existsCache?.get(full)
+    if (hit === undefined) {
+      hit = existsSync(full)
+      existsCache?.set(full, hit)
+    }
+    if (hit) return cand
   }
   // Best effort: prefer the .ts extension for extensionless specifiers
   return /\.[a-z]+$/.test(joined) ? joined : `${joined}.ts`

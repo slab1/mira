@@ -324,4 +324,179 @@ describe('Chat Reliability & UX Spec regressions (REG-04..REG-11)', () => {
     expect(results).toHaveLength(1)
     expect(results[0]?.output).toBe('file body updated')
   })
+
+  test('REG-12: transient 502 Bad Gateway on initial POST checks /stream/status and retries once with identical Idempotency-Key', async () => {
+    const encoder = new TextEncoder()
+    const seenKeys: string[] = []
+    let postAttempt = 0
+    let statusCalls = 0
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      if (url.includes('/prompt')) {
+        seenKeys.push(headers.get('Idempotency-Key') ?? '')
+        postAttempt++
+        if (postAttempt === 1) {
+          return new Response('502 Bad Gateway', { status: 502, statusText: 'Bad Gateway' })
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(encoder.encode('id: st-502:1\nevent: text_delta\ndata: {"delta":"recovered"}\n\n'))
+            c.enqueue(encoder.encode('id: st-502:2\nevent: stream_status\ndata: {"status":"completed"}\n\n'))
+            c.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (url.includes('/stream/status')) {
+        statusCalls++
+        return new Response(JSON.stringify({ sessionId: 's-502', activeStream: null, pendingQuestions: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    let chunks = ''
+    await api.streamPrompt('s-502', 'hello', {
+      onChunk: (c) => {
+        chunks += c
+      },
+    })
+
+    expect(statusCalls).toBe(1)
+    expect(postAttempt).toBe(2)
+    expect(seenKeys[0]).toBeTruthy()
+    expect(seenKeys[0]).toBe(seenKeys[1])
+    expect(chunks).toBe('recovered')
+  })
+
+  test('REG-13: idempotent GET retries transient 502/503 responses while non-GET req() does not double-submit', async () => {
+    let getCalls = 0
+    let postCalls = 0
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.includes('/stream/status') && method === 'GET') {
+        getCalls++
+        if (getCalls <= 2) {
+          return new Response('502 Bad Gateway', {
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: { 'Retry-After': '0.01' },
+          })
+        }
+        return new Response(
+          JSON.stringify({ sessionId: 's-get-502', activeStream: null, pendingQuestions: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/session') && method === 'POST') {
+        postCalls++
+        return new Response('502 Bad Gateway', { status: 502, statusText: 'Bad Gateway' })
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    const res = await api.getStreamStatus('s-get-502')
+    expect(getCalls).toBe(3)
+    expect(res.sessionId).toBe('s-get-502')
+
+    await expect(api.createSession({ title: 'no-retry-post' })).rejects.toThrow(ApiError)
+    expect(postCalls).toBe(1)
+  })
+
+  test('REG-14: repeated initial 502/503 gateway errors on POST /prompt recover with identical Idempotency-Key', async () => {
+    const encoder = new TextEncoder()
+    const seenKeys: string[] = []
+    let postAttempt = 0
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      if (url.includes('/prompt')) {
+        seenKeys.push(headers.get('Idempotency-Key') ?? '')
+        postAttempt++
+        if (postAttempt <= 2) {
+          return new Response('502 Bad Gateway', { status: 502, statusText: 'Bad Gateway' })
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(encoder.encode('id: st-multi-502:1\nevent: text_delta\ndata: {"delta":"ok-after-2"}\n\n'))
+            c.enqueue(encoder.encode('id: st-multi-502:2\nevent: stream_status\ndata: {"stream_id":"st-multi-502","status":"completed"}\n\n'))
+            c.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (url.includes('/stream/status')) {
+        return new Response(
+          JSON.stringify({ sessionId: 's-multi-502', activeStream: null, pendingQuestions: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    let output = ''
+    await api.streamPrompt('s-multi-502', 'recover after multiple 502s', {
+      idempotencyKey: 'fixed-multi-502-key',
+      onChunk: (c) => {
+        output += c
+      },
+    })
+
+    expect(postAttempt).toBe(3)
+    expect(seenKeys).toEqual(['fixed-multi-502-key', 'fixed-multi-502-key', 'fixed-multi-502-key'])
+    expect(output).toBe('ok-after-2')
+  }, 10000)
+
+  test('REG-15: mid-stream drop survives >3 consecutive 502 Bad Gateway responses and resumes to completion', async () => {
+    const encoder = new TextEncoder()
+    let resumeAttempts = 0
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/prompt')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(encoder.encode('id: st-mid-502:1\nevent: text_delta\ndata: {"delta":"hello "}\n\n'))
+            c.close() // Drop without terminal event
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (url.includes('/stream/status')) {
+        return new Response(
+          JSON.stringify({ sessionId: 's-mid-502', activeStream: null, pendingQuestions: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/stream')) {
+        resumeAttempts++
+        if (resumeAttempts <= 4) {
+          return new Response('502 Bad Gateway', { status: 502, statusText: 'Bad Gateway' })
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(encoder.encode('id: st-mid-502:2\nevent: text_delta\ndata: {"delta":"world"}\n\n'))
+            c.enqueue(encoder.encode('id: st-mid-502:3\nevent: stream_status\ndata: {"stream_id":"st-mid-502","status":"completed"}\n\n'))
+            c.close()
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    let chunks = ''
+    await api.streamPrompt('s-mid-502', 'mid stream 502 test', {
+      onChunk: (c) => {
+        chunks += c
+      },
+    })
+
+    expect(resumeAttempts).toBe(5)
+    expect(chunks).toBe('hello world')
+  }, 15000)
 })
+
