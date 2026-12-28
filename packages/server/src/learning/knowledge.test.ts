@@ -17,6 +17,11 @@ import { Bus } from '../bus/index.js'
 import type { Insight } from './online.js'
 import type { UsageAnalysis } from './usage.js'
 import type { JsonValue } from '../types/index.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ensureMemoryStorage, getSharedMemoryController } from '../memory/memory_controller.js'
+import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 
 describe('embedKeyword', () => {
   test('produces unit-length vector', () => {
@@ -605,5 +610,48 @@ describe('provenance enforcement (§5)', () => {
     // evidence derived at read time + sourceKind upgraded to imported
     expect(e!.sourceKind).toBe('imported')
     expect(e!.evidence).toEqual([{ kind: 'url', ref: 'https://legacy.example/a', at: createdAt }])
+  })
+})
+
+describe('G-35 MemoryController ↔ KnowledgeBase retrieval bridge', () => {
+  test('retrieve() and onRetrieveFromKnowledgeBase() complete quickly without async recursion', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-kb-bridge-'))
+    try {
+      ensureMemoryStorage(dir)
+      const mc = getSharedMemoryController()
+      expect(mc).toBeDefined()
+
+      const { system } = await testApp()
+      await system.knowledge.store({
+        tier: 'semantic',
+        source: 'user',
+        title: 'Recursion guard test entry',
+        content: 'hello world retrieval bridge check',
+      })
+
+      // Direct file-based entry in MemoryController should also merge cleanly
+      await mc!.store_fact(
+        'hello',
+        'has',
+        'file-backed memory',
+        SYSTEM_MEMORY_SCOPE,
+        'owner',
+      )
+
+      const start = Date.now()
+      const fromKb = await system.knowledge.retrieve(
+        { query: 'hello', limit: 5 },
+        SYSTEM_MEMORY_SCOPE,
+      )
+      const fromBridge = await mc!.kb!.onRetrieveFromKnowledgeBase!('hello', 'all', 5)
+      const elapsedMs = Date.now() - start
+
+      expect(elapsedMs).toBeLessThan(1000)
+      expect(fromKb.some((e) => e.title.includes('Recursion guard'))).toBe(true)
+      expect(fromKb.some((e) => e.content.includes('file-backed memory'))).toBe(true)
+      expect(fromBridge.some((e) => e.title.includes('Recursion guard'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

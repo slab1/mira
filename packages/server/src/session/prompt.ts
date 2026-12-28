@@ -2289,6 +2289,17 @@ export class SessionPrompt {
               throw err
             }
           }
+        } else {
+          const reg = buildRegistry(getConfig())
+          const hasAnyConfiguredKey = reg.keys().some((key) => reg.hasKey(key))
+          if (!hasAnyConfiguredKey) {
+            throw new ProviderError({
+              message:
+                'No API key configured for any provider. Add an API key in Connect / Settings to start chatting.',
+              code: 'NO_API_KEY',
+              provider: 'none',
+            })
+          }
         }
       }
       const effectiveOwner = session.ownerID ?? options?.callerOwner ?? 'default'

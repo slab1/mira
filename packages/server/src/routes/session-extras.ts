@@ -129,7 +129,7 @@ export function mountSessionExtrasRoutes(
   // Prompt — the core loop (streamed via SSE)
   app.post('/session/:id/prompt', async (c: Context) => {
     const id = requireId(c)
-    if (!id) return c.json({ error: 'session not found' }, 404)
+    if (!id) return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
     const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, JsonValue>
     const {
       prompt: text,
@@ -165,7 +165,8 @@ export function mountSessionExtrasRoutes(
 
     if (!cleanText.trim() && validAttachments.length === 0) {
       if (lastEventId !== undefined) {
-        if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+        if (!(await deps.authorizedSession(id, c)))
+          return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
         try {
           const resumed = await prompt.resumeStreamResponse(id, lastEventId, {
             signal: (c.req.raw as Request & { signal?: AbortSignal })?.signal,
@@ -186,7 +187,8 @@ export function mountSessionExtrasRoutes(
       }
       return c.json({ error: 'empty prompt' }, 400)
     }
-    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    if (!(await deps.authorizedSession(id, c)))
+      return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
     if (
       agent !== undefined &&
       agent !== null &&
@@ -262,8 +264,9 @@ export function mountSessionExtrasRoutes(
   // Active stream discovery & HITL pending question restoration (CHAT-02)
   app.get('/session/:id/stream/status', async (c: Context) => {
     const id = requireId(c)
-    if (!id) return c.json({ error: 'session not found' }, 404)
-    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    if (!id) return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
+    if (!(await deps.authorizedSession(id, c)))
+      return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
     const streamId = c.req.query('streamId') ?? undefined
     const idempotencyKey = c.req.query('idempotencyKey') ?? undefined
     const activeStream = prompt.getStreamStatus(id, { streamId, idempotencyKey })
@@ -273,16 +276,18 @@ export function mountSessionExtrasRoutes(
 
   app.get('/session/:id/questions', async (c: Context) => {
     const id = requireId(c)
-    if (!id) return c.json({ error: 'session not found' }, 404)
-    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    if (!id) return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
+    if (!(await deps.authorizedSession(id, c)))
+      return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
     return c.json(getPendingQuestionsForSession(id))
   })
 
   // Resumable SSE chat stream — reconnect to live generation and replay missed events (CHT-02)
   const handleStreamResume = async (c: Context) => {
     const id = requireId(c)
-    if (!id) return c.json({ error: 'session not found' }, 404)
-    if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'session not found' }, 404)
+    if (!id) return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
+    if (!(await deps.authorizedSession(id, c)))
+      return c.json({ error: 'session not found', code: 'SESSION_NOT_FOUND' }, 404)
 
     const lastEventId =
       c.req.header('Last-Event-ID') ??

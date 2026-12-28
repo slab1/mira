@@ -13,6 +13,8 @@ import { GatewayRouter, createRoutingGateway } from '../gateway/router.js'
 import { loadConfig, resetConfigCache } from '../config/index.js'
 import { ProviderError } from '../providers/types.js'
 import { mountSessionExtrasRoutes } from '../routes/session-extras.js'
+import { ensureMemoryStorage } from '../memory/memory_controller.js'
+import { createLearningSystem } from '../learning/index.js'
 
 describe('synced & explicit model API key enforcement', () => {
   const dirs: string[] = []
@@ -132,5 +134,80 @@ describe('synced & explicit model API key enforcement', () => {
     expect(body.code).toBe('NO_API_KEY')
     expect(body.provider).toBe('openai')
     expect(body.error).toContain('openai')
+  })
+
+  test('streamResponse with model=auto fails fast with NO_API_KEY when no provider keys are configured even with MemoryController active', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-auto-nokey-'))
+    const memDir = mkdtempSync(join(tmpdir(), 'mira-auto-mem-'))
+    dirs.push(dir, memDir)
+    const extraEnvKeys = [
+      'GEMINI_API_KEY',
+      'GOOGLE_API_KEY',
+      'GOOGLE_GENERATIVE_AI_API_KEY',
+      'DEEPSEEK_API_KEY',
+      'GROQ_API_KEY',
+      'MISTRAL_API_KEY',
+      'XAI_API_KEY',
+      'COHERE_API_KEY',
+      'TOGETHER_API_KEY',
+      'FIREWORKS_API_KEY',
+      'COLI_API_KEY',
+      'INSTINCT_API_KEY',
+      'NVAPI_KEY',
+      'NIM_API_KEY',
+      'MIRA_DIR',
+    ]
+    const savedExtra: Record<string, string | undefined> = {}
+    for (const k of extraEnvKeys) {
+      savedExtra[k] = process.env[k]
+      delete process.env[k]
+    }
+    delete process.env.NVIDIA_API_KEY
+    process.env.MIRA_DIR = dir
+    resetConfigCache()
+
+    try {
+      ensureMemoryStorage(memDir)
+      const db = createDatabase(join(dir, 'test.db'))
+      await migrate(db)
+      dbs.push(db)
+
+      const cfg = await loadConfig(dir)
+      const bus = new Bus()
+      createLearningSystem({ db, bus })
+      const subRegistry = new SubgatewayRegistry(cfg)
+      const router = new GatewayRouter(subRegistry, cfg)
+      const gateway = createRoutingGateway(subRegistry, router)
+      const permissions = new PermissionManager({ read: { '*': 'allow' } })
+      const tools = new ToolRegistry({ db, bus, permissions, gateway })
+      const sp = new SessionPrompt({
+        db,
+        bus,
+        gateway,
+        registry: subRegistry,
+        router,
+        tools,
+        permissions,
+      })
+
+      const s = await sp.createSession({ title: 'No-key auto session', model: 'auto' })
+      const start = Date.now()
+      let caught: unknown
+      try {
+        await sp.streamResponse(s.id, 'hi', 'auto')
+      } catch (e) {
+        caught = e
+      }
+      expect(Date.now() - start).toBeLessThan(1000)
+      expect(caught).toBeInstanceOf(ProviderError)
+      expect((caught as ProviderError).code).toBe('NO_API_KEY')
+      expect((caught as ProviderError).provider).toBe('none')
+    } finally {
+      for (const [k, v] of Object.entries(savedExtra)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      resetConfigCache()
+    }
   })
 })

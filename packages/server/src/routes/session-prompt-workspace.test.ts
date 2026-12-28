@@ -169,4 +169,22 @@ describe('POST /session/:id/prompt workspace error mapping', () => {
     const body = (await promptRes.json()) as { error: string; code: string }
     expect(body.code).toBe('WORKSPACE_FORBIDDEN')
   })
+
+  test('returns 404 SESSION_NOT_FOUND for nonexistent session prompt and stream status', async () => {
+    const promptRes = await fetch(`${BASE}/session/nonexistent-session-id/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Hello?' }),
+    })
+    expect(promptRes.status).toBe(404)
+    const promptBody = (await promptRes.json()) as { error: string; code: string }
+    expect(promptBody.error).toBe('session not found')
+    expect(promptBody.code).toBe('SESSION_NOT_FOUND')
+
+    const statusRes = await fetch(`${BASE}/session/nonexistent-session-id/stream/status`)
+    expect(statusRes.status).toBe(404)
+    const statusBody = (await statusRes.json()) as { error: string; code: string }
+    expect(statusBody.error).toBe('session not found')
+    expect(statusBody.code).toBe('SESSION_NOT_FOUND')
+  })
 })

@@ -34,6 +34,7 @@ export * from './knowledge.js'
 export * from './improvement.js'
 export * from './scheduler.js'
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createOwnerMemoryScope, SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 import { getSharedMemoryController } from '../memory/memory_controller.js'
 import { OnlineLearner } from './online.js'
@@ -85,6 +86,8 @@ import type { Bus } from '../bus/index.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Gateway } from '../gateway/index.js'
 import { Hono } from 'hono'
+
+const kbRetrieveBridgeGuard = new AsyncLocalStorage<boolean>()
 
 export interface LearningSystemDeps {
   db?: MiraDB
@@ -187,27 +190,35 @@ export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSys
       }
     }
     // File-based → SQLite: when MemoryController searches, also search KnowledgeBase
+    // Guarded with AsyncLocalStorage so re-entrant calls cannot recurse indefinitely.
     memoryController.kb = {
       ...(memoryController.kb || {}),
       onRetrieveFromKnowledgeBase: async (query, tier, limit) => {
-        const results = await knowledge.retrieve(
-          { query, tier: tier as any, limit: limit ?? 8 },
-          SYSTEM_MEMORY_SCOPE,
-        )
-        return results.map((r) => ({
-          id: r.id,
-          tier: r.tier,
-          title: r.title,
-          content: r.content,
-          tags: r.tags,
-          provenance: r.provenance,
-          confidence: r.confidence,
-          sourceKind: r.sourceKind,
-          sourceRef: r.sourceRef,
-          createdBy: r.createdBy,
-          createdAt: r.createdAt,
-          score: r.score,
-        }))
+        if (kbRetrieveBridgeGuard.getStore()) return []
+        return kbRetrieveBridgeGuard.run(true, async () => {
+          const results = await knowledge.retrieve(
+            {
+              query,
+              tier: tier && tier !== 'all' ? (tier as MemoryTier) : undefined,
+              limit: limit ?? 8,
+            },
+            SYSTEM_MEMORY_SCOPE,
+          )
+          return results.map((r) => ({
+            id: r.id,
+            tier: r.tier,
+            title: r.title,
+            content: r.content,
+            tags: r.tags,
+            provenance: r.provenance,
+            confidence: r.confidence,
+            sourceKind: r.sourceKind,
+            sourceRef: r.sourceRef,
+            createdBy: r.createdBy,
+            createdAt: r.createdAt,
+            score: r.score,
+          }))
+        })
       },
     }
   }

@@ -96,10 +96,11 @@ async function main() {
   resetPortFiles()
 
   const turboCandidate = resolve(ROOT_DIR, 'node_modules/.bin/turbo')
-  if (!existsSync(turboCandidate)) {
-    console.log('[dev-supervisor] waiting for node_modules/.bin/turbo…')
-    const deadline = Date.now() + 90_000
-    while (!existsSync(turboCandidate) && Date.now() < deadline) {
+  const webViteCandidate = resolve(ROOT_DIR, 'packages/web/node_modules/.bin/vite')
+  if (!existsSync(turboCandidate) || !existsSync(webViteCandidate)) {
+    console.log('[dev-supervisor] waiting for workspace dependencies (turbo & vite)…')
+    const deadline = Date.now() + 300_000
+    while ((!existsSync(turboCandidate) || !existsSync(webViteCandidate)) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1000))
     }
   }

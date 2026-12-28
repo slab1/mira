@@ -62,6 +62,8 @@ function ErrorCard(props: {
       props.message,
     )
   const isRateLimit = () => /429|rate limit|quota|overloaded|too many requests/i.test(props.message)
+  const isSessionNotFound = () =>
+    props.errorCode === 'SESSION_NOT_FOUND' || /session not found/i.test(props.message)
   const isStreamExhausted = () =>
     props.errorCode === 'STREAM_RECOVERY_EXHAUSTED' ||
     /STREAM_RECOVERY_EXHAUSTED|stream connection lost|could not be verified/i.test(props.message)
@@ -72,6 +74,7 @@ function ErrorCard(props: {
   const title = () => {
     if (isMissingKey()) return 'Provider API key required'
     if (isWorkspaceErr()) return 'Workspace unavailable'
+    if (isSessionNotFound()) return 'Chat session expired'
     if (isStreamInterrupted()) return 'Generation interrupted'
     if (isStreamExhausted()) return 'Stream connection lost'
     if (isRateLimit()) return 'Model rate limit reached'
@@ -84,6 +87,9 @@ function ErrorCard(props: {
     }
     if (isWorkspaceErr()) {
       return 'The session workspace folder could not be accessed (for example after a server restart or moved directory). Start a fresh chat or choose a workspace.'
+    }
+    if (isSessionNotFound()) {
+      return 'This chat session no longer exists on the server (for example after a server restart or reset). Start a fresh chat or retry to send in a new session.'
     }
     if (isStreamInterrupted()) {
       return 'The previous response was interrupted while streaming (for example during a server restart). Reconnect to sync the saved transcript or retry.'
@@ -139,7 +145,7 @@ function ErrorCard(props: {
             Switch to {props.fallbackModel}
           </button>
         </Show>
-        <Show when={isWorkspaceErr() && props.onResetWorkspace}>
+        <Show when={(isWorkspaceErr() || isSessionNotFound()) && props.onResetWorkspace}>
           <button
             type="button"
             class="btn btn-solid"
@@ -176,7 +182,10 @@ function ErrorCard(props: {
           <button
             type="button"
             class={
-              isWorkspaceErr() || isStreamExhausted() || isStreamInterrupted()
+              isWorkspaceErr() ||
+              isSessionNotFound() ||
+              isStreamExhausted() ||
+              isStreamInterrupted()
                 ? 'btn btn-outline'
                 : 'btn btn-solid'
             }
@@ -3214,11 +3223,15 @@ export function ChatView(props: {
                 props.store.clearError()
                 const prev = lastSubmittedPrompt()
                 const curSessionId = s().currentId ?? null
-                if (prev && prev.sessionId === curSessionId) {
+                if (prev && (prev.sessionId === curSessionId || curSessionId === null)) {
                   // Explicit retry after a surfaced error should start a fresh turn attempt
                   // rather than replaying a terminal failed stream idempotency record.
                   const freshKey = createIdempotencyKey()
-                  setLastSubmittedPrompt({ ...prev, idempotencyKey: freshKey })
+                  setLastSubmittedPrompt({
+                    ...prev,
+                    sessionId: curSessionId,
+                    idempotencyKey: freshKey,
+                  })
                   void props.store.sendPrompt(
                     prev.text,
                     selectedModel() || undefined,

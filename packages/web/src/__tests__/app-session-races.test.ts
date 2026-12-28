@@ -427,5 +427,137 @@ describe('app store session race regressions', () => {
     expect(healthCalls).toBe(1)
     expect(store.workspaces().length).toBe(1)
   })
+
+  test('sendPrompt auto-recovers once when server returns 404 session not found for a stale session', async () => {
+    const promptCalls: Array<{ id: string; prompt: string }> = []
+    let createdCount = 0
+    const store = createAppStore(
+      {
+        ...api,
+        listSessions: async () => [
+          { id: 'stale-sess', title: 'Old', model: 'm', provider: 'p', createdAt: 1, updatedAt: 1 },
+        ],
+        createSession: async (body: { title?: string }) => {
+          createdCount += 1
+          return {
+            id: `fresh-sess-${createdCount}`,
+            title: body.title ?? 'New Chat',
+            model: 'm',
+            provider: 'p',
+            createdAt: 2,
+            updatedAt: 2,
+          }
+        },
+        streamPrompt: async (id: string, prompt: string, options: any) => {
+          promptCalls.push({ id, prompt })
+          if (id === 'stale-sess') {
+            const err = new Error('session not found') as Error & { status?: number; code?: string }
+            err.status = 404
+            err.code = 'SESSION_NOT_FOUND'
+            throw err
+          }
+          options.onChunk('Recovered reply')
+          options.onEvent({ type: 'stream_status', payload: { status: 'completed' } })
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    await store.loadSessions()
+    expect(store.state.currentId).toBe('stale-sess')
+
+    await store.sendPrompt('hello after restart')
+
+    expect(createdCount).toBe(1)
+    expect(promptCalls).toEqual([
+      { id: 'stale-sess', prompt: 'hello after restart' },
+      { id: 'fresh-sess-1', prompt: 'hello after restart' },
+    ])
+    expect(store.state.currentId).toBe('fresh-sess-1')
+    expect(store.state.sessions.some((s) => s.id === 'stale-sess')).toBe(false)
+    expect(store.state.sessions.some((s) => s.id === 'fresh-sess-1')).toBe(true)
+    expect(store.state.error).toBeNull()
+    expect(store.state.streaming).toBe(false)
+  })
+
+  test('sendPrompt stops after one recreated session retry if 404 persists and restores input with SESSION_NOT_FOUND', async () => {
+    let createdCount = 0
+    const store = createAppStore(
+      {
+        ...api,
+        createSession: async () => {
+          createdCount += 1
+          return {
+            id: `ephemeral-${createdCount}`,
+            title: 'New Chat',
+            model: 'm',
+            provider: 'p',
+            createdAt: 1,
+            updatedAt: 1,
+          }
+        },
+        streamPrompt: async () => {
+          const err = new Error('session not found') as Error & { status?: number; code?: string }
+          err.status = 404
+          err.code = 'SESSION_NOT_FOUND'
+          throw err
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    await store.selectSession('dead-sess')
+    store.setInput('keep my prompt')
+    await store.sendPrompt()
+
+    expect(createdCount).toBe(1)
+    expect(store.state.currentId).toBeNull()
+    expect(store.state.messages).toEqual([])
+    expect(store.input()).toBe('keep my prompt')
+    expect(store.state.errorCode).toBe('SESSION_NOT_FOUND')
+  })
+
+  test('selectSession and reconnectActiveStream clear stale session when server returns 404', async () => {
+    let listCalls = 0
+    const store = createAppStore(
+      {
+        ...api,
+        listSessions: async () => {
+          listCalls += 1
+          return listCalls === 1
+            ? [{ id: 'gone-1', title: 'Gone', model: 'm', provider: 'p', createdAt: 1, updatedAt: 1 }]
+            : []
+        },
+        getSession: async (id: string) => {
+          if (id === 'gone-1') {
+            const err = new Error('session not found') as Error & { status?: number }
+            err.status = 404
+            throw err
+          }
+          return { id, title: 'Ok', model: 'm', provider: 'p', createdAt: 1, updatedAt: 1 }
+        },
+        getStreamStatus: async (id: string) => {
+          if (id === 'gone-2') {
+            const err = new Error('session not found') as Error & { status?: number }
+            err.status = 404
+            throw err
+          }
+          return { sessionId: id, activeStream: null, pendingQuestions: [] }
+        },
+      } as any,
+      socketFactory as any,
+    )
+
+    await store.loadSessions()
+    expect(store.state.currentId).toBeNull()
+    expect(store.state.sessions).toEqual([])
+
+    await store.selectSession('gone-2')
+    expect(store.state.currentId).toBe('gone-2')
+    await store.reconnectActiveStream('gone-2')
+    expect(store.state.currentId).toBeNull()
+    expect(store.state.errorCode).toBe('SESSION_NOT_FOUND')
+  })
 })
+
 

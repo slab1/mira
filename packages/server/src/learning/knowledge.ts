@@ -784,39 +784,88 @@ export class KnowledgeBase {
       top = expanded.slice(0, limit)
     }
 
-    // G-35: Also search file-based MemoryController and merge results
+    // G-35: Also search file-based MemoryController directly (never via
+    // memoryController.kb.onRetrieveFromKnowledgeBase, which bridges back into
+    // knowledge.retrieve() and would cause infinite async recursion).
     const memoryController = getSharedMemoryController()
-    if (memoryController) {
+    if (memoryController && scope) {
       try {
-        const kbResults = await memoryController.kb?.onRetrieveFromKnowledgeBase?.(
-          opts.query,
-          opts.tier as any,
-          limit,
-        )
-        if (kbResults && kbResults.length) {
-          for (const kbResult of kbResults) {
-            // Skip if already in SQLite results
-            const exists = top.some((t) => t.id === kbResult.id)
-            if (exists) continue
-            const merged: MemoryEntry & { _score: number; _rawScore: number } = {
-              ...kbResult,
-              tier: ((kbResult as any).tier ?? 'semantic') as MemoryTier,
-              source: (kbResult as any).source ?? 'user',
-              graphLinks: (kbResult as any).graphLinks ?? [],
-              metadata: (kbResult as any).metadata ?? {},
-              evidence: (kbResult as any).evidence ?? [],
-              derivedFrom: (kbResult as any).derivedFrom ?? [],
-              provenance: ((kbResult as any).provenance ?? 'unverified') as ProvenanceLevel,
-              lastVerifiedAt: (kbResult as any).lastVerifiedAt ?? kbResult.createdAt ?? Date.now(),
-              updatedAt: (kbResult as any).updatedAt ?? kbResult.createdAt ?? Date.now(),
-              lastAccessedAt: (kbResult as any).lastAccessedAt ?? kbResult.createdAt ?? Date.now(),
-              accessCount: (kbResult as any).accessCount ?? 0,
-              entities: (kbResult as any).entities ?? [],
-              score: kbResult.score ?? 0,
-              _score: (kbResult.score ?? 0) * 0.9,
-              _rawScore: kbResult.score ?? 0,
-            } as MemoryEntry & { _score: number; _rawScore: number }
-            top.push(merged)
+        const tierFilter = opts.tier
+        const mergedFileEntries: Array<MemoryEntry & { _score: number; _rawScore: number }> = []
+        if (!tierFilter || tierFilter === 'episodic') {
+          const episodes = await memoryController.retrieve_similar_experiences(
+            opts.query,
+            scope,
+            limit,
+          )
+          for (const ep of episodes) {
+            const ts = ep.timestamp ? ep.timestamp * 1000 : now
+            const rawScore = ep.score ?? 0
+            mergedFileEntries.push({
+              id: ep.id ?? `mc_ep_${ts}_${mergedFileEntries.length}`,
+              tier: 'episodic',
+              source: 'system',
+              title: ep.task,
+              content: ep.outcome || ep.action,
+              tags: [],
+              graphLinks: [],
+              metadata: (ep.metadata ?? {}) as Record<string, JsonValue>,
+              provenance: (ep.provenance ?? 'unverified') as ProvenanceLevel,
+              confidence: ep.confidence ?? 0.5,
+              sourceKind: (ep.sourceKind ?? 'unknown') as MemoryEntry['sourceKind'],
+              sourceRef: ep.sourceRef ?? null,
+              createdBy: ep.createdBy ?? 'legacy',
+              evidence: ep.evidence ?? [],
+              derivedFrom: [],
+              lastVerifiedAt: ep.lastVerifiedAt ?? ts,
+              createdAt: ts,
+              updatedAt: ep.updatedAt ?? ts,
+              lastAccessedAt: ts,
+              accessCount: 0,
+              entities: [],
+              score: rawScore,
+              _score: rawScore * 0.9,
+              _rawScore: rawScore,
+            })
+          }
+        }
+        if (!tierFilter || tierFilter === 'semantic') {
+          const facts = await memoryController.query_semantic(opts.query, scope)
+          for (const fact of facts.slice(0, limit)) {
+            const ts = fact.timestamp ? fact.timestamp * 1000 : now
+            const rawScore = fact.score ?? 0.5
+            mergedFileEntries.push({
+              id: fact.id ?? `mc_sem_${fact.s}_${fact.p}_${fact.o}`.slice(0, 120),
+              tier: 'semantic',
+              source: 'system',
+              title: fact.s,
+              content: `${fact.s} ${fact.p} ${fact.o}`,
+              tags: [],
+              graphLinks: [],
+              metadata: {},
+              provenance: (fact.provenance ?? 'unverified') as ProvenanceLevel,
+              confidence: fact.confidence ?? 0.5,
+              sourceKind: (fact.sourceKind ?? 'unknown') as MemoryEntry['sourceKind'],
+              sourceRef: fact.sourceRef ?? null,
+              createdBy: fact.createdBy ?? 'legacy',
+              evidence: fact.evidence ?? [],
+              derivedFrom: [],
+              lastVerifiedAt: fact.lastVerifiedAt ?? ts,
+              createdAt: ts,
+              updatedAt: fact.updatedAt ?? ts,
+              lastAccessedAt: ts,
+              accessCount: 0,
+              entities: [fact.s],
+              score: rawScore,
+              _score: rawScore * 0.9,
+              _rawScore: rawScore,
+            })
+          }
+        }
+        if (mergedFileEntries.length) {
+          for (const entry of mergedFileEntries) {
+            if (top.some((t) => t.id === entry.id)) continue
+            top.push(entry)
           }
           top.sort((a, b) => (b._score ?? 0) - (a._score ?? 0))
           top = top.slice(0, limit)

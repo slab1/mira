@@ -584,9 +584,12 @@ export function createAppStore(
   }
 
   let wsAuthRefreshAttempted = false
+  let wsHasOpenedOnce = false
 
   const rawSocket = socketFactory({
     open: () => {
+      const isReconnect = wsHasOpenedOnce
+      wsHasOpenedOnce = true
       setState('connected', true)
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
@@ -597,6 +600,9 @@ export function createAppStore(
         reconnectStabilityTimer = null
         reconnectAttempts = 0
       }, 5000)
+      if (isReconnect && (state.currentId || state.sessions.length > 0)) {
+        void loadSessions({ silent: true })
+      }
       if (state.currentId) void loadPendingPermissions(state.currentId)
     },
     close: (info) => {
@@ -925,8 +931,32 @@ export function createAppStore(
           const target = saved && sessions.some((s) => s.id === saved) ? saved : sessions[0].id
           await selectSession(target)
         } else if (!currentValid && sessions.length === 0) {
+          const staleId = state.currentId
           persistCurrentId(null)
-          setState('currentId', null)
+          if (staleId) {
+            sessionMessagesCache.delete(staleId)
+            clearStoredStreamCursor(staleId)
+          }
+          if (!staleId || !streams.has(staleId)) {
+            setState({
+              currentId: null,
+              messages: [],
+              todos: [],
+              queued: [],
+              pendingQuestion: null,
+              pendingPermissions: [],
+              streaming: false,
+              streamText: '',
+              hasEarlierMessages: false,
+              loadingEarlierMessages: false,
+              loadingMessages: false,
+              totalMessageCount: 0,
+              liveJobs: {},
+              liveStreamEvents: [],
+            })
+          } else {
+            setState('currentId', null)
+          }
         }
       } catch (e) {
         setState('error', (e as Error).message)
@@ -1089,7 +1119,31 @@ export function createAppStore(
               : [fresh, ...prev],
           )
         })
-        .catch(() => {}),
+        .catch((err) => {
+          const status = err instanceof ApiError ? err.status : (err as { status?: number })?.status
+          if (
+            status === 404 &&
+            state.currentId === id &&
+            seq === selectSeq &&
+            !streams.has(id)
+          ) {
+            sessionMessagesCache.delete(id)
+            clearStoredStreamCursor(id)
+            persistCurrentId(null)
+            setState('sessions', (prev) => prev.filter((s) => s.id !== id))
+            setState({
+              currentId: null,
+              messages: [],
+              todos: [],
+              queued: [],
+              pendingQuestion: null,
+              pendingPermissions: [],
+              loadingMessages: false,
+              hasEarlierMessages: false,
+              totalMessageCount: 0,
+            })
+          }
+        }),
       apiClient.getStreamStatus?.(id).catch(() => null) ?? Promise.resolve(null),
     ])
 
@@ -1819,7 +1873,34 @@ export function createAppStore(
     const sid = id ?? state.currentId
     if (!sid) return
     setState({ error: null, errorCode: null })
-    const statusRes = await apiClient.getStreamStatus?.(sid).catch(() => null)
+    let sessionMissing = false
+    const statusRes = await apiClient.getStreamStatus?.(sid).catch((err) => {
+      const status = err instanceof ApiError ? err.status : (err as { status?: number })?.status
+      if (status === 404) {
+        sessionMissing = true
+      }
+      return null
+    })
+    if (sessionMissing) {
+      sessionMessagesCache.delete(sid)
+      clearStoredStreamCursor(sid)
+      persistCurrentId(null)
+      setState('sessions', (prev) => prev.filter((s) => s.id !== sid))
+      if (state.currentId === sid) {
+        setState({
+          currentId: null,
+          messages: [],
+          todos: [],
+          queued: [],
+          pendingQuestion: null,
+          pendingPermissions: [],
+          error: 'This chat session no longer exists on the server. Start a new chat to continue.',
+          errorCode: 'SESSION_NOT_FOUND',
+        })
+      }
+      void loadSessions({ silent: true })
+      return
+    }
     if (statusRes?.pendingQuestions?.[0] && state.currentId === sid) {
       setState('pendingQuestion', {
         questionID: statusRes.pendingQuestions[0].questionID,
@@ -1845,6 +1926,7 @@ export function createAppStore(
       playbookId?: string
       preflightAnswers?: Record<string, string>
       hitlConfirmed?: boolean
+      _recreatedSession?: boolean
     },
   ) {
     const prompt = (text ?? input()).trim()
@@ -1967,6 +2049,7 @@ export function createAppStore(
       })
     })
 
+    let recoveredInNewSession = false
     try {
       await apiClient.streamPrompt(sessionId, prompt, {
         model,
@@ -1984,6 +2067,58 @@ export function createAppStore(
       if (streams.get(sessionId) === stream && !isAbort) {
         const err = e as { status?: number; code?: string; message?: string }
         const message = err?.message || String(e)
+        const isSessionMissing =
+          err?.status === 404 ||
+          err?.code === 'SESSION_NOT_FOUND' ||
+          /\b404\b.*session not found/i.test(message)
+        if (isSessionMissing && !stream.text) {
+          streams.delete(sessionId)
+          sessionMessagesCache.delete(sessionId)
+          clearStoredStreamCursor(sessionId)
+          persistCurrentId(null)
+          setState('sessions', (prev) => prev.filter((s) => s.id !== sessionId))
+          if (state.currentId === sessionId) {
+            setState({
+              currentId: null,
+              messages: [],
+              todos: [],
+              queued: [],
+              pendingQuestion: null,
+              pendingPermissions: [],
+              streaming: false,
+              streamText: '',
+              liveStreamEvents: [],
+              error: null,
+              errorCode: null,
+            })
+          }
+          if (!opts?._recreatedSession && typeof apiClient.createSession === 'function') {
+            recoveredInNewSession = true
+            toast.info('Previous session was no longer on the server — started a new chat.')
+            await sendPrompt(
+              prompt,
+              model,
+              cleanAttachments.length > 0 ? cleanAttachments : undefined,
+              agent,
+              {
+                playbookId: opts?.playbookId,
+                preflightAnswers: opts?.preflightAnswers,
+                hitlConfirmed: opts?.hitlConfirmed,
+                _recreatedSession: true,
+              },
+            )
+            return
+          }
+          if (prompt && !input()) {
+            setInput(prompt)
+          }
+          setState({
+            error: message,
+            errorCode: err?.code ?? 'SESSION_NOT_FOUND',
+          })
+          toast.error('Session not found. Start a new chat to continue.')
+          return
+        }
         if (!stream.text && state.currentId === sessionId) {
           setState('messages', (msgs) =>
             msgs.filter((m) => m.id !== userMsg.id && m.id !== stream.assistantId),
@@ -2023,7 +2158,9 @@ export function createAppStore(
         }
       }
     } finally {
-      await finalizeStream(sessionId, stream, { userMsgId: userMsg.id })
+      if (!recoveredInNewSession) {
+        await finalizeStream(sessionId, stream, { userMsgId: userMsg.id })
+      }
     }
   }
 

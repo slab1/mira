@@ -421,10 +421,11 @@ export function mountConfigRoutes(
           const health =
             (provHealth as Record<string, unknown>)[id.toLowerCase()] ??
             (provHealth as Record<string, unknown>)[id]
+          const isOpportunisticLocal = id === 'colibri' || id === 'instinct'
           return {
             id,
             name: (prov as { name?: string }).name ?? id,
-            hasKey: !!apiKey || isLocal,
+            hasKey: !!apiKey || (isLocal && !isOpportunisticLocal),
             isLocal,
             masked,
             maskedKey: masked,

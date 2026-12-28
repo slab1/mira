@@ -118,7 +118,7 @@ export const DEFAULT_CONFIG: MiraConfig = {
       name: 'Mira Agent Instinct (local Ollama, advisory)',
       options: {
         baseURL: 'http://127.0.0.1:11434/v1',
-        apiKey: 'ollama-local',
+        apiKey: '{env:INSTINCT_API_KEY}',
         headers: {},
         timeout: 120_000,
         kind: 'instinct',

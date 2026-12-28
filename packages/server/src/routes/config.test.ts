@@ -339,4 +339,42 @@ describe('provider model discovery fallback and mira.env support', () => {
       if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini
     }
   })
+
+  test('GET /providers does not treat unkeyed colibri or instinct defaults as configured', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'mira-localprov-'))
+    const prevColi = process.env.COLI_API_KEY
+    const prevInstinct = process.env.INSTINCT_API_KEY
+    delete process.env.COLI_API_KEY
+    delete process.env.INSTINCT_API_KEY
+    try {
+      writeFileSync(join(dir, 'mira.json'), JSON.stringify({}))
+      resetConfigCache()
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountConfigRoutes(app)
+      server = Bun.serve({ port: 0, fetch: app.fetch })
+      BASE = `http://127.0.0.1:${server.port}`
+
+      const res = await fetch(`${BASE}/providers?cwd=${encodeURIComponent(dir)}`)
+      expect(res.status).toBe(200)
+      const list = (await res.json()) as Array<{
+        id: string
+        hasKey: boolean
+        isLocal?: boolean
+        status: string
+      }>
+      const colibri = list.find((p) => p.id === 'colibri')
+      const instinct = list.find((p) => p.id === 'instinct')
+      expect(colibri).toBeDefined()
+      expect(colibri!.isLocal).toBe(true)
+      expect(colibri!.hasKey).toBe(false)
+      expect(colibri!.status).toBe('local')
+      expect(instinct).toBeDefined()
+      expect(instinct!.isLocal).toBe(true)
+      expect(instinct!.hasKey).toBe(false)
+      expect(instinct!.status).toBe('local')
+    } finally {
+      if (prevColi !== undefined) process.env.COLI_API_KEY = prevColi
+      if (prevInstinct !== undefined) process.env.INSTINCT_API_KEY = prevInstinct
+    }
+  })
 })

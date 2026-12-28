@@ -374,8 +374,14 @@ export function pickFirstConfiguredModel(
   if (cfg && cfg !== 'auto' && !findMissingKeyProvider(cfg, providers)) {
     return cfg
   }
-  for (const p of providers) {
-    if (!isProviderConfigured(p)) continue
+  const eligible = providers.filter(
+    (p) => isProviderConfigured(p) && p.id !== 'colibri' && p.id !== 'instinct',
+  )
+  const ordered = [
+    ...eligible.filter((p) => !p.isLocal),
+    ...eligible.filter((p) => p.isLocal),
+  ]
+  for (const p of ordered) {
     const first = (p.models ?? []).map(providerModelId).find(Boolean)
     if (first) return first
   }
