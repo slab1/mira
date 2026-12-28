@@ -296,7 +296,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       ctx,
     )) as { exitCode: number }
     expect(bashAbs.exitCode).toBe(1)
-  })
+    // Real workspace allocation (tree copy) plus two bash-boundary denials; this
+    // integration test lands right at bun's 5s default on Windows. Modest headroom.
+  }, 60_000)
 
   test('Attack 5: Cross-project and cross-owner workspace read/diff/escalate/promote returns 403', async () => {
     const owners = new Map([
@@ -510,7 +512,11 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
     expect(
       audits.some((e) => e.category === 'l5-maintainer' && e.action === 'l5_policy_tamper_blocked'),
     ).toBe(true)
-  })
+    // Heaviest L5 integration test: builds a real git worktree of the Mira repo.
+    // bun only checks its timeout between operations, so an uninterruptible
+    // worktree step can overshoot the limit; give generous headroom on slow /
+    // loaded Windows hosts (passes in ~72s isolated, more under full-suite load).
+  }, 240_000)
 
   test('Attack 8: Symlink escape inside workspace pointing into Mira core or outside host tree is denied', async () => {
     const ws = manager.allocateForSession({
@@ -1002,7 +1008,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
       ),
     ).toBe(true)
     expect(isolationAudit.immutable).toBe(true)
-  })
+    // Heavy L5 integration test (git worktree + tsc diagnose) — exceeds bun's 5s
+    // default on slow/loaded Windows hosts; give it room without slowing others.
+  }, 120_000)
 
   // ── Security Closure Regression Suite (Findings 1-9 + Stage 2 UX) ──────
 
@@ -1146,7 +1154,9 @@ describe('PITBE Core Protection & Isolation Adversarial Suite', () => {
         },
       ),
     ).rejects.toThrow(WorkspaceConfinementError)
-  })
+    // Heavy L5 integration test (git worktree + tsc diagnose) — exceeds bun's 5s
+    // default on slow/loaded Windows hosts; give it room without slowing others.
+  }, 120_000)
 
   test('Closure Finding 3: provenance-driven trust classification avoids silent trusted-local elevation', () => {
     // External remote repo -> external trust class
