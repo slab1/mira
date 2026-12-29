@@ -26,7 +26,7 @@ import {
   unlinkSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { resolve, sep } from 'node:path'
 import type { MiraConfig } from '../types/index.js'
 import { CAPABILITY_SLOTS, type CapabilitySlot, type CapabilitySlotPolicy } from './capabilities.js'
 import {
