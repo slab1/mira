@@ -47,6 +47,9 @@ export type CapabilitySlot = (typeof CAPABILITY_SLOTS)[number]
 export const FALLBACK_TIERS = ['cloud', 'local', 'offline'] as const
 export type FallbackTier = (typeof FALLBACK_TIERS)[number]
 
+export const CAPABILITY_SLOT_POLICIES = ['auto', 'local-only', 'cloud-first'] as const
+export type CapabilitySlotPolicy = (typeof CAPABILITY_SLOT_POLICIES)[number]
+
 export const DEFAULT_FALLBACK_ORDER: readonly FallbackTier[] = ['cloud', 'local', 'offline']
 export const OFFLINE_MODEL_ID = 'offline/mira-local'
 
@@ -145,7 +148,9 @@ export interface ResolvedCapability {
   available: boolean
   mode: CapabilityMode
   isRuleBasedFallback: boolean
-  source: 'env' | 'cloud' | 'local' | 'offline'
+  source: 'env' | 'config' | 'cloud' | 'local' | 'offline'
+  policy: CapabilitySlotPolicy
+  savedModel: string | null
   note?: string
   fallbackOrder: FallbackTier[]
   candidates: CapabilityCandidate[]
@@ -435,6 +440,48 @@ export async function resolveCapability(
   )
 }
 
+function normalizeSlotPolicy(raw: unknown): CapabilitySlotPolicy {
+  return raw === 'local-only' || raw === 'cloud-first' || raw === 'auto' ? raw : 'auto'
+}
+
+function effectiveOrderForPolicy(
+  policy: CapabilitySlotPolicy,
+  baseOrder: FallbackTier[],
+): FallbackTier[] {
+  if (policy === 'local-only') return ['local', 'offline']
+  if (policy === 'cloud-first') return ['cloud', 'local', 'offline']
+  return baseOrder
+}
+
+function isConfiguredExplicitLocalProvider(config: MiraConfig, providerId: string): boolean {
+  const key = providerId.toLowerCase()
+  const entry = Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === key)?.[1]
+  return Boolean(entry?.options?.baseURL && isLocalBaseUrl(entry.options.baseURL))
+}
+
+function localModelMatches(
+  models: Array<{ id: string; name: string }>,
+  savedModelId: string,
+  providerId: string,
+): boolean {
+  const wantFull = savedModelId.trim().toLowerCase()
+  const wantBare = wantFull.startsWith(`${providerId}/`) ? wantFull.slice(providerId.length + 1) : wantFull
+  const wantWithLatest = wantBare.includes(':') ? wantBare : `${wantBare}:latest`
+  for (const m of models) {
+    const id = m.id.trim().toLowerCase()
+    const bare = id.startsWith(`${providerId}/`) ? id.slice(providerId.length + 1) : id
+    if (
+      id === wantFull ||
+      bare === wantBare ||
+      bare === wantWithLatest ||
+      `${bare}:latest` === wantBare
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 function resolveCapabilitySync(
   slot: CapabilitySlot,
   config: MiraConfig,
@@ -443,10 +490,14 @@ function resolveCapabilitySync(
   fallbackOrder: FallbackTier[],
   providersHealth?: Record<string, CapabilityHealthEntry>,
 ): ResolvedCapability {
+  const policy = normalizeSlotPolicy(config.routing?.slotPolicy?.[slot])
+  const effectiveOrder = effectiveOrderForPolicy(policy, fallbackOrder)
+  const savedSlotRaw = (config.routing?.slots?.[slot] ?? '').trim()
+  const savedModel = savedSlotRaw || null
   const candidates: CapabilityCandidate[] = []
 
   // Build ordered tier candidates first so callers can inspect the full chain.
-  for (const tier of fallbackOrder) {
+  for (const tier of effectiveOrder) {
     if (tier === 'cloud') {
       const c = findCloudCandidate(slot, config, providersHealth)
       candidates.push(
@@ -477,7 +528,7 @@ function resolveCapabilitySync(
     }
   }
 
-  // Explicit env override takes precedence when configured.
+  // 1. Explicit env override takes highest precedence when configured.
   const override = envOverrideForSlot(slot, env)
   if (override) {
     const tier = tierForModelId(override, config)
@@ -514,13 +565,130 @@ function resolveCapabilitySync(
       mode,
       isRuleBasedFallback: tier === 'offline',
       source: 'env',
+      policy,
+      savedModel,
       ...(!available ? { note: 'explicit-override-missing-key' } : {}),
-      fallbackOrder,
+      fallbackOrder: effectiveOrder,
       candidates: [overrideCandidate, ...candidates],
     }
   }
 
-  // Otherwise pick the first available candidate in `fallbackOrder`.
+  // 2. Persisted slot assignment in routing.slots[slot]
+  let savedFallbackNote: string | undefined
+  if (savedModel) {
+    const tier = tierForModelId(savedModel, config)
+    const provider = providerIdFromModel(savedModel) || (tier === 'offline' ? 'offline' : 'unknown')
+    if (policy === 'local-only' && tier === 'cloud') {
+      candidates.unshift({
+        tier: 'cloud',
+        provider,
+        model: savedModel,
+        available: false,
+        mode: 'llm',
+        reason: 'blocked-by-local-only-policy',
+      })
+      savedFallbackNote = 'saved-model-blocked-by-local-only'
+    } else if (tier === 'offline') {
+      const offline = offlineCandidate(slot)
+      return {
+        slot,
+        tier: 'offline',
+        provider: 'offline',
+        model: offline.model,
+        available: offline.available,
+        mode: offline.mode,
+        isRuleBasedFallback: true,
+        source: 'config',
+        policy,
+        savedModel,
+        ...(offline.reason ? { note: offline.reason } : {}),
+        fallbackOrder: effectiveOrder,
+        candidates: [offline, ...candidates],
+      }
+    } else if (tier === 'cloud') {
+      const keyed = isKeyedProvider(config, provider)
+      const open = isCircuitOpenInHealth(provider, providersHealth, false)
+      const available = keyed && !open
+      const reason = !keyed ? 'saved-config-missing-key' : open ? 'saved-config-circuit-open' : undefined
+      const savedCandidate: CapabilityCandidate = {
+        tier: 'cloud',
+        provider,
+        model: savedModel,
+        available,
+        mode: 'llm',
+        ...(reason ? { reason } : {}),
+      }
+      if (available) {
+        return {
+          slot,
+          tier: 'cloud',
+          provider,
+          model: savedModel,
+          available: true,
+          mode: 'llm',
+          isRuleBasedFallback: false,
+          source: 'config',
+          policy,
+          savedModel,
+          fallbackOrder: effectiveOrder,
+          candidates: [savedCandidate, ...candidates],
+        }
+      }
+      candidates.unshift(savedCandidate)
+      savedFallbackNote = reason
+    } else {
+      // tier === 'local'
+      const open = isCircuitOpenInHealth(provider, providersHealth, true)
+      const rt = localProviders.find((p) => p.id.toLowerCase() === provider)
+      const explicitCustomLocal = isConfiguredExplicitLocalProvider(config, provider)
+      let available = false
+      let reason: string | undefined
+      if (open) {
+        reason = 'saved-config-circuit-open'
+      } else if (rt) {
+        if (!rt.reachable) {
+          reason = 'local-runtime-unreachable'
+        } else if (rt.models.length > 0 && !localModelMatches(rt.models, savedModel, provider)) {
+          reason = 'saved-model-not-installed'
+        } else {
+          available = true
+        }
+      } else if (explicitCustomLocal || provider === 'colibri' || provider === 'instinct') {
+        available = true
+      } else {
+        reason = 'local-runtime-unreachable'
+      }
+
+      const savedCandidate: CapabilityCandidate = {
+        tier: 'local',
+        provider,
+        model: savedModel,
+        available,
+        mode: 'llm',
+        ...(reason ? { reason } : {}),
+      }
+      if (available) {
+        return {
+          slot,
+          tier: 'local',
+          provider,
+          model: savedModel,
+          available: true,
+          mode: 'llm',
+          isRuleBasedFallback: false,
+          source: 'config',
+          policy,
+          savedModel,
+          fallbackOrder: effectiveOrder,
+          candidates: [savedCandidate, ...candidates],
+        }
+      }
+      candidates.unshift(savedCandidate)
+      savedFallbackNote = reason
+    }
+  }
+
+  // Otherwise pick the first available candidate in `effectiveOrder`.
   const winner = candidates.find((c) => c.available) ?? candidates[candidates.length - 1]
   return {
     slot,
@@ -531,8 +699,14 @@ function resolveCapabilitySync(
     mode: winner.mode,
     isRuleBasedFallback: winner.tier === 'offline',
     source: winner.tier,
-    ...(winner.reason ? { note: winner.reason } : {}),
-    fallbackOrder,
+    policy,
+    savedModel,
+    ...(savedFallbackNote
+      ? { note: `${savedFallbackNote}:${winner.reason ?? winner.tier}` }
+      : winner.reason
+        ? { note: winner.reason }
+        : {}),
+    fallbackOrder: effectiveOrder,
     candidates,
   }
 }

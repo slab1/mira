@@ -277,6 +277,10 @@ function mergePartialMiraConfig(
       if (parentKey === 'headers' && typeof v === 'string' && /^\*+$/.test(v.trim())) {
         continue
       }
+      if ((parentKey === 'slots' || parentKey === 'slotPolicy') && (v === null || v === '')) {
+        delete out[k as keyof PartialMiraConfig]
+        continue
+      }
       out[k as keyof PartialMiraConfig] = v as never
     }
   }
@@ -387,6 +391,27 @@ const miraConfigPatchSchema = z
         fallbacks: z.array(z.string()).optional(),
         defaultProvider: z.string().optional(),
         lanes: z.record(z.string(), z.string()).optional(),
+        retiredModels: z.array(z.string()).optional(),
+        slots: z
+          .object({
+            chat: z.union([z.string(), z.null()]).optional(),
+            reasoning: z.union([z.string(), z.null()]).optional(),
+            embed: z.union([z.string(), z.null()]).optional(),
+            compact: z.union([z.string(), z.null()]).optional(),
+            classify: z.union([z.string(), z.null()]).optional(),
+            extract: z.union([z.string(), z.null()]).optional(),
+          })
+          .optional(),
+        slotPolicy: z
+          .object({
+            chat: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            reasoning: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            embed: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            compact: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            classify: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            extract: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+          })
+          .optional(),
       })
       .optional(),
     subgateways: z

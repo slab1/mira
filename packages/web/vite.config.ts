@@ -254,6 +254,7 @@ const proxyConfig = {
   '/shadow': { ...httpProxyOpts },
   '/canary': { ...httpProxyOpts },
   '/memory': { ...httpProxyOpts },
+  '/models': { ...httpProxyOpts },
   '/gateway': { ...httpProxyOpts },
   '/eval': { ...httpProxyOpts },
   '/community': { ...httpProxyOpts },

@@ -1,9 +1,14 @@
-import { createSignal, onMount, Show, For } from 'solid-js'
+import { createSignal, onCleanup, onMount, Show, For } from 'solid-js'
 import {
   api,
   req,
+  type CapabilitySlotKey,
+  type CapabilitySlotPolicy,
   type EngineHealthReport,
   type GatewayCapabilitiesResponse,
+  type OfflineCatalogModel,
+  type OfflineCatalogResponse,
+  type OfflineDownloadJob,
   type SandboxStatusReport,
 } from '../api/client'
 import { DataStateBadge, type OperationalState } from '../components/DataState'
@@ -51,7 +56,7 @@ interface EngineHealthMap {
   health: Record<string, EngineHealthReport>
 }
 
-const SLOT_LABELS: Array<{ key: string; label: string }> = [
+const SLOT_LABELS: Array<{ key: CapabilitySlotKey; label: string }> = [
   { key: 'chat', label: 'Chat' },
   { key: 'reasoning', label: 'Reasoning' },
   { key: 'embed', label: 'Embedding' },
@@ -75,6 +80,12 @@ function formatCapabilityMode(mode: string): string {
   }
 }
 
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return '0 MB'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
 export default function SystemPage() {
   const [health, setHealth] = createSignal<HealthStatus | null>(null)
   const [config, setConfig] = createSignal<SystemConfig | null>(null)
@@ -83,14 +94,70 @@ export default function SystemPage() {
   const [engineHealth, setEngineHealth] = createSignal<Record<string, EngineHealthReport>>({})
   const [sandboxStatus, setSandboxStatus] = createSignal<SandboxStatusReport | null>(null)
   const [capabilities, setCapabilities] = createSignal<GatewayCapabilitiesResponse | null>(null)
+  const [offlineCatalog, setOfflineCatalog] = createSignal<OfflineCatalogResponse | null>(null)
+  const [purposeFilter, setPurposeFilter] = createSignal<'all' | CapabilitySlotKey>('all')
+  const [selectedPurposeByModel, setSelectedPurposeByModel] = createSignal<Record<string, CapabilitySlotKey>>({})
+  const [busySlot, setBusySlot] = createSignal<string | null>(null)
+  const [busyCatalogId, setBusyCatalogId] = createSignal<string | null>(null)
+  const [actionMessage, setActionMessage] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
+
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  const stopDownloadPolling = () => {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  const refreshDownloadsAndCatalog = async () => {
+    try {
+      const dlRes = await api.getOfflineDownloads()
+      const current = offlineCatalog()
+      if (current && Array.isArray(dlRes.downloads)) {
+        setOfflineCatalog({ ...current, downloads: dlRes.downloads })
+      }
+      const hasActive = dlRes.downloads.some(
+        (d) => d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying',
+      )
+      if (!hasActive) {
+        stopDownloadPolling()
+        const [catRes, capRes] = await Promise.all([
+          api.getOfflineCatalog().catch(() => null),
+          api.getGatewayCapabilities().catch(() => null),
+        ])
+        if (catRes?.ok) setOfflineCatalog(catRes)
+        if (capRes?.slots) setCapabilities(capRes)
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  const ensureDownloadPolling = (downloads: OfflineDownloadJob[]) => {
+    const hasActive = downloads.some(
+      (d) => d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying',
+    )
+    if (hasActive && pollTimer === null) {
+      pollTimer = setInterval(() => {
+        void refreshDownloadsAndCatalog()
+      }, 1000)
+    } else if (!hasActive) {
+      stopDownloadPolling()
+    }
+  }
+
+  onCleanup(() => {
+    stopDownloadPolling()
+  })
 
   const loadSystem = async () => {
     setState('loading')
     setError(null)
     try {
-      const [h, c, d, engRes, healthRes, sandboxRes, capRes] = await Promise.all([
+      const [h, c, d, engRes, healthRes, sandboxRes, capRes, catRes] = await Promise.all([
         req<HealthStatus>('/health').catch(() => null),
         req<SystemConfig>('/config').catch(() => null),
         req<DashboardData>('/dashboard').catch(() => null),
@@ -105,6 +172,7 @@ export default function SystemPage() {
         })),
         req<SandboxStatusReport>('/sandbox/status').catch(() => null),
         api.getGatewayCapabilities().catch(() => null),
+        api.getOfflineCatalog().catch(() => null),
       ])
       setHealth(
         h && typeof h === 'object' && ('status' in h || 'ok' in h || 'healthy' in h) ? h : null,
@@ -141,6 +209,10 @@ export default function SystemPage() {
           : null,
       )
       setCapabilities(capRes && typeof capRes === 'object' && capRes.slots ? capRes : null)
+      if (catRes && typeof catRes === 'object' && Array.isArray(catRes.catalog)) {
+        setOfflineCatalog(catRes)
+        ensureDownloadPolling(catRes.downloads ?? [])
+      }
       if (Array.isArray(engRes?.engines)) setEngines(engRes.engines)
       const healthMap = healthRes?.health
       if (healthMap && typeof healthMap === 'object' && !Array.isArray(healthMap)) {
@@ -159,6 +231,132 @@ export default function SystemPage() {
       setError(String(e))
       setState('error')
     }
+  }
+
+  const handleAssignSlot = async (
+    slot: CapabilitySlotKey,
+    patch: { model?: string | null; policy?: CapabilitySlotPolicy },
+  ) => {
+    setBusySlot(slot)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.assignCapabilitySlot({ slot, ...patch })
+      if (res.capabilities?.slots) {
+        setCapabilities(res.capabilities)
+      }
+      const catRes = await api.getOfflineCatalog().catch(() => null)
+      if (catRes?.ok) setOfflineCatalog(catRes)
+      setActionMessage(
+        patch.model === null
+          ? `Cleared saved model for ${slot}; using automatic fallback.`
+          : patch.model
+            ? `Saved ${patch.model} for ${slot}.`
+            : `Updated ${slot} routing policy to ${patch.policy}.`,
+      )
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusySlot(null)
+    }
+  }
+
+  const handleDownloadModel = async (
+    entry: OfflineCatalogModel,
+    assignSlots?: CapabilitySlotKey[],
+  ) => {
+    setBusyCatalogId(entry.id)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.startOfflineDownload({
+        catalogId: entry.id,
+        method: 'auto',
+        ...(assignSlots && assignSlots.length > 0 ? { assignSlots } : {}),
+      })
+      const current = offlineCatalog()
+      const nextDownloads = [
+        res.job,
+        ...(current?.downloads ?? []).filter((d) => d.id !== res.job.id),
+      ]
+      if (current) {
+        setOfflineCatalog({ ...current, downloads: nextDownloads })
+      }
+      ensureDownloadPolling(nextDownloads)
+      setActionMessage(
+        assignSlots && assignSlots.length > 0
+          ? `Started downloading ${entry.name} for ${assignSlots.join(', ')}.`
+          : `Started downloading ${entry.name}.`,
+      )
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyCatalogId(null)
+    }
+  }
+
+  const handleCancelDownload = async (jobId: string) => {
+    setError(null)
+    try {
+      await api.cancelOfflineDownload(jobId)
+      await refreshDownloadsAndCatalog()
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  const handleDeleteOfflineModel = async (entry: OfflineCatalogModel) => {
+    setBusyCatalogId(entry.id)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.deleteOfflineModel(
+        entry.id,
+        entry.installedInOllama && !entry.installedOnDisk ? 'ollama' : undefined,
+      )
+      const [catRes, capRes] = await Promise.all([
+        api.getOfflineCatalog().catch(() => null),
+        api.getGatewayCapabilities().catch(() => null),
+      ])
+      if (catRes?.ok) setOfflineCatalog(catRes)
+      if (capRes?.slots) setCapabilities(capRes)
+      setActionMessage(
+        res.clearedSlots.length > 0
+          ? `Removed ${entry.name} and cleared ${res.clearedSlots.join(', ')}.`
+          : `Removed ${entry.name}.`,
+      )
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyCatalogId(null)
+    }
+  }
+
+  const selectableModels = () => {
+    const seen = new Set<string>()
+    const items: Array<{ id: string; label: string }> = []
+    const push = (id: string, label: string) => {
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      items.push({ id, label })
+    }
+    const cat = offlineCatalog()
+    for (const rt of cat?.localRuntimes ?? []) {
+      for (const m of rt.models ?? []) {
+        push(m.id, `${m.id} (${rt.name})`)
+      }
+    }
+    for (const item of cat?.catalog ?? []) {
+      if (item.installed) {
+        push(item.recommendedModelId, `${item.recommendedModelId} (${item.name})`)
+      }
+    }
+    for (const slot of Object.values(capabilities()?.slots ?? {})) {
+      if (slot.savedModel) push(slot.savedModel, `${slot.savedModel} (saved)`)
+      if (slot.model && slot.model !== 'offline/mira-local') push(slot.model, slot.model)
+    }
+    push('offline/mira-local', 'offline/mira-local (Built-in offline fallback)')
+    return items
   }
 
   onMount(() => {
@@ -325,23 +523,130 @@ export default function SystemPage() {
                     Offline slots use built-in rule-based or extractive heuristics rather than a live language model.
                   </div>
                 </Show>
+                <Show when={actionMessage()}>
+                  {(msg) => (
+                    <div
+                      style={{
+                        'margin-bottom': '8px',
+                        'font-size': 'var(--fs-xs)',
+                        color: 'var(--ok)',
+                      }}
+                    >
+                      {msg()}
+                    </div>
+                  )}
+                </Show>
                 <For each={SLOT_LABELS}>
                   {(entry) => {
                     const info = () => cap().slots?.[entry.key]
                     return (
                       <Show when={info()}>
                         {(slot) => (
-                          <StatusRow
-                            label={entry.label}
-                            value={`${slot().tier} · ${slot().model ?? 'unavailable'} (${formatCapabilityMode(slot().mode)})`}
-                            ok={
-                              !slot().available
-                                ? false
-                                : slot().isRuleBasedFallback
-                                  ? undefined
-                                  : true
-                            }
-                          />
+                          <div
+                            style={{
+                              'border-bottom': '1px solid var(--border)',
+                              padding: '8px 0',
+                              display: 'flex',
+                              'flex-direction': 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                'align-items': 'center',
+                                'justify-content': 'space-between',
+                                gap: '10px',
+                                'flex-wrap': 'wrap',
+                              }}
+                            >
+                              <div style={{ 'min-width': '160px' }}>
+                                <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
+                                  {entry.label}
+                                </div>
+                                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+                                  {slot().tier} · {slot().model ?? 'unavailable'} ({formatCapabilityMode(slot().mode)})
+                                  <Show when={slot().savedModel}>
+                                    {' '}· Saved: {slot().savedModel}
+                                  </Show>
+                                </div>
+                              </div>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  'align-items': 'center',
+                                  gap: '6px',
+                                  'flex-wrap': 'wrap',
+                                }}
+                              >
+                                <select
+                                  aria-label={`${entry.label} model`}
+                                  value={slot().savedModel ?? ''}
+                                  disabled={busySlot() === entry.key}
+                                  onChange={(e) => {
+                                    const val = e.currentTarget.value
+                                    void handleAssignSlot(entry.key, {
+                                      model: val === '' ? null : val,
+                                    })
+                                  }}
+                                  style={{
+                                    'min-height': '32px',
+                                    padding: '4px 8px',
+                                    'font-size': 'var(--fs-xs)',
+                                    background: 'var(--bg-surface)',
+                                    color: 'var(--fg)',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  <option value="">Auto ({slot().policy ?? 'auto'})</option>
+                                  <For each={selectableModels()}>
+                                    {(m) => <option value={m.id}>{m.label}</option>}
+                                  </For>
+                                </select>
+                                <select
+                                  aria-label={`${entry.label} policy`}
+                                  value={slot().policy ?? 'auto'}
+                                  disabled={busySlot() === entry.key}
+                                  onChange={(e) => {
+                                    void handleAssignSlot(entry.key, {
+                                      policy: e.currentTarget.value as CapabilitySlotPolicy,
+                                    })
+                                  }}
+                                  style={{
+                                    'min-height': '32px',
+                                    padding: '4px 8px',
+                                    'font-size': 'var(--fs-xs)',
+                                    background: 'var(--bg-surface)',
+                                    color: 'var(--fg)',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  <option value="auto">Auto fallback</option>
+                                  <option value="local-only">Local only</option>
+                                  <option value="cloud-first">Cloud first</option>
+                                </select>
+                                <Show when={slot().savedModel}>
+                                  <button
+                                    type="button"
+                                    class="btn btn-ghost"
+                                    disabled={busySlot() === entry.key}
+                                    onClick={() => void handleAssignSlot(entry.key, { model: null })}
+                                    style={{
+                                      'min-height': '32px',
+                                      padding: '4px 8px',
+                                      'font-size': 'var(--fs-xs)',
+                                      border: '1px solid var(--border)',
+                                      'border-radius': 'var(--r-sm)',
+                                    }}
+                                  >
+                                    Reset
+                                  </button>
+                                </Show>
+                              </div>
+                            </div>
+                          </div>
                         )}
                       </Show>
                     )
@@ -362,6 +667,304 @@ export default function SystemPage() {
                   label="Offline Runtimes & Models"
                   value={`${installedBins().length > 0 ? installedBins().join(', ') : 'No local CLI binaries'} · ${(cap().offlineModels?.onDiskModels ?? []).length} on-disk model(s)`}
                 />
+              </Card>
+            )
+          }}
+        </Show>
+
+        {/* Offline Model Library */}
+        <Show when={offlineCatalog()}>
+          {(cat) => {
+            const activeJobFor = (catalogId: string) =>
+              (cat().downloads ?? []).find(
+                (d) =>
+                  d.catalogId === catalogId &&
+                  (d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying'),
+              )
+            const filteredCatalog = () => {
+              const f = purposeFilter()
+              if (f === 'all') return cat().catalog
+              return cat().catalog.filter((m) => m.purposes.includes(f))
+            }
+            return (
+              <Card padding="16px">
+                <SectionHeader
+                  title="Offline Model Library"
+                  sub={`${cat().hardware.totalRamGb} GB RAM · ${cat().hardware.freeDiskGb !== null ? `${cat().hardware.freeDiskGb} GB free disk` : 'Disk unknown'} · Store: ${cat().hardware.modelsDirLabel}`}
+                />
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '6px',
+                    'flex-wrap': 'wrap',
+                    'margin-bottom': '12px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={() => setPurposeFilter('all')}
+                    style={{
+                      'min-height': '30px',
+                      padding: '4px 10px',
+                      'font-size': 'var(--fs-xs)',
+                      border: `1px solid ${purposeFilter() === 'all' ? 'var(--accent)' : 'var(--border)'}`,
+                      'border-radius': 'var(--r-sm)',
+                      color: purposeFilter() === 'all' ? 'var(--accent)' : 'var(--fg-muted)',
+                    }}
+                  >
+                    All Purposes
+                  </button>
+                  <For each={SLOT_LABELS}>
+                    {(s) => (
+                      <button
+                        type="button"
+                        class="btn btn-ghost"
+                        onClick={() => setPurposeFilter(s.key)}
+                        style={{
+                          'min-height': '30px',
+                          padding: '4px 10px',
+                          'font-size': 'var(--fs-xs)',
+                          border: `1px solid ${purposeFilter() === s.key ? 'var(--accent)' : 'var(--border)'}`,
+                          'border-radius': 'var(--r-sm)',
+                          color: purposeFilter() === s.key ? 'var(--accent)' : 'var(--fg-muted)',
+                        }}
+                      >
+                        {s.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+
+                <For each={filteredCatalog()}>
+                  {(model) => {
+                    const activeJob = () => activeJobFor(model.id)
+                    const chosenPurpose = () =>
+                      selectedPurposeByModel()[model.id] ?? model.primaryPurpose
+                    return (
+                      <div
+                        style={{
+                          'border-top': '1px solid var(--border)',
+                          padding: '10px 0',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            'justify-content': 'space-between',
+                            'align-items': 'flex-start',
+                            gap: '12px',
+                            'flex-wrap': 'wrap',
+                          }}
+                        >
+                          <div style={{ flex: '1', 'min-width': '240px' }}>
+                            <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
+                              {model.name}
+                            </div>
+                            <div
+                              style={{
+                                'font-size': 'var(--fs-xs)',
+                                color: 'var(--fg-subtle)',
+                                'font-variant-numeric': 'tabular-nums',
+                              }}
+                            >
+                              {formatBytes(model.sizeBytes)} · Min {model.minRamGb} GB RAM ·{' '}
+                              {model.fit === 'recommended'
+                                ? 'Recommended'
+                                : model.fit === 'fits'
+                                  ? 'Fits RAM'
+                                  : model.fitReason}{' '}
+                              · Purposes: {model.purposes.join(', ')}
+                            </div>
+                            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)', 'margin-top': '2px' }}>
+                              {model.description}
+                              <Show when={model.installed}>
+                                {' '}·{' '}
+                                <span style={{ color: 'var(--ok)', 'font-weight': '600' }}>
+                                  {model.installedInOllama ? 'Ready in Ollama' : 'Downloaded on disk'}
+                                </span>
+                              </Show>
+                              <Show when={model.assignedSlots.length > 0}>
+                                {' '}· Assigned: {model.assignedSlots.join(', ')}
+                              </Show>
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              'align-items': 'center',
+                              gap: '6px',
+                              'flex-wrap': 'wrap',
+                            }}
+                          >
+                            <select
+                              aria-label={`Purpose for ${model.name}`}
+                              value={chosenPurpose()}
+                              onChange={(e) => {
+                                const val = e.currentTarget.value as CapabilitySlotKey
+                                setSelectedPurposeByModel((prev) => ({ ...prev, [model.id]: val }))
+                              }}
+                              style={{
+                                'min-height': '32px',
+                                padding: '4px 8px',
+                                'font-size': 'var(--fs-xs)',
+                                background: 'var(--bg-surface)',
+                                color: 'var(--fg)',
+                                border: '1px solid var(--border)',
+                                'border-radius': 'var(--r-sm)',
+                              }}
+                            >
+                              <For each={model.purposes}>
+                                {(p) => <option value={p}>For {p}</option>}
+                              </For>
+                            </select>
+
+                            <Show
+                              when={!activeJob()}
+                              fallback={
+                                <button
+                                  type="button"
+                                  class="btn btn-ghost"
+                                  onClick={() => void handleCancelDownload(activeJob()!.id)}
+                                  style={{
+                                    'min-height': '32px',
+                                    padding: '4px 10px',
+                                    'font-size': 'var(--fs-xs)',
+                                    border: '1px solid var(--danger)',
+                                    color: 'var(--danger)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  Cancel ({activeJob()!.progressPct ?? 0}%)
+                                </button>
+                              }
+                            >
+                              <Show
+                                when={model.installed}
+                                fallback={
+                                  <>
+                                    <button
+                                      type="button"
+                                      class="btn btn-ghost"
+                                      disabled={busyCatalogId() === model.id}
+                                      onClick={() => void handleDownloadModel(model)}
+                                      style={{
+                                        'min-height': '32px',
+                                        padding: '4px 10px',
+                                        'font-size': 'var(--fs-xs)',
+                                        border: '1px solid var(--border)',
+                                        'border-radius': 'var(--r-sm)',
+                                      }}
+                                    >
+                                      Download
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="btn btn-primary"
+                                      disabled={busyCatalogId() === model.id}
+                                      onClick={() => void handleDownloadModel(model, [chosenPurpose()])}
+                                      style={{
+                                        'min-height': '32px',
+                                        padding: '4px 10px',
+                                        'font-size': 'var(--fs-xs)',
+                                        'border-radius': 'var(--r-sm)',
+                                      }}
+                                    >
+                                      Download & Use for {chosenPurpose()}
+                                    </button>
+                                  </>
+                                }
+                              >
+                                <button
+                                  type="button"
+                                  class="btn btn-primary"
+                                  disabled={busySlot() === chosenPurpose()}
+                                  onClick={() =>
+                                    void handleAssignSlot(chosenPurpose(), {
+                                      model: model.recommendedModelId,
+                                    })
+                                  }
+                                  style={{
+                                    'min-height': '32px',
+                                    padding: '4px 10px',
+                                    'font-size': 'var(--fs-xs)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  Use for {chosenPurpose()}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn-ghost"
+                                  disabled={busyCatalogId() === model.id}
+                                  onClick={() => void handleDeleteOfflineModel(model)}
+                                  style={{
+                                    'min-height': '32px',
+                                    padding: '4px 10px',
+                                    'font-size': 'var(--fs-xs)',
+                                    border: '1px solid var(--border)',
+                                    'border-radius': 'var(--r-sm)',
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </Show>
+                            </Show>
+                          </div>
+                        </div>
+
+                        <Show when={activeJob()}>
+                          {(job) => (
+                            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  'justify-content': 'space-between',
+                                  'font-size': 'var(--fs-xs)',
+                                  color: 'var(--fg-subtle)',
+                                  'font-variant-numeric': 'tabular-nums',
+                                }}
+                              >
+                                <span>{job().detail}</span>
+                                <span>
+                                  {formatBytes(job().bytesDownloaded)}
+                                  <Show when={job().totalBytes}>
+                                    {' '} / {formatBytes(job().totalBytes)}
+                                  </Show>
+                                  {job().progressPct !== null ? ` (${job().progressPct}%)` : ''}
+                                </span>
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-valuenow={job().progressPct ?? 0}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                style={{
+                                  height: '4px',
+                                  background: 'var(--bg-surface)',
+                                  'border-radius': '2px',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    height: '100%',
+                                    width: `${job().progressPct ?? 0}%`,
+                                    background: 'var(--accent)',
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </Show>
+                      </div>
+                    )
+                  }}
+                </For>
               </Card>
             )
           }}

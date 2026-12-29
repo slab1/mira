@@ -1905,11 +1905,78 @@ export type GatewayCapabilitiesResponse = {
       available: boolean
       mode: 'llm' | 'rule-based' | 'extractive' | 'keyword-fallback'
       isRuleBasedFallback: boolean
-      source: 'env-override' | 'config' | 'discovered-local' | 'offline'
+      source: 'env' | 'config' | 'cloud' | 'local' | 'offline'
+      policy: 'auto' | 'local-only' | 'cloud-first'
+      savedModel: string | null
       note?: string
       fallbackOrder: Array<'cloud' | 'local' | 'offline'>
     }
   >
+}
+
+export type CapabilitySlotKey = 'chat' | 'reasoning' | 'embed' | 'compact' | 'classify' | 'extract'
+export type CapabilitySlotPolicy = 'auto' | 'local-only' | 'cloud-first'
+
+export type OfflineCatalogModel = {
+  id: string
+  name: string
+  description: string
+  family: 'chat' | 'reasoning' | 'embed'
+  quant: string
+  purposes: CapabilitySlotKey[]
+  primaryPurpose: CapabilitySlotKey
+  ollamaTag: string
+  ggufFilename: string
+  sizeBytes: number
+  minRamGb: number
+  recommendedRamGb: number
+  fit: 'recommended' | 'fits' | 'too-large'
+  fitReason: string
+  installedInOllama: boolean
+  installedOnDisk: boolean
+  installed: boolean
+  assignedSlots: CapabilitySlotKey[]
+  recommendedModelId: string
+}
+
+export type OfflineDownloadJob = {
+  id: string
+  catalogId: string
+  modelName: string
+  method: 'ollama' | 'gguf'
+  status: 'queued' | 'downloading' | 'verifying' | 'ready' | 'failed' | 'cancelled'
+  detail: string
+  bytesDownloaded: number
+  totalBytes: number | null
+  progressPct: number | null
+  sha256: string | null
+  assignedSlots: CapabilitySlotKey[]
+  assignedModelId: string | null
+  startedAt: number
+  updatedAt: number
+  error?: string
+}
+
+export type OfflineCatalogResponse = {
+  ok: boolean
+  hardware: {
+    totalRamGb: number
+    freeRamGb: number
+    freeDiskGb: number | null
+    freeDiskBytes: number | null
+    modelsDirLabel: string
+  }
+  catalog: OfflineCatalogModel[]
+  downloads: OfflineDownloadJob[]
+  slotBindings: Partial<Record<CapabilitySlotKey, string>>
+  slotPolicies: Partial<Record<CapabilitySlotKey, CapabilitySlotPolicy>>
+  localRuntimes: Array<{
+    id: string
+    name: string
+    reachable: boolean
+    modelCount: number
+    models: Array<{ id: string; name: string }>
+  }>
 }
 
 export const api = {
@@ -2379,6 +2446,43 @@ export const api = {
       timestamp: number
     }>('/gateway/health'),
   getGatewayCapabilities: () => req<GatewayCapabilitiesResponse>('/gateway/capabilities'),
+  getOfflineCatalog: () => req<OfflineCatalogResponse>('/models/offline/catalog'),
+  getOfflineDownloads: () => req<{ ok: boolean; downloads: OfflineDownloadJob[] }>('/models/offline/downloads'),
+  startOfflineDownload: (body: {
+    catalogId: string
+    method?: 'auto' | 'ollama' | 'gguf'
+    assignSlots?: CapabilitySlotKey[]
+    assignPolicy?: CapabilitySlotPolicy
+  }) =>
+    req<{ ok: boolean; job: OfflineDownloadJob }>('/models/offline/download', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelOfflineDownload: (id: string) =>
+    req<{ ok: boolean; job: OfflineDownloadJob }>(
+      `/models/offline/downloads/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    ),
+  assignCapabilitySlot: (body: {
+    slot: CapabilitySlotKey
+    model?: string | null
+    policy?: CapabilitySlotPolicy
+  }) =>
+    req<{
+      ok: boolean
+      slot: CapabilitySlotKey
+      model: string | null
+      policy: CapabilitySlotPolicy
+      capabilities: GatewayCapabilitiesResponse
+    }>('/models/offline/assign', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteOfflineModel: (id: string, source?: 'gguf' | 'ollama') =>
+    req<{ ok: boolean; removed: boolean; clearedSlots: CapabilitySlotKey[] }>(
+      `/models/offline/${encodeURIComponent(id)}${source ? `?source=${source}` : ''}`,
+      { method: 'DELETE' },
+    ),
   getProviderHealth: () =>
     req<{
       ok: boolean

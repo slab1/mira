@@ -33,6 +33,12 @@ import {
   cmdL5List,
   cmdL5Revoke,
 } from './commands/governance.js'
+import {
+  cmdModelsAssign,
+  cmdModelsList,
+  cmdModelsPull,
+  cmdModelsRemove,
+} from './commands/models.js'
 
 /**
  * Mira CLI — thin wrapper around @mira/server
@@ -284,6 +290,10 @@ Usage:
   mira command list                                       List slash commands (/new, /compact, /models...)
   mira tool list                                          List 21 tools (read, write, orchestrate, browser...)
   mira mcp list                                           List MCP servers
+  mira models list | recommend [--purpose <slot>]         Inspect offline model catalog & hardware fit
+  mira models pull <id> [--for <slot>] [--policy ...]     Download model and optionally save for purpose
+  mira models assign <slot> <model|--reset> [--policy ..] Pin model/policy for a capability slot
+  mira models remove <id> [--source gguf|ollama]          Remove downloaded offline model
   mira config get [key]                                   Get config (or filtered by key)
   mira config set <key> <value>                            Set config (dot notation, JSON value)
   mira finding list [--status open] [--limit 20]          List findings
@@ -1772,6 +1782,25 @@ async function main(): Promise<void> {
       return
     case 'mcp':
       await cmdMcpList()
+      return
+    case 'model':
+    case 'models':
+      if (sub === 'list' || sub === 'ls' || sub === null) {
+        await cmdModelsList(opts, { apiFetch }, false)
+      } else if (sub === 'recommend' || sub === 'rec') {
+        await cmdModelsList(opts, { apiFetch }, true)
+      } else if (sub === 'pull' || sub === 'download') {
+        await cmdModelsPull(opts, { apiFetch })
+      } else if (sub === 'assign' || sub === 'use' || sub === 'save') {
+        await cmdModelsAssign(opts, { apiFetch })
+      } else if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
+        await cmdModelsRemove(opts, { apiFetch })
+      } else {
+        console.error(
+          `unknown models subcommand: ${sub ?? ''} — try: list, recommend, pull, assign, remove`,
+        )
+        process.exit(1)
+      }
       return
     case 'config':
       if (sub === 'get' || sub === null) await cmdConfigGet(opts)

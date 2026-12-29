@@ -240,6 +240,61 @@ describe('resolveCapability', () => {
     })
     expect(JSON.stringify(snap)).not.toContain(sentinel)
   })
+
+  test('honors persisted routing.slots and enforces routing.slotPolicy local-only', async () => {
+    const config: MiraConfig = {
+      ...makeConfig({
+        openai: {
+          name: 'OpenAI',
+          options: { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-test-cloud-secret-999' },
+          models: {},
+        },
+      }),
+      routing: {
+        slots: {
+          chat: 'ollama/qwen2.5:14b',
+          embed: 'openai/text-embedding-3-small',
+          compact: 'ollama/missing-model',
+        },
+        slotPolicy: {
+          embed: 'local-only',
+        },
+      },
+    }
+
+    const chat = await resolveCapability('chat', {
+      config,
+      env: {},
+      localProviders: LOCAL_OLLAMA_WITH_EMBED,
+    })
+    expect(chat.source).toBe('config')
+    expect(chat.tier).toBe('local')
+    expect(chat.model).toBe('ollama/qwen2.5:14b')
+    expect(chat.savedModel).toBe('ollama/qwen2.5:14b')
+    expect(chat.available).toBe(true)
+
+    // local-only blocks cloud embed slot override and picks local Ollama embedder instead
+    const embed = await resolveCapability('embed', {
+      config,
+      env: {},
+      localProviders: LOCAL_OLLAMA_WITH_EMBED,
+    })
+    expect(embed.policy).toBe('local-only')
+    expect(embed.tier).toBe('local')
+    expect(embed.model).toBe('ollama/nomic-embed-text')
+    expect(embed.fallbackOrder).toEqual(['local', 'offline'])
+    expect(embed.note).toContain('saved-model-blocked-by-local-only')
+
+    // missing local model in saved config does not crash or report false availability; falls back cleanly
+    const compact = await resolveCapability('compact', {
+      config,
+      env: {},
+      localProviders: LOCAL_OLLAMA_WITH_EMBED,
+    })
+    expect(compact.savedModel).toBe('ollama/missing-model')
+    expect(compact.available).toBe(true)
+    expect(compact.note).toContain('saved-model-not-installed')
+  })
 })
 
 describe('createGateway capability-slot inference dispatch', () => {

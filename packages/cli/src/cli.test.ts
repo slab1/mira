@@ -306,6 +306,66 @@ describe('mira CLI basics', () => {
               ],
             })
           }
+          if (url.pathname === '/models/offline/catalog') {
+            return Response.json({
+              ok: true,
+              hardware: { totalRamGb: 16, freeRamGb: 10, freeDiskGb: 50, modelsDirLabel: '~/models' },
+              catalog: [
+                {
+                  id: 'nomic-embed-text',
+                  name: 'Nomic Embed Text',
+                  purposes: ['embed'],
+                  primaryPurpose: 'embed',
+                  sizeBytes: 274 * 1024 * 1024,
+                  minRamGb: 2,
+                  fit: 'recommended',
+                  fitReason: 'Recommended for 16 GB RAM',
+                  installed: false,
+                  installedInOllama: false,
+                  installedOnDisk: false,
+                  assignedSlots: [],
+                  recommendedModelId: 'ollama/nomic-embed-text:latest',
+                },
+                {
+                  id: 'huge-model',
+                  name: 'Huge Model',
+                  purposes: ['reasoning'],
+                  primaryPurpose: 'reasoning',
+                  sizeBytes: 40 * 1024 ** 3,
+                  minRamGb: 48,
+                  fit: 'too-large',
+                  fitReason: 'Needs 48 GB RAM',
+                  installed: false,
+                  installedInOllama: false,
+                  installedOnDisk: false,
+                  assignedSlots: [],
+                  recommendedModelId: 'ollama/huge',
+                },
+              ],
+            })
+          }
+          if (url.pathname === '/models/offline/download') {
+            return Response.json({
+              ok: true,
+              job: {
+                id: 'dl_1',
+                catalogId: 'nomic-embed-text',
+                modelName: 'Nomic Embed Text',
+                method: 'ollama',
+                status: 'ready',
+                detail: 'Ready and saved for embed',
+                progressPct: 100,
+              },
+            })
+          }
+          if (url.pathname === '/models/offline/assign') {
+            return Response.json({
+              ok: true,
+              slot: 'embed',
+              model: 'ollama/nomic-embed-text:latest',
+              policy: 'local-only',
+            })
+          }
           return new Response('not found', { status: 404 })
         },
       })
@@ -429,6 +489,52 @@ describe('mira CLI basics', () => {
         )
         expect(exportAliasRes.code).toBe(0)
         expect(exportAliasRes.out).toContain('# Mira Evolution Proposal: prop-42')
+
+        const modelsRecRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'recommend',
+          '--json',
+        )
+        expect(modelsRecRes.code).toBe(0)
+        const parsedModels = JSON.parse(modelsRecRes.out) as { catalog: Array<{ id: string }> }
+        expect(parsedModels.catalog.map((m) => m.id)).toEqual(['nomic-embed-text'])
+
+        const modelsPullRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'pull',
+          'nomic-embed-text',
+          '--for',
+          'embed',
+          '--policy',
+          'local-only',
+        )
+        expect(modelsPullRes.code).toBe(0)
+        const pullCall = seen.find((s) => s.path === '/models/offline/download')
+        expect(JSON.parse(pullCall?.body ?? '{}')).toEqual({
+          catalogId: 'nomic-embed-text',
+          method: 'auto',
+          assignSlots: ['embed'],
+          assignPolicy: 'local-only',
+        })
+
+        const modelsAssignRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'assign',
+          'embed',
+          'ollama/nomic-embed-text:latest',
+          '--policy',
+          'local-only',
+        )
+        expect(modelsAssignRes.code).toBe(0)
+        const assignCall = seen.find((s) => s.path === '/models/offline/assign')
+        expect(JSON.parse(assignCall?.body ?? '{}')).toEqual({
+          slot: 'embed',
+          model: 'ollama/nomic-embed-text:latest',
+          policy: 'local-only',
+        })
       } finally {
         server.stop(true)
       }

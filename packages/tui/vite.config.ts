@@ -154,6 +154,7 @@ export default defineConfig({
       '/canary': { target: API_TARGET, changeOrigin: true },
       '/memory': { target: API_TARGET, changeOrigin: true },
       '/playbooks': { target: API_TARGET, changeOrigin: true },
+      '/models': { target: API_TARGET, changeOrigin: true },
       '/gateway': { target: API_TARGET, changeOrigin: true },
       '/eval': { target: API_TARGET, changeOrigin: true },
       '/community': { target: API_TARGET, changeOrigin: true },

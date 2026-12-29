@@ -1,0 +1,241 @@
+/**
+ * CLI — Offline model catalog, download/pull, and purpose-slot assignment commands
+ */
+
+export interface ModelsCliDeps {
+  apiFetch: (path: string, init?: RequestInit) => Promise<Response>
+}
+
+interface CatalogEntry {
+  id: string
+  name: string
+  purposes: string[]
+  primaryPurpose: string
+  sizeBytes: number
+  minRamGb: number
+  fit: 'recommended' | 'fits' | 'too-large'
+  fitReason: string
+  installed: boolean
+  installedInOllama: boolean
+  installedOnDisk: boolean
+  assignedSlots: string[]
+  recommendedModelId: string
+}
+
+interface CatalogResponse {
+  ok: boolean
+  hardware: {
+    totalRamGb: number
+    freeRamGb: number
+    freeDiskGb: number | null
+    modelsDirLabel: string
+  }
+  catalog: CatalogEntry[]
+  slotBindings?: Record<string, string>
+  slotPolicies?: Record<string, string>
+}
+
+interface DownloadJob {
+  id: string
+  catalogId: string
+  modelName: string
+  method: string
+  status: string
+  detail: string
+  progressPct: number | null
+  assignedSlots?: string[]
+  assignedModelId?: string | null
+  error?: string
+}
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
+export async function cmdModelsList(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+  recommendOnly = false,
+): Promise<void> {
+  const res = await deps.apiFetch('/models/offline/catalog')
+  if (!res.ok) {
+    console.error(`models list failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as CatalogResponse
+  const purpose = typeof opts.purpose === 'string' ? opts.purpose.trim().toLowerCase() : ''
+
+  let items = data.catalog ?? []
+  if (purpose) {
+    items = items.filter((m) => m.purposes.includes(purpose))
+  }
+  if (recommendOnly) {
+    items = items.filter((m) => m.fit === 'recommended' || m.fit === 'fits')
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify({ ...data, catalog: items }, null, 2))
+    return
+  }
+
+  console.log(
+    `Hardware: ${data.hardware.totalRamGb} GB RAM · ${data.hardware.freeDiskGb !== null ? `${data.hardware.freeDiskGb} GB free disk` : 'disk n/a'} · Store: ${data.hardware.modelsDirLabel}`,
+  )
+  for (const m of items) {
+    const status = m.installedInOllama
+      ? 'ready:ollama'
+      : m.installedOnDisk
+        ? 'on-disk'
+        : 'not-installed'
+    const slots = m.assignedSlots.length > 0 ? ` assigned:${m.assignedSlots.join(',')}` : ''
+    console.log(
+      `${m.id.padEnd(18)}  ${formatSize(m.sizeBytes).padEnd(8)}  min:${m.minRamGb}GB  [${m.fit}]  [${status}]  purposes:${m.purposes.join(',')}${slots}`,
+    )
+  }
+  const bindings = Object.entries(data.slotBindings ?? {})
+  if (bindings.length > 0) {
+    console.log('\nSaved purpose bindings:')
+    for (const [slot, modelId] of bindings) {
+      const pol = data.slotPolicies?.[slot] ?? 'auto'
+      console.log(`  ${slot.padEnd(10)} -> ${modelId} (policy: ${pol})`)
+    }
+  }
+}
+
+export async function cmdModelsPull(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const rawId = String(opts.id ?? positional[1] ?? positional[0] ?? '').trim()
+  const catalogId = rawId === 'pull' || rawId === 'download' ? String(positional[1] ?? '').trim() : rawId
+  if (!catalogId) {
+    console.error(
+      'models pull requires <catalogId> — e.g. mira models pull nomic-embed-text --for embed',
+    )
+    process.exit(1)
+  }
+
+  const assignFor =
+    typeof opts.for === 'string'
+      ? opts.for
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []
+  const method = typeof opts.method === 'string' ? opts.method.trim() : 'auto'
+  const policy = typeof opts.policy === 'string' ? opts.policy.trim() : undefined
+
+  const res = await deps.apiFetch('/models/offline/download', {
+    method: 'POST',
+    body: JSON.stringify({
+      catalogId,
+      method,
+      ...(assignFor.length > 0 ? { assignSlots: assignFor } : {}),
+      ...(policy ? { assignPolicy: policy } : {}),
+    }),
+  })
+  if (!res.ok) {
+    console.error(`models pull failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+
+  let { job } = (await res.json()) as { ok: boolean; job: DownloadJob }
+  const shouldWait = opts.wait !== false && opts['no-wait'] !== true
+  const maxPolls = 600
+  let polls = 0
+
+  while (
+    shouldWait &&
+    (job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying') &&
+    polls < maxPolls
+  ) {
+    await new Promise((r) => setTimeout(r, 500))
+    polls++
+    const pollRes = await deps.apiFetch('/models/offline/downloads')
+    if (!pollRes.ok) break
+    const pollData = (await pollRes.json()) as { downloads?: DownloadJob[] }
+    const found = pollData.downloads?.find((d) => d.id === job.id)
+    if (found) job = found
+    else break
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify(job, null, 2))
+  } else {
+    console.log(`${job.catalogId} [${job.method}] ${job.status}: ${job.detail}`)
+  }
+
+  if (job.status === 'failed') {
+    process.exit(1)
+  }
+}
+
+export async function cmdModelsAssign(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  // positional[0] is 'assign', positional[1] is slot, positional[2] is model
+  const slot = String(opts.slot ?? positional[1] ?? '').trim()
+  const rawModel = opts.reset ? null : opts.model !== undefined ? String(opts.model) : positional[2]
+  const policy = typeof opts.policy === 'string' ? opts.policy.trim() : undefined
+
+  if (!slot || slot === 'assign') {
+    console.error(
+      'models assign requires <slot> <model|--reset> [--policy auto|local-only|cloud-first]',
+    )
+    process.exit(1)
+  }
+
+  const body: Record<string, unknown> = { slot }
+  if (rawModel === null || rawModel === 'auto') {
+    body.model = null
+  } else if (typeof rawModel === 'string' && rawModel.trim()) {
+    body.model = rawModel.trim()
+  }
+  if (policy) {
+    body.policy = policy
+  }
+
+  const res = await deps.apiFetch('/models/offline/assign', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    console.error(`models assign failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+
+  const data = (await res.json()) as { slot: string; model: string | null; policy: string }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  console.log(
+    `Saved slot ${data.slot}: model=${data.model ?? 'auto'} policy=${data.policy}`,
+  )
+}
+
+export async function cmdModelsRemove(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+): Promise<void> {
+  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const rawId = String(opts.id ?? positional[1] ?? '').trim()
+  const id = rawId === 'remove' || rawId === 'rm' || rawId === 'delete' ? String(positional[2] ?? '').trim() : rawId
+  if (!id) {
+    console.error('models remove requires <id>')
+    process.exit(1)
+  }
+  const source = typeof opts.source === 'string' ? `?source=${encodeURIComponent(opts.source)}` : ''
+  const res = await deps.apiFetch(`/models/offline/${encodeURIComponent(id)}${source}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) {
+    console.error(`models remove failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  console.log(JSON.stringify(await res.json(), null, 2))
+}

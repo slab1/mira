@@ -4,6 +4,7 @@ import type { Bus } from '../bus/index.js'
 import { DURATION_BUCKETS_SECONDS } from '../metrics.js'
 import type { GatewayStats } from '../gateway/types.js'
 import { describeCapabilities } from '../gateway/capabilities.js'
+import { getConfig } from '../config/index.js'
 import { isProduction } from '../auth/dev-mode.js'
 import { choosePeerIP } from '../rate-limit.js'
 
@@ -345,9 +346,16 @@ export function mountHealthRoutes(
         registry?: { providersHealth?: () => Record<string, { status?: string; state?: string }> }
       }
     )?.registry
+    const liveConfig = (() => {
+      try {
+        return (getConfig() || deps.config) as MiraConfig
+      } catch {
+        return deps.config
+      }
+    })()
     return c.json(
       await describeCapabilities({
-        config: deps.config,
+        config: liveConfig,
         providersHealth: reg?.providersHealth?.(),
       }),
     )

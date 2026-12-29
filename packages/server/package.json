@@ -8,6 +8,7 @@
     "dev": "bun ./scripts/dev-watch.ts --port=4096",
     "build": "tsc --noEmit && bun build src/index.ts --outdir dist --target bun --external playwright --external hono --external zod --external drizzle-orm --external ai --external \"@ai-sdk/*\" --external \"@opentelemetry/*\" --external ws --external js-tiktoken --external \"@hono/*\"",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint src --max-warnings 0",
     "test": "bun run test:1 && bun run test:2 && bun run test:3 && bun run test:4",
     "test:1": "bun test src/routes src/eval src/patching src/compliance",
     "test:2": "bun test src/gateway src/learning src/evolution src/memory src/playbooks",

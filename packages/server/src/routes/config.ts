@@ -18,6 +18,7 @@ import {
 } from '../providers/auth.js'
 import { describeModelPricing } from '../gateway/pricing.js'
 import { isLocalBaseUrl, isLocalProviderId } from '../gateway/models.js'
+import { mountOfflineModelRoutes } from './offline-models.js'
 
 function expandEnv(value: string | undefined | null): string {
   if (typeof value !== 'string' || !value) return value ?? ''
@@ -220,6 +221,7 @@ export function mountConfigRoutes(
     bus?: { publish: <T>(e: BusEvent<T>) => void }
     gateway?: {
       stats: () => unknown
+      syncFromConfig?: (cfg: MiraConfig) => void
       complete?: (opts: {
         model: string
         system?: string
@@ -236,6 +238,7 @@ export function mountConfigRoutes(
     }
   },
 ) {
+  mountOfflineModelRoutes(app, opts)
   function gatewaySnapshot(): Record<string, unknown> | null {
     try {
       const g: unknown = opts?.gateway as unknown
@@ -321,8 +324,15 @@ export function mountConfigRoutes(
     try {
       const merged = await saveConfig(patch, layer, cwd)
       try {
-        const { clearModelsCache } = await import('../gateway/models.js')
+        opts?.gateway?.syncFromConfig?.(merged)
+      } catch {}
+      try {
+        const [{ clearModelsCache }, { resetCapabilitiesCache }] = await Promise.all([
+          import('../gateway/models.js'),
+          import('../gateway/capabilities.js'),
+        ])
         clearModelsCache()
+        resetCapabilitiesCache()
       } catch {}
       try {
         opts?.bus?.publish({
@@ -367,6 +377,10 @@ export function mountConfigRoutes(
         guardrails: { type: 'object' },
         mcp: { type: 'object', description: 'MCP servers' },
         provider: { type: 'object', description: 'Provider registry' },
+        routing: {
+          type: 'object',
+          description: 'Model routing, capability slot bindings (slots), and slot policies (slotPolicy)',
+        },
         agents: { type: 'object' },
         autoModel: { type: 'object' },
         costCap: { type: 'object' },

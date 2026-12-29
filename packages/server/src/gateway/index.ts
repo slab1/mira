@@ -47,6 +47,7 @@ export { TokenBucket } from './rate-limiter.js'
 export { SubgatewayStatsCollector } from './stats.js'
 export {
   CAPABILITY_SLOTS,
+  CAPABILITY_SLOT_POLICIES,
   FALLBACK_TIERS,
   DEFAULT_FALLBACK_ORDER,
   OFFLINE_MODEL_ID,
@@ -56,6 +57,7 @@ export {
   describeCapabilities,
   resetCapabilitiesCache,
   type CapabilitySlot,
+  type CapabilitySlotPolicy,
   type FallbackTier,
   type CapabilityCandidate,
   type ResolvedCapability,

@@ -295,6 +295,16 @@ export interface ProviderConfig {
   models?: Record<string, { name?: string; limit?: { context?: number; output?: number } }>
 }
 
+export type CapabilitySlotName =
+  | 'chat'
+  | 'reasoning'
+  | 'embed'
+  | 'compact'
+  | 'classify'
+  | 'extract'
+
+export type CapabilitySlotPolicy = 'auto' | 'local-only' | 'cloud-first'
+
 export interface RoutingConfig {
   aliases?: Record<string, string>
   fallbacks?: string[]
@@ -302,6 +312,10 @@ export interface RoutingConfig {
   lanes?: Record<string, string>
   /** Models that should no longer be used — sessions using them are migrated to fallbacks */
   retiredModels?: string[]
+  /** Persisted capability slot model bindings (chat, reasoning, embed, compact, classify, extract) */
+  slots?: Partial<Record<CapabilitySlotName, string>>
+  /** Per-slot tier routing policy (auto, local-only, cloud-first) */
+  slotPolicy?: Partial<Record<CapabilitySlotName, CapabilitySlotPolicy>>
 }
 
 export interface SubgatewayConfig {

@@ -22,6 +22,7 @@ export const SECURITY_CONFIG_KEYS = [
   'compliance',
   'mcp',
   'provider',
+  'routing',
   'subgateways',
   'tools',
 ] as const

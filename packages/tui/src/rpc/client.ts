@@ -1150,10 +1150,67 @@ export const rpc = {
           mode: 'llm' | 'rule-based' | 'extractive' | 'keyword-fallback'
           isRuleBasedFallback: boolean
           source: string
+          policy?: 'auto' | 'local-only' | 'cloud-first'
+          savedModel?: string | null
           note?: string
         }
       >
     }>('/gateway/capabilities'),
+  offlineCatalog: () =>
+    req<{
+      ok: boolean
+      hardware: {
+        totalRamGb: number
+        freeRamGb: number
+        freeDiskGb: number | null
+        modelsDirLabel: string
+      }
+      catalog: Array<{
+        id: string
+        name: string
+        purposes: string[]
+        fit: 'recommended' | 'fits' | 'too-large'
+        fitReason: string
+        installed: boolean
+        assignedSlots: string[]
+        recommendedModelId: string
+      }>
+      downloads: Array<{
+        id: string
+        catalogId: string
+        status: string
+        progressPct: number | null
+        detail: string
+      }>
+    }>('/models/offline/catalog'),
+  startOfflineDownload: (body: {
+    catalogId: string
+    method?: 'auto' | 'ollama' | 'gguf'
+    assignSlots?: string[]
+    assignPolicy?: 'auto' | 'local-only' | 'cloud-first'
+  }) =>
+    req<{ ok: boolean; job: { id: string; catalogId: string; status: string } }>(
+      '/models/offline/download',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  cancelOfflineDownload: (id: string) =>
+    req<{ ok: boolean }>(`/models/offline/downloads/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  assignCapabilitySlot: (body: {
+    slot: string
+    model?: string | null
+    policy?: 'auto' | 'local-only' | 'cloud-first'
+  }) =>
+    req<{ ok: boolean; slot: string; model: string | null; policy: string }>(
+      '/models/offline/assign',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  deleteOfflineModel: (id: string, source?: 'gguf' | 'ollama') =>
+    req<{ ok: boolean; removed: boolean }>(
+      `/models/offline/${encodeURIComponent(id)}${source ? `?source=${source}` : ''}`,
+      { method: 'DELETE' },
+    ),
 
   listSessions: () => req<Session[]>('/session'),
   createSession: (

@@ -88,6 +88,41 @@ export const providerConfigSchema = z.object({
 })
 export type ProviderConfig = z.infer<typeof providerConfigSchema>
 
+export const capabilitySlotSchema = z.enum([
+  'chat',
+  'reasoning',
+  'embed',
+  'compact',
+  'classify',
+  'extract',
+])
+export type CapabilitySlot = z.infer<typeof capabilitySlotSchema>
+
+export const capabilitySlotPolicySchema = z.enum(['auto', 'local-only', 'cloud-first'])
+export type CapabilitySlotPolicy = z.infer<typeof capabilitySlotPolicySchema>
+
+const routingSlotsSchema = z
+  .object({
+    chat: z.string().min(1),
+    reasoning: z.string().min(1),
+    embed: z.string().min(1),
+    compact: z.string().min(1),
+    classify: z.string().min(1),
+    extract: z.string().min(1),
+  })
+  .partial()
+
+const routingSlotPolicySchema = z
+  .object({
+    chat: capabilitySlotPolicySchema,
+    reasoning: capabilitySlotPolicySchema,
+    embed: capabilitySlotPolicySchema,
+    compact: capabilitySlotPolicySchema,
+    classify: capabilitySlotPolicySchema,
+    extract: capabilitySlotPolicySchema,
+  })
+  .partial()
+
 export const routingConfigSchema = z.object({
   aliases: z.record(z.string(), z.string()).optional().describe('Model alias → canonical model ID'),
   fallbacks: z.array(z.string()).optional().describe('Fallback model IDs in priority order'),
@@ -114,6 +149,14 @@ export const routingConfigSchema = z.object({
     .describe('Lane routing: task or agent → subgateway lane'),
   /** Models that should no longer be used — sessions using them are migrated to fallbacks */
   retiredModels: z.array(z.string()).optional().describe('Retired model IDs to migrate away from'),
+  /** Persisted model assignments per capability slot (chat, reasoning, embed, compact, classify, extract) */
+  slots: routingSlotsSchema
+    .optional()
+    .describe('Saved model IDs assigned to capability purposes'),
+  /** Per-slot routing policy: auto | local-only | cloud-first */
+  slotPolicy: routingSlotPolicySchema
+    .optional()
+    .describe('Per-slot tier routing policy (auto, local-only, cloud-first)'),
 })
 export type RoutingConfig = z.infer<typeof routingConfigSchema>
 
