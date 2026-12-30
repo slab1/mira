@@ -31,6 +31,12 @@ function providerDisplayName(raw: string): string {
     openai: 'OpenAI',
     google: 'Google',
     deepseek: 'DeepSeek',
+    nvidia: 'NVIDIA',
+    ollama: 'Ollama',
+    'llama-server': 'llama.cpp',
+    'mlx-lm': 'MLX LM',
+    lmstudio: 'LM Studio',
+    offline: 'Offline Mode',
   }
   return m[raw.toLowerCase()] ?? raw.charAt(0).toUpperCase() + raw.slice(1)
 }

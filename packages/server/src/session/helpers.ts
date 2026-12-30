@@ -8,6 +8,7 @@ import type { LoopMessage } from './types.js'
 import type { Gateway } from '../gateway/index.js'
 import type { GatewayRouter } from '../gateway/router.js'
 import type { SubgatewayRegistry } from '../gateway/registry.js'
+import { stripAssistantErrorNotice, stripExplicitReasoning } from '../gateway/thinking.js'
 import { getConfig } from '../config/index.js'
 
 /** Max chars kept verbatim for any single tool result placed into LLM prompt context. */
@@ -16,31 +17,116 @@ export const MAX_TOOL_RESULT_CHARS = 8_000
 /** Max chars kept per older tool result once summarized out of the recent tail. */
 export const OLD_TOOL_TRACE_MAX_CHARS = 500
 
+/** Max contiguous read-only tool calls dispatched concurrently in a single wave. */
+export const MAX_PARALLEL_TOOL_CALLS = 8
+
 /**
- * Tools that are guaranteed read-only, non-mutating, and safe to execute concurrently
+ * Tools that are verified read-only, non-mutating, and safe to execute concurrently
  * when an LLM emits multiple tool calls in a single turn.
+ *
+ * Excluded intentionally:
+ * - session_fork (mutates DB by creating a child session)
+ * - diagnose (isReadOnly: false; runs build/test subprocesses with side effects)
+ * - lsp (checked conditionally via isReadOnlyParallelTool because operation="rename" mutates files)
  */
 export const READ_ONLY_PARALLEL_TOOLS = new Set([
   'read',
   'glob',
   'grep',
   'memory_search',
-  'diagnose',
-  'lsp',
+  'finding_list',
   'session_list',
-  'session_fork',
-  'getJob',
-  'listJobs',
+  'findCallers',
+  'findDependencies',
+  'findDependents',
+  'analyzeRemoval',
+  'getRepoMap',
+  'analyzeImpact',
   'websearch',
   'webfetch',
   'tool_search',
-  'open_findings',
-  'codegraph',
   'think',
 ])
 
-export function isReadOnlyParallelTool(name: string): boolean {
-  return READ_ONLY_PARALLEL_TOOLS.has(name)
+/**
+ * Returns true only when a tool call is guaranteed safe to execute concurrently
+ * with other read-only calls. Fails closed for `lsp` when args are missing or
+ * specify a mutating `rename` operation.
+ */
+export function isReadOnlyParallelTool(name: string, args?: unknown): boolean {
+  if (READ_ONLY_PARALLEL_TOOLS.has(name)) return true
+  if (name === 'lsp') {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+    const a = args as Record<string, unknown>
+    const op = typeof a.operation === 'string' ? a.operation.trim().toLowerCase() : ''
+    const action = typeof a.action === 'string' ? a.action.trim().toLowerCase() : ''
+    if (!op && !action) return false
+    return op !== 'rename' && action !== 'rename'
+  }
+  return false
+}
+
+/**
+ * Extract a Retry-After hint (seconds, HTTP-date, or numeric ms) from common
+ * provider error shapes (Error.retryAfter, Error.retryAfterMs, Fetch Headers,
+ * or plain case-insensitive header maps).
+ */
+export function extractRetryAfterHeader(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null
+  const e = err as {
+    retryAfter?: unknown
+    retryAfterMs?: unknown
+    headers?: unknown
+  }
+  if (typeof e.retryAfter === 'string' && e.retryAfter.trim()) {
+    return e.retryAfter.trim()
+  }
+  if (typeof e.retryAfter === 'number' && Number.isFinite(e.retryAfter) && e.retryAfter >= 0) {
+    return String(e.retryAfter)
+  }
+  if (
+    typeof e.retryAfterMs === 'number' &&
+    Number.isFinite(e.retryAfterMs) &&
+    e.retryAfterMs >= 0
+  ) {
+    return String(e.retryAfterMs / 1000)
+  }
+  const h = e.headers
+  if (h && typeof h === 'object') {
+    const maybeHeaders = h as { get?: (name: string) => string | null }
+    if (typeof maybeHeaders.get === 'function') {
+      const val = maybeHeaders.get('retry-after')
+      if (typeof val === 'string' && val.trim()) return val.trim()
+    } else {
+      for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
+        if (k.toLowerCase() === 'retry-after') {
+          if (typeof v === 'string' && v.trim()) return v.trim()
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return String(v)
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Sleep for `ms` milliseconds, resolving immediately with `false` if `signal`
+ * aborts so cancellation never stalls behind retry backoff timers.
+ */
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (ms <= 0) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -58,26 +144,36 @@ export function truncateToolOutput(text: string, maxChars = MAX_TOOL_RESULT_CHAR
   return `${text.slice(0, headLen)}${marker}${tailLen > 0 ? text.slice(-tailLen) : ''}`
 }
 
-const EXPLICIT_REASONING_BLOCK_RE = /<(think|reasoning)>[\s\S]*?<\/\1>\s*/gi
-
 /**
- * Prune explicit internal reasoning blocks (<think>/<reasoning>) from messages
- * without truncating normal multi-line assistant answers or touching tool/multimodal messages.
+ * Prune explicit internal reasoning blocks (<think>/<reasoning>, including
+ * unclosed tails or template-prefilled closing fragments) from all assistant
+ * messages—including tool-calling turns—without touching toolCalls, toolResults,
+ * or non-assistant messages.
  */
 export function pruneReasoning(messages: LoopMessage[]): LoopMessage[] {
   return messages.map((m) => {
-    // Keep tool calls and results intact
-    if (m.toolCalls || m.toolResults) {
+    if (m.role !== 'assistant') {
       return m
     }
-    if (m.role === 'assistant' && typeof m.content === 'string' && m.content) {
-      if (!EXPLICIT_REASONING_BLOCK_RE.test(m.content)) {
-        EXPLICIT_REASONING_BLOCK_RE.lastIndex = 0
-        return m
-      }
-      EXPLICIT_REASONING_BLOCK_RE.lastIndex = 0
-      const cleaned = m.content.replace(EXPLICIT_REASONING_BLOCK_RE, '').trim()
-      return { ...m, content: cleaned }
+    if (typeof m.content === 'string' && m.content) {
+      const sanitized = stripAssistantErrorNotice(m.content)
+      const cleaned = stripExplicitReasoning(sanitized)
+      return cleaned !== m.content ? { ...m, content: cleaned } : m
+    }
+    if (Array.isArray(m.content)) {
+      let changed = false
+      const nextParts = m.content.map((part) => {
+        if (part.type === 'text' && typeof part.text === 'string' && part.text) {
+          const sanitized = stripAssistantErrorNotice(part.text)
+          const cleaned = stripExplicitReasoning(sanitized)
+          if (cleaned !== part.text) {
+            changed = true
+            return { ...part, text: cleaned }
+          }
+        }
+        return part
+      })
+      return changed ? { ...m, content: nextParts } : m
     }
     return m
   })

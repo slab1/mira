@@ -28,6 +28,12 @@ import { CircuitBreaker } from '../providers/circuit-breaker.js'
 import { priceFor } from '../providers/pricing.js'
 import { GlobalBus } from '../bus/index.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
+import {
+  isUnsupportedKwargs400,
+  markChatTemplateKwargsRejected,
+  shouldSendDisableThinking,
+  stripExplicitReasoning,
+} from './thinking.js'
 
 export class SubgatewayError extends ProviderError {
   lane: string
@@ -1043,11 +1049,13 @@ export class Subgateway implements Gateway {
 
   async complete(opts: {
     model: string
+    slot?: import('./capabilities.js').CapabilitySlot
     system?: string
     prompt: string | import('./types.js').GatewayContentPart[]
     maxTokens?: number
     /** Optional — enables per-session cost tracking, matching stream(). */
     sessionID?: string
+    disableThinking?: boolean
   }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }> {
     this.checkCircuit()
     this.checkRateLimit()
@@ -1158,35 +1166,65 @@ export class Subgateway implements Gateway {
             const authHeader: Record<string, string> = key.trim()
               ? { Authorization: `Bearer ${key}` }
               : {}
+            const wantDisableThinking = opts.disableThinking ?? opts.slot !== 'reasoning'
+            const sendKwargs = shouldSendDisableThinking({
+              baseURL: resolved.baseURL,
+              modelID: resolved.modelID,
+              allowKeylessLocal,
+              disableThinking: wantDisableThinking,
+            })
+            const reqHeaders: Record<string, string> = {
+              'Content-Type': 'application/json',
+              ...authHeader,
+              'HTTP-Referer': 'https://mira.ai',
+              'X-Title': 'Mira',
+              ...resolved.headers,
+            }
+            const makePayload = (withKwargs: boolean) =>
+              JSON.stringify({
+                model: resolved.modelID,
+                messages: [
+                  ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+                  { role: 'user', content: opts.prompt },
+                ],
+                max_tokens: opts.maxTokens ?? 1024,
+                ...(withKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+              })
             res = await Promise.race([
               fetch(fetchUrl, {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...authHeader,
-                  'HTTP-Referer': 'https://mira.ai',
-                  'X-Title': 'Mira',
-                  ...resolved.headers,
-                },
-                body: JSON.stringify({
-                  model: resolved.modelID,
-                  messages: [
-                    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
-                    { role: 'user', content: opts.prompt },
-                  ],
-                  max_tokens: opts.maxTokens ?? 1024,
-                }),
+                headers: reqHeaders,
+                body: makePayload(sendKwargs),
                 signal: controller.signal,
               }),
               timeoutPromise,
             ])
-            const responseText = await readResponseTextWithTimeout(
+            let responseText = await readResponseTextWithTimeout(
               res,
               timeoutPromise,
               (bodyReader) => {
                 reader = bodyReader
               },
             )
+            if (!res.ok && res.status === 400 && sendKwargs && isUnsupportedKwargs400(res.status, responseText)) {
+              markChatTemplateKwargsRejected(resolved.baseURL, resolved.modelID)
+              res = await Promise.race([
+                fetch(fetchUrl, {
+                  method: 'POST',
+                  headers: reqHeaders,
+                  body: makePayload(false),
+                  signal: controller.signal,
+                }),
+                timeoutPromise,
+              ])
+              responseText = await readResponseTextWithTimeout(
+                res,
+                timeoutPromise,
+                (bodyReader) => {
+                  reader = bodyReader
+                },
+              )
+            }
             if (!res.ok) {
               const txt = responseText.slice(0, 500)
               const status = res.status
@@ -1216,7 +1254,8 @@ export class Subgateway implements Gateway {
               choices?: Array<{ message?: { content?: string } }>
               usage?: { prompt_tokens?: number; completion_tokens?: number }
             }
-            const text = data.choices?.[0]?.message?.content ?? ''
+            const rawText = data.choices?.[0]?.message?.content ?? ''
+            const text = stripExplicitReasoning(rawText) || rawText
             this.statsCollector.record(
               resolved.modelID,
               data.usage?.prompt_tokens ?? 0,

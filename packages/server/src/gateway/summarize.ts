@@ -9,6 +9,13 @@ import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 import { chatCompletionsUrl, isValidApiKey } from '../providers/auth.js'
 import { isTrustedLocalProviderEndpoint } from './models.js'
+import {
+  isUnsupportedKwargs400,
+  markChatTemplateKwargsRejected,
+  shouldSendDisableThinking,
+  stripAssistantErrorNotice,
+  stripExplicitReasoning,
+} from './thinking.js'
 
 export interface SummarizeDeps {
   baseURL: string
@@ -57,9 +64,17 @@ export async function summarizeWithFallback(
   const transcript = messages
     .filter((m) => m.role !== 'system')
     .map((m) => {
-      const c = readableMessageText(m.content)
+      const raw = readableMessageText(m.content)
+      const c =
+        m.role === 'assistant'
+          ? stripExplicitReasoning(stripAssistantErrorNotice(raw))
+          : raw
+      if (m.role === 'assistant' && !c.trim() && (!m.toolCalls || m.toolCalls.length === 0)) {
+        return null
+      }
       return `${m.role}: ${c.length > MAX_MSG_CHARS ? c.slice(0, MAX_MSG_CHARS) + '…' : c}`
     })
+    .filter((line): line is string => line !== null)
     .join('\n\n')
 
   const allowKeylessLocal = isTrustedLocalProviderEndpoint(deps.providerKey, deps.baseURL)
@@ -98,43 +113,74 @@ export async function summarizeWithFallback(
         const authHeader: Record<string, string> = key.trim()
           ? { Authorization: `Bearer ${key}` }
           : {}
+        const sendKwargs = shouldSendDisableThinking({
+          baseURL: deps.baseURL,
+          modelID: deps.modelID,
+          allowKeylessLocal,
+          disableThinking: true,
+        })
+        const reqHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...authHeader,
+          'HTTP-Referer': 'https://mira.ai',
+          'X-Title': 'Mira',
+          ...deps.headers,
+        }
+        const makePayload = (withKwargs: boolean) =>
+          JSON.stringify({
+            model: deps.modelID,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  "You compress agent conversation history. Produce a dense summary preserving: (1) the user's original goal/task, (2) key decisions and their reasons, (3) files touched and outcomes, (4) open questions or pending work. Omit pleasantries and repetition. Output only the summary.",
+              },
+              { role: 'user', content: transcript.slice(0, 60_000) },
+            ],
+            max_tokens: 600,
+            temperature: 0.2,
+            ...(withKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+          })
         response = await Promise.race([
           fetch(fetchUrl, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...authHeader,
-              'HTTP-Referer': 'https://mira.ai',
-              'X-Title': 'Mira',
-              ...deps.headers,
-            },
-            body: JSON.stringify({
-              model: deps.modelID,
-              messages: [
-                {
-                  role: 'system',
-                  content:
-                    "You compress agent conversation history. Produce a dense summary preserving: (1) the user's original goal/task, (2) key decisions and their reasons, (3) files touched and outcomes, (4) open questions or pending work. Omit pleasantries and repetition. Output only the summary.",
-                },
-                { role: 'user', content: transcript.slice(0, 60_000) },
-              ],
-              max_tokens: 600,
-              temperature: 0.2,
-            }),
+            headers: reqHeaders,
+            body: makePayload(sendKwargs),
             signal: controller.signal,
           }),
           timeoutPromise,
         ])
-        const responseText = await readResponseTextWithTimeout(response, timeoutPromise, (r) => {
+        let responseText = await readResponseTextWithTimeout(response, timeoutPromise, (r) => {
           reader = r
         })
+        if (
+          !response.ok &&
+          response.status === 400 &&
+          sendKwargs &&
+          isUnsupportedKwargs400(response.status, responseText)
+        ) {
+          markChatTemplateKwargsRejected(deps.baseURL, deps.modelID)
+          response = await Promise.race([
+            fetch(fetchUrl, {
+              method: 'POST',
+              headers: reqHeaders,
+              body: makePayload(false),
+              signal: controller.signal,
+            }),
+            timeoutPromise,
+          ])
+          responseText = await readResponseTextWithTimeout(response, timeoutPromise, (r) => {
+            reader = r
+          })
+        }
         if (response.ok) {
           const data = JSON.parse(responseText) as {
             choices?: Array<{ message?: { content?: string } }>
             usage?: { prompt_tokens?: number; completion_tokens?: number }
           }
-          const content = data.choices?.[0]?.message?.content
-          if (content) return content.trim()
+          const rawContent = data.choices?.[0]?.message?.content
+          const content = rawContent ? stripExplicitReasoning(rawContent).trim() : ''
+          if (content) return content
         }
         if (response.status === 429 || response.status === 401) continue
       } finally {
@@ -167,8 +213,15 @@ export function extractiveFallback(messages: GatewayMessage[]): string {
   if (toolsUsed) lines.push(`Tool calls in this span: ${toolsUsed}`)
   const lastAssistant = [...messages]
     .reverse()
-    .find((m) => m.role === 'assistant' && readableMessageText(m.content).trim())
-  if (lastAssistant) lines.push(`Last state: ${readableMessageText(lastAssistant.content).slice(0, 300)}`)
+    .map((m) =>
+      m.role === 'assistant'
+        ? stripExplicitReasoning(stripAssistantErrorNotice(readableMessageText(m.content))).trim()
+        : '',
+    )
+    .find(Boolean)
+  if (lastAssistant) {
+    lines.push(`Last state: ${lastAssistant.slice(0, 300)}`)
+  }
   lines.push(
     `(${messages.length} messages condensed extractively — set an API key for abstractive summaries)`,
   )

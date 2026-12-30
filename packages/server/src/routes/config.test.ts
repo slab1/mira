@@ -402,4 +402,69 @@ describe('provider model discovery fallback and mira.env support', () => {
     expect(Array.isArray(body.offline?.installedRuntimes)).toBe(true)
     expect(Array.isArray(body.offline?.onDiskModels)).toBe(true)
   })
+
+  test('GET /providers exposes downloaded GGUF chat models (with .gguf) and offline/mira-local, skipping embed-only files', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { resetOfflineModelCache } = await import('../gateway/offline-models.js')
+    const { buildRegistry } = await import('../gateway/provider.js')
+
+    const dir = mkdtempSync(join(tmpdir(), 'mira-providers-gguf-'))
+    const prevModelsDir = process.env.MIRA_MODELS_DIR
+    try {
+      process.env.MIRA_MODELS_DIR = dir
+      writeFileSync(join(dir, 'SmolLM2-135M-Instruct-Q8_0.gguf'), 'GGUF')
+      writeFileSync(join(dir, 'bge-micro-v2-q8_0.gguf'), 'GGUF')
+      resetOfflineModelCache()
+
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      mountConfigRoutes(app)
+      server = Bun.serve({ port: 0, fetch: app.fetch })
+      BASE = `http://127.0.0.1:${server.port}`
+
+      const res = await fetch(`${BASE}/providers`)
+      expect(res.status).toBe(200)
+      const list = (await res.json()) as Array<{
+        id: string
+        hasKey: boolean
+        isLocal?: boolean
+        status: string
+        models: Array<{ id: string }>
+      }>
+
+      const llama = list.find((p) => p.id === 'llama-server')
+      expect(llama).toBeDefined()
+      expect(llama!.hasKey).toBe(true)
+      expect(llama!.isLocal).toBe(true)
+      expect(llama!.status).toBe('local')
+      expect(llama!.models.some((m) => m.id === 'llama-server/SmolLM2-135M-Instruct-Q8_0.gguf')).toBe(true)
+      expect(llama!.models.some((m) => m.id.includes('bge-micro-v2'))).toBe(false)
+
+      const offline = list.find((p) => p.id === 'offline')
+      expect(offline).toBeDefined()
+      expect(offline!.hasKey).toBe(true)
+      expect(offline!.isLocal).toBe(true)
+      expect(offline!.models.some((m) => m.id === 'offline/mira-local')).toBe(true)
+
+      const reg = buildRegistry({ model: 'auto', permission: {}, mcp: {}, provider: {} })
+      const slm = reg.resolve('llama-server/SmolLM2-135M-Instruct-Q8_0.gguf')
+      expect(slm.providerKey).toBe('llama-server')
+      expect(slm.modelID).toBe('SmolLM2-135M-Instruct-Q8_0.gguf')
+      expect(slm.baseURL).toBe('http://127.0.0.1:11450/v1')
+
+      const embed = reg.resolve('llama-embed/bge-micro-v2-q8_0.gguf')
+      expect(embed.providerKey).toBe('llama-embed')
+      expect(embed.baseURL).toBe('http://127.0.0.1:11451/v1')
+
+      const mlx = reg.resolve('mlx-lm/TinyLlama')
+      expect(mlx.providerKey).toBe('mlx-lm')
+      expect(mlx.baseURL).toBe('http://127.0.0.1:11450/v1')
+    } finally {
+      if (prevModelsDir === undefined) delete process.env.MIRA_MODELS_DIR
+      else process.env.MIRA_MODELS_DIR = prevModelsDir
+      resetOfflineModelCache()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

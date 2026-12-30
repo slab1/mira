@@ -26,6 +26,7 @@ import type { ToolRegistry } from '../tools/registry.js'
 import { SessionAutonomyStore, type SessionAutonomyMode } from './autonomy.js'
 import type { GatewayContentPart } from '../gateway/index.js'
 import { getSessionCost } from '../gateway/subgateway.js'
+import { stripAssistantErrorNotice, stripExplicitReasoning } from '../gateway/thinking.js'
 import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
 import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
 import { sessionScopeFromDb } from '../memory/scope.js'
@@ -141,7 +142,10 @@ import {
   estimateCostUSD,
   isRetired,
   resolveEffectiveModel,
-  READ_ONLY_PARALLEL_TOOLS,
+  MAX_PARALLEL_TOOL_CALLS,
+  isReadOnlyParallelTool,
+  extractRetryAfterHeader,
+  sleepWithSignal,
 } from './helpers.js'
 
 export class IdempotencyConflictError extends Error {
@@ -3662,8 +3666,9 @@ export class SessionPrompt {
         // already compressed to 500 chars do not trigger unnecessary compaction passes.
         const contextLimit = limits.contextLimit
         const threshold = opts.compactionThreshold ?? limits.compactionThreshold
+        const prunedForEstimate = pruneReasoning(messages)
         const { needed, tokenEstimate, ratio } = await needsCompaction(
-          summarizeToolTraces(messages, step),
+          summarizeToolTraces(prunedForEstimate, step),
           contextLimit,
           threshold,
         )
@@ -3696,7 +3701,7 @@ export class SessionPrompt {
           })()
           let result: Awaited<ReturnType<typeof compactMessages>>
           try {
-            result = await compactMessages(compactionGateway, messages, {
+            result = await compactMessages(compactionGateway, prunedForEstimate, {
               smallModel: limits.smallModel,
               contextLimit,
               threshold,
@@ -3930,7 +3935,11 @@ export class SessionPrompt {
                       }
                     }
                     await flushStepReasoning()
-                    messages.push({ role: 'assistant', content: reasoningOnlyText })
+                    const boundedReasoning =
+                      reasoningOnlyText.length > 600
+                        ? `${reasoningOnlyText.slice(0, 600)}…`
+                        : reasoningOnlyText
+                    messages.push({ role: 'assistant', content: boundedReasoning })
                     messages.push({
                       role: 'user',
                       content:
@@ -4015,19 +4024,24 @@ export class SessionPrompt {
               } else canRetry = false
             }
             if (canRetry) {
-              const retryAfterHeader =
-                (streamErr as { retryAfter?: string | null })?.retryAfter ??
-                (streamErr as { headers?: Headers })?.headers?.get?.('retry-after') ??
-                null
+              const retryAfterHeader = extractRetryAfterHeader(streamErr)
               const parsedRetry = parseRetryAfter(retryAfterHeader)
               const backoffMs =
                 parsedRetry !== null
                   ? Math.min(Math.max(parsedRetry, 200), 15_000)
-                  : backoffWithJitter(attempt, 800, 10_000)
+                  : backoffWithJitter(attempt - 1, 800, 10_000)
               console.warn(
                 `[mira] transient stream error (session ${sessionID}, attempt ${attempt}/${maxStreamAttempts}), retrying in ${backoffMs}ms: ${streamErr instanceof Error ? streamErr.message : String(streamErr)}`,
               )
-              await new Promise((r) => setTimeout(r, backoffMs))
+              const completedSleep = await sleepWithSignal(backoffMs, loopSignal)
+              if (!completedSleep || loopSignal.aborted) {
+                if (accumulatedText.length !== lastPersistedLen) {
+                  await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+                  lastPersistedLen = accumulatedText.length
+                }
+                send('aborted', { step, reason: 'cancelled' })
+                break loop
+              }
               continue
             }
             turnHadError = true
@@ -4096,7 +4110,11 @@ export class SessionPrompt {
         ) {
           reasoningOnlyNudgeCount++
           await flushStepReasoning()
-          messages.push({ role: 'assistant', content: stepReasoningFallback })
+          const boundedFallback =
+            stepReasoningFallback.length > 600
+              ? `${stepReasoningFallback.slice(0, 600)}…`
+              : stepReasoningFallback
+          messages.push({ role: 'assistant', content: boundedFallback })
           messages.push({
             role: 'user',
             content:
@@ -4140,11 +4158,12 @@ export class SessionPrompt {
             break loop
           }
 
-          // Identify contiguous safe read-only tool calls starting at tcIdx
+          // Identify contiguous safe read-only tool calls starting at tcIdx (capped per wave)
           let batchEnd = tcIdx
           while (
             batchEnd < toolCalls.length &&
-            READ_ONLY_PARALLEL_TOOLS.has(toolCalls[batchEnd].name) &&
+            batchEnd - tcIdx < MAX_PARALLEL_TOOL_CALLS &&
+            isReadOnlyParallelTool(toolCalls[batchEnd].name, toolCalls[batchEnd].args) &&
             !['write', 'edit', 'patch', 'bash', 'revert'].includes(toolCalls[batchEnd].name) &&
             !AGENT_SPAWNING_TOOLS.has(toolCalls[batchEnd].name)
           ) {
@@ -4155,23 +4174,51 @@ export class SessionPrompt {
             !stepAdjusted && batchEnd - tcIdx >= 2 ? toolCalls.slice(tcIdx, batchEnd) : []
 
           let canExecuteBatchConcurrently = false
+          const detector = this.getDoomDetector(sessionID)
           if (candidateBatch.length >= 2) {
             canExecuteBatchConcurrently = true
-            const detector = this.getDoomDetector(sessionID)
 
-            // 1. Playbook budget admission check for batch
+            // 1. Playbook budget admission check (cumulative across entire batch — no overshoot)
             if (activePlaybookEntry && clampedPlaybookCaps) {
               const elapsedMs = Date.now() - t0
               const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+              if (playbookMissionBudget && curCost > lastPlaybookChargedCost) {
+                playbookMissionBudget.chargeSpend(curCost - lastPlaybookChargedCost)
+                lastPlaybookChargedCost = curCost
+              }
               if (
                 elapsedMs >= clampedPlaybookCaps.maxWallClockMs ||
                 curCost > clampedPlaybookCaps.maxCostUSD
               ) {
                 canExecuteBatchConcurrently = false
+              } else {
+                const usage = playbookMissionBudget?.getUsage()
+                const baseToolCalls = usage ? Math.max(toolCallCount, usage.toolCalls) : toolCallCount
+                const baseAgents = usage
+                  ? Math.max(playbookAgentCount, usage.agents)
+                  : playbookAgentCount
+                const baseRetries = usage
+                  ? Math.max(playbookRetryCount, usage.retries)
+                  : playbookRetryCount
+                for (let bi = 0; bi < candidateBatch.length; bi++) {
+                  const adm = admitPlaybookToolCall(
+                    clampedPlaybookCaps,
+                    {
+                      toolCalls: baseToolCalls + bi,
+                      agents: baseAgents,
+                      retries: baseRetries,
+                    },
+                    candidateBatch[bi].name,
+                  )
+                  if (!adm.ok) {
+                    canExecuteBatchConcurrently = false
+                    break
+                  }
+                }
               }
             }
 
-            // 2. Doom-loop check for each candidate
+            // 2. Non-mutating doom-loop preflight (prevents double-counting on fallback)
             if (canExecuteBatchConcurrently) {
               for (const ctc of candidateBatch) {
                 const fp = detector.fingerprintOf(ctc.name, ctc.args)
@@ -4179,11 +4226,14 @@ export class SessionPrompt {
                   canExecuteBatchConcurrently = false
                   break
                 }
-                const doomSignal = detector.check({ name: ctc.name, args: ctc.args })
-                if (doomSignal.detected) {
-                  canExecuteBatchConcurrently = false
-                  break
-                }
+              }
+            }
+            if (canExecuteBatchConcurrently) {
+              const peek = detector.peekBatch(
+                candidateBatch.map((ctc) => ({ name: ctc.name, args: ctc.args })),
+              )
+              if (peek.detected) {
+                canExecuteBatchConcurrently = false
               }
             }
 
@@ -4198,6 +4248,10 @@ export class SessionPrompt {
               } catch {}
 
               for (const ctc of candidateBatch) {
+                if (loopSignal.aborted) {
+                  send('aborted', { step, reason: 'cancelled' })
+                  break loop
+                }
                 const authOutcome = await this.deps.tools.authorizeToolCall({
                   sessionID,
                   tool: ctc.name,
@@ -4215,27 +4269,43 @@ export class SessionPrompt {
                 }
               }
             }
+
+            // 4. Refresh workspace context & verify L5 lease inside try/catch; on failure,
+            //    fall back to sequential execution so each call gets a clean per-tool error.
+            if (canExecuteBatchConcurrently && this.deps.workspaceManager && sessionWorkspaceId) {
+              try {
+                const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+                if (latestWs) {
+                  sessionWorkspaceContext = latestWs
+                  if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
+                    verifyL5LeaseActive(latestWs.l5LeaseId, {
+                      branch: latestWs.branch,
+                      sessionId: sessionID,
+                    })
+                  }
+                  sessionProjectContext = buildAgentProjectContext(latestWs, {
+                    project: this.deps.workspaceManager.getProject(latestWs.projectId),
+                    selectedWorkingDirectory: sessionProjectContext?.selectedWorkingDirectory,
+                    selectedSubpath: sessionProjectContext?.selectedSubpath,
+                  })
+                  sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
+                }
+              } catch {
+                canExecuteBatchConcurrently = false
+              }
+            }
           }
 
           if (canExecuteBatchConcurrently) {
-            if (this.deps.workspaceManager && sessionWorkspaceId) {
-              const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
-              if (latestWs) {
-                sessionWorkspaceContext = latestWs
-                if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
-                  verifyL5LeaseActive(latestWs.l5LeaseId, {
-                    branch: latestWs.branch,
-                    sessionId: sessionID,
-                  })
-                }
-                sessionProjectContext = buildAgentProjectContext(latestWs, {
-                  project: this.deps.workspaceManager.getProject(latestWs.projectId),
-                  selectedWorkingDirectory: sessionProjectContext?.selectedWorkingDirectory,
-                  selectedSubpath: sessionProjectContext?.selectedSubpath,
-                })
-                sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
-              }
+            // Commit doom-loop detector entries exactly once now that preflight passed
+            for (const ctc of candidateBatch) {
+              detector.check({ name: ctc.name, args: ctc.args })
             }
+            // Reserve playbook tool-call budget atomically before dispatching wave
+            if (playbookMissionBudget) {
+              playbookMissionBudget.chargeToolCalls(candidateBatch.length)
+            }
+
             const sessionOwnerId = s?.ownerID ?? sessionWorkspaceContext?.ownerId ?? null
             const sessionOrgId =
               (s as { orgID?: string | null } | undefined)?.orgID ??
@@ -4253,7 +4323,10 @@ export class SessionPrompt {
                   ? 'mcp.request'
                   : tc.name.includes('codegraph') ||
                       tc.name.includes('findCallers') ||
-                      tc.name.includes('analyze')
+                      tc.name.includes('findDependencies') ||
+                      tc.name.includes('findDependents') ||
+                      tc.name.includes('analyze') ||
+                      tc.name === 'getRepoMap'
                     ? 'codegraph.query'
                     : 'tool.call'
                 const toolSpan = trace.span(spanKind, {
@@ -4286,12 +4359,10 @@ export class SessionPrompt {
                       playbookBox: activePlaybookBox,
                     })
                   if (playbookMissionBudget) {
-                    playbookMissionBudget.chargeToolCalls(1)
                     result = await withAmbientMission(playbookMissionBudget, runTool)
                   } else {
                     result = await runTool()
                   }
-                  send('tool_result', { toolCallID: tc.id, name: tc.name, result })
                 } catch (err) {
                   if (loopSignal.aborted) {
                     result = { error: 'Aborted' }
@@ -4299,12 +4370,6 @@ export class SessionPrompt {
                   } else {
                     result = { error: String(err) }
                     isError = true
-                    send('tool_result', {
-                      toolCallID: tc.id,
-                      name: tc.name,
-                      result,
-                      isError: true,
-                    })
                   }
                 }
                 const toolDurationMs = Date.now() - tTool
@@ -4331,8 +4396,46 @@ export class SessionPrompt {
             )
 
             toolCallCount += candidateBatch.length
+            // Persist & emit SSE strictly in original toolCalls index order so UI events,
+            // DB rows, replay logs, and toolResults always stay consistent (no phantom events).
+            if (loopSignal.aborted) {
+              for (const item of batchResults) {
+                const { tc, result, isError, toolDurationMs } = item
+                replayToolCalls.push({
+                  step,
+                  tool: tc.name,
+                  args: tc.args as JsonValue,
+                  result,
+                  isError,
+                  durationMs: toolDurationMs,
+                })
+                if (this.deps.usage) {
+                  this.deps.usage
+                    .recordTool({
+                      tool: tc.name,
+                      durationMs: toolDurationMs,
+                      isError,
+                      errorKind: isError ? 'aborted' : undefined,
+                      sessionID,
+                      timestamp: Date.now(),
+                    })
+                    .catch(() => {})
+                }
+                await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
+                toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
+              }
+              send('aborted', { step, reason: 'cancelled' })
+              break loop
+            }
+
             for (const item of batchResults) {
               const { tc, result, isError, toolDurationMs, tTool } = item
+              send(
+                'tool_result',
+                isError
+                  ? { toolCallID: tc.id, name: tc.name, result, isError: true }
+                  : { toolCallID: tc.id, name: tc.name, result },
+              )
               replayToolCalls.push({
                 step,
                 tool: tc.name,
@@ -4347,17 +4450,11 @@ export class SessionPrompt {
                     tool: tc.name,
                     durationMs: toolDurationMs,
                     isError,
-                    errorKind: isError ? (loopSignal.aborted ? 'aborted' : 'execution') : undefined,
+                    errorKind: isError ? 'execution' : undefined,
                     sessionID,
                     timestamp: Date.now(),
                   })
                   .catch(() => {})
-              }
-              if (loopSignal.aborted) {
-                await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
-                toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
-                send('aborted', { step, reason: 'cancelled' })
-                break loop
               }
               if (isError) toolErrorCount++
 
@@ -4629,7 +4726,6 @@ export class SessionPrompt {
           }
 
           // Doom-loop detection — per-session (two-stage: warn & adjust first, hard-break if repeated)
-          const detector = this.getDoomDetector(sessionID)
           const fp = detector.fingerprintOf(tc.name, tc.args)
           const priorBlocked = blockedLoopFingerprints.get(fp)
           const doomSignal = priorBlocked
@@ -5917,11 +6013,13 @@ export class SessionPrompt {
     // Persisted 'reasoning' parts are intentionally excluded (display-only; zero extra input tokens).
     for (const m of messages) {
       const parts = m.parts ?? []
-      const text = parts
+      const rawText = parts
         .filter((p) => p.type === 'text')
         .map((p) => p.text ?? '')
         .filter(Boolean)
         .join('\n')
+      const sanitizedText = m.role === 'assistant' ? stripAssistantErrorNotice(rawText) : rawText
+      const text = m.role === 'assistant' ? stripExplicitReasoning(sanitizedText) : sanitizedText
       const fileParts = parts.filter((p) => p.type === 'file')
       const textAttachmentBlocks: string[] = []
       const imageUrls: Array<{ name: string; url: string }> = []
@@ -5987,6 +6085,17 @@ export class SessionPrompt {
         ]
         context.push({ role: m.role, content: contentParts })
       } else if (combinedText && combinedText.trim().length > 0) {
+        if (m.role === 'user') {
+          const lastMsg = context[context.length - 1]
+          if (
+            lastMsg &&
+            lastMsg.role === 'user' &&
+            typeof lastMsg.content === 'string' &&
+            lastMsg.content.trim() === combinedText.trim()
+          ) {
+            continue
+          }
+        }
         context.push({ role: m.role, content: combinedText })
       }
 

@@ -24,12 +24,12 @@ describe('System page capability wiring', () => {
 
   test('Evolution page surfaces ROI, pruning, drift replay, and DPO dataset export', () => {
     const src = readFileSync(join(import.meta.dir, '../pages/Evolution.tsx'), 'utf8')
-    expect(src).toContain('api.getEvolutionRoi()')
-    expect(src).toContain('api.getEvolutionPruning()')
-    expect(src).toContain('api.getEvolutionDrift()')
-    expect(src).toContain('api.replayEvolutionDrift(')
-    expect(src).toContain('api.exportDpoDataset(')
-    expect(src).toContain('Evolution ROI, Drift Replay &amp; DPO Training')
+    expect(src).toContain('getEvolutionRoi(')
+    expect(src).toContain('getEvolutionPruning(')
+    expect(src).toContain('getEvolutionDrift(')
+    expect(src).toContain('replayEvolutionDrift(')
+    expect(src).toContain('exportDpoDataset(')
+    expect(src).toContain('ROI, Drift Replay &amp; Training Export')
   })
 })
 

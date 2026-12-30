@@ -520,6 +520,11 @@ export default function App() {
       store.socket.disconnect()
       setAuthState('unauthenticated')
     }
+    const onProvidersRefresh = () => {
+      void Promise.all([settings.loadConfig(), settings.loadProviders()])
+    }
+    window.addEventListener('mira:providers-refresh', onProvidersRefresh)
+
     window.addEventListener('mira:sign-out', onSignOut)
 
     const unsubConfigBus = store.subscribeBus((e) => {
@@ -597,6 +602,7 @@ export default function App() {
       window.removeEventListener('mira:open-connect', onConnectEvent)
       window.removeEventListener('mira:open-trace', onTraceEvent)
       window.removeEventListener('mira:open-me', onMeEvent)
+      window.removeEventListener('mira:providers-refresh', onProvidersRefresh)
       window.removeEventListener('mira:sign-out', onSignOut)
       window.removeEventListener('keydown', onKey)
     })

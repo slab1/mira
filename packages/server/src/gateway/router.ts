@@ -25,7 +25,17 @@ import {
 } from './capabilities.js'
 import { generateOfflineReply, isOfflineLocalModel } from '../session/offline.js'
 import { extractiveFallback } from './summarize.js'
-import { defaultLocalModelRunner } from './local-runner.js'
+import { ProviderError } from './errors.js'
+import {
+  defaultLocalModelRunner,
+  getMicroRunnerDefaults,
+  type LocalRunnerStatus,
+} from './local-runner.js'
+import {
+  fitLocalStreamOptions,
+  isBoundedLocalModel,
+  parseContextOverflowError,
+} from './local-context.js'
 
 export interface RouteContext {
   model?: string
@@ -237,14 +247,21 @@ export class GatewayRouter {
       const m = ctx.model.toLowerCase()
       if (
         m.startsWith('local/') ||
+        m.startsWith('llama-server/') ||
+        m.startsWith('llama-embed/') ||
+        m.startsWith('mlx-lm/') ||
+        m.startsWith('offline/') ||
         m.startsWith('ollama/') ||
         m.startsWith('lmstudio/') ||
         m.startsWith('vllm/') ||
         m.startsWith('omlx/') ||
         m.startsWith('colibri/') ||
         m.startsWith('instinct/') ||
+        m.includes('llama-server') ||
+        m.includes('mira-local') ||
         m.includes('ollama') ||
-        m.includes('lmstudio')
+        m.includes('lmstudio') ||
+        m.endsWith('.gguf')
       ) {
         return 'local'
       }
@@ -367,24 +384,73 @@ export function createRoutingGateway(
     })()
   }
 
-  async function ensureLocalRunnerForModel(modelId: string): Promise<void> {
-    if (process.env.MIRA_AUTO_START_LOCAL_RUNNER === '0') return
+  async function ensureLocalRunnerForModel(modelId: string): Promise<LocalRunnerStatus | null> {
+    if (process.env.MIRA_AUTO_START_LOCAL_RUNNER === '0') return null
     const slash = modelId.indexOf('/')
-    if (slash <= 0) return
+    if (slash <= 0) return null
     const provider = modelId.slice(0, slash).trim().toLowerCase()
-    if (provider !== 'llama-server' && provider !== 'mlx-lm') return
+    if (provider !== 'llama-server' && provider !== 'mlx-lm') return null
     const bareModel = modelId.slice(slash + 1).trim()
-    if (!bareModel) return
-    try {
-      const current = await defaultLocalModelRunner.status({ probe: true })
-      if (current.running && current.healthy && current.runtime === provider && current.model === bareModel) {
-        return
+    if (!bareModel) return null
+
+    const current = await defaultLocalModelRunner.status({ probe: true })
+    // Already serving on loopback (either managed by Mira with this exact model, or started externally)
+    if (
+      current.healthy &&
+      (!current.running || (current.runtime === provider && current.model === bareModel))
+    ) {
+      if (current.running) {
+        defaultLocalModelRunner.touch()
       }
-      if (!current.availableRuntimes?.[provider]) return
-      await defaultLocalModelRunner.ensureRunning({ runtime: provider, model: bareModel })
-    } catch {
-      // Fail soft so normal gateway error reporting surfaces any startup issue
+      return current
     }
+    if (!current.availableRuntimes?.[provider]) {
+      const binLabel = provider === 'llama-server' ? 'llama-server (llama.cpp)' : 'mlx_lm.server (mlx-lm)'
+      const installHint =
+        provider === 'llama-server'
+          ? 'Click Install Runtime here or on the System page (or switch to offline/mira-local).'
+          : `Install ${binLabel} on PATH (or switch to offline/mira-local).`
+      throw new ProviderError({
+        message: `Local runtime "${provider}" is not installed on this host, so "${modelId}" cannot be started on ${current.baseURL}. ${installHint}`,
+        code: 'PROVIDER_ERROR',
+        provider,
+        retryable: false,
+        remediation:
+          provider === 'llama-server'
+            ? `Install the verified llama-server runtime from the System page (or this error card), place ${binLabel} on PATH, run an OpenAI-compatible server at ${current.baseURL}, or select offline/mira-local in the model picker.`
+            : `Install ${binLabel} on PATH and restart Mira, run an OpenAI-compatible server at ${current.baseURL}, or select offline/mira-local in the model picker.`,
+      })
+    }
+
+    const microDefaults = provider === 'llama-server' ? getMicroRunnerDefaults(bareModel, 'slm') : {}
+    let started: LocalRunnerStatus
+    try {
+      started = await defaultLocalModelRunner.ensureRunning({
+        runtime: provider,
+        model: bareModel,
+        ...microDefaults,
+      })
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      throw new ProviderError({
+        message: `Failed to start local runtime "${provider}" for "${modelId}": ${reason}`,
+        code: 'PROVIDER_ERROR',
+        provider,
+        retryable: false,
+        remediation: `Verify "${bareModel}" exists in your models directory and ${provider} can start on ${current.baseURL}.`,
+      })
+    }
+    if (!started.healthy) {
+      const detail = started.lastError ? `: ${started.lastError}` : ' (health probe timed out)'
+      throw new ProviderError({
+        message: `Local runtime "${provider}" did not become healthy for "${modelId}" on ${started.baseURL}${detail}`,
+        code: 'PROVIDER_ERROR',
+        provider,
+        retryable: false,
+        remediation: `Check ${provider} startup logs/flags or test starting it from the System page.`,
+      })
+    }
+    return started
   }
 
   const facade: Gateway & { registry: SubgatewayRegistry; router: GatewayRouter } = {
@@ -428,9 +494,39 @@ export function createRoutingGateway(
         messages: opts.messages as GatewayMessage[],
         task: isVision ? 'vision' : 'stream',
       })
-      await ensureLocalRunnerForModel(effectiveModel)
+      const runnerStatus = await ensureLocalRunnerForModel(effectiveModel)
       const gw = registry.getOrDefault(lane)
-      return gw.stream({ ...opts, model: effectiveModel })
+      const defaultDisableThinking =
+        opts.disableThinking !== undefined
+          ? opts.disableThinking
+          : opts.reasoningEffort && opts.reasoningEffort !== 'none'
+            ? false
+            : slot !== 'reasoning'
+      const baseStreamOpts: StreamOptions = {
+        ...opts,
+        model: effectiveModel,
+        disableThinking: defaultDisableThinking,
+      }
+      const streamOpts = isBoundedLocalModel(effectiveModel)
+        ? fitLocalStreamOptions(baseStreamOpts, {
+            modelId: effectiveModel,
+            nCtx: runnerStatus?.nCtx ?? null,
+            supportsTools: runnerStatus?.supportsTools ?? null,
+          })
+        : baseStreamOpts
+      try {
+        return await gw.stream(streamOpts)
+      } catch (err) {
+        const overflow = parseContextOverflowError(err)
+        if (!overflow) throw err
+        const tightenedOpts = fitLocalStreamOptions(baseStreamOpts, {
+          modelId: effectiveModel,
+          nCtx: overflow.nCtx,
+          supportsTools: false,
+          maxPromptTokensOverride: Math.max(256, Math.floor(overflow.nCtx * 0.5)),
+        })
+        return await gw.stream(tightenedOpts)
+      }
     },
     async complete(opts: {
       model: string
@@ -439,6 +535,7 @@ export function createRoutingGateway(
       prompt: string | import('./types.js').GatewayContentPart[]
       maxTokens?: number
       sessionID?: string
+      disableThinking?: boolean
     }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }> {
       const isVision =
         Array.isArray(opts.prompt) &&
@@ -455,6 +552,7 @@ export function createRoutingGateway(
         return { text: reply, inputTokens: 0, outputTokens: 0 }
       }
       const slot: CapabilitySlot = opts.slot ?? 'chat'
+      const defaultDisableThinking = opts.disableThinking ?? slot !== 'reasoning'
       const { effectiveModel, resolvedCapability } = await resolveAutoModel(
         slot,
         opts.model,
@@ -476,9 +574,66 @@ export function createRoutingGateway(
         slot,
         task: isVision ? 'vision' : 'complete',
       })
-      await ensureLocalRunnerForModel(effectiveModel)
+      const runnerStatus = await ensureLocalRunnerForModel(effectiveModel)
       const gw = registry.getOrDefault(lane)
-      return gw.complete({ ...opts, model: effectiveModel })
+      if (!isBoundedLocalModel(effectiveModel) || typeof opts.prompt !== 'string') {
+        return gw.complete({ ...opts, model: effectiveModel, disableThinking: defaultDisableThinking })
+      }
+      const fitted = fitLocalStreamOptions(
+        {
+          model: effectiveModel,
+          system: opts.system,
+          messages: [{ role: 'user', content: opts.prompt }],
+          maxTokens: opts.maxTokens,
+          sessionID: opts.sessionID,
+          disableThinking: defaultDisableThinking,
+        },
+        {
+          modelId: effectiveModel,
+          nCtx: runnerStatus?.nCtx ?? null,
+          supportsTools: false,
+        },
+      )
+      const fittedPrompt =
+        typeof fitted.messages[0]?.content === 'string' ? fitted.messages[0].content : opts.prompt
+      try {
+        return await gw.complete({
+          ...opts,
+          model: effectiveModel,
+          system: fitted.system,
+          prompt: fittedPrompt,
+          maxTokens: fitted.maxTokens,
+          disableThinking: defaultDisableThinking,
+        })
+      } catch (err) {
+        const overflow = parseContextOverflowError(err)
+        if (!overflow) throw err
+        const tighter = fitLocalStreamOptions(
+          {
+            model: effectiveModel,
+            system: opts.system,
+            messages: [{ role: 'user', content: opts.prompt }],
+            maxTokens: opts.maxTokens,
+            sessionID: opts.sessionID,
+            disableThinking: defaultDisableThinking,
+          },
+          {
+            modelId: effectiveModel,
+            nCtx: overflow.nCtx,
+            supportsTools: false,
+            maxPromptTokensOverride: Math.max(256, Math.floor(overflow.nCtx * 0.5)),
+          },
+        )
+        return gw.complete({
+          ...opts,
+          model: effectiveModel,
+          system: tighter.system,
+          prompt:
+            typeof tighter.messages[0]?.content === 'string' ? tighter.messages[0].content : fittedPrompt,
+          maxTokens: tighter.maxTokens,
+          disableThinking: defaultDisableThinking,
+        })
+      }
     },
     async summarize(
       messages: GatewayMessage[],
@@ -504,6 +659,7 @@ export function createRoutingGateway(
         messages,
         task: 'summarize',
       })
+      await ensureLocalRunnerForModel(effectiveModel)
       const gw = registry.getOrDefault(lane)
       return gw.summarize(messages, effectiveModel)
     },

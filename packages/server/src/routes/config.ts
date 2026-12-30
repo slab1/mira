@@ -214,10 +214,12 @@ function buildProviderModelEntries(id: string, prov: MiraConfig['provider'][stri
 }
 
 import { adminGate, securityKeysTouched, type AdminGateDeps } from '../auth/admin-gate.js'
+import type { MiraDB } from '../storage/db.js'
 
 export function mountConfigRoutes(
   app: Hono<{ Variables: { requestId: string } }>,
   opts?: AdminGateDeps & {
+    db?: MiraDB
     bus?: { publish: <T>(e: BusEvent<T>) => void }
     gateway?: {
       stats: () => unknown
@@ -470,6 +472,142 @@ export function mountConfigRoutes(
           }
         }
       })
+      // Enrich /providers with downloaded offline models, reachable local runtimes,
+      // and the built-in zero-key offline fallback so chat model selectors immediately
+      // list downloaded models without requiring manual mira.json provider edits.
+      try {
+        const [{ discoverLocalProviders }, { detectOfflineModels }, { DEFAULT_SLM_PORT }] =
+          await Promise.all([
+            import('../gateway/models.js'),
+            import('../gateway/offline-models.js'),
+            import('../gateway/local-runner.js'),
+          ])
+        const [localRuntimes, offlineInv] = await Promise.all([
+          discoverLocalProviders({ timeoutMs: 400 }).catch(() => []),
+          Promise.resolve(detectOfflineModels({ extraDirs: cfg.routing?.modelDirs })),
+        ])
+        type ProviderListItem = {
+          id: string
+          name: string
+          hasKey: boolean
+          isLocal?: boolean
+          masked: string
+          maskedKey: string
+          status: string
+          baseURL: string
+          rawBaseURL: string
+          modelCount: number
+          models: Array<{ id: string; name: string; limit: { context: number | null; output: number | null } | null }>
+          health?: unknown
+          laneStats?: unknown
+          lane?: unknown
+        }
+        const enriched = list as ProviderListItem[]
+        const byId = new Map<string, ProviderListItem>(
+          enriched.map((item) => [item.id.toLowerCase(), item]),
+        )
+        const ensureLocalEntry = (id: string, name: string, baseURL: string): ProviderListItem => {
+          const key = id.toLowerCase()
+          const existing = byId.get(key)
+          if (existing) return existing
+          const created: ProviderListItem = {
+            id,
+            name,
+            hasKey: true,
+            isLocal: true,
+            masked: '',
+            maskedKey: '',
+            status: 'local',
+            baseURL,
+            rawBaseURL: baseURL,
+            modelCount: 0,
+            models: [],
+            health: null,
+            laneStats: null,
+            lane: null,
+          }
+          enriched.push(created)
+          byId.set(key, created)
+          return created
+        }
+        const addModelUnique = (
+          entry: ProviderListItem,
+          modelId: string,
+          modelName: string,
+          context: number | null,
+        ) => {
+          const lower = modelId.toLowerCase()
+          if (entry.models.some((m) => m.id.toLowerCase() === lower)) return
+          entry.models.push({
+            id: modelId,
+            name: modelName,
+            limit: context !== null ? { context, output: null } : null,
+          })
+          entry.modelCount = entry.models.length
+        }
+
+        for (const rt of localRuntimes) {
+          if (!rt.reachable || rt.id === 'llama-embed') continue
+          const chatModels = rt.models.filter((m) => !/embed|bge-|minilm|e5-|nomic|mxbai|snowflake|gte-/i.test(m.id))
+          if (chatModels.length === 0) continue
+          const target = ensureLocalEntry(rt.id, rt.name, rt.baseURL)
+          target.hasKey = true
+          target.isLocal = true
+          if (target.status === 'missing-key') target.status = 'local'
+          for (const m of chatModels) {
+            addModelUnique(target, m.id, m.name, m.context ?? null)
+          }
+        }
+
+        for (const disk of offlineInv.onDiskModels) {
+          // Skip embedding-only artifacts in chat model selectors
+          if (disk.family === 'embed') continue
+          const rtId =
+            disk.format === 'gguf'
+              ? 'llama-server'
+              : disk.format === 'mlx'
+                ? 'mlx-lm'
+                : disk.suggestedRuntime === 'ollama' || disk.format === 'ollama-manifest'
+                  ? 'ollama'
+                  : null
+          if (!rtId) continue
+          const modelFile =
+            disk.format === 'gguf' && !disk.name.toLowerCase().endsWith('.gguf')
+              ? `${disk.name}.gguf`
+              : disk.name
+          const fullId = `${rtId}/${modelFile}`
+          const defaultBase =
+            rtId === 'ollama'
+              ? 'http://127.0.0.1:11434/v1'
+              : `http://127.0.0.1:${DEFAULT_SLM_PORT}/v1`
+          const isReachable = localRuntimes.some(
+            (r) => r.reachable && r.id.toLowerCase() === rtId,
+          )
+          const hasBinary = offlineInv.installedRuntimes.some(
+            (r) => r.installed && r.id.toLowerCase() === rtId,
+          )
+          const displayName =
+            rtId === 'llama-server'
+              ? isReachable || hasBinary
+                ? 'llama.cpp (Local)'
+                : 'llama.cpp (runtime missing)'
+              : rtId === 'mlx-lm'
+                ? isReachable || hasBinary
+                  ? 'MLX LM (Local)'
+                  : 'MLX LM (runtime missing)'
+                : 'Ollama (Local)'
+          const target = ensureLocalEntry(rtId, displayName, defaultBase)
+          target.hasKey = true
+          target.isLocal = true
+          if (target.status === 'missing-key') target.status = 'local'
+          addModelUnique(target, fullId, modelFile, null)
+        }
+
+        const offlineEntry = ensureLocalEntry('offline', 'Offline Mode (Built-in)', '')
+        addModelUnique(offlineEntry, 'offline/mira-local', 'Mira Local (Built-in)', null)
+      } catch {
+        // Non-fatal: still return configured providers even if local probe fails
+      }
       return c.json(list)
     } catch (e) {
       console.error('[providers] fatal:', e)

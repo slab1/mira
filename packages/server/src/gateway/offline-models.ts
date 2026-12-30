@@ -24,6 +24,7 @@
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, extname, join, resolve } from 'node:path'
+import { resolveManagedLlamaServerPath } from './runtime-installer.js'
 
 export type OfflineModelFormat =
   | 'gguf'
@@ -264,11 +265,11 @@ function getSystemBinDirs(
   return dirs
 }
 
-function isExecutableInDirs(
+function findExecutableInDirs(
   bin: string,
   dirs: string[],
   opts: { platform: NodeJS.Platform; pathExt?: string },
-): boolean {
+): string | null {
   const names = candidateBinNames(bin, opts.platform, opts.pathExt)
   const seen = new Set<string>()
   for (const dir of dirs) {
@@ -283,33 +284,86 @@ function isExecutableInDirs(
         if (opts.platform !== 'win32') {
           accessSync(candidate, constants.X_OK)
         }
-        return true
+        return candidate
       } catch {
         // not present or not executable here
       }
     }
   }
-  return false
+  return null
+}
+
+function isExecutableInDirs(
+  bin: string,
+  dirs: string[],
+  opts: { platform: NodeJS.Platform; pathExt?: string },
+): boolean {
+  return findExecutableInDirs(bin, dirs, opts) !== null
+}
+
+/**
+ * Resolve the full executable path for a known local runtime ID by scanning PATH
+ * and (by default) well-known OS install directories without spawning processes.
+ */
+export function resolveLocalRuntimeExecutable(
+  runtimeId: string,
+  env: Record<string, string | undefined> = process.env,
+  opts?: {
+    platform?: NodeJS.Platform
+    homeDir?: string
+    includeSystemBinDirs?: boolean
+    includeManagedRuntime?: boolean
+  },
+): string | null {
+  const entry = RUNTIME_BINS.find((r) => r.id === runtimeId)
+  if (!entry) return null
+  const platform = opts?.platform ?? process.platform
+  const home = resolve(opts?.homeDir ?? env.HOME ?? env.USERPROFILE ?? homedir())
+  if (runtimeId === 'llama-server' && (opts?.includeManagedRuntime ?? true)) {
+    const managed = resolveManagedLlamaServerPath(env, home, platform)
+    if (managed) return managed
+  }
+  const sep = platform === 'win32' ? ';' : ':'
+  const pathEnv = env.PATH ?? env.Path ?? ''
+  const pathExt = env.PATHEXT ?? env.Pathext
+  const dirs = pathEnv ? pathEnv.split(sep) : []
+  if (opts?.includeSystemBinDirs ?? true) {
+    dirs.push(...getSystemBinDirs(platform, env, home))
+  }
+  return findExecutableInDirs(entry.bin, dirs, { platform, pathExt })
 }
 
 /** Detect installed local LLM runtime binaries by scanning PATH (and optional host install dirs) without spawning processes. */
 export function detectLocalRuntimes(
   env: Record<string, string | undefined> = process.env,
-  opts?: { platform?: NodeJS.Platform; homeDir?: string; includeSystemBinDirs?: boolean },
+  opts?: {
+    platform?: NodeJS.Platform
+    homeDir?: string
+    includeSystemBinDirs?: boolean
+    includeManagedRuntime?: boolean
+  },
 ): InstalledLocalRuntime[] {
   const platform = opts?.platform ?? process.platform
+  const home = resolve(opts?.homeDir ?? env.HOME ?? env.USERPROFILE ?? homedir())
   const sep = platform === 'win32' ? ';' : ':'
   const pathEnv = env.PATH ?? env.Path ?? ''
   const pathExt = env.PATHEXT ?? env.Pathext
   const dirs = pathEnv ? pathEnv.split(sep) : []
   if (opts?.includeSystemBinDirs) {
-    const home = resolve(opts.homeDir ?? env.HOME ?? env.USERPROFILE ?? homedir())
     dirs.push(...getSystemBinDirs(platform, env, home))
   }
+  const includeManaged =
+    opts?.includeManagedRuntime ??
+    (Boolean(opts?.includeSystemBinDirs) || Boolean(env.MIRA_RUNTIME_DIR) || env === process.env)
+  const managedLlama = includeManaged
+    ? resolveManagedLlamaServerPath(env, home, platform)
+    : null
   return RUNTIME_BINS.map(({ id, bin }) => ({
     id,
     bin,
-    installed: isExecutableInDirs(bin, dirs, { platform, pathExt }),
+    installed:
+      (id === 'llama-server' && Boolean(managedLlama)) ||
+      isExecutableInDirs(bin, dirs, { platform, pathExt }),
   }))
 }
 

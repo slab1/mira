@@ -10,6 +10,7 @@ import { ToolRegistry } from '../tools/registry.js'
 import { SessionPrompt } from './prompt.js'
 import { SubgatewayRegistry } from '../gateway/registry.js'
 import { GatewayRouter, createRoutingGateway } from '../gateway/router.js'
+import { resetCapabilitiesCache } from '../gateway/capabilities.js'
 import { loadConfig, resetConfigCache } from '../config/index.js'
 import { ProviderError } from '../providers/types.js'
 import { mountSessionExtrasRoutes } from '../routes/session-extras.js'
@@ -156,6 +157,8 @@ describe('synced & explicit model API key enforcement', () => {
       'NVAPI_KEY',
       'NIM_API_KEY',
       'MIRA_DIR',
+      'MIRA_OFFLINE_FALLBACK',
+      'MIRA_FALLBACK_ORDER',
     ]
     const savedExtra: Record<string, string | undefined> = {}
     for (const k of extraEnvKeys) {
@@ -165,6 +168,7 @@ describe('synced & explicit model API key enforcement', () => {
     delete process.env.NVIDIA_API_KEY
     process.env.MIRA_DIR = dir
     resetConfigCache()
+    resetCapabilitiesCache()
 
     try {
       ensureMemoryStorage(memDir)

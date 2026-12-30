@@ -6,8 +6,10 @@ import {
   type CapabilitySlotPolicy,
   type EngineHealthReport,
   type GatewayCapabilitiesResponse,
+  type ManagedRuntimeStatus,
   type OfflineCatalogModel,
   type OfflineCatalogResponse,
+  type OfflineMicroBundle,
   type OfflineDownloadJob,
   type SandboxStatusReport,
 } from '../api/client'
@@ -59,6 +61,7 @@ interface EngineHealthMap {
 const SLOT_LABELS: Array<{ key: CapabilitySlotKey; label: string }> = [
   { key: 'chat', label: 'Chat' },
   { key: 'reasoning', label: 'Reasoning' },
+  { key: 'vision', label: 'Vision' },
   { key: 'embed', label: 'Embedding' },
   { key: 'compact', label: 'Compaction' },
   { key: 'classify', label: 'Classification' },
@@ -110,6 +113,8 @@ export default function SystemPage() {
   const [selectedPurposeByModel, setSelectedPurposeByModel] = createSignal<Record<string, CapabilitySlotKey>>({})
   const [busySlot, setBusySlot] = createSignal<string | null>(null)
   const [busyCatalogId, setBusyCatalogId] = createSignal<string | null>(null)
+  const [busyRuntimeInstall, setBusyRuntimeInstall] = createSignal(false)
+  const [busyRunner, setBusyRunner] = createSignal<string | null>(null)
   const [modelDirs, setModelDirs] = createSignal<string[]>([])
   const [newModelPath, setNewModelPath] = createSignal('')
   const [busyPaths, setBusyPaths] = createSignal(false)
@@ -118,6 +123,14 @@ export default function SystemPage() {
   const [state, setState] = createSignal<OperationalState>('loading')
 
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let runtimePollTimer: ReturnType<typeof setInterval> | null = null
+
+  const stopRuntimePolling = () => {
+    if (runtimePollTimer !== null) {
+      clearInterval(runtimePollTimer)
+      runtimePollTimer = null
+    }
+  }
 
   const stopDownloadPolling = () => {
     if (pollTimer !== null) {
@@ -155,6 +168,9 @@ export default function SystemPage() {
         ])
         if (catRes?.ok) setOfflineCatalog(catRes)
         if (capRes?.slots) setCapabilities(capRes)
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+        }
       }
     } catch {
       // Ignore transient poll errors
@@ -174,8 +190,116 @@ export default function SystemPage() {
     }
   }
 
+  const isRuntimeJobActive = (rt: ManagedRuntimeStatus | undefined | null) =>
+    rt?.job?.status === 'downloading' ||
+    rt?.job?.status === 'verifying' ||
+    rt?.job?.status === 'extracting'
+
+  const refreshRuntimeStatus = async () => {
+    try {
+      const res = await api.getOfflineRuntime()
+      const current = offlineCatalog()
+      if (current && res?.runtime) {
+        setOfflineCatalog({ ...current, managedRuntime: res.runtime })
+      }
+      if (!isRuntimeJobActive(res?.runtime)) {
+        stopRuntimePolling()
+        if (res?.runtime?.job?.status === 'failed') {
+          setError(res.runtime.job.error || res.runtime.job.detail || 'Runtime installation failed')
+        } else if (res?.runtime?.job?.status === 'ready') {
+          setActionMessage(`Installed llama-server (${res.runtime.releaseTag}) and ready for local GGUF models.`)
+        }
+        const [catRes, capRes] = await Promise.all([
+          api.getOfflineCatalog(true).catch(() => null),
+          api.getGatewayCapabilities().catch(() => null),
+        ])
+        if (catRes?.ok) setOfflineCatalog(catRes)
+        if (capRes?.slots) setCapabilities(capRes)
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+        }
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  const ensureRuntimePolling = (rt: ManagedRuntimeStatus | undefined | null) => {
+    if (isRuntimeJobActive(rt) && runtimePollTimer === null) {
+      runtimePollTimer = setInterval(() => {
+        void refreshRuntimeStatus()
+      }, 1000)
+    } else if (!isRuntimeJobActive(rt)) {
+      stopRuntimePolling()
+    }
+  }
+
+  const handleInstallRuntime = async () => {
+    setBusyRuntimeInstall(true)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.installOfflineRuntime()
+      const current = offlineCatalog()
+      if (current && res?.runtime) {
+        setOfflineCatalog({ ...current, managedRuntime: res.runtime })
+      }
+      ensureRuntimePolling(res?.runtime)
+      setActionMessage(`Installing verified llama-server (${res.runtime.releaseTag})…`)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyRuntimeInstall(false)
+    }
+  }
+
+  const handleStartRunner = async (modelFilename: string, slot: 'slm' | 'embed' = 'slm') => {
+    setBusyRunner(`start:${modelFilename}`)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.startOfflineRunner({
+        runtime: 'llama-server',
+        model: modelFilename,
+        slot,
+      })
+      const current = offlineCatalog()
+      if (current && res?.runnerSlots) {
+        setOfflineCatalog({ ...current, runnerSlots: res.runnerSlots })
+      }
+      const cap = await api.getGatewayCapabilities().catch(() => null)
+      if (cap) setCapabilities(cap)
+      setActionMessage(`Started llama-server for ${modelFilename} on ${res.runner.baseURL}.`)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyRunner(null)
+    }
+  }
+
+  const handleStopRunner = async (slot?: 'slm' | 'embed') => {
+    setBusyRunner(`stop:${slot ?? 'all'}`)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.stopOfflineRunner(slot)
+      const current = offlineCatalog()
+      if (current && res?.runnerSlots) {
+        setOfflineCatalog({ ...current, runnerSlots: res.runnerSlots })
+      }
+      const cap = await api.getGatewayCapabilities().catch(() => null)
+      if (cap) setCapabilities(cap)
+      setActionMessage(`Stopped ${slot ? `${slot} ` : ''}local runner.`)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyRunner(null)
+    }
+  }
+
   onCleanup(() => {
     stopDownloadPolling()
+    stopRuntimePolling()
   })
 
   const loadSystem = async () => {
@@ -237,6 +361,7 @@ export default function SystemPage() {
       if (catRes && typeof catRes === 'object' && Array.isArray(catRes.catalog)) {
         setOfflineCatalog(catRes)
         ensureDownloadPolling(catRes.downloads ?? [])
+        ensureRuntimePolling(catRes.managedRuntime)
       }
       api
         .getOfflineModelPaths(false)
@@ -277,6 +402,9 @@ export default function SystemPage() {
       if (catRes?.ok) setOfflineCatalog(catRes)
       if (capRes?.slots) setCapabilities(capRes)
       if (pathsRes?.ok && Array.isArray(pathsRes.modelDirs)) setModelDirs(pathsRes.modelDirs)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+      }
       setActionMessage(`Rescanned host: ${catRes.onDiskModels?.length ?? 0} on-disk model(s) detected.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -330,6 +458,9 @@ export default function SystemPage() {
       }
       const catRes = await api.getOfflineCatalog().catch(() => null)
       if (catRes?.ok) setOfflineCatalog(catRes)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+      }
       setActionMessage(
         patch.model === null
           ? `Cleared saved model for ${slot}; using automatic fallback.`
@@ -378,6 +509,30 @@ export default function SystemPage() {
     }
   }
 
+  const handleInstallBundle = async (bundle: OfflineMicroBundle) => {
+    setBusyCatalogId(`bundle:${bundle.id}`)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.installOfflineBundle({ bundleId: bundle.id, method: 'auto' })
+      const current = offlineCatalog()
+      const jobIds = new Set(res.jobs.map((j) => j.id))
+      const nextDownloads = [
+        ...res.jobs,
+        ...(current?.downloads ?? []).filter((d) => !jobIds.has(d.id)),
+      ]
+      if (current) {
+        setOfflineCatalog({ ...current, downloads: nextDownloads })
+      }
+      ensureDownloadPolling(nextDownloads)
+      setActionMessage(`Started installing bundle "${bundle.name}" (${res.jobs.length} model(s)).`)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusyCatalogId(null)
+    }
+  }
+
   const handleCancelDownload = async (jobId: string) => {
     setError(null)
     try {
@@ -403,6 +558,9 @@ export default function SystemPage() {
       ])
       if (catRes?.ok) setOfflineCatalog(catRes)
       if (capRes?.slots) setCapabilities(capRes)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+      }
       setActionMessage(
         res.clearedSlots.length > 0
           ? `Removed ${entry.name} and cleared ${res.clearedSlots.join(', ')}.`
@@ -435,7 +593,11 @@ export default function SystemPage() {
       }
     }
     for (const disk of cat?.onDiskModels ?? []) {
-      const id = `${disk.suggestedRuntime}/${disk.name}`
+      const modelFile =
+        disk.format === 'gguf' && !disk.name.toLowerCase().endsWith('.gguf')
+          ? `${disk.name}.gguf`
+          : disk.name
+      const id = `${disk.suggestedRuntime}/${modelFile}`
       push(id, `${id} (on disk · ${disk.format})`)
     }
     for (const slot of Object.values(capabilities()?.slots ?? {})) {
@@ -784,6 +946,194 @@ export default function SystemPage() {
                   title="Offline Model Library"
                   sub={`${cat().hardware.totalRamGb} GB RAM · ${cat().hardware.freeDiskGb !== null ? `${cat().hardware.freeDiskGb} GB free disk` : 'Disk unknown'} · Store: ${cat().hardware.modelsDirLabel}`}
                 />
+                <Show when={cat().runnerSlots}>
+                  {(slots) => {
+                    const rt = () => cat().managedRuntime
+                    const rtActive = () => isRuntimeJobActive(rt())
+                    const slmIdleMin = () =>
+                      slots().slm.idleTimeoutMs && slots().slm.idleTimeoutMs! > 0
+                        ? `${Math.round(slots().slm.idleTimeoutMs! / 60_000)}m idle unload`
+                        : null
+                    return (
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-muted)',
+                          'margin-bottom': '10px',
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            'align-items': 'center',
+                            gap: '8px',
+                            'flex-wrap': 'wrap',
+                          }}
+                        >
+                          <span>
+                            Dual-slot runner: SLM :{slots().slm.port}{' '}
+                            ({slots().slm.running ? slots().slm.model || 'running' : 'stopped'}) · Embed :
+                            {slots().embed.port}{' '}
+                            ({slots().embed.running ? slots().embed.model || 'running' : 'stopped'})
+                            {slmIdleMin() ? ` · ${slmIdleMin()}` : ''}
+                          </span>
+                          <Show when={slots().slm.running}>
+                            <button
+                              type="button"
+                              class="btn btn-ghost"
+                              disabled={busyRunner() !== null}
+                              onClick={() => void handleStopRunner('slm')}
+                              style={{
+                                padding: '2px 8px',
+                                'font-size': 'var(--fs-xs)',
+                                border: '1px solid var(--border)',
+                                'border-radius': 'var(--r-sm)',
+                              }}
+                            >
+                              Stop SLM
+                            </button>
+                          </Show>
+                          <Show when={slots().embed.running}>
+                            <button
+                              type="button"
+                              class="btn btn-ghost"
+                              disabled={busyRunner() !== null}
+                              onClick={() => void handleStopRunner('embed')}
+                              style={{
+                                padding: '2px 8px',
+                                'font-size': 'var(--fs-xs)',
+                                border: '1px solid var(--border)',
+                                'border-radius': 'var(--r-sm)',
+                              }}
+                            >
+                              Stop Embed
+                            </button>
+                          </Show>
+                        </div>
+                        <Show when={rt()}>
+                          {(info) => (
+                            <div
+                              style={{
+                                display: 'flex',
+                                'align-items': 'center',
+                                gap: '10px',
+                                'flex-wrap': 'wrap',
+                              }}
+                            >
+                              <span>
+                                llama-server runtime:{' '}
+                                {info().installed
+                                  ? `ready (${info().source === 'managed' ? 'managed by Mira' : 'system PATH'})`
+                                  : 'not installed'}
+                              </span>
+                              <Show when={rtActive() && info().job}>
+                                {(job) => (
+                                  <span style={{ color: 'var(--fg)' }}>
+                                    {job().detail}
+                                    {job().progressPct !== null ? ` (${job().progressPct}%)` : ''}
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={!info().installed && info().supported && !rtActive()}>
+                                <button
+                                  type="button"
+                                  class="btn btn-solid"
+                                  disabled={busyRuntimeInstall()}
+                                  onClick={() => void handleInstallRuntime()}
+                                  style={{ padding: '4px 10px', 'font-size': 'var(--fs-xs)' }}
+                                >
+                                  {busyRuntimeInstall()
+                                    ? 'Starting…'
+                                    : `Install Runtime${info().asset ? ` (${formatBytes(info().asset!.sizeBytes)})` : ''}`}
+                                </button>
+                              </Show>
+                              <Show when={!info().installed && !info().supported}>
+                                <span style={{ color: 'var(--warn)' }}>
+                                  No prebuilt binary for {info().platform}/{info().arch} — install llama-server on PATH or select offline/mira-local.
+                                </span>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                        <Show
+                          when={
+                            !slots().slm.healthy &&
+                            !slots().slm.availableRuntimes?.['llama-server'] &&
+                            !rt()
+                          }
+                        >
+                          <div style={{ color: 'var(--warn)' }}>
+                            llama-server is not installed on this host — install llama.cpp (llama-server) on PATH to chat with downloaded .gguf models, or select offline/mira-local.
+                          </div>
+                        </Show>
+                      </div>
+                    )
+                  }}
+                </Show>
+                <Show when={(cat().bundles ?? []).length > 0}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      'grid-template-columns': 'repeat(auto-fit, minmax(240px, 1fr))',
+                      gap: '8px',
+                      'margin-bottom': '14px',
+                    }}
+                  >
+                    <For each={cat().bundles ?? []}>
+                      {(bundle) => (
+                        <div
+                          style={{
+                            border: '1px solid var(--border)',
+                            'border-radius': 'var(--r-sm)',
+                            padding: '10px 12px',
+                            display: 'flex',
+                            'flex-direction': 'column',
+                            gap: '6px',
+                          }}
+                        >
+                          <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600' }}>
+                            {bundle.name}
+                          </div>
+                          <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-muted)' }}>
+                            {bundle.description}
+                          </div>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              color: 'var(--fg-muted)',
+                            }}
+                          >
+                            {(bundle.totalSizeBytes / (1024 * 1024)).toFixed(0)} MiB ·{' '}
+                            {bundle.models.map((m) => m.role).join(' + ')}
+                          </div>
+                          <div>
+                            <button
+                              type="button"
+                              class="btn btn-ghost"
+                              disabled={busyCatalogId() === `bundle:${bundle.id}`}
+                              onClick={() => handleInstallBundle(bundle)}
+                              style={{
+                                'min-height': '28px',
+                                padding: '4px 10px',
+                                'font-size': 'var(--fs-xs)',
+                                border: '1px solid var(--accent)',
+                                'border-radius': 'var(--r-sm)',
+                                color: 'var(--accent)',
+                              }}
+                            >
+                              {busyCatalogId() === `bundle:${bundle.id}`
+                                ? 'Starting...'
+                                : 'Install Bundle'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
                 <div
                   style={{
                     display: 'flex',
@@ -990,6 +1340,37 @@ export default function SystemPage() {
                                 >
                                   Use for {chosenPurpose()}
                                 </button>
+                                <Show when={model.installedOnDisk}>
+                                  <button
+                                    type="button"
+                                    class="btn btn-ghost"
+                                    disabled={busyRunner() !== null}
+                                    onClick={() => {
+                                      const slot = model.family === 'embed' ? 'embed' : 'slm'
+                                      const currentSlot = cat().runnerSlots?.[slot]
+                                      if (currentSlot?.running && currentSlot.model === model.ggufFilename) {
+                                        void handleStopRunner(slot)
+                                      } else {
+                                        void handleStartRunner(model.ggufFilename, slot)
+                                      }
+                                    }}
+                                    style={{
+                                      'min-height': '32px',
+                                      padding: '4px 10px',
+                                      'font-size': 'var(--fs-xs)',
+                                      border: '1px solid var(--border)',
+                                      'border-radius': 'var(--r-sm)',
+                                    }}
+                                  >
+                                    {(() => {
+                                      const slot = model.family === 'embed' ? 'embed' : 'slm'
+                                      const currentSlot = cat().runnerSlots?.[slot]
+                                      return currentSlot?.running && currentSlot.model === model.ggufFilename
+                                        ? 'Stop GGUF'
+                                        : 'Serve GGUF'
+                                    })()}
+                                  </button>
+                                </Show>
                                 <button
                                   type="button"
                                   class="btn btn-ghost"

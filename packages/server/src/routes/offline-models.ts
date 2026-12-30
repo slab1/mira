@@ -32,19 +32,40 @@ import {
   buildCatalogStatusList,
   findCatalogEntry,
   getMachineHardwareInfo,
+  OFFLINE_MICRO_BUNDLES,
 } from '../gateway/offline-catalog.js'
 import {
+  createSqliteOfflineDownloadJobStore,
   OfflineModelDownloader,
+  type OfflineDownloadJob,
   type OfflineDownloadMethod,
 } from '../gateway/offline-downloader.js'
+import type { MiraDB } from '../storage/db.js'
 import {
-  defaultLocalModelRunner,
+  defaultDualLocalModelRunner,
+  DualSlotLocalModelRunner,
+  getMicroRunnerDefaults,
   LocalModelRunner,
+  type LocalRunnerKvCacheType,
   type LocalRunnerRuntime,
+  type LocalRunnerSlot,
 } from '../gateway/local-runner.js'
+import {
+  runCoordinatedOfflineTask,
+  runOfflineEvalSuite,
+  type LoopbackEmbedderEndpoint,
+  type LoopbackSlmEndpoint,
+  type OfflinePipelineCandidate,
+  type OfflineTaskMode,
+} from '../gateway/offline-pipeline.js'
 import type { OfflineCatalogEntry } from '../gateway/offline-catalog.js'
+import {
+  defaultRuntimeInstaller,
+  type ManagedRuntimeInstaller,
+} from '../gateway/runtime-installer.js'
 
 export type OfflineModelRoutesOpts = AdminGateDeps & {
+  db?: MiraDB
   bus?: { publish: <T>(e: BusEvent<T>) => void }
   gateway?: {
     syncFromConfig?: (cfg: MiraConfig) => void
@@ -54,6 +75,8 @@ export type OfflineModelRoutesOpts = AdminGateDeps & {
   }
   downloader?: OfflineModelDownloader
   localRunner?: LocalModelRunner
+  dualRunner?: DualSlotLocalModelRunner
+  runtimeInstaller?: ManagedRuntimeInstaller
   customCatalog?: readonly OfflineCatalogEntry[]
   getLocalProviders?: () => Promise<DiscoveredLocalProvider[]>
   cwd?: string
@@ -82,16 +105,30 @@ export function mountOfflineModelRoutes(
     } catch {}
   }
 
+  let jobStore: ReturnType<typeof createSqliteOfflineDownloadJobStore> | undefined
+  if (!opts?.downloader && opts?.db?.sqlite) {
+    try {
+      jobStore = createSqliteOfflineDownloadJobStore(opts.db)
+    } catch {
+      jobStore = undefined
+    }
+  }
+
   const downloader =
     opts?.downloader ??
     new OfflineModelDownloader({
       cwd,
+      jobStore,
       customCatalog: opts?.customCatalog,
       getConfig: () => getConfig(cwd) as MiraConfig,
       saveConfig: (patch) => saveConfig(patch, 'project', cwd),
       onConfigUpdated: publishUpdated,
     })
-  const localRunner = opts?.localRunner ?? defaultLocalModelRunner
+  const dualRunner = opts?.dualRunner ?? defaultDualLocalModelRunner
+  const legacySingleRunner = opts?.localRunner
+  const runtimeInstaller = opts?.runtimeInstaller ?? defaultRuntimeInstaller
+  let activeCoordinateRuns = 0
+  const MAX_CONCURRENT_COORDINATE = 2
 
   app.get('/models/offline/catalog', async (c: Context) => {
     const cfg = getConfig(cwd) as MiraConfig
@@ -111,14 +148,21 @@ export function mountOfflineModelRoutes(
       slotBindings: cfg.routing?.slots,
       customEntries: opts?.customCatalog,
     })
+    const runnerSlots = await dualRunner.status({ probe: false })
+    const primaryRunner = legacySingleRunner
+      ? await legacySingleRunner.status({ probe: false })
+      : runnerSlots.slots.slm
     return c.json({
       ok: true,
       hardware,
       catalog,
+      bundles: OFFLINE_MICRO_BUNDLES,
       onDiskModels: inventory.onDiskModels,
       installedRuntimes: inventory.installedRuntimes,
       scanSources: inventory.scanSources ?? [],
-      runner: await localRunner.status({ probe: false }),
+      runner: primaryRunner,
+      runnerSlots: runnerSlots.slots,
+      managedRuntime: runtimeInstaller.getStatus(),
       downloads: downloader.listJobs(),
       slotBindings: cfg.routing?.slots ?? {},
       slotPolicies: cfg.routing?.slotPolicy ?? {},
@@ -447,8 +491,17 @@ export function mountOfflineModelRoutes(
     const denied = adminGate(c, opts, 'deleting offline models')
     if (denied) return denied
 
-    const id = c.req.param('id')?.trim() ?? ''
-    if (!id || (!findCatalogEntry(id, opts?.customCatalog) && !/^[A-Za-z0-9._:-]+$/.test(id))) {
+    const rawId = c.req.param('id')?.trim() ?? ''
+    const isSafeNamespacedTag =
+      /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?:[A-Za-z0-9._-]+$/.test(rawId) &&
+      !rawId.includes('..')
+    const id = rawId
+    if (
+      !id ||
+      (!findCatalogEntry(id, opts?.customCatalog) &&
+        !/^[A-Za-z0-9._:-]+$/.test(id) &&
+        !isSafeNamespacedTag)
+    ) {
       return c.json({ ok: false, error: 'invalid offline model identifier' }, 400)
     }
     const sourceRaw = c.req.query('source')
@@ -464,10 +517,240 @@ export function mountOfflineModelRoutes(
     }
   })
 
+  const VALID_TASK_MODES = new Set<OfflineTaskMode>(['route_action', 'classify', 'extract', 'compact'])
+  const VALID_KV_TYPES = new Set<LocalRunnerKvCacheType>(['f16', 'q8_0', 'q4_0'])
+  const VALID_RUNNER_SLOTS = new Set<LocalRunnerSlot>(['slm', 'embed'])
+
+  const resolveActiveLoopbackEndpoints = async (mode: OfflineTaskMode) => {
+    const cfg = getConfig(cwd) as MiraConfig
+    const localProviders = opts?.getLocalProviders
+      ? await opts.getLocalProviders()
+      : await discoverLocalProviders({ timeoutMs: 350 }).catch(() => [])
+    const runnerSlots = await dualRunner.status({ probe: false })
+
+    const resolveSlot = (
+      slotModel: string | undefined,
+      preferredRunnerSlot: LocalRunnerSlot,
+    ): { baseURL: string; model: string } | undefined => {
+      if (!slotModel) return undefined
+      const lower = slotModel.trim().toLowerCase()
+      const slashIdx = slotModel.indexOf('/')
+      const providerPrefix = slashIdx > 0 ? slotModel.slice(0, slashIdx).toLowerCase() : ''
+      const modelName = slashIdx > 0 ? slotModel.slice(slashIdx + 1) : slotModel
+      const slotStatus = runnerSlots.slots[preferredRunnerSlot]
+      if (
+        (providerPrefix === 'llama-server' || providerPrefix === 'llama-embed') &&
+        slotStatus.running &&
+        slotStatus.baseURL
+      ) {
+        return { baseURL: slotStatus.baseURL, model: modelName }
+      }
+      if (providerPrefix === 'llama-server' && runnerSlots.slots.slm.running && runnerSlots.slots.slm.baseURL) {
+        return { baseURL: runnerSlots.slots.slm.baseURL, model: modelName }
+      }
+      const matched = localProviders.find(
+        (p) =>
+          p.reachable &&
+          (p.id.toLowerCase() === providerPrefix ||
+            p.models.some((m) => m.id.toLowerCase() === lower)),
+      )
+      if (matched) return { baseURL: matched.baseURL, model: modelName }
+      return undefined
+    }
+
+    const slots = cfg.routing?.slots ?? {}
+    let embedder: LoopbackEmbedderEndpoint | undefined = resolveSlot(slots.embed, 'embed')
+    if (!embedder && runnerSlots.slots.embed.running && runnerSlots.slots.embed.model) {
+      embedder = {
+        baseURL: runnerSlots.slots.embed.baseURL,
+        model: runnerSlots.slots.embed.model,
+      }
+    }
+    const slmSlot =
+      mode === 'classify'
+        ? slots.classify ?? slots.compact ?? slots.chat
+        : mode === 'extract'
+          ? slots.extract ?? slots.classify ?? slots.chat
+          : mode === 'compact'
+            ? slots.compact ?? slots.chat
+            : slots.classify ?? slots.extract ?? slots.compact ?? slots.chat
+    let slm: LoopbackSlmEndpoint | undefined = resolveSlot(slmSlot, 'slm')
+    if (!slm && runnerSlots.slots.slm.running && runnerSlots.slots.slm.model) {
+      slm = {
+        baseURL: runnerSlots.slots.slm.baseURL,
+        model: runnerSlots.slots.slm.model,
+      }
+    }
+    return { embedder, slm }
+  }
+
+  app.post('/models/offline/bundles/install', async (c: Context) => {
+    const denied = adminGate(c, opts, 'installing offline model bundles')
+    if (denied) return denied
+
+    const body = (await c.req.json().catch(() => null)) as {
+      bundleId?: unknown
+      method?: unknown
+      assignPolicy?: unknown
+    } | null
+    const bundleId = typeof body?.bundleId === 'string' ? body.bundleId.trim() : ''
+    const bundle = OFFLINE_MICRO_BUNDLES.find((b) => b.id === bundleId)
+    if (!bundle) {
+      return c.json({ ok: false, error: `unknown offline micro bundle: ${bundleId}` }, 404)
+    }
+
+    let method: OfflineDownloadMethod = 'auto'
+    if (body?.method !== undefined) {
+      if (typeof body.method !== 'string' || !VALID_METHODS.has(body.method as OfflineDownloadMethod)) {
+        return c.json({ ok: false, error: 'method must be auto, ollama, or gguf' }, 400)
+      }
+      method = body.method as OfflineDownloadMethod
+    }
+
+    let assignPolicy: CapabilitySlotPolicy | undefined
+    if (body?.assignPolicy !== undefined) {
+      if (
+        typeof body.assignPolicy !== 'string' ||
+        !(CAPABILITY_SLOT_POLICIES as readonly string[]).includes(body.assignPolicy)
+      ) {
+        return c.json({ ok: false, error: 'assignPolicy must be auto, local-only, or cloud-first' }, 400)
+      }
+      assignPolicy = body.assignPolicy as CapabilitySlotPolicy
+    }
+
+    try {
+      const jobs: OfflineDownloadJob[] = []
+      for (const m of bundle.models) {
+        const job = await downloader.startDownload({
+          catalogId: m.catalogId,
+          method,
+          assignSlots: [...m.slots],
+          assignPolicy,
+        })
+        jobs.push(job)
+      }
+      return c.json({ ok: true, bundleId: bundle.id, jobs }, 202)
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)
+    }
+  })
+
+  app.post('/models/offline/coordinate', async (c: Context) => {
+    if (opts?.resolveOwner) {
+      const token = opts.bearerOf?.(c.req.header('authorization')) ?? ''
+      if (token && !opts.resolveOwner(token)) {
+        return c.json({ ok: false, error: 'invalid bearer token' }, 401)
+      }
+    }
+    if (activeCoordinateRuns >= MAX_CONCURRENT_COORDINATE) {
+      return c.json(
+        { ok: false, error: 'offline pipeline busy; retry shortly' },
+        429,
+      )
+    }
+
+    const body = (await c.req.json().catch(() => null)) as {
+      query?: unknown
+      mode?: unknown
+      candidates?: unknown
+      topK?: unknown
+      labels?: unknown
+      fields?: unknown
+      routeThreshold?: unknown
+    } | null
+    if (!body || typeof body.query !== 'string' || !body.query.trim()) {
+      return c.json({ ok: false, error: 'query is required' }, 400)
+    }
+
+    let mode: OfflineTaskMode = 'route_action'
+    if (body.mode !== undefined) {
+      if (typeof body.mode !== 'string' || !VALID_TASK_MODES.has(body.mode as OfflineTaskMode)) {
+        return c.json(
+          { ok: false, error: 'mode must be route_action, classify, extract, or compact' },
+          400,
+        )
+      }
+      mode = body.mode as OfflineTaskMode
+    }
+
+    const candidates: OfflinePipelineCandidate[] = []
+    if (Array.isArray(body.candidates)) {
+      for (const item of body.candidates.slice(0, 100)) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as { id?: unknown; title?: unknown; content?: unknown }
+        if (typeof rec.id === 'string' && typeof rec.content === 'string' && rec.content.trim()) {
+          candidates.push({
+            id: rec.id.slice(0, 120),
+            ...(typeof rec.title === 'string' ? { title: rec.title.slice(0, 200) } : {}),
+            content: rec.content.slice(0, 2_000),
+          })
+        }
+      }
+    }
+
+    const labels = Array.isArray(body.labels)
+      ? body.labels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0).slice(0, 8)
+      : undefined
+    const fields = Array.isArray(body.fields)
+      ? body.fields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 6)
+      : undefined
+
+    activeCoordinateRuns++
+    try {
+      const { embedder, slm } = await resolveActiveLoopbackEndpoints(mode)
+      const result = await runCoordinatedOfflineTask(
+        {
+          query: body.query.trim(),
+          mode,
+          candidates,
+          topK: typeof body.topK === 'number' ? body.topK : undefined,
+          labels,
+          fields,
+          routeThreshold: typeof body.routeThreshold === 'number' ? body.routeThreshold : undefined,
+        },
+        { embedder, slm, db: opts?.db },
+      )
+      return c.json(result)
+    } finally {
+      activeCoordinateRuns = Math.max(0, activeCoordinateRuns - 1)
+    }
+  })
+
+  app.post('/models/offline/eval', async (c: Context) => {
+    const denied = adminGate(c, opts, 'running offline model evaluation')
+    if (denied) return denied
+    const { embedder, slm } = await resolveActiveLoopbackEndpoints('route_action')
+    const report = await runOfflineEvalSuite(undefined, { embedder, slm, db: opts?.db })
+    return c.json({ ok: true, report })
+  })
+
+  app.get('/models/offline/runtime', (c: Context) => {
+    return c.json({ ok: true, runtime: runtimeInstaller.getStatus() })
+  })
+
+  app.post('/models/offline/runtime/install', (c: Context) => {
+    const denied = adminGate(c, opts, 'installing local inference runtime')
+    if (denied) return denied
+    try {
+      const { status, job } = runtimeInstaller.startInstall()
+      return c.json({ ok: true, runtime: status, job }, 202)
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)
+    }
+  })
+
   app.get('/models/offline/runner', async (c: Context) => {
     const probe = c.req.query('probe') !== '0'
-    const status = await localRunner.status({ probe })
-    return c.json({ ok: true, runner: status })
+    const dualStatus = await dualRunner.status({ probe })
+    const primary = legacySingleRunner
+      ? await legacySingleRunner.status({ probe })
+      : dualStatus.slots.slm
+    return c.json({
+      ok: true,
+      runner: primary,
+      runnerSlots: dualStatus.slots,
+      managedRuntime: runtimeInstaller.getStatus(),
+    })
   })
 
   app.post('/models/offline/runner/start', async (c: Context) => {
@@ -475,6 +758,7 @@ export function mountOfflineModelRoutes(
     if (denied) return denied
 
     const body = (await c.req.json().catch(() => null)) as {
+      slot?: unknown
       runtime?: unknown
       model?: unknown
       host?: unknown
@@ -482,6 +766,9 @@ export function mountOfflineModelRoutes(
       ctxSize?: unknown
       threads?: unknown
       gpuLayers?: unknown
+      kvCacheType?: unknown
+      flashAttn?: unknown
+      embeddingMode?: unknown
     } | null
 
     if (
@@ -495,17 +782,41 @@ export function mountOfflineModelRoutes(
         400,
       )
     }
+    if (body.slot !== undefined && (typeof body.slot !== 'string' || !VALID_RUNNER_SLOTS.has(body.slot as LocalRunnerSlot))) {
+      return c.json({ ok: false, error: 'slot must be slm or embed' }, 400)
+    }
+    if (
+      body.kvCacheType !== undefined &&
+      (typeof body.kvCacheType !== 'string' || !VALID_KV_TYPES.has(body.kvCacheType as LocalRunnerKvCacheType))
+    ) {
+      return c.json({ ok: false, error: 'kvCacheType must be f16, q8_0, or q4_0' }, 400)
+    }
+    const modelName = body.model.trim()
+    const slot: LocalRunnerSlot =
+      body.slot === 'embed' || body.embeddingMode === true ? 'embed' : 'slm'
+    const microDefaults = body.runtime === 'llama-server' ? getMicroRunnerDefaults(modelName, slot) : {}
+    const startOpts = {
+      slot,
+      runtime: body.runtime as LocalRunnerRuntime,
+      model: modelName,
+      host: typeof body.host === 'string' ? body.host : undefined,
+      port: typeof body.port === 'number' ? body.port : undefined,
+      ctxSize: typeof body.ctxSize === 'number' ? body.ctxSize : microDefaults.ctxSize,
+      threads: typeof body.threads === 'number' ? body.threads : undefined,
+      gpuLayers: typeof body.gpuLayers === 'number' ? body.gpuLayers : undefined,
+      kvCacheType:
+        typeof body.kvCacheType === 'string'
+          ? (body.kvCacheType as LocalRunnerKvCacheType)
+          : microDefaults.kvCacheType,
+      flashAttn: typeof body.flashAttn === 'boolean' ? body.flashAttn : undefined,
+      embeddingMode: typeof body.embeddingMode === 'boolean' ? body.embeddingMode : microDefaults.embeddingMode,
+    }
     try {
-      const runner = await localRunner.start({
-        runtime: body.runtime as LocalRunnerRuntime,
-        model: body.model.trim(),
-        host: typeof body.host === 'string' ? body.host : undefined,
-        port: typeof body.port === 'number' ? body.port : undefined,
-        ctxSize: typeof body.ctxSize === 'number' ? body.ctxSize : undefined,
-        threads: typeof body.threads === 'number' ? body.threads : undefined,
-        gpuLayers: typeof body.gpuLayers === 'number' ? body.gpuLayers : undefined,
-      })
-      return c.json({ ok: true, runner })
+      const runner = legacySingleRunner
+        ? await legacySingleRunner.start(startOpts)
+        : await dualRunner.start(startOpts)
+      const runnerSlots = await dualRunner.status({ probe: false })
+      return c.json({ ok: true, slot, runner, runnerSlots: runnerSlots.slots })
     } catch (err) {
       return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)
     }
@@ -514,7 +825,17 @@ export function mountOfflineModelRoutes(
   app.post('/models/offline/runner/stop', async (c: Context) => {
     const denied = adminGate(c, opts, 'stopping local model runner')
     if (denied) return denied
-    const runner = await localRunner.stop()
-    return c.json({ ok: true, runner })
+    const body = (await c.req.json().catch(() => null)) as { slot?: unknown } | null
+    const rawSlot = c.req.query('slot') ?? (typeof body?.slot === 'string' ? body.slot : undefined)
+    if (rawSlot !== undefined && !VALID_RUNNER_SLOTS.has(rawSlot as LocalRunnerSlot)) {
+      return c.json({ ok: false, error: 'slot must be slm or embed' }, 400)
+    }
+    const slot = rawSlot as LocalRunnerSlot | undefined
+    if (legacySingleRunner) {
+      const runner = await legacySingleRunner.stop()
+      return c.json({ ok: true, runner })
+    }
+    const dualStatus = await dualRunner.stop(slot)
+    return c.json({ ok: true, runner: dualStatus.slots.slm, runnerSlots: dualStatus.slots })
   })
 }

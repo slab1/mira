@@ -130,6 +130,14 @@ describe('GatewayRouter.resolve', () => {
     expect(router.resolve({ model: 'lmstudio/llama-3' })).toBe('local')
   })
 
+  test('model starting with "llama-server/" or ending in ".gguf" routes to local', () => {
+    const router = new GatewayRouter(createStubRegistry(), makeConfig())
+    expect(router.resolve({ model: 'llama-server/SmolLM2-135M-Instruct-Q8_0.gguf' })).toBe('local')
+    expect(router.resolve({ model: 'mlx-lm/Qwen2.5-0.5B-Instruct' })).toBe('local')
+    expect(router.resolve({ model: 'offline/mira-local' })).toBe('local')
+    expect(router.resolve({ model: 'custom-model.gguf' })).toBe('local')
+  })
+
   test('agent binding routes to agent:{name} lane if it exists', () => {
     const router = new GatewayRouter(createStubRegistry(), makeConfig())
     expect(router.resolve({ agent: 'ask' })).toBe('agent:ask')

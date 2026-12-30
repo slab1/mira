@@ -29,6 +29,7 @@ const LOCAL_PROVIDER_IDS = new Set([
   'omlx',
   'vllm',
   'llama-server',
+  'llama-embed',
   'mlx-lm',
 ])
 const OPPORTUNISTIC_LOCAL_IDS = new Set(['colibri', 'instinct'])
@@ -150,8 +151,9 @@ export async function listModels(opts: {
     vllm: 'http://127.0.0.1:8000/v1',
     omlx: 'http://127.0.0.1:1234/v1',
     local: 'http://127.0.0.1:11434/v1',
-    'llama-server': 'http://127.0.0.1:8080/v1',
-    'mlx-lm': 'http://127.0.0.1:8080/v1',
+    'llama-server': 'http://127.0.0.1:11450/v1',
+    'llama-embed': 'http://127.0.0.1:11451/v1',
+    'mlx-lm': 'http://127.0.0.1:11450/v1',
   }
   const base = (opts.baseURL || defaultBaseByProvider[key] || 'https://api.openai.com/v1').replace(/\/$/, '')
   const isLocal =
@@ -381,8 +383,13 @@ const DEFAULT_LOCAL_RUNTIMES: Array<{ id: string; name: string; baseURL: string;
   },
   {
     id: 'llama-server',
-    name: 'llama.cpp Server (Local)',
-    baseURL: 'http://127.0.0.1:8080/v1',
+    name: 'llama.cpp Server (SLM Slot)',
+    baseURL: 'http://127.0.0.1:11450/v1',
+  },
+  {
+    id: 'llama-embed',
+    name: 'llama.cpp Server (Embed Slot)',
+    baseURL: 'http://127.0.0.1:11451/v1',
   },
 ]
 

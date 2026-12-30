@@ -66,6 +66,13 @@ const VALUE_FLAGS = new Set([
   'slot',
   'model',
   'path',
+  'runtime',
+  'port',
+  'host',
+  'ctx-size',
+  'threads',
+  'gpu-layers',
+  'kv-cache',
   'api-url',
   'token',
   'workspace',
@@ -419,3 +426,133 @@ export async function cmdModelsPaths(
   }
   console.log(`\nTotal detected on-disk models: ${data.onDiskModels.length}`)
 }
+
+interface RunnerStatusPayload {
+  running: boolean
+  runtime: string | null
+  model: string | null
+  host: string
+  port: number
+  baseURL: string
+  pid: number | null
+  healthy: boolean
+  lastError: string | null
+}
+
+export async function cmdModelsRunner(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+): Promise<void> {
+  const positionals = extractPositionals()
+  // positionals[0] is 'runner', positionals[1] is 'status' | 'start' | 'stop'
+  const action = (positionals[1] ?? 'status').toLowerCase()
+
+  if (action === 'status' || action === 'st') {
+    const res = await deps.apiFetch('/models/offline/runner')
+    if (!res.ok) {
+      console.error(`models runner status failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as { ok: boolean; runner: RunnerStatusPayload }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    const r = data.runner
+    console.log(
+      r.running
+        ? `Runner: ${r.runtime ?? 'unknown'} serving ${r.model ?? 'unknown'} on ${r.baseURL} (pid ${r.pid ?? '?'}, ${r.healthy ? 'healthy' : 'starting'})`
+        : `Runner: stopped (endpoint ${r.baseURL})`,
+    )
+    return
+  }
+
+  if (action === 'start') {
+    const model =
+      (typeof opts.model === 'string' && opts.model.trim()) || positionals[2]?.trim() || ''
+    if (!model) {
+      console.error('models runner start requires <model> — e.g. mira models runner start tiny.gguf --runtime llama-server')
+      process.exit(1)
+    }
+    const runtime =
+      typeof opts.runtime === 'string' && opts.runtime.trim()
+        ? opts.runtime.trim()
+        : 'llama-server'
+    const port =
+      typeof opts.port === 'string' && opts.port.trim() ? Number(opts.port.trim()) : undefined
+    const ctxSize =
+      typeof opts['ctx-size'] === 'string' && opts['ctx-size'].trim()
+        ? Number(opts['ctx-size'].trim())
+        : undefined
+    const threads =
+      typeof opts.threads === 'string' && opts.threads.trim()
+        ? Number(opts.threads.trim())
+        : undefined
+    const gpuLayers =
+      typeof opts['gpu-layers'] === 'string' && opts['gpu-layers'].trim()
+        ? Number(opts['gpu-layers'].trim())
+        : undefined
+    const slot =
+      typeof opts.slot === 'string' && (opts.slot === 'slm' || opts.slot === 'embed')
+        ? opts.slot
+        : undefined
+    const body: Record<string, unknown> = {
+      runtime,
+      model,
+      ...(slot ? { slot } : {}),
+      ...(typeof opts.host === 'string' && opts.host.trim() ? { host: opts.host.trim() } : {}),
+      ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+      ...(ctxSize !== undefined && Number.isFinite(ctxSize) ? { ctxSize } : {}),
+      ...(threads !== undefined && Number.isFinite(threads) ? { threads } : {}),
+      ...(gpuLayers !== undefined && Number.isFinite(gpuLayers) ? { gpuLayers } : {}),
+      ...(typeof opts['kv-cache'] === 'string' && opts['kv-cache'].trim()
+        ? { kvCacheType: opts['kv-cache'].trim() }
+        : {}),
+    }
+    const res = await deps.apiFetch('/models/offline/runner/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      console.error(`models runner start failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as { ok: boolean; runner: RunnerStatusPayload }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    console.log(
+      `Started ${data.runner.runtime ?? runtime} for ${data.runner.model ?? model} on ${data.runner.baseURL} (pid ${data.runner.pid ?? '?'})`,
+    )
+    return
+  }
+
+  if (action === 'stop') {
+    const slot =
+      typeof opts.slot === 'string' && (opts.slot === 'slm' || opts.slot === 'embed')
+        ? opts.slot
+        : undefined
+    const res = await deps.apiFetch('/models/offline/runner/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(slot ? { slot } : {}),
+    })
+    if (!res.ok) {
+      console.error(`models runner stop failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as { ok: boolean; runner: RunnerStatusPayload }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    console.log(`Stopped local runner (${data.runner.baseURL}).`)
+    return
+  }
+
+  console.error(`unknown models runner action: ${action} — try: status, start, stop`)
+  process.exit(1)
+}
+

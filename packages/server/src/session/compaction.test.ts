@@ -133,17 +133,28 @@ describe("compaction bug fixes", () => {
     expect((await needsCompaction(small, 100)).needed).toBe(false)
   })
 
-  test("pruneReasoning preserves multi-line assistant answers and only strips explicit think/reasoning tags", () => {
+  test("pruneReasoning preserves multi-line assistant answers and strips explicit, unclosed, prefilled, and tool-turn think tags", () => {
     const multiLine = "First paragraph.\n\nSecond paragraph.\n- bullet 1\n- bullet 2"
     const withTags = "<think>internal scratchpad\nstep 2</think>\nFinal line 1.\nFinal line 2."
     const out = pruneReasoning([
       { role: "assistant", content: multiLine },
       { role: "assistant", content: withTags },
       { role: "assistant", content: "<reasoning>secret</reasoning>Visible answer." },
+      {
+        role: "assistant",
+        content: "<think>deciding which file to read</think>\nChecking package.json.",
+        toolCalls: [{ id: "tc-1", name: "read", args: { path: "package.json" } }],
+      },
+      { role: "assistant", content: "Answer.\n<think>unclosed reasoning tail" },
+      { role: "assistant", content: "template prefill thoughts\n</think>\nClean answer." },
     ])
     expect(out[0].content).toBe(multiLine)
     expect(out[1].content).toBe("Final line 1.\nFinal line 2.")
     expect(out[2].content).toBe("Visible answer.")
+    expect(out[3].content).toBe("Checking package.json.")
+    expect(out[3].toolCalls).toHaveLength(1)
+    expect(out[4].content).toBe("Answer.")
+    expect(out[5].content).toBe("Clean answer.")
   })
 
   test("truncateToolOutput keeps head and tail with a truncation marker", () => {

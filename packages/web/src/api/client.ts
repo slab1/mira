@@ -1923,7 +1923,7 @@ export type GatewayCapabilitiesResponse = {
   >
 }
 
-export type CapabilitySlotKey = 'chat' | 'reasoning' | 'embed' | 'compact' | 'classify' | 'extract'
+export type CapabilitySlotKey = 'chat' | 'reasoning' | 'vision' | 'embed' | 'compact' | 'classify' | 'extract'
 export type CapabilitySlotPolicy = 'auto' | 'local-only' | 'cloud-first'
 
 export type OfflineCatalogModel = {
@@ -1966,6 +1966,43 @@ export type OfflineDownloadJob = {
   error?: string
 }
 
+export type OfflineMicroBundle = {
+  id: string
+  name: string
+  description: string
+  totalSizeBytes: number
+  models: Array<{
+    catalogId: string
+    role: string
+    slots: CapabilitySlotKey[]
+  }>
+  pipelineStages: string[]
+}
+
+export type ManagedRuntimeJob = {
+  id: string
+  status: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'failed'
+  detail: string
+  bytesDownloaded: number
+  totalBytes: number | null
+  progressPct: number | null
+  sha256: string | null
+  startedAt: number
+  updatedAt: number
+  error?: string
+}
+
+export type ManagedRuntimeStatus = {
+  supported: boolean
+  platform: string
+  arch: string
+  releaseTag: string
+  asset: { filename: string; sizeBytes: number } | null
+  installed: boolean
+  source: 'managed' | 'system' | null
+  job: ManagedRuntimeJob | null
+}
+
 export type OfflineCatalogResponse = {
   ok: boolean
   hardware: {
@@ -1976,6 +2013,30 @@ export type OfflineCatalogResponse = {
     modelsDirLabel: string
   }
   catalog: OfflineCatalogModel[]
+  bundles?: OfflineMicroBundle[]
+  managedRuntime?: ManagedRuntimeStatus
+  runnerSlots?: {
+    slm: {
+      running: boolean
+      model: string | null
+      port: number
+      baseURL: string
+      healthy?: boolean
+      lastUsedAt?: number | null
+      idleTimeoutMs?: number
+      availableRuntimes?: Record<string, boolean>
+    }
+    embed: {
+      running: boolean
+      model: string | null
+      port: number
+      baseURL: string
+      healthy?: boolean
+      lastUsedAt?: number | null
+      idleTimeoutMs?: number
+      availableRuntimes?: Record<string, boolean>
+    }
+  }
   onDiskModels?: Array<{
     name: string
     format: string
@@ -2509,6 +2570,44 @@ export const api = {
       method: 'DELETE',
     }),
   getOfflineDownloads: () => req<{ ok: boolean; downloads: OfflineDownloadJob[] }>('/models/offline/downloads'),
+  getOfflineRuntime: () =>
+    req<{ ok: boolean; runtime: ManagedRuntimeStatus }>('/models/offline/runtime'),
+  installOfflineRuntime: () =>
+    req<{ ok: boolean; runtime: ManagedRuntimeStatus; job: ManagedRuntimeJob }>(
+      '/models/offline/runtime/install',
+      { method: 'POST' },
+    ),
+  getOfflineRunner: (probe = true) =>
+    req<{
+      ok: boolean
+      runner: NonNullable<OfflineCatalogResponse['runnerSlots']>['slm']
+      runnerSlots?: OfflineCatalogResponse['runnerSlots']
+      managedRuntime?: ManagedRuntimeStatus
+    }>(`/models/offline/runner${probe ? '' : '?probe=0'}`),
+  startOfflineRunner: (body: {
+    runtime: 'llama-server' | 'mlx-lm'
+    model: string
+    slot?: 'slm' | 'embed'
+    port?: number
+  }) =>
+    req<{
+      ok: boolean
+      slot?: 'slm' | 'embed'
+      runner: NonNullable<OfflineCatalogResponse['runnerSlots']>['slm']
+      runnerSlots?: OfflineCatalogResponse['runnerSlots']
+    }>('/models/offline/runner/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  stopOfflineRunner: (slot?: 'slm' | 'embed') =>
+    req<{
+      ok: boolean
+      runner: NonNullable<OfflineCatalogResponse['runnerSlots']>['slm']
+      runnerSlots?: OfflineCatalogResponse['runnerSlots']
+    }>('/models/offline/runner/stop', {
+      method: 'POST',
+      body: JSON.stringify(slot ? { slot } : {}),
+    }),
   startOfflineDownload: (body: {
     catalogId: string
     method?: 'auto' | 'ollama' | 'gguf'
@@ -2519,6 +2618,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  installOfflineBundle: (body: {
+    bundleId: string
+    method?: 'auto' | 'ollama' | 'gguf'
+    assignPolicy?: CapabilitySlotPolicy
+  }) =>
+    req<{ ok: boolean; bundleId: string; jobs: OfflineDownloadJob[] }>(
+      '/models/offline/bundles/install',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   cancelOfflineDownload: (id: string) =>
     req<{ ok: boolean; job: OfflineDownloadJob }>(
       `/models/offline/downloads/${encodeURIComponent(id)}/cancel`,

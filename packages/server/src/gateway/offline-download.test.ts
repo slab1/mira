@@ -8,12 +8,29 @@ import type { MiraConfig } from '../types/index.js'
 import type { Role } from '../auth/roles.js'
 import {
   OFFLINE_MODEL_CATALOG,
+  type OfflineCatalogEntry,
   assessCatalogFit,
   buildCatalogStatusList,
   getMachineHardwareInfo,
 } from './offline-catalog.js'
 import { OfflineModelDownloader } from './offline-downloader.js'
 import { mountOfflineModelRoutes } from '../routes/offline-models.js'
+
+const TEST_UNPINNED_ENTRY: OfflineCatalogEntry = {
+  id: 'test-bge-unpinned',
+  name: 'Test BGE Unpinned',
+  description: 'Unpinned fixture for mock-payload downloader unit tests',
+  family: 'embed',
+  quant: 'Q8_0',
+  purposes: ['embed'],
+  primaryPurpose: 'embed',
+  ollamaTag: 'test-bge:latest',
+  ggufUrl: 'https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q8_0.gguf',
+  ggufFilename: 'bge-small-en-v1.5-q8_0.gguf',
+  sizeBytes: 36_806_944,
+  minRamGb: 0.5,
+  recommendedRamGb: 1,
+}
 
 async function waitForJob(downloader: OfflineModelDownloader, jobId: string) {
   for (let i = 0; i < 60; i++) {
@@ -148,6 +165,7 @@ describe('OfflineModelDownloader security and lifecycle', () => {
     const expectedSha = createHash('sha256').update(payload).digest('hex')
     const downloader = new OfflineModelDownloader({
       env: { MIRA_MODELS_DIR: modelsDir },
+      customCatalog: [TEST_UNPINNED_ENTRY],
       fetchFn: (async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString()
         if (url.startsWith('https://huggingface.co/')) {
@@ -162,7 +180,7 @@ describe('OfflineModelDownloader security and lifecycle', () => {
         })
       }) as unknown as typeof fetch,
     })
-    const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+    const job = await downloader.startDownload({ catalogId: TEST_UNPINNED_ENTRY.id, method: 'gguf' })
     const done = await waitForJob(downloader, job.id)
     expect(done?.status).toBe('ready')
     expect(done?.sha256).toBe(expectedSha)
@@ -172,12 +190,30 @@ describe('OfflineModelDownloader security and lifecycle', () => {
     expect(existsSync(join(modelsDir, 'bge-small-en-v1.5-q8_0.gguf.part'))).toBe(false)
   })
 
+  test('rejects tampered GGUF bytes that fail pinned catalog SHA-256 verification', async () => {
+    const tampered = new Uint8Array([0x47, 0x47, 0x55, 0x46, 0xde, 0xad, 0xbe, 0xef])
+    const downloader = new OfflineModelDownloader({
+      env: { MIRA_MODELS_DIR: modelsDir },
+      fetchFn: (async () =>
+        new Response(tampered, {
+          status: 200,
+          headers: { 'content-length': String(tampered.byteLength) },
+        })) as unknown as typeof fetch,
+    })
+    const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+    const done = await waitForJob(downloader, job.id)
+    expect(done?.status).toBe('failed')
+    expect(done?.error).toMatch(/checksum|sha-?256|mismatch/i)
+    expect(existsSync(join(modelsDir, 'bge-small-en-v1.5-q8_0.gguf'))).toBe(false)
+  })
+
   test('allows HuggingFace *.cdn.hf.co Xet redirect and ignores Xet CAS etag mismatch', async () => {
     const payload = new Uint8Array([0x47, 0x47, 0x55, 0x46, 9, 8, 7, 6])
     const expectedSha = createHash('sha256').update(payload).digest('hex')
     const xetCasHash = '0'.repeat(64)
     const downloader = new OfflineModelDownloader({
       env: { MIRA_MODELS_DIR: modelsDir },
+      customCatalog: [TEST_UNPINNED_ENTRY],
       fetchFn: (async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString()
         if (url.startsWith('https://huggingface.co/')) {
@@ -198,7 +234,7 @@ describe('OfflineModelDownloader security and lifecycle', () => {
         })
       }) as unknown as typeof fetch,
     })
-    const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+    const job = await downloader.startDownload({ catalogId: TEST_UNPINNED_ENTRY.id, method: 'gguf' })
     const done = await waitForJob(downloader, job.id)
     expect(done?.status).toBe('ready')
     expect(done?.sha256).toBe(expectedSha)
@@ -365,6 +401,7 @@ describe('OfflineModelDownloader Range resume, SQLite job store & custom catalog
       let seenRange = null as string | null
       const downloader = new OfflineModelDownloader({
         env: { MIRA_MODELS_DIR: dir },
+        customCatalog: [TEST_UNPINNED_ENTRY],
         fetchFn: (async (_input: RequestInfo | URL, init?: RequestInit) => {
           const hdrs = (init?.headers ?? {}) as Record<string, string>
           seenRange = hdrs.Range ?? null
@@ -377,7 +414,7 @@ describe('OfflineModelDownloader Range resume, SQLite job store & custom catalog
         }) as unknown as typeof fetch,
       })
 
-      const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+      const job = await downloader.startDownload({ catalogId: TEST_UNPINNED_ENTRY.id, method: 'gguf' })
       const done = await waitForJob(downloader, job.id)
       expect(seenRange).toBe(`bytes=${part1.byteLength}-`)
       expect(done?.status).toBe('ready')
@@ -623,4 +660,210 @@ describe('LocalModelRunner security invariants & HTTP route RBAC', () => {
       rmSync(modelsDir, { recursive: true, force: true })
     }
   })
+
+  test('deletes standalone stale .gguf.part file and cancels active download before delete', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-models-del-part-'))
+    try {
+      const partPath = join(dir, 'bge-small-en-v1.5-q8_0.gguf.part')
+      writeFileSync(partPath, new Uint8Array([1, 2, 3, 4]))
+
+      const downloader = new OfflineModelDownloader({ env: { MIRA_MODELS_DIR: dir } })
+      const delPart = await downloader.deleteModel({ id: 'bge-small-en-v1.5', source: 'gguf' })
+      expect(delPart.removed).toBe(true)
+      expect(delPart.source).toBe('gguf')
+      expect(existsSync(partPath)).toBe(false)
+
+      // Start a stalled download and verify deleteModel cancels it before returning
+      let aborted = false
+      const activeDownloader = new OfflineModelDownloader({
+        env: { MIRA_MODELS_DIR: dir },
+        fetchFn: ((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString()
+          if (url.includes('/api/delete')) {
+            return Promise.resolve(new Response('not found', { status: 404 }))
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              aborted = true
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+            })
+          })
+        }) as unknown as typeof fetch,
+      })
+      const job = await activeDownloader.startDownload({
+        catalogId: 'bge-small-en-v1.5',
+        method: 'gguf',
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      await activeDownloader.deleteModel({ id: 'bge-small-en-v1.5', source: 'gguf' })
+      expect(aborted).toBe(true)
+      expect(activeDownloader.getJob(job.id)?.status).toBe('cancelled')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('keeps job status ready with warning when saveConfig fails during slot auto-assign', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-models-slot-err-'))
+    try {
+      const payload = new Uint8Array([0x47, 0x47, 0x55, 0x46, 7, 7, 7, 7])
+      const downloader = new OfflineModelDownloader({
+        env: { MIRA_MODELS_DIR: dir },
+        customCatalog: [TEST_UNPINNED_ENTRY],
+        saveConfig: async () => {
+          throw new Error('disk read-only')
+        },
+        fetchFn: (async () =>
+          new Response(payload, {
+            status: 200,
+            headers: { 'content-length': String(payload.byteLength) },
+          })) as unknown as typeof fetch,
+      })
+      const job = await downloader.startDownload({
+        catalogId: TEST_UNPINNED_ENTRY.id,
+        method: 'gguf',
+        assignSlots: ['embed'],
+      })
+      const done = await waitForJob(downloader, job.id)
+      expect(done?.status).toBe('ready')
+      expect(done?.error).toMatch(/slot assignment failed/i)
+      expect(existsSync(join(dir, 'bge-small-en-v1.5-q8_0.gguf'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('LocalModelRunner clears stale metadata on unexpected exit and removes exit listener on stop', async () => {
+    const { LocalModelRunner } = await import('./local-runner.js')
+    const { EventEmitter } = await import('node:events')
+    const dir = mkdtempSync(join(tmpdir(), 'mira-runner-exit-'))
+    try {
+      const modelFile = 'tiny-exit.gguf'
+      writeFileSync(join(dir, modelFile), 'GGUF')
+
+      let currentProc:
+        | (InstanceType<typeof EventEmitter> & {
+            pid?: number
+            exitCode: number | null
+            killed: boolean
+            kill: () => boolean
+          })
+        | null = null
+
+      const runner = new LocalModelRunner({
+        env: { MIRA_MODELS_DIR: dir },
+        detectBinaryFn: () => true,
+        fetchFn: (async () => new Response('ok', { status: 200 })) as unknown as typeof fetch,
+        spawnFn: () => {
+          const ee = new EventEmitter() as InstanceType<typeof EventEmitter> & {
+            pid?: number
+            exitCode: number | null
+            killed: boolean
+            kill: () => boolean
+          }
+          ee.pid = 5151
+          ee.exitCode = null
+          ee.killed = false
+          ee.kill = () => {
+            ee.killed = true
+            ee.exitCode = 0
+            ee.emit('exit', 0, 'SIGTERM')
+            return true
+          }
+          currentProc = ee
+          return ee
+        },
+      })
+
+      await runner.start({ runtime: 'llama-server', model: modelFile, port: 8098 })
+      currentProc!.exitCode = 1
+      currentProc!.emit('exit', 1, null)
+
+      const crashed = await runner.status({ probe: false })
+      expect(crashed.running).toBe(false)
+      expect(crashed.runtime).toBeNull()
+      expect(crashed.model).toBeNull()
+      expect(crashed.startedAt).toBeNull()
+
+      await runner.start({ runtime: 'llama-server', model: modelFile, port: 8098 })
+      const secondProc = currentProc!
+      const beforeStopCount = secondProc.listenerCount('exit')
+      expect(beforeStopCount).toBe(1)
+      let countDuringKill = 0
+      const origKill = secondProc.kill
+      secondProc.kill = () => {
+        countDuringKill = secondProc.listenerCount('exit')
+        return origKill()
+      }
+      await runner.stop()
+      expect(countDuringKill).toBe(beforeStopCount + 1)
+      expect(secondProc.listenerCount('exit')).toBe(beforeStopCount)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('mountOfflineModelRoutes wires SQLite jobStore and allows safe namespaced Ollama tag delete', async () => {
+    const { createDatabase } = await import('../storage/db.js')
+    const { createSqliteOfflineDownloadJobStore } = await import('./offline-downloader.js')
+
+    const db = createDatabase(':memory:')
+    const store = createSqliteOfflineDownloadJobStore(db)
+    store.save({
+      id: 'dl_route_persist',
+      catalogId: 'bge-small-en-v1.5',
+      modelName: 'BGE Small',
+      method: 'gguf',
+      status: 'ready',
+      detail: 'Ready',
+      bytesDownloaded: 2048,
+      totalBytes: 2048,
+      progressPct: 100,
+      sha256: null,
+      assignedSlots: [],
+      assignedModelId: 'llama-server/bge-small-en-v1.5-q8_0.gguf',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    const creds = {
+      resolveOwner: (t: string) => ({ adm: 'root', op: 'dev' })[t],
+      resolveRole: (t: string): Role => (t === 'adm' ? 'admin' : 'operator'),
+      bearerOf: (h?: string) => (h ?? '').replace(/^Bearer /, ''),
+    }
+    mountOfflineModelRoutes(app, {
+      ...creds,
+      db,
+      getLocalProviders: async () => [],
+    })
+
+    const dlRes = await app.request('/models/offline/downloads')
+    expect(dlRes.status).toBe(200)
+    const dlBody = (await dlRes.json()) as { downloads: Array<{ id: string; status: string }> }
+    expect(dlBody.downloads.some((j) => j.id === 'dl_route_persist' && j.status === 'ready')).toBe(
+      true,
+    )
+
+    // Traversal with .. is still rejected with 400
+    expect(
+      (
+        await app.request('/models/offline/owner%2F..%3Alatest?source=ollama', {
+          method: 'DELETE',
+          headers: { authorization: 'Bearer adm' },
+        })
+      ).status,
+    ).toBe(400)
+
+    // Safe namespaced Ollama tag passes route validation (404 when not installed in Ollama, not 400)
+    const safeRes = await app.request('/models/offline/owner%2Fmodel%3Atag?source=ollama', {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer adm' },
+    })
+    expect(safeRes.status).not.toBe(400)
+    expect([200, 404]).toContain(safeRes.status)
+  })
 })
+
