@@ -12,10 +12,12 @@ import type { SettingsStore, ThemeChoice } from '../stores/settings'
 import { rpc } from '../rpc/client'
 import type { MiraConfig } from '../rpc/client'
 import AutopilotInline from './AutopilotInline'
+import OfflineModelsTab from './OfflineModelsTab'
 
 type TabId =
   | 'general'
   | 'providers'
+  | 'offline'
   | 'permissions'
   | 'connectors'
   | 'agents'
@@ -26,6 +28,7 @@ type TabId =
 const TABS: Array<{ id: TabId; label: string; icon: string; desc: string }> = [
   { id: 'general', label: 'General', icon: '⚙', desc: 'Model & appearance' },
   { id: 'providers', label: 'Providers', icon: '🔑', desc: 'API keys' },
+  { id: 'offline', label: 'Offline', icon: '💾', desc: 'Local models' },
   { id: 'permissions', label: 'Permissions', icon: '🛡', desc: 'Tool access' },
   { id: 'connectors', label: 'Connectors', icon: '🔌', desc: 'MCP servers' },
   { id: 'agents', label: 'Agents', icon: '🤖', desc: 'Lane personas' },
@@ -188,8 +191,8 @@ export default function SettingsView(props: {
         targetTag === 'select' ||
         (e.target as HTMLElement)?.isContentEditable
 
-      // 1-8 quick tab pick when not typing
-      if (!isTyping && e.key >= '1' && e.key <= '8') {
+      // 1-9 quick tab pick when not typing
+      if (!isTyping && e.key >= '1' && e.key <= '9') {
         e.preventDefault()
         const idx = Number(e.key) - 1
         const t = TABS[idx]
@@ -2943,6 +2946,17 @@ export default function SettingsView(props: {
                   .
                 </div>
                 <AutopilotInline />
+              </div>
+            </Show>
+
+            {/* ── Offline Models ── */}
+            <Show when={tab() === 'offline'}>
+              <div
+                id="settings-panel-offline"
+                role="tabpanel"
+                aria-labelledby="settings-tab-offline"
+              >
+                <OfflineModelsTab />
               </div>
             </Show>
           </div>

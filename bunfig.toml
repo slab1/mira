@@ -1,6 +1,8 @@
 [install]
 # Updated to allow normal install/update flows in this repo.
 frozenLockfile = false
+# Use cached package metadata/tarballs on disk first so startup `bun install` does not stall on burst registry sockets.
+prefer = "offline"
 # proot/aarch64 EPERM fix: default "hardlink"/"copy" backends fail on this host
 # (PermissionDenied copying cache -> node_modules). "symlink" is the proven
 # clean-slate backend (see reference/bun-store-clean-slate-reinstall.md).

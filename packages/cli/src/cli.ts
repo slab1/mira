@@ -36,6 +36,7 @@ import {
 import {
   cmdModelsAssign,
   cmdModelsList,
+  cmdModelsPaths,
   cmdModelsPull,
   cmdModelsRemove,
 } from './commands/models.js'
@@ -1795,9 +1796,11 @@ async function main(): Promise<void> {
         await cmdModelsAssign(opts, { apiFetch })
       } else if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
         await cmdModelsRemove(opts, { apiFetch })
+      } else if (sub === 'paths' || sub === 'dirs' || sub === 'scan') {
+        await cmdModelsPaths(opts, { apiFetch })
       } else {
         console.error(
-          `unknown models subcommand: ${sub ?? ''} — try: list, recommend, pull, assign, remove`,
+          `unknown models subcommand: ${sub ?? ''} — try: list, recommend, pull, assign, remove, paths`,
         )
         process.exit(1)
       }

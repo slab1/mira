@@ -18,6 +18,7 @@
 
 import { createHash } from 'node:crypto'
 import {
+  createReadStream,
   createWriteStream,
   existsSync,
   lstatSync,
@@ -27,11 +28,14 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve, sep } from 'node:path'
+import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
 import { CAPABILITY_SLOTS, type CapabilitySlot, type CapabilitySlotPolicy } from './capabilities.js'
 import {
+  ALLOWED_GGUF_FILENAME_RE,
   findCatalogEntry,
   getMachineHardwareInfo,
+  isAllowedRemoteDownloadUrl,
   resolveModelsDownloadDir,
   type OfflineCatalogEntry,
 } from './offline-catalog.js'
@@ -66,6 +70,75 @@ export interface OfflineDownloadJob {
   error?: string
 }
 
+/** Persistent store for offline download jobs so history/status survive restarts. */
+export interface OfflineDownloadJobStore {
+  load(): OfflineDownloadJob[]
+  save(job: OfflineDownloadJob): void
+  delete(id: string): void
+}
+
+/** SQLite-backed download job store — marks previously in-flight jobs interrupted on load. */
+export function createSqliteOfflineDownloadJobStore(db: MiraDB): OfflineDownloadJobStore {
+  const sqlite = db.sqlite
+  if (!sqlite) throw new Error('no sqlite handle')
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS offline_download_jobs (
+      id TEXT PRIMARY KEY,
+      catalog_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      payload TEXT NOT NULL
+    );
+  `)
+  return {
+    load() {
+      try {
+        const rows = sqlite
+          .prepare('SELECT payload FROM offline_download_jobs ORDER BY started_at DESC LIMIT 50')
+          .all() as Array<{ payload: string }>
+        const out: OfflineDownloadJob[] = []
+        for (const r of rows) {
+          try {
+            const job = JSON.parse(r.payload) as OfflineDownloadJob
+            if (
+              job.status === 'queued' ||
+              job.status === 'downloading' ||
+              job.status === 'verifying'
+            ) {
+              job.status = 'failed'
+              job.error = 'interrupted by server restart'
+              job.detail = 'Interrupted by server restart — retry to resume download'
+              job.updatedAt = Date.now()
+            }
+            out.push(job)
+          } catch {}
+        }
+        return out
+      } catch {
+        return []
+      }
+    },
+    save(job) {
+      try {
+        sqlite
+          .prepare(
+            `INSERT INTO offline_download_jobs (id, catalog_id, status, started_at, payload)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               status = excluded.status,
+               payload = excluded.payload`,
+          )
+          .run(job.id, job.catalogId, job.status, job.startedAt, JSON.stringify(job))
+      } catch {}
+    },
+    delete(id) {
+      try {
+        sqlite.prepare('DELETE FROM offline_download_jobs WHERE id = ?').run(id)
+      } catch {}
+    },
+  }
+}
+
 export interface StartDownloadInput {
   catalogId: string
   method?: OfflineDownloadMethod
@@ -82,41 +155,14 @@ export interface OfflineDownloaderDeps {
   saveConfig?: (patch: Partial<MiraConfig>) => Promise<MiraConfig>
   onConfigUpdated?: (config: MiraConfig) => void
   cwd?: string
+  jobStore?: OfflineDownloadJobStore
+  customCatalog?: readonly OfflineCatalogEntry[]
 }
 
-const ALLOWED_GGUF_FILENAME_RE = /^[A-Za-z0-9._-]+\.gguf$/
 const ALLOWED_MANAGED_FILE_RE = /^[A-Za-z0-9._-]+\.gguf(?:\.part)?$/
-const ALLOWED_REMOTE_HOSTS = new Set([
-  'huggingface.co',
-  'hf.co',
-  'cdn-lfs.huggingface.co',
-  'cdn-lfs-us-1.huggingface.co',
-  'cdn-lfs-eu-1.huggingface.co',
-])
 const MAX_REDIRECTS = 5
 const MAX_STORED_JOBS = 25
 const DEFAULT_OLLAMA_BASE = 'http://127.0.0.1:11434'
-
-function isAllowedRemoteDownloadUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; reason: string } {
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    return { ok: false, reason: 'invalid download URL' }
-  }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: `blocked non-HTTPS scheme (${parsed.protocol})` }
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'credentials in download URL are not permitted' }
-  }
-  const host = parsed.hostname.toLowerCase()
-  const isXethubCdn = host.endsWith('.xethub.hf.co') || host.endsWith('.cdn-lfs.huggingface.co')
-  if (!ALLOWED_REMOTE_HOSTS.has(host) && !isXethubCdn) {
-    return { ok: false, reason: `download host "${host}" is not in the allowlist` }
-  }
-  return { ok: true, url: parsed }
-}
 
 function resolveLoopbackOllamaBase(
   explicit?: string,
@@ -132,7 +178,7 @@ function resolveLoopbackOllamaBase(
   return normalized
 }
 
-function ensureSafeModelsDirectory(baseDir: string): string {
+export function ensureSafeModelsDirectory(baseDir: string): string {
   const resolvedBase = resolve(baseDir)
   if (!existsSync(resolvedBase)) {
     mkdirSync(resolvedBase, { recursive: true, mode: 0o755 })
@@ -144,7 +190,7 @@ function ensureSafeModelsDirectory(baseDir: string): string {
   return resolvedBase
 }
 
-function resolveConfinedPath(baseDir: string, fileName: string): string {
+export function resolveConfinedPath(baseDir: string, fileName: string): string {
   if (!ALLOWED_MANAGED_FILE_RE.test(fileName)) {
     throw new Error(`invalid model filename: ${fileName}`)
   }
@@ -156,7 +202,7 @@ function resolveConfinedPath(baseDir: string, fileName: string): string {
   return target
 }
 
-function assertNotSymlinkIfExists(path: string): void {
+export function assertNotSymlinkIfExists(path: string): void {
   let st: ReturnType<typeof lstatSync>
   try {
     st = lstatSync(path)
@@ -171,11 +217,30 @@ function assertNotSymlinkIfExists(path: string): void {
   }
 }
 
+function normalizeTag(value: string): string {
+  const lower = value.trim().toLowerCase()
+  return lower.endsWith(':latest') ? lower.slice(0, -':latest'.length) : lower
+}
+
 export class OfflineModelDownloader {
   private jobs = new Map<string, OfflineDownloadJob>()
   private controllers = new Map<string, AbortController>()
 
-  constructor(private deps: OfflineDownloaderDeps = {}) {}
+  constructor(private deps: OfflineDownloaderDeps = {}) {
+    if (deps.jobStore) {
+      for (const job of deps.jobStore.load()) {
+        this.jobs.set(job.id, job)
+        // Persist recovery transition if an in-flight job was marked interrupted
+        deps.jobStore.save(job)
+      }
+    }
+  }
+
+  private persistJob(job: OfflineDownloadJob): void {
+    try {
+      this.deps.jobStore?.save(job)
+    } catch {}
+  }
 
   private env(): Record<string, string | undefined> {
     return this.deps.env ?? process.env
@@ -197,6 +262,9 @@ export class OfflineModelDownloader {
       if (j.status === 'downloading' || j.status === 'verifying' || j.status === 'queued') continue
       this.jobs.delete(j.id)
       this.controllers.delete(j.id)
+      try {
+        this.deps.jobStore?.delete(j.id)
+      } catch {}
     }
   }
 
@@ -219,6 +287,7 @@ export class OfflineModelDownloader {
       job.status = 'cancelled'
       job.detail = 'Download cancelled by user'
       job.updatedAt = Date.now()
+      this.persistJob(job)
     }
     return { ...job }
   }
@@ -236,14 +305,18 @@ export class OfflineModelDownloader {
   }
 
   async startDownload(input: StartDownloadInput): Promise<OfflineDownloadJob> {
-    const entry = findCatalogEntry(input.catalogId)
+    const entry = findCatalogEntry(input.catalogId, this.deps.customCatalog)
     if (!entry) {
       throw new Error(`unknown catalog model: ${input.catalogId}`)
     }
 
-    const assignSlots = (input.assignSlots ?? []).filter((s): s is CapabilitySlot =>
-      (CAPABILITY_SLOTS as readonly string[]).includes(s),
-    )
+    const assignSlots = [
+      ...new Set(
+        (input.assignSlots ?? []).filter((s): s is CapabilitySlot =>
+          (CAPABILITY_SLOTS as readonly string[]).includes(s),
+        ),
+      ),
+    ]
 
     let method: 'ollama' | 'gguf'
     if (input.method === 'ollama' || input.method === 'gguf') {
@@ -291,6 +364,7 @@ export class OfflineModelDownloader {
     }
     this.jobs.set(jobId, job)
     this.controllers.set(jobId, ctrl)
+    this.persistJob(job)
 
     void this.runDownloadJob(job, entry, ctrl.signal, assignSlots, input.assignPolicy)
     return { ...job }
@@ -306,6 +380,7 @@ export class OfflineModelDownloader {
     try {
       job.status = 'downloading'
       job.updatedAt = Date.now()
+      this.persistJob(job)
 
       if (job.method === 'ollama') {
         await this.pullViaOllama(job, entry, signal)
@@ -317,6 +392,7 @@ export class OfflineModelDownloader {
         job.status = 'cancelled'
         job.detail = 'Download cancelled'
         job.updatedAt = Date.now()
+        this.persistJob(job)
         return
       }
 
@@ -354,11 +430,13 @@ export class OfflineModelDownloader {
           ? `Ready and saved for ${assignSlots.join(', ')}`
           : `Ready (${modelId})`
       job.updatedAt = Date.now()
+      this.persistJob(job)
     } catch (err) {
       if (signal.aborted || (err as Error)?.name === 'AbortError') {
         job.status = 'cancelled'
         job.detail = 'Download cancelled'
         job.updatedAt = Date.now()
+        this.persistJob(job)
         return
       }
       const message = err instanceof Error ? err.message : String(err)
@@ -366,6 +444,7 @@ export class OfflineModelDownloader {
       job.error = message
       job.detail = `Failed: ${message}`
       job.updatedAt = Date.now()
+      this.persistJob(job)
     } finally {
       this.controllers.delete(job.id)
     }
@@ -437,22 +516,55 @@ export class OfflineModelDownloader {
     job.updatedAt = Date.now()
   }
 
+  private extractSha256Etag(headers: Headers, responseUrl?: URL): string | undefined {
+    const host = responseUrl?.hostname.toLowerCase() ?? ''
+    const path = responseUrl?.pathname ?? ''
+    const isXetBridgeEtag =
+      host === 'cdn.hf.co' ||
+      host.endsWith('.cdn.hf.co') ||
+      host === 'xethub.hf.co' ||
+      host.endsWith('.xethub.hf.co') ||
+      path.includes('/xet-bridge')
+    const candidates = isXetBridgeEtag
+      ? [headers.get('x-linked-etag')]
+      : [headers.get('x-linked-etag'), headers.get('etag')]
+    for (const raw of candidates) {
+      if (!raw) continue
+      const cleaned = raw
+        .trim()
+        .replace(/^W\//i, '')
+        .replace(/^"+|"+$/g, '')
+        .trim()
+      if (/^[a-f0-9]{64}$/i.test(cleaned)) {
+        return cleaned.toLowerCase()
+      }
+    }
+    return undefined
+  }
+
   private async fetchWithAllowlistedRedirects(
     initialUrl: string,
     signal: AbortSignal,
-  ): Promise<Response> {
+    rangeStartBytes = 0,
+  ): Promise<{ res: Response; discoveredSha256?: string }> {
     let current = initialUrl
+    let discoveredSha256: string | undefined
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const check = isAllowedRemoteDownloadUrl(current)
       if (!check.ok) {
         throw new Error(check.reason)
       }
+      const headers: Record<string, string> = { 'User-Agent': 'Mira-Offline-Model-Manager/1.0' }
+      if (rangeStartBytes > 0) {
+        headers.Range = `bytes=${rangeStartBytes}-`
+      }
       const res = await this.fetchImpl()(check.url.toString(), {
         method: 'GET',
         redirect: 'manual',
         signal,
-        headers: { 'User-Agent': 'Mira-Offline-Model-Manager/1.0' },
+        headers,
       })
+      discoveredSha256 = discoveredSha256 ?? this.extractSha256Etag(res.headers, check.url)
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location')
         try {
@@ -464,12 +576,21 @@ export class OfflineModelDownloader {
         current = new URL(location, check.url).toString()
         continue
       }
-      if (!res.ok) {
+      if (!res.ok && res.status !== 416) {
         throw new Error(`download failed with HTTP ${res.status}`)
       }
-      return res
+      return { res, discoveredSha256 }
     }
     throw new Error(`exceeded max redirect limit (${MAX_REDIRECTS})`)
+  }
+
+  private async hashExistingPartFile(partPath: string, hash: ReturnType<typeof createHash>): Promise<void> {
+    await new Promise<void>((resolveHash, rejectHash) => {
+      const stream = createReadStream(partPath)
+      stream.on('data', (chunk) => hash.update(chunk))
+      stream.on('error', rejectHash)
+      stream.on('end', () => resolveHash())
+    })
   }
 
   private async downloadGgufFile(
@@ -486,18 +607,66 @@ export class OfflineModelDownloader {
     assertNotSymlinkIfExists(finalPath)
     assertNotSymlinkIfExists(partPath)
 
-    const res = await this.fetchWithAllowlistedRedirects(entry.ggufUrl, signal)
-    const contentLengthHeader = res.headers.get('content-length')
-    const headerTotal = contentLengthHeader ? Number(contentLengthHeader) : NaN
     const maxAllowedBytes = Math.max(Math.round(entry.sizeBytes * 1.5), 64 * 1024 * 1024)
-    if (Number.isFinite(headerTotal) && headerTotal > 0) {
-      if (headerTotal > maxAllowedBytes) {
-        try {
-          await res.body?.cancel()
-        } catch {}
-        throw new Error(`remote payload exceeds safety size limit (${headerTotal} bytes)`)
+    let existingPartBytes = 0
+    if (existsSync(partPath)) {
+      const st = lstatSync(partPath)
+      if (st.isFile() && st.size > 0 && st.size < maxAllowedBytes) {
+        existingPartBytes = st.size
+      } else if (st.isFile() && st.size >= maxAllowedBytes) {
+        unlinkSync(partPath)
       }
-      job.totalBytes = headerTotal
+    }
+
+    let { res, discoveredSha256 } = await this.fetchWithAllowlistedRedirects(
+      entry.ggufUrl,
+      signal,
+      existingPartBytes,
+    )
+    if (res.status === 416 && existingPartBytes > 0) {
+      try {
+        await res.body?.cancel()
+      } catch {}
+      try {
+        unlinkSync(partPath)
+      } catch {}
+      existingPartBytes = 0
+      const retry = await this.fetchWithAllowlistedRedirects(entry.ggufUrl, signal, 0)
+      res = retry.res
+      discoveredSha256 = retry.discoveredSha256 ?? discoveredSha256
+    }
+
+    let resuming = false
+    if (existingPartBytes > 0 && res.status === 206) {
+      const contentRange = res.headers.get('content-range') ?? ''
+      const match = contentRange.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i)
+      if (match && Number(match[1]) === existingPartBytes) {
+        resuming = true
+        const total = match[3] !== '*' ? Number(match[3]) : NaN
+        if (Number.isFinite(total) && total > 0) {
+          if (total > maxAllowedBytes) {
+            try {
+              await res.body?.cancel()
+            } catch {}
+            throw new Error(`remote payload exceeds safety size limit (${total} bytes)`)
+          }
+          job.totalBytes = total
+        }
+      }
+    }
+
+    if (!resuming) {
+      const contentLengthHeader = res.headers.get('content-length')
+      const headerTotal = contentLengthHeader ? Number(contentLengthHeader) : NaN
+      if (Number.isFinite(headerTotal) && headerTotal > 0) {
+        if (headerTotal > maxAllowedBytes) {
+          try {
+            await res.body?.cancel()
+          } catch {}
+          throw new Error(`remote payload exceeds safety size limit (${headerTotal} bytes)`)
+        }
+        job.totalBytes = headerTotal
+      }
     }
 
     if (!res.body) {
@@ -505,7 +674,15 @@ export class OfflineModelDownloader {
     }
 
     const hash = createHash('sha256')
-    const writer = createWriteStream(partPath, { mode: 0o644, flags: 'w' })
+    if (resuming) {
+      await this.hashExistingPartFile(partPath, hash)
+      job.bytesDownloaded = existingPartBytes
+      job.detail = `Resuming ${entry.ggufFilename}`
+    } else {
+      job.bytesDownloaded = 0
+    }
+
+    const writer = createWriteStream(partPath, { mode: 0o644, flags: resuming ? 'a' : 'w' })
     const reader = res.body.getReader()
 
     try {
@@ -531,7 +708,7 @@ export class OfflineModelDownloader {
         if (job.totalBytes && job.totalBytes > 0) {
           job.progressPct = Math.min(99, Math.round((job.bytesDownloaded / job.totalBytes) * 100))
         }
-        job.detail = `Downloading ${entry.ggufFilename}`
+        job.detail = resuming ? `Resuming ${entry.ggufFilename}` : `Downloading ${entry.ggufFilename}`
         job.updatedAt = Date.now()
       }
 
@@ -540,19 +717,25 @@ export class OfflineModelDownloader {
       })
     } catch (err) {
       writer.destroy()
-      try {
-        if (existsSync(partPath)) unlinkSync(partPath)
-      } catch {}
+      // Preserve partial data on cancel/abort so the next attempt can resume via HTTP Range.
+      const keepPart = signal.aborted || (err as Error)?.name === 'AbortError'
+      if (!keepPart) {
+        try {
+          if (existsSync(partPath)) unlinkSync(partPath)
+        } catch {}
+      }
       throw err
     }
 
     job.status = 'verifying'
     job.detail = 'Verifying downloaded file integrity'
     job.updatedAt = Date.now()
+    this.persistJob(job)
 
     const actualSha = hash.digest('hex')
     job.sha256 = actualSha
-    if (entry.sha256 && actualSha.toLowerCase() !== entry.sha256.toLowerCase()) {
+    const expectedSha = entry.sha256?.toLowerCase() ?? discoveredSha256
+    if (expectedSha && actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
       try {
         if (existsSync(partPath)) unlinkSync(partPath)
       } catch {}
@@ -567,7 +750,7 @@ export class OfflineModelDownloader {
     id: string
     source?: 'gguf' | 'ollama'
   }): Promise<{ removed: boolean; source: 'gguf' | 'ollama'; clearedSlots: CapabilitySlot[] }> {
-    const entry = findCatalogEntry(opts.id)
+    const entry = findCatalogEntry(opts.id, this.deps.customCatalog)
     const ggufName = entry ? entry.ggufFilename : opts.id
     const ollamaTag = entry ? entry.ollamaTag : opts.id
 
@@ -586,9 +769,13 @@ export class OfflineModelDownloader {
           usedSource = 'gguf'
         }
         const stalePart = resolveConfinedPath(resolvedBase, `${ggufName}.part`)
-        if (existsSync(stalePart)) {
-          assertNotSymlinkIfExists(stalePart)
-          unlinkSync(stalePart)
+        try {
+          const partStat = lstatSync(stalePart)
+          if (partStat.isFile() && !partStat.isSymbolicLink()) {
+            unlinkSync(stalePart)
+          }
+        } catch {
+          // no stale .part file present
         }
       }
     }
@@ -616,13 +803,17 @@ export class OfflineModelDownloader {
       const cfg = this.deps.getConfig()
       const slots = cfg.routing?.slots ?? {}
       const patchSlots: Partial<Record<CapabilitySlot, string | null>> = {}
+      const ggufLower = ggufName.toLowerCase()
+      const ggufStem = ggufLower.replace(/\.gguf$/i, '')
+      const normalizedOllamaTag = normalizeTag(ollamaTag)
       for (const [slot, val] of Object.entries(slots)) {
         if (!val) continue
         const lower = val.trim().toLowerCase()
         const bare = lower.includes('/') ? lower.slice(lower.indexOf('/') + 1) : lower
         if (
-          bare === ggufName.toLowerCase() ||
-          bare === ollamaTag.toLowerCase() ||
+          bare === ggufLower ||
+          bare === ggufStem ||
+          normalizeTag(bare) === normalizedOllamaTag ||
           (entry && bare === entry.id.toLowerCase())
         ) {
           patchSlots[slot as CapabilitySlot] = null

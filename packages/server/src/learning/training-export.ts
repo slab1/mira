@@ -171,3 +171,114 @@ export class TrainingApprovals {
     return rows.map((r) => r.session_id)
   }
 }
+
+export interface EvolutionOutcomeRecord {
+  cycleId: string
+  failure: string
+  targetFile: string | null
+  patch: string | null
+  state: string
+  createdAt?: number
+}
+
+export interface DpoPreferencePair {
+  pair_id: string
+  failure: string
+  target_file: string | null
+  prompt: string
+  chosen: string
+  rejected: string
+  chosen_cycle: string
+  rejected_cycle: string
+  rejected_state: string
+}
+
+/** Deduplicate training records by SHA-256 of normalized message contents. */
+export function deduplicateTrainingRecords(records: TrainingRecord[]): {
+  records: TrainingRecord[]
+  duplicatesRemoved: number
+} {
+  const seen = new Set<string>()
+  const out: TrainingRecord[] = []
+  let duplicatesRemoved = 0
+  for (const r of records) {
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify(
+          r.messages.map((m) => ({
+            role: m.role,
+            content: m.content.trim(),
+            tool_calls: m.tool_calls ?? null,
+          })),
+        ),
+      )
+      .digest('hex')
+    if (seen.has(digest)) {
+      duplicatesRemoved++
+      continue
+    }
+    seen.add(digest)
+    out.push(r)
+  }
+  return { records: out, duplicatesRemoved }
+}
+
+/**
+ * Build redacted DPO preference pairs from evolution cycle outcomes by matching
+ * PROMOTED patches against REJECTED / ROLLED_BACK / BLOCKED patches targeting
+ * the same failure signature or file.
+ */
+export function buildEvolutionPreferencePairs(
+  cycles: EvolutionOutcomeRecord[],
+  maxPairs = 500,
+): DpoPreferencePair[] {
+  const chosenStates = new Set(['PROMOTED'])
+  const rejectedStates = new Set(['REJECTED', 'ROLLED_BACK', 'BLOCKED'])
+
+  const groupKey = (c: EvolutionOutcomeRecord) =>
+    `${c.failure.trim().toLowerCase().slice(0, 160)}::${(c.targetFile ?? '').trim().toLowerCase()}`
+
+  const groups = new Map<
+    string,
+    { chosen: EvolutionOutcomeRecord[]; rejected: EvolutionOutcomeRecord[] }
+  >()
+  for (const c of cycles) {
+    if (!c.patch || !c.patch.trim()) continue
+    const key = groupKey(c)
+    let g = groups.get(key)
+    if (!g) {
+      g = { chosen: [], rejected: [] }
+      groups.set(key, g)
+    }
+    if (chosenStates.has(c.state)) g.chosen.push(c)
+    else if (rejectedStates.has(c.state)) g.rejected.push(c)
+  }
+
+  const pairs: DpoPreferencePair[] = []
+  for (const g of groups.values()) {
+    for (const win of g.chosen) {
+      for (const lose of g.rejected) {
+        if (pairs.length >= maxPairs) return pairs
+        const cleanChosen = clean(win.patch!)
+        const cleanRejected = clean(lose.patch!)
+        if (!cleanChosen || !cleanRejected || cleanChosen === cleanRejected) continue
+        const pairId = createHash('sha256')
+          .update(`dpo:${win.cycleId}:${lose.cycleId}`)
+          .digest('hex')
+          .slice(0, 16)
+        pairs.push({
+          pair_id: pairId,
+          failure: clean(win.failure).slice(0, 500),
+          target_file: win.targetFile,
+          prompt: `Fix failure${win.targetFile ? ` in ${win.targetFile}` : ''}: ${clean(win.failure).slice(0, 1000)}`,
+          chosen: cleanChosen,
+          rejected: cleanRejected,
+          chosen_cycle: pseudonymizeSessionId(win.cycleId),
+          rejected_cycle: pseudonymizeSessionId(lose.cycleId),
+          rejected_state: lose.state,
+        })
+      }
+    }
+  }
+  return pairs
+}

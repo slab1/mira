@@ -306,6 +306,118 @@ describe('mira CLI basics', () => {
               ],
             })
           }
+          if (url.pathname === '/models/offline/runner') {
+            return Response.json({
+              ok: true,
+              runner: {
+                running: false,
+                runtime: null,
+                model: null,
+                host: '127.0.0.1',
+                port: 8080,
+                baseURL: 'http://127.0.0.1:8080',
+                pid: null,
+                startedAt: null,
+                healthy: false,
+                lastError: null,
+                availableRuntimes: { 'llama-server': true, 'mlx-lm': false },
+              },
+            })
+          }
+          if (url.pathname === '/models/offline/runner/start') {
+            return Response.json({
+              ok: true,
+              runner: {
+                running: true,
+                runtime: 'llama-server',
+                model: 'tiny.gguf',
+                host: '127.0.0.1',
+                port: 8080,
+                baseURL: 'http://127.0.0.1:8080',
+                pid: 4321,
+                startedAt: 1_700_000_000_000,
+                healthy: true,
+                lastError: null,
+                availableRuntimes: { 'llama-server': true, 'mlx-lm': false },
+              },
+            })
+          }
+          if (url.pathname === '/models/offline/runner/stop') {
+            return Response.json({
+              ok: true,
+              runner: {
+                running: false,
+                runtime: null,
+                model: null,
+                host: '127.0.0.1',
+                port: 8080,
+                baseURL: 'http://127.0.0.1:8080',
+                pid: null,
+                startedAt: null,
+                healthy: false,
+                lastError: null,
+                availableRuntimes: { 'llama-server': true, 'mlx-lm': false },
+              },
+            })
+          }
+          if (url.pathname === '/evolution/roi') {
+            return Response.json({
+              ok: true,
+              roi: {
+                totalCycles: 4,
+                promoted: 2,
+                rejected: 1,
+                rolledBack: 1,
+                blocked: 0,
+                pending: 0,
+                recentCycles: 3,
+                recentPromoted: 2,
+                successRate: 0.5,
+                rollbackRate: 0.25,
+                avgTimeToPromoteMs: 2500,
+                windowDays: 30,
+              },
+            })
+          }
+          if (url.pathname === '/evolution/drift') {
+            return Response.json({ ok: true, total: 1, regressed: 0, entries: [] })
+          }
+          if (url.pathname === '/evolution/drift/replay') {
+            return Response.json({
+              ok: true,
+              report: {
+                checkedAt: Date.now(),
+                drifted: 1,
+                clean: 1,
+                regressed: 0,
+                currentFingerprint: 'fp-new',
+                results: [],
+              },
+            })
+          }
+          if (url.pathname === '/evolution/pruning') {
+            return Response.json({
+              ok: true,
+              count: 1,
+              staleDays: 45,
+              candidates: [
+                {
+                  id: 'old-skill',
+                  kind: 'skill',
+                  reason: 'high_failure_rate',
+                  detail: '3/4 failures',
+                  uses: 4,
+                  failures: 3,
+                },
+              ],
+            })
+          }
+          if (url.pathname === '/admin/training/dpo') {
+            return new Response('{"prompt":"p","chosen":"c","rejected":"r"}\n', {
+              status: 200,
+              headers: { 'content-type': 'application/x-ndjson' },
+            })
+          }
           if (url.pathname === '/models/offline/catalog') {
             return Response.json({
               ok: true,
@@ -535,6 +647,107 @@ describe('mira CLI basics', () => {
           model: 'ollama/nomic-embed-text:latest',
           policy: 'local-only',
         })
+
+        seen.length = 0
+        const pullFlagsFirst = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'pull',
+          '--for',
+          'embed',
+          'nomic-embed-text',
+        )
+        expect(pullFlagsFirst.code).toBe(0)
+        const pullFlagsFirstCall = seen.find((s) => s.path === '/models/offline/download')
+        expect(JSON.parse(pullFlagsFirstCall?.body ?? '{}')).toEqual({
+          catalogId: 'nomic-embed-text',
+          method: 'auto',
+          assignSlots: ['embed'],
+        })
+
+        const assignFlagsFirst = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'assign',
+          '--policy',
+          'local-only',
+          'embed',
+          'ollama/nomic-embed-text:latest',
+        )
+        expect(assignFlagsFirst.code).toBe(0)
+        const assignFlagsFirstCall = seen.find((s) => s.path === '/models/offline/assign')
+        expect(JSON.parse(assignFlagsFirstCall?.body ?? '{}')).toEqual({
+          slot: 'embed',
+          model: 'ollama/nomic-embed-text:latest',
+          policy: 'local-only',
+        })
+
+        const runnerStatusRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'runner',
+          'status',
+          '--json',
+        )
+        expect(runnerStatusRes.code).toBe(0)
+        expect(JSON.parse(runnerStatusRes.out).runner.port).toBe(8080)
+
+        const runnerStartRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'runner',
+          'start',
+          'tiny.gguf',
+          '--runtime',
+          'llama-server',
+          '--port',
+          '8080',
+        )
+        expect(runnerStartRes.code).toBe(0)
+        expect(runnerStartRes.out).toContain('tiny.gguf')
+
+        const runnerStopRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'models',
+          'runner',
+          'stop',
+        )
+        expect(runnerStopRes.code).toBe(0)
+
+        const evoRoiRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'roi',
+          '--json',
+        )
+        expect(evoRoiRes.code).toBe(0)
+        expect(JSON.parse(evoRoiRes.out).roi.promoted).toBe(2)
+
+        const evoDriftRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'drift',
+          '--replay',
+          '--force',
+        )
+        expect(evoDriftRes.code).toBe(0)
+        expect(evoDriftRes.out).toContain('clean=1')
+
+        const evoPruningRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'pruning',
+        )
+        expect(evoPruningRes.code).toBe(0)
+        expect(evoPruningRes.out).toContain('old-skill')
+
+        const evoDpoRes = await runCliWithEnv(
+          { MIRA_API_URL: base, MIRA_TOKEN: 'cli-test-tok' },
+          'evolution',
+          'dpo',
+        )
+        expect(evoDpoRes.code).toBe(0)
+        expect(evoDpoRes.out).toContain('"chosen":"c"')
       } finally {
         server.stop(true)
       }

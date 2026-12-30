@@ -40,6 +40,7 @@ export const CAPABILITY_SLOTS = [
   'compact',
   'classify',
   'extract',
+  'vision',
 ] as const
 
 export type CapabilitySlot = (typeof CAPABILITY_SLOTS)[number]
@@ -55,6 +56,7 @@ export const OFFLINE_MODEL_ID = 'offline/mira-local'
 
 const OPPORTUNISTIC_LOCAL_IDS = new Set(['colibri', 'instinct'])
 const EMBED_MODEL_RE = /embed|bge|e5-|nomic|mxbai|snowflake|gte-|jina-embed/i
+const VISION_MODEL_RE = /vision|\bvl\b|vl-|llava|moondream|qwen.*vl|minicpm-v|pixtral/i
 const SMALL_MODEL_RE = /flash|mini|haiku|small|bolt|lite|instant|nano|\be4b\b|\b[1-8]b\b/i
 
 const SLOT_ENV_KEYS: Record<CapabilitySlot, readonly string[]> = {
@@ -64,6 +66,7 @@ const SLOT_ENV_KEYS: Record<CapabilitySlot, readonly string[]> = {
   compact: ['MIRA_CAP_COMPACT_MODEL', 'MIRA_SMALL_MODEL'],
   classify: ['MIRA_CAP_CLASSIFY_MODEL'],
   extract: ['MIRA_CAP_EXTRACT_MODEL'],
+  vision: ['MIRA_VISION_MODEL', 'MIRA_CAP_VISION_MODEL'],
 }
 
 const CLOUD_PROVIDER_PRIORITY = [
@@ -83,6 +86,7 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     compact: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
     classify: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
     extract: 'nvidia/nvidia/nemotron-3.5-bolt-e4b',
+    vision: 'nvidia/meta/llama-3.2-90b-vision-instruct',
   },
   anthropic: {
     chat: 'anthropic/claude-sonnet-4',
@@ -90,6 +94,7 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     compact: 'anthropic/claude-3-5-haiku-20241022',
     classify: 'anthropic/claude-3-5-haiku-20241022',
     extract: 'anthropic/claude-3-5-haiku-20241022',
+    vision: 'anthropic/claude-sonnet-4',
   },
   openai: {
     chat: 'openai/gpt-4o-mini',
@@ -98,6 +103,7 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     compact: 'openai/gpt-4o-mini',
     classify: 'openai/gpt-4o-mini',
     extract: 'openai/gpt-4o-mini',
+    vision: 'openai/gpt-4o',
   },
   google: {
     chat: 'google/gemini-2.5-flash',
@@ -106,6 +112,7 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     compact: 'google/gemini-2.5-flash-lite',
     classify: 'google/gemini-2.5-flash-lite',
     extract: 'google/gemini-2.5-flash-lite',
+    vision: 'google/gemini-2.5-flash',
   },
   openrouter: {
     chat: 'openrouter/anthropic/claude-sonnet-4',
@@ -114,6 +121,7 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     compact: 'openrouter/google/gemini-2.5-flash-lite',
     classify: 'openrouter/google/gemini-2.5-flash-lite',
     extract: 'openrouter/google/gemini-2.5-flash-lite',
+    vision: 'openrouter/openai/gpt-4o',
   },
   deepseek: {
     chat: 'deepseek/deepseek-chat',
@@ -311,6 +319,12 @@ function findCloudCandidate(
       const fullId = embedModel.startsWith(`${key}/`) ? embedModel : `${key}/${embedModel}`
       return { tier: 'cloud', provider: key, model: fullId, available: true, mode: 'llm' }
     }
+    if (slot === 'vision') {
+      const visionModel = modelIds.find((m) => VISION_MODEL_RE.test(m))
+      if (!visionModel) continue
+      const fullId = visionModel.startsWith(`${key}/`) ? visionModel : `${key}/${visionModel}`
+      return { tier: 'cloud', provider: key, model: fullId, available: true, mode: 'llm' }
+    }
     const chosen =
       slot === 'compact' || slot === 'classify' || slot === 'extract'
         ? (modelIds.find((m) => SMALL_MODEL_RE.test(m)) ?? modelIds[0])
@@ -320,7 +334,7 @@ function findCloudCandidate(
   }
 
   // Finally check configured top-level model / smallModel on a keyed custom cloud provider.
-  if (slot !== 'embed') {
+  if (slot !== 'embed' && slot !== 'vision') {
     const configuredModel =
       slot === 'compact' || slot === 'classify' || slot === 'extract'
         ? (config.smallModel ?? config.model)
@@ -358,6 +372,21 @@ function findLocalCandidate(
       }
       continue
     }
+    if (slot === 'vision') {
+      const visionModel = rt.models.find(
+        (m) => VISION_MODEL_RE.test(m.id) || VISION_MODEL_RE.test(m.name),
+      )
+      if (visionModel) {
+        return {
+          tier: 'local',
+          provider: rt.id,
+          model: visionModel.id,
+          available: true,
+          mode: 'llm',
+        }
+      }
+      continue
+    }
     const nonEmbed = rt.models.filter((m) => !EMBED_MODEL_RE.test(m.id))
     const pool = nonEmbed.length > 0 ? nonEmbed : rt.models
     const picked =
@@ -386,6 +415,16 @@ function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
       available: false,
       mode: 'keyword-fallback',
       reason: 'keyword-fallback',
+    }
+  }
+  if (slot === 'vision') {
+    return {
+      tier: 'offline',
+      provider: 'offline',
+      model: null,
+      available: false,
+      mode: 'rule-based',
+      reason: 'no-vision-model',
     }
   }
   if (slot === 'compact') {
@@ -520,7 +559,11 @@ function resolveCapabilitySync(
           available: false,
           mode: 'llm',
           reason:
-            slot === 'embed' ? 'no-local-embedding-model' : 'no-reachable-local-runtime',
+            slot === 'embed'
+              ? 'no-local-embedding-model'
+              : slot === 'vision'
+                ? 'no-local-vision-model'
+                : 'no-reachable-local-runtime',
         },
       )
     } else {
@@ -648,7 +691,7 @@ function resolveCapabilitySync(
       } else if (rt) {
         if (!rt.reachable) {
           reason = 'local-runtime-unreachable'
-        } else if (rt.models.length > 0 && !localModelMatches(rt.models, savedModel, provider)) {
+        } else if (!localModelMatches(rt.models, savedModel, provider)) {
           reason = 'saved-model-not-installed'
         } else {
           available = true
@@ -716,7 +759,9 @@ export async function describeCapabilities(deps: CapabilityDeps): Promise<Capabi
   const env = deps.env ?? process.env
   const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
   const localProviders = await getLocalProviders(deps)
-  const offlineModels = deps.offlineInventory ?? detectOfflineModels({ env })
+  const offlineModels =
+    deps.offlineInventory ??
+    detectOfflineModels({ env, extraDirs: deps.config?.routing?.modelDirs })
   const slots = Object.fromEntries(
     CAPABILITY_SLOTS.map((slot) => [
       slot,

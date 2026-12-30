@@ -400,6 +400,7 @@ const miraConfigPatchSchema = z
             compact: z.union([z.string(), z.null()]).optional(),
             classify: z.union([z.string(), z.null()]).optional(),
             extract: z.union([z.string(), z.null()]).optional(),
+            vision: z.union([z.string(), z.null()]).optional(),
           })
           .optional(),
         slotPolicy: z
@@ -410,8 +411,10 @@ const miraConfigPatchSchema = z
             compact: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
             classify: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
             extract: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
+            vision: z.union([z.enum(['auto', 'local-only', 'cloud-first']), z.null()]).optional(),
           })
           .optional(),
+        modelDirs: z.array(z.string().min(1).max(500)).max(20).optional(),
       })
       .optional(),
     subgateways: z

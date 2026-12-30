@@ -22,7 +22,15 @@ export interface DiscoveredLocalProvider {
   models: ModelInfo[]
 }
 
-const LOCAL_PROVIDER_IDS = new Set(['ollama', 'lmstudio', 'local', 'omlx', 'vllm'])
+const LOCAL_PROVIDER_IDS = new Set([
+  'ollama',
+  'lmstudio',
+  'local',
+  'omlx',
+  'vllm',
+  'llama-server',
+  'mlx-lm',
+])
 const OPPORTUNISTIC_LOCAL_IDS = new Set(['colibri', 'instinct'])
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
@@ -142,6 +150,8 @@ export async function listModels(opts: {
     vllm: 'http://127.0.0.1:8000/v1',
     omlx: 'http://127.0.0.1:1234/v1',
     local: 'http://127.0.0.1:11434/v1',
+    'llama-server': 'http://127.0.0.1:8080/v1',
+    'mlx-lm': 'http://127.0.0.1:8080/v1',
   }
   const base = (opts.baseURL || defaultBaseByProvider[key] || 'https://api.openai.com/v1').replace(/\/$/, '')
   const isLocal =
@@ -368,6 +378,11 @@ const DEFAULT_LOCAL_RUNTIMES: Array<{ id: string; name: string; baseURL: string;
     id: 'lmstudio',
     name: 'LM Studio (Local)',
     baseURL: 'http://127.0.0.1:1234/v1',
+  },
+  {
+    id: 'llama-server',
+    name: 'llama.cpp Server (Local)',
+    baseURL: 'http://127.0.0.1:8080/v1',
   },
 ]
 

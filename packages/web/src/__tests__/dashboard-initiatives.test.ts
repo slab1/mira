@@ -27,7 +27,10 @@ describe('Dashboard Flagship Initiatives & Engine Registry Health', () => {
 
   it('evaluates Engine Registry as healthy when governed engines are operational', () => {
     const engines = Array.from({ length: 15 }, (_, i) => ({ id: `engine-${i}` }))
-    const engineHealth: Record<string, { id: string; status: string }> = {}
+    const engineHealth: Record<
+      string,
+      { id: string; status: string; latencyMs?: number; message?: string }
+    > = {}
     for (const e of engines) {
       engineHealth[e.id] = { id: e.id, status: 'healthy' }
     }

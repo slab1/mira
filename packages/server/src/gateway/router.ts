@@ -25,6 +25,7 @@ import {
 } from './capabilities.js'
 import { generateOfflineReply, isOfflineLocalModel } from '../session/offline.js'
 import { extractiveFallback } from './summarize.js'
+import { defaultLocalModelRunner } from './local-runner.js'
 
 export interface RouteContext {
   model?: string
@@ -366,6 +367,26 @@ export function createRoutingGateway(
     })()
   }
 
+  async function ensureLocalRunnerForModel(modelId: string): Promise<void> {
+    if (process.env.MIRA_AUTO_START_LOCAL_RUNNER === '0') return
+    const slash = modelId.indexOf('/')
+    if (slash <= 0) return
+    const provider = modelId.slice(0, slash).trim().toLowerCase()
+    if (provider !== 'llama-server' && provider !== 'mlx-lm') return
+    const bareModel = modelId.slice(slash + 1).trim()
+    if (!bareModel) return
+    try {
+      const current = await defaultLocalModelRunner.status({ probe: true })
+      if (current.running && current.healthy && current.runtime === provider && current.model === bareModel) {
+        return
+      }
+      if (!current.availableRuntimes?.[provider]) return
+      await defaultLocalModelRunner.ensureRunning({ runtime: provider, model: bareModel })
+    } catch {
+      // Fail soft so normal gateway error reporting surfaces any startup issue
+    }
+  }
+
   const facade: Gateway & { registry: SubgatewayRegistry; router: GatewayRouter } = {
     registry,
     router,
@@ -407,6 +428,7 @@ export function createRoutingGateway(
         messages: opts.messages as GatewayMessage[],
         task: isVision ? 'vision' : 'stream',
       })
+      await ensureLocalRunnerForModel(effectiveModel)
       const gw = registry.getOrDefault(lane)
       return gw.stream({ ...opts, model: effectiveModel })
     },
@@ -454,6 +476,7 @@ export function createRoutingGateway(
         slot,
         task: isVision ? 'vision' : 'complete',
       })
+      await ensureLocalRunnerForModel(effectiveModel)
       const gw = registry.getOrDefault(lane)
       return gw.complete({ ...opts, model: effectiveModel })
     },

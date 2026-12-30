@@ -27,8 +27,23 @@ import type { WorkspaceManager } from '../workspace/manager.js'
 import { resolveMiraRepoRoot } from '../util/repo-root.js'
 import type { EvolutionMemory, EvolutionMemoryEntry } from '../memory-evolution/evolution-memory.js'
 import { artifactHash } from './artifact-hash.js'
-import { EvolutionObserver, type ObservedFailure } from './observer.js'
-import { investigate, type CausalDiagnosis } from './diagnosis.js'
+import {
+  EvolutionObserver,
+  summarizeEvidenceWithCapability,
+  type ObservedFailure,
+} from './observer.js'
+import {
+  diagnoseWithCapability,
+  investigate,
+  type CausalDiagnosis,
+  type DiagnosisGateway,
+} from './diagnosis.js'
+import {
+  computeDriftFingerprint,
+  computeRoutingConfigHash,
+  FailureReplayRegistry,
+} from './drift-replay.js'
+import { getConfig } from '../config/index.js'
 import { propose, type ImprovementProposal } from './proposal.js'
 import { createExperiment } from './experiment.js'
 import { buildCandidatePatch } from './candidate.js'
@@ -186,6 +201,7 @@ export interface EvolutionCoordinatorDeps {
   workspaceManager?: WorkspaceManager
   repoRoot?: string
   candidateSynthesizer?: CandidateSynthesizer
+  gateway?: DiagnosisGateway | null
 }
 
 interface RawCycleRow {
@@ -647,6 +663,27 @@ export class EvolutionCoordinator {
         )
       } catch {}
     }
+    if (this.deps.db) {
+      try {
+        const registry = new FailureReplayRegistry(this.deps.db)
+        const configHash = (() => {
+          try {
+            return computeRoutingConfigHash(getConfig()?.routing)
+          } catch {
+            return ''
+          }
+        })()
+        registry.recordResolved({
+          failure: updated.failure || updated.proposalId,
+          targetFile: updated.targetFile,
+          baselineFingerprint: computeDriftFingerprint({
+            model: process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
+            configHash,
+            version: process.env.MIRA_VERSION?.trim() || '0.0.0',
+          }),
+        })
+      } catch {}
+    }
     return updated
   }
 
@@ -904,7 +941,8 @@ export class EvolutionCoordinator {
     const cycleId = `cyc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
     const now = Date.now()
     const failure = String(input.failure ?? '').slice(0, 500)
-    const evidence = (input.evidence ?? null) as JsonValue
+    const rawEvidence = (input.evidence ?? null) as JsonValue
+    const evidence = await summarizeEvidenceWithCapability(rawEvidence, this.deps.gateway)
     const sessionID = input.sessionID ? String(input.sessionID).slice(0, 100) : undefined
     const repoRoot = resolveMiraRepoRoot(input.repoRoot ?? this.deps.repoRoot)
     const observed: ObservedFailure = {
@@ -967,10 +1005,14 @@ export class EvolutionCoordinator {
       ? this.deps.evolutionMemory.getUsefulResearch(failure, 5)
       : []
 
-    // 3. Causal Diagnosis & Proposal
+    // 3. Causal Diagnosis & Proposal (heuristic first, classify slot when low confidence)
+    const baseDiagnosis = await diagnoseWithCapability(observed, {
+      gateway: this.deps.gateway,
+    })
     const diagnosis = investigate(observed, {
       priorFailures,
       candidateFiles: input.changedFiles,
+      baseDiagnosis,
     })
     const proposal = propose(diagnosis, input.callerIdentity ?? 'coordinator')
 

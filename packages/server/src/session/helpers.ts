@@ -17,6 +17,33 @@ export const MAX_TOOL_RESULT_CHARS = 8_000
 export const OLD_TOOL_TRACE_MAX_CHARS = 500
 
 /**
+ * Tools that are guaranteed read-only, non-mutating, and safe to execute concurrently
+ * when an LLM emits multiple tool calls in a single turn.
+ */
+export const READ_ONLY_PARALLEL_TOOLS = new Set([
+  'read',
+  'glob',
+  'grep',
+  'memory_search',
+  'diagnose',
+  'lsp',
+  'session_list',
+  'session_fork',
+  'getJob',
+  'listJobs',
+  'websearch',
+  'webfetch',
+  'tool_search',
+  'open_findings',
+  'codegraph',
+  'think',
+])
+
+export function isReadOnlyParallelTool(name: string): boolean {
+  return READ_ONLY_PARALLEL_TOOLS.has(name)
+}
+
+/**
  * Truncate oversized tool output while preserving the head (setup/imports/header)
  * and tail (errors/summary/final lines).
  */

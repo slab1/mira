@@ -29,6 +29,8 @@ export interface SynthesizerOptions {
   gateway: SynthesizerGateway
   /** Model id; 'auto' lets the router pick its default. */
   model?: string
+  /** Capability slot for patch synthesis (defaults to 'reasoning'). */
+  slot?: CapabilitySlot
   maxPatchChars?: number
   maxFiles?: number
   maxFileChars?: number
@@ -138,7 +140,7 @@ export function createLlmCandidateSynthesizer(opts: SynthesizerOptions) {
     try {
       out = await opts.gateway.complete({
         model: opts.model ?? 'auto',
-        slot: 'reasoning',
+        slot: opts.slot ?? 'reasoning',
         system: SYSTEM,
         prompt,
         maxTokens: 3000,

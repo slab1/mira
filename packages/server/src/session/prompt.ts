@@ -86,6 +86,7 @@ import { eq } from 'drizzle-orm'
 import { trace as otelTrace } from '@opentelemetry/api'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { backoffWithJitter, parseRetryAfter } from '../gateway/retry.js'
 import { generateOfflineReply, isOfflineLocalModel, OFFLINE_LOCAL_MODEL } from './offline.js'
 import { relative } from 'node:path'
 import {
@@ -140,6 +141,7 @@ import {
   estimateCostUSD,
   isRetired,
   resolveEffectiveModel,
+  READ_ONLY_PARALLEL_TOOLS,
 } from './helpers.js'
 
 export class IdempotencyConflictError extends Error {
@@ -4013,7 +4015,15 @@ export class SessionPrompt {
               } else canRetry = false
             }
             if (canRetry) {
-              const backoffMs = attempt * 900
+              const retryAfterHeader =
+                (streamErr as { retryAfter?: string | null })?.retryAfter ??
+                (streamErr as { headers?: Headers })?.headers?.get?.('retry-after') ??
+                null
+              const parsedRetry = parseRetryAfter(retryAfterHeader)
+              const backoffMs =
+                parsedRetry !== null
+                  ? Math.min(Math.max(parsedRetry, 200), 15_000)
+                  : backoffWithJitter(attempt, 800, 10_000)
               console.warn(
                 `[mira] transient stream error (session ${sessionID}, attempt ${attempt}/${maxStreamAttempts}), retrying in ${backoffMs}ms: ${streamErr instanceof Error ? streamErr.message : String(streamErr)}`,
               )
@@ -4115,14 +4125,381 @@ export class SessionPrompt {
         // ── No tool calls? We're done ──
         if (toolCalls.length === 0) break loop
 
-        // ── Execute each tool-call ──
+        // ── Execute tool calls (concurrently for contiguous read-only calls, sequentially otherwise) ──
         const toolResults: Array<{
           toolCallID: string
           name: string
           result: JsonValue
           isError: boolean
         }> = []
-        for (const tc of toolCalls) {
+
+        let tcIdx = 0
+        while (tcIdx < toolCalls.length) {
+          if (loopSignal.aborted) {
+            send('aborted', { step, reason: 'cancelled' })
+            break loop
+          }
+
+          // Identify contiguous safe read-only tool calls starting at tcIdx
+          let batchEnd = tcIdx
+          while (
+            batchEnd < toolCalls.length &&
+            READ_ONLY_PARALLEL_TOOLS.has(toolCalls[batchEnd].name) &&
+            !['write', 'edit', 'patch', 'bash', 'revert'].includes(toolCalls[batchEnd].name) &&
+            !AGENT_SPAWNING_TOOLS.has(toolCalls[batchEnd].name)
+          ) {
+            batchEnd++
+          }
+
+          const candidateBatch =
+            !stepAdjusted && batchEnd - tcIdx >= 2 ? toolCalls.slice(tcIdx, batchEnd) : []
+
+          let canExecuteBatchConcurrently = false
+          if (candidateBatch.length >= 2) {
+            canExecuteBatchConcurrently = true
+            const detector = this.getDoomDetector(sessionID)
+
+            // 1. Playbook budget admission check for batch
+            if (activePlaybookEntry && clampedPlaybookCaps) {
+              const elapsedMs = Date.now() - t0
+              const curCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+              if (
+                elapsedMs >= clampedPlaybookCaps.maxWallClockMs ||
+                curCost > clampedPlaybookCaps.maxCostUSD
+              ) {
+                canExecuteBatchConcurrently = false
+              }
+            }
+
+            // 2. Doom-loop check for each candidate
+            if (canExecuteBatchConcurrently) {
+              for (const ctc of candidateBatch) {
+                const fp = detector.fingerprintOf(ctc.name, ctc.args)
+                if (blockedLoopFingerprints.has(fp)) {
+                  canExecuteBatchConcurrently = false
+                  break
+                }
+                const doomSignal = detector.check({ name: ctc.name, args: ctc.args })
+                if (doomSignal.detected) {
+                  canExecuteBatchConcurrently = false
+                  break
+                }
+              }
+            }
+
+            // 3. Authorization preflight check for each candidate
+            if (canExecuteBatchConcurrently) {
+              let sessionAutonomyMode: SessionAutonomyMode | undefined
+              try {
+                const rec = new SessionAutonomyStore(this.deps.db).getRecord(sessionID)
+                if (rec.updatedAt !== null) {
+                  sessionAutonomyMode = rec.mode
+                }
+              } catch {}
+
+              for (const ctc of candidateBatch) {
+                const authOutcome = await this.deps.tools.authorizeToolCall({
+                  sessionID,
+                  tool: ctc.name,
+                  args: ctc.args,
+                  agent: opts.agent,
+                  workspaceContext: sessionWorkspaceContext,
+                  workspaceManager: this.deps.workspaceManager,
+                  playbookBox: activePlaybookBox,
+                  autonomyMode: sessionAutonomyMode,
+                  cwd: sessionCwd ?? process.cwd(),
+                })
+                if (authOutcome.decision.action !== 'allow' || authOutcome.pendingWriteEscalation) {
+                  canExecuteBatchConcurrently = false
+                  break
+                }
+              }
+            }
+          }
+
+          if (canExecuteBatchConcurrently) {
+            if (this.deps.workspaceManager && sessionWorkspaceId) {
+              const latestWs = this.deps.workspaceManager.getWorkspace(sessionWorkspaceId)
+              if (latestWs) {
+                sessionWorkspaceContext = latestWs
+                if (latestWs.isMiraCoreDev || latestWs.autonomyLevel === 'L5') {
+                  verifyL5LeaseActive(latestWs.l5LeaseId, {
+                    branch: latestWs.branch,
+                    sessionId: sessionID,
+                  })
+                }
+                sessionProjectContext = buildAgentProjectContext(latestWs, {
+                  project: this.deps.workspaceManager.getProject(latestWs.projectId),
+                  selectedWorkingDirectory: sessionProjectContext?.selectedWorkingDirectory,
+                  selectedSubpath: sessionProjectContext?.selectedSubpath,
+                })
+                sessionCwd = getEffectiveIsolatedCwd(sessionProjectContext)
+              }
+            }
+            const sessionOwnerId = s?.ownerID ?? sessionWorkspaceContext?.ownerId ?? null
+            const sessionOrgId =
+              (s as { orgID?: string | null } | undefined)?.orgID ??
+              sessionWorkspaceContext?.orgId ??
+              null
+
+            for (const tc of candidateBatch) {
+              send('tool_execute', { toolCallID: tc.id, name: tc.name })
+            }
+
+            const batchResults = await Promise.all(
+              candidateBatch.map(async (tc) => {
+                const tTool = Date.now()
+                const spanKind = tc.name.startsWith('mcp__')
+                  ? 'mcp.request'
+                  : tc.name.includes('codegraph') ||
+                      tc.name.includes('findCallers') ||
+                      tc.name.includes('analyze')
+                    ? 'codegraph.query'
+                    : 'tool.call'
+                const toolSpan = trace.span(spanKind, {
+                  'gen_ai.operation.name': 'execute_tool',
+                  'gen_ai.tool.name': tc.name,
+                  'gen_ai.tool.call.id': tc.id,
+                  'mira.step': step,
+                })
+
+                let result: JsonValue = null
+                let isError = false
+                try {
+                  const runTool = () =>
+                    this.deps.tools.execute(tc.name, tc.args, {
+                      sessionID,
+                      messageID: assistantMessageID,
+                      signal: loopSignal,
+                      cwd: sessionCwd ?? process.cwd(),
+                      agent: opts.agent ?? null,
+                      projectId: sessionProjectContext?.projectId ?? s?.projectId ?? undefined,
+                      projectContext: sessionProjectContext,
+                      ownerId: sessionOwnerId,
+                      orgId: sessionOrgId,
+                      actor: sessionOwnerId
+                        ? { ownerId: sessionOwnerId, orgId: sessionOrgId, ownershipEnabled: true }
+                        : undefined,
+                      workspaceId: sessionWorkspaceId,
+                      workspaceContext: sessionWorkspaceContext,
+                      workspaceManager: this.deps.workspaceManager,
+                      playbookBox: activePlaybookBox,
+                    })
+                  if (playbookMissionBudget) {
+                    playbookMissionBudget.chargeToolCalls(1)
+                    result = await withAmbientMission(playbookMissionBudget, runTool)
+                  } else {
+                    result = await runTool()
+                  }
+                  send('tool_result', { toolCallID: tc.id, name: tc.name, result })
+                } catch (err) {
+                  if (loopSignal.aborted) {
+                    result = { error: 'Aborted' }
+                    isError = true
+                  } else {
+                    result = { error: String(err) }
+                    isError = true
+                    send('tool_result', {
+                      toolCallID: tc.id,
+                      name: tc.name,
+                      result,
+                      isError: true,
+                    })
+                  }
+                }
+                const toolDurationMs = Date.now() - tTool
+                trace.endSpan(toolSpan, {
+                  status: isError ? 'error' : 'ok',
+                  ...(isError
+                    ? {
+                        error:
+                          typeof (result as Record<string, unknown> | null)?.error === 'string'
+                            ? String((result as Record<string, unknown>).error)
+                            : 'Tool execution failed',
+                      }
+                    : {}),
+                })
+
+                return {
+                  tc,
+                  result,
+                  isError,
+                  toolDurationMs,
+                  tTool,
+                }
+              }),
+            )
+
+            toolCallCount += candidateBatch.length
+            for (const item of batchResults) {
+              const { tc, result, isError, toolDurationMs, tTool } = item
+              replayToolCalls.push({
+                step,
+                tool: tc.name,
+                args: tc.args as JsonValue,
+                result,
+                isError,
+                durationMs: toolDurationMs,
+              })
+              if (this.deps.usage) {
+                this.deps.usage
+                  .recordTool({
+                    tool: tc.name,
+                    durationMs: toolDurationMs,
+                    isError,
+                    errorKind: isError ? (loopSignal.aborted ? 'aborted' : 'execution') : undefined,
+                    sessionID,
+                    timestamp: Date.now(),
+                  })
+                  .catch(() => {})
+              }
+              if (loopSignal.aborted) {
+                await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
+                toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
+                send('aborted', { step, reason: 'cancelled' })
+                break loop
+              }
+              if (isError) toolErrorCount++
+
+              // Doom-loop detection for repeated errors
+              if (isError) {
+                const errKey = `err:${tc.name}:${JSON.stringify(result ?? '').slice(0, 200)}`
+                const priorErrBlocked = blockedLoopFingerprints.get(errKey)
+                const errSignal = priorErrBlocked
+                  ? { detected: true, reason: priorErrBlocked.reason, tool: tc.name }
+                  : this.getDoomDetector(sessionID).checkError(tc.name, result)
+                if (errSignal.detected) {
+                  if (doomRecoveryCount < MAX_DOOM_RECOVERIES) {
+                    doomRecoveryCount++
+                    if (!priorErrBlocked) {
+                      blockedLoopFingerprints.set(errKey, {
+                        reason: errSignal.reason ?? 'repeating error',
+                        tool: tc.name,
+                      })
+                    }
+                    const fp = this.getDoomDetector(sessionID).fingerprintOf(tc.name, tc.args)
+                    if (!blockedLoopFingerprints.has(fp)) {
+                      blockedLoopFingerprints.set(fp, {
+                        reason: errSignal.reason ?? 'repeating error',
+                        tool: tc.name,
+                      })
+                    }
+                    this.getDoomDetector(sessionID).reset()
+                    const errSnippet = JSON.stringify(result ?? '').slice(0, 180)
+                    const envHint = errSnippet.toLowerCase().includes('outside allowed roots')
+                      ? ` Use relative paths (".") or paths inside cwd "${effectiveCwd}" instead.`
+                      : errSnippet.toLowerCase().includes('container runtime')
+                        ? ' Bash is unavailable in this environment; use glob, grep, read, write, or edit directly.'
+                        : ''
+                    const adjustMsg = `Doom-loop detected (${errSignal.reason ?? 'repeating error'}) on tool "${tc.name}" at step ${step} (recovery ${doomRecoveryCount}/${MAX_DOOM_RECOVERIES}; error: ${errSnippet}). Stop repeating this failing pattern.${envHint} Analyze why "${tc.name}" failed, try a different tool or valid arguments, or tell the user what is blocked.`
+                    send('doom_loop_adjusted', {
+                      tool: tc.name,
+                      args: tc.args,
+                      step,
+                      reason: errSignal.reason,
+                      attempt: doomRecoveryCount,
+                      maxAttempts: MAX_DOOM_RECOVERIES,
+                      message: adjustMsg,
+                    })
+                    await this.persistToolResult(
+                      assistantMessageID,
+                      sessionID,
+                      tc,
+                      { error: adjustMsg, originalError: result },
+                      true,
+                    )
+                    toolResults.push({
+                      toolCallID: tc.id,
+                      name: tc.name,
+                      result: {
+                        error: adjustMsg,
+                        originalError: result,
+                        doomLoopDetected: true,
+                        action: 'adjust',
+                      },
+                      isError: true,
+                    })
+                    this.deps.bus.publish({
+                      type: 'part.created',
+                      sessionID,
+                      payload: { tool: tc.name, toolCallID: tc.id, result: { error: adjustMsg } },
+                      timestamp: Date.now(),
+                    })
+                    activeDoomGuidance = adjustMsg
+                    doomAdjustmentHistory.push(
+                      `Step ${step}: Avoid repeating failing ${tc.name} with args ${JSON.stringify(tc.args).slice(0, 100)} (${errSignal.reason ?? 'repeating error'})`,
+                    )
+                    stepAdjusted = true
+                    continue
+                  }
+
+                  const msg = `Doom-loop detected: ${errSignal.reason ?? 'repeating error'} — tool "${tc.name}". Breaking loop and asking user.`
+                  send('doom_loop', {
+                    tool: tc.name,
+                    args: tc.args,
+                    step,
+                    reason: errSignal.reason,
+                  })
+                  this.deps.bus.publish({
+                    type: 'server.error',
+                    sessionID,
+                    payload: {
+                      error: msg,
+                      source: 'doom-loop',
+                      tool: tc.name,
+                    } as JsonValue,
+                    timestamp: Date.now(),
+                  })
+                  await this.persistToolResult(
+                    assistantMessageID,
+                    sessionID,
+                    tc,
+                    { error: msg },
+                    true,
+                  )
+                  doomLoopCount++
+                  stepDoomed = true
+                  this.persistDoomPattern({
+                    sessionID,
+                    tool: tc.name,
+                    reason: errSignal.reason ?? 'repeating error',
+                    args: tc.args,
+                    step,
+                  })
+                  accumulatedText += `\n\n[System: ${msg}]\n`
+                  messages.push({ role: 'assistant', content: accumulatedText })
+                  messages.push({
+                    role: 'user',
+                    content: `[Doom-loop guard: ${msg} — please clarify or adjust.]`,
+                  })
+                  break loop
+                }
+              }
+
+              observedPlaybookToolCalls.push({
+                tool: tc.name,
+                args: tc.args,
+                result,
+                status: isError ? 'error' : 'ok',
+                createdAt: tTool,
+              })
+              await this.persistToolResult(assistantMessageID, sessionID, tc, result, isError)
+              toolResults.push({ toolCallID: tc.id, name: tc.name, result, isError })
+              this.deps.bus.publish({
+                type: 'part.created',
+                sessionID,
+                payload: { tool: tc.name, toolCallID: tc.id, result },
+                timestamp: Date.now(),
+              })
+            }
+
+            tcIdx += candidateBatch.length
+            continue
+          }
+
+          // Single-tool execution path
+          const tc = toolCalls[tcIdx]
+          tcIdx++
           if (loopSignal.aborted) {
             send('aborted', { step, reason: 'cancelled' })
             break loop

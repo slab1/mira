@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { clearTokenOn401, createSocket, ensureToken, getToken, setToken } from '../api/client'
 
-class MemoryStorage {
+class MemoryStorage implements Storage {
   values = new Map<string, string>()
+  get length() {
+    return this.values.size
+  }
+  key(index: number) {
+    return [...this.values.keys()][index] ?? null
+  }
   getItem(key: string) {
     return this.values.get(key) ?? null
   }
@@ -57,11 +63,11 @@ describe('token storage & clear marker', () => {
   // Keep this test first: it exercises the fresh-tab state (no clear marker yet).
   test('discovers a same-origin dev token when no token is set', async () => {
     installWindow()
-    globalThis.fetch = async (input: RequestInfo | URL) =>
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
       ({
         json: async () =>
           String(input).includes('/auth/token') ? { token: 'discovered-token' } : {},
-      }) as Response
+      }) as Response) as typeof fetch
 
     expect(await ensureToken()).toBe('discovered-token')
     expect(getToken()).toBe('discovered-token')
@@ -78,10 +84,10 @@ describe('token storage & clear marker', () => {
     expect(globalThis.sessionStorage.getItem('mira_token_origin')).toBeNull()
 
     let fetchCalls = 0
-    globalThis.fetch = async () => {
+    globalThis.fetch = (async () => {
       fetchCalls += 1
       return { json: async () => ({ token: 'rediscovered-token' }) } as Response
-    }
+    }) as unknown as typeof fetch
     expect(await ensureToken()).toBe('')
     expect(fetchCalls).toBe(0)
     expect(getToken()).toBe('')

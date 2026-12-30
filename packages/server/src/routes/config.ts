@@ -485,7 +485,11 @@ export function mountConfigRoutes(
         import('../gateway/offline-models.js'),
       ])
       const providers = await discoverLocalProviders()
-      const offline = detectOfflineModels()
+      const resolved = resolveCwd(c)
+      const cfg = (
+        !resolved.error && resolved.cwd ? getConfig(resolved.cwd) : getConfig()
+      ) as MiraConfig
+      const offline = detectOfflineModels({ extraDirs: cfg.routing?.modelDirs })
       return c.json({ ok: true, providers, offline })
     } catch (e) {
       return c.json(

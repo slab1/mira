@@ -71,6 +71,11 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
     canaryBusyId,
     startingCanary,
     benchmarkingId,
+    evolutionRoi,
+    pruningCount,
+    driftStatus,
+    replayingDrift,
+    exportingDpo,
     load,
     triggerCycle,
     togglePause,
@@ -86,6 +91,8 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
     promoteCanary,
     rollbackCanary,
     benchmarkEngine,
+    replayDrift,
+    exportDpo,
     handleBusEvent,
     statusLabel,
     isPaused,
@@ -953,6 +960,65 @@ export default function AutopilotView(props: { open: boolean; onClose: () => voi
                     </For>
                   </div>
                 </Show>
+
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    'border-radius': '8px',
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    'justify-content': 'space-between',
+                    'align-items': 'center',
+                    gap: '10px',
+                    'flex-wrap': 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '3px', 'font-size': '11px' }}>
+                    <span style={{ 'font-weight': '700', color: '#e5e7eb' }}>
+                      Evolution ROI &amp; Drift Replay
+                    </span>
+                    <span style={{ color: '#9ca3af', 'font-family': 'ui-monospace, monospace' }}>
+                      cycles:{evolutionRoi()?.totalCycles ?? 0} · promoted:{evolutionRoi()?.promoted ?? 0} · rollback:{evolutionRoi()?.rolledBack ?? 0} · success:{evolutionRoi()?.successRate != null ? `${Math.round(evolutionRoi()!.successRate! * 100)}%` : '—'} · drift:{driftStatus()?.total ?? 0} ({driftStatus()?.regressed ?? 0} regressed) · pruning:{pruningCount()}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>
+                    <button
+                      type="button"
+                      disabled={exportingDpo()}
+                      onClick={() => void exportDpo(500)}
+                      style={{
+                        padding: '4px 10px',
+                        'border-radius': '6px',
+                        border: '1px solid rgba(148,163,184,0.35)',
+                        background: 'rgba(148,163,184,0.12)',
+                        color: '#cbd5e1',
+                        cursor: exportingDpo() ? 'not-allowed' : 'pointer',
+                        'font-size': '11px',
+                        'font-weight': '600',
+                      }}
+                    >
+                      {exportingDpo() ? 'Exporting…' : 'Export DPO'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={replayingDrift()}
+                      onClick={() => void replayDrift(false)}
+                      style={{
+                        padding: '4px 10px',
+                        'border-radius': '6px',
+                        border: '1px solid rgba(229,184,66,0.45)',
+                        background: 'rgba(229,184,66,0.16)',
+                        color: '#f5d061',
+                        cursor: replayingDrift() ? 'not-allowed' : 'pointer',
+                        'font-size': '11px',
+                        'font-weight': '600',
+                      }}
+                    >
+                      {replayingDrift() ? 'Replaying…' : 'Replay Drift'}
+                    </button>
+                  </div>
+                </div>
 
                 {/* Recent Cycle History */}
                 <Show when={cycles().length > 0}>

@@ -461,9 +461,10 @@ function TurnChangesSummary(props: { changes: ChangedFileEntry[]; onUndoTurn?: (
               type="button"
               class="msg-action-btn"
               onClick={() => props.onUndoTurn?.()}
-              aria-label="Undo this turn's file changes"
+              aria-label="Undo this turn's file changes (keep messages)"
+              title="Revert this turn's file changes without deleting messages"
             >
-              ↩ Undo
+              ↩ Undo files
             </button>
           </Show>
         </div>
@@ -553,7 +554,6 @@ function AssistantTurnActions(props: {
   isPinned: boolean
   isStreamingLatest: boolean
   onCopy?: (text: string) => void
-  onRewind?: (msg: Message) => void
   onPin?: (id: string) => void
   onBranch?: (msg: Message) => void
   onCheckpoint?: (msg: Message) => void
@@ -615,16 +615,6 @@ function AssistantTurnActions(props: {
       </button>
       <Show when={textForSpeech(props.msgText)}>
         <SpeakButton text={props.msgText} disabled={props.isStreamingLatest} />
-      </Show>
-      <Show when={props.onRewind}>
-        <button
-          type="button"
-          class="msg-action-btn"
-          onClick={() => props.onRewind?.(props.message)}
-          aria-label="Rewind to this message"
-        >
-          ↩ Rewind
-        </button>
       </Show>
       <Show when={hasMoreItems()}>
         <div style={{ position: 'relative', display: 'inline-flex' }}>
@@ -910,6 +900,7 @@ export function SessionTurn(props: {
   onFanout?: (msg: Message) => void
   onResearchFromTurn?: (msg: Message) => void
   onRewind?: (msg: Message) => void
+  onUndoFiles?: (msg: Message) => void
   onPin?: (id: string) => void
   pinnedIds?: Set<string>
 }) {
@@ -1081,6 +1072,17 @@ export function SessionTurn(props: {
                     {isPinned() ? 'Unpin' : '📌 Pin'}
                   </button>
                 </Show>
+                <Show when={props.onRewind}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    onClick={() => props.onRewind?.(um())}
+                    aria-label="Rewind to this message and edit prompt"
+                    title="Rewind workspace & conversation to this turn and restore your prompt to edit"
+                  >
+                    ↩ Rewind
+                  </button>
+                </Show>
                 <Show when={props.onBranch && uxMode() !== 'beginner'}>
                   <button
                     type="button"
@@ -1203,7 +1205,6 @@ export function SessionTurn(props: {
                   isPinned={isPinned()}
                   isStreamingLatest={isLatestStreamingMessage()}
                   onCopy={props.onCopy}
-                  onRewind={props.onRewind}
                   onPin={props.onPin}
                   onBranch={props.onBranch}
                   onCheckpoint={props.onCheckpoint}
@@ -1299,9 +1300,11 @@ export function SessionTurn(props: {
         <TurnChangesSummary
           changes={turnChanges()}
           onUndoTurn={
-            props.onRewind && (userMsg() || assistantMsgs()[0])
-              ? () => props.onRewind?.(userMsg() ?? assistantMsgs()[0]!)
-              : undefined
+            props.onUndoFiles && (userMsg() || assistantMsgs()[0])
+              ? () => props.onUndoFiles?.(userMsg() ?? assistantMsgs()[0]!)
+              : props.onRewind && userMsg()
+                ? () => props.onRewind?.(userMsg()!)
+                : undefined
           }
         />
       </Show>
@@ -1335,6 +1338,7 @@ export function TurnList(props: {
   onFanout?: (msg: Message) => void
   onResearchFromTurn?: (msg: Message) => void
   onRewind?: (msg: Message) => void
+  onUndoFiles?: (msg: Message) => void
   onPin?: (id: string) => void
   pinnedIds?: Set<string>
   onClearError?: () => void
@@ -1446,6 +1450,7 @@ export function TurnList(props: {
                 onFanout={props.onFanout}
                 onResearchFromTurn={props.onResearchFromTurn}
                 onRewind={props.onRewind}
+                onUndoFiles={props.onUndoFiles}
                 onPin={props.onPin}
                 pinnedIds={props.pinnedIds}
               />

@@ -228,11 +228,11 @@ function MessageView(props: {
         </span>
         <span style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
           <span>{formatTime(m().createdAt)}</span>
-          <Show when={props.onRewind}>
+          <Show when={props.onRewind && isUser()}>
             <button
               type="button"
               onClick={() => props.onRewind?.(m().id)}
-              title="Rewind session to this message (undo)"
+              title="Rewind session to this user turn and restore prompt to edit"
               aria-label={`Rewind to message ${m().id.slice(0, 8)}`}
               style={{
                 padding: '2px 6px',

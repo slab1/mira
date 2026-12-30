@@ -174,6 +174,16 @@ export default function EvolutionPage() {
   const [rollbackReason, setRollbackReason] = createSignal('')
   const [playbookPendingCount, setPlaybookPendingCount] = createSignal(0)
   const [playbookProposalCount, setPlaybookProposalCount] = createSignal(0)
+  const [roiSummary, setRoiSummary] = createSignal<{
+    totalCycles: number
+    promoted: number
+    rolledBack: number
+    successRate: number | null
+    avgTimeToPromoteMs: number | null
+  } | null>(null)
+  const [pruningCount, setPruningCount] = createSignal(0)
+  const [driftStatus, setDriftStatus] = createSignal<{ total: number; regressed: number } | null>(null)
+  const [opsNote, setOpsNote] = createSignal('')
   const [cycleFailure, setCycleFailure] = createSignal('')
   const [cycleTargetFile, setCycleTargetFile] = createSignal('')
   const [cycleResult, setCycleResult] = createSignal<{
@@ -538,12 +548,71 @@ export default function EvolutionPage() {
           .catch(() => setPlaybookProposalCount(0)),
       )
 
+      promises.push(
+        api
+          .getEvolutionRoi(30)
+          .then((res) => {
+            if (res?.ok && res.roi) setRoiSummary(res.roi)
+          })
+          .catch(() => {}),
+      )
+      promises.push(
+        api
+          .getEvolutionPruning(45)
+          .then((res) => {
+            if (res?.ok) setPruningCount(res.count ?? 0)
+          })
+          .catch(() => {}),
+      )
+      promises.push(
+        api
+          .getEvolutionDrift()
+          .then((res) => {
+            if (res?.ok) setDriftStatus({ total: res.total ?? 0, regressed: res.regressed ?? 0 })
+          })
+          .catch(() => {}),
+      )
+
       await Promise.allSettled(promises)
     } catch (e) {
       setError((e as Error).message)
     } finally {
       fetchAllInFlight = false
       setLoading(false)
+    }
+  }
+
+  const handleReplayDrift = async (force = false) => {
+    setActionBusy('drift-replay')
+    setOpsNote('')
+    setError('')
+    try {
+      const res = await api.replayEvolutionDrift({ force })
+      setOpsNote(
+        `Drift replay: ${res.report.drifted} checked (${res.report.clean} clean, ${res.report.regressed} regressed).`,
+      )
+      const driftRes = await api.getEvolutionDrift().catch(() => null)
+      if (driftRes?.ok) {
+        setDriftStatus({ total: driftRes.total ?? 0, regressed: driftRes.regressed ?? 0 })
+      }
+    } catch (e) {
+      setError((e as Error).message || 'Drift replay failed')
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  const handleExportDpo = async () => {
+    setActionBusy('dpo-export')
+    setOpsNote('')
+    setError('')
+    try {
+      const res = await api.exportDpoDataset(500)
+      setOpsNote(`Exported ${res.exported} DPO preference pairs.`)
+    } catch (e) {
+      setError((e as Error).message || 'DPO export failed')
+    } finally {
+      setActionBusy(null)
     }
   }
 
@@ -912,6 +981,49 @@ export default function EvolutionPage() {
               </div>
             </Show>
           </div>
+
+          <section
+            class="card"
+            aria-label="Evolution ROI, drift replay, and DPO export"
+            style={{
+              padding: '12px 14px',
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'space-between',
+              gap: '12px',
+              'flex-wrap': 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+              <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': 600 }}>
+                ROI, Drift Replay &amp; Training Export
+              </div>
+              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ink-3)', 'font-family': 'var(--font-mono)' }}>
+                cycles:{roiSummary()?.totalCycles ?? 0} · promoted:{roiSummary()?.promoted ?? 0} · rollback:{roiSummary()?.rolledBack ?? 0} · success:{roiSummary()?.successRate != null ? `${Math.round(roiSummary()!.successRate! * 100)}%` : '—'} · drift:{driftStatus()?.total ?? 0} ({driftStatus()?.regressed ?? 0} regressed) · pruning:{pruningCount()}
+              </div>
+              <Show when={opsNote()}>
+                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ok)' }}>{opsNote()}</div>
+              </Show>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
+              <button
+                type="button"
+                class="btn"
+                disabled={actionBusy() === 'dpo-export'}
+                onClick={() => void handleExportDpo()}
+              >
+                {actionBusy() === 'dpo-export' ? 'Exporting…' : 'Export DPO'}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                disabled={actionBusy() === 'drift-replay'}
+                onClick={() => void handleReplayDrift(false)}
+              >
+                {actionBusy() === 'drift-replay' ? 'Replaying…' : 'Replay Drift'}
+              </button>
+            </div>
+          </section>
 
           {/* Dashboard grid per spec: System Health, Active Experiments, Pending Approval, Recent Improvements */}
           <div

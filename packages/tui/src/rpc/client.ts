@@ -1156,7 +1156,7 @@ export const rpc = {
         }
       >
     }>('/gateway/capabilities'),
-  offlineCatalog: () =>
+  offlineCatalog: (refresh = false) =>
     req<{
       ok: boolean
       hardware: {
@@ -1175,6 +1175,35 @@ export const rpc = {
         assignedSlots: string[]
         recommendedModelId: string
       }>
+      onDiskModels?: Array<{
+        name: string
+        format: string
+        source: string
+        family: string
+        sizeBytes: number | null
+        quant?: string
+        suggestedRuntime: string
+      }>
+      installedRuntimes?: Array<{ id: string; bin: string; installed: boolean }>
+      scanSources?: Array<{
+        source: string
+        label: string
+        origin: 'default' | 'env' | 'config'
+        exists: boolean
+        modelCount: number
+      }>
+      runner?: {
+        running: boolean
+        runtime: 'llama-server' | 'mlx-lm' | null
+        model: string | null
+        host: string
+        port: number
+        baseURL: string
+        pid: number | null
+        healthy: boolean
+        lastError: string | null
+        availableRuntimes: Record<'llama-server' | 'mlx-lm', boolean>
+      }
       downloads: Array<{
         id: string
         catalogId: string
@@ -1182,7 +1211,102 @@ export const rpc = {
         progressPct: number | null
         detail: string
       }>
-    }>('/models/offline/catalog'),
+    }>(`/models/offline/catalog${refresh ? '?refresh=1' : ''}`),
+  getOfflineCatalog: (refresh = false) =>
+    rpc.offlineCatalog(refresh),
+  getOfflineModelPaths: (refresh = false) =>
+    req<{
+      ok: boolean
+      modelDirs: string[]
+      scanSources: Array<{
+        source: string
+        label: string
+        origin: 'default' | 'env' | 'config'
+        exists: boolean
+        modelCount: number
+      }>
+      onDiskModels: Array<{
+        name: string
+        format: string
+        source: string
+        family: string
+        sizeBytes: number | null
+        quant?: string
+        suggestedRuntime: string
+      }>
+    }>(`/models/offline/paths${refresh ? '?refresh=1' : ''}`),
+  addOfflineModelPath: (path: string) =>
+    req<{
+      ok: boolean
+      modelDirs: string[]
+      scanSources: Array<{
+        source: string
+        label: string
+        origin: 'default' | 'env' | 'config'
+        exists: boolean
+        modelCount: number
+      }>
+      onDiskModels: Array<{
+        name: string
+        format: string
+        source: string
+        family: string
+        sizeBytes: number | null
+        quant?: string
+        suggestedRuntime: string
+      }>
+    }>('/models/offline/paths', { method: 'POST', body: JSON.stringify({ path }) }),
+  removeOfflineModelPath: (path: string) =>
+    req<{
+      ok: boolean
+      removed: boolean
+      modelDirs: string[]
+      scanSources: Array<{
+        source: string
+        label: string
+        origin: 'default' | 'env' | 'config'
+        exists: boolean
+        modelCount: number
+      }>
+      onDiskModels: Array<{
+        name: string
+        format: string
+        source: string
+        family: string
+        sizeBytes: number | null
+        quant?: string
+        suggestedRuntime: string
+      }>
+    }>(`/models/offline/paths?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  getOfflineRunner: (probe = true) =>
+    req<{
+      ok: boolean
+      runner: {
+        running: boolean
+        runtime: 'llama-server' | 'mlx-lm' | null
+        model: string | null
+        host: string
+        port: number
+        baseURL: string
+        pid: number | null
+        healthy: boolean
+        lastError: string | null
+        availableRuntimes: Record<'llama-server' | 'mlx-lm', boolean>
+      }
+    }>(`/models/offline/runner${probe ? '' : '?probe=0'}`),
+  startOfflineRunner: (body: {
+    runtime: 'llama-server' | 'mlx-lm'
+    model: string
+    port?: number
+  }) =>
+    req<{ ok: boolean; runner: { running: boolean; baseURL: string; model: string | null } }>(
+      '/models/offline/runner/start',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  stopOfflineRunner: () =>
+    req<{ ok: boolean; runner: { running: boolean } }>('/models/offline/runner/stop', {
+      method: 'POST',
+    }),
   startOfflineDownload: (body: {
     catalogId: string
     method?: 'auto' | 'ollama' | 'gguf'
@@ -1638,6 +1762,79 @@ export const rpc = {
       throw new Error(res.reason ?? res.error ?? `Denial rejected for ${id}`)
     }
     return { ok: true }
+  },
+
+  getEvolutionRoi: (windowDays = 30) =>
+    req<{
+      ok: boolean
+      roi: {
+        totalCycles: number
+        promoted: number
+        rejected: number
+        rolledBack: number
+        blocked: number
+        inProgress: number
+        successRate: number | null
+        rollbackRate: number | null
+        avgTimeToPromoteMs: number | null
+        recentWindowDays: number
+        recentCycles: number
+      }
+    }>(`/evolution/roi?windowDays=${encodeURIComponent(String(windowDays))}`),
+
+  getEvolutionPruning: (staleDays = 45) =>
+    req<{
+      ok: boolean
+      count: number
+      staleDays: number
+      candidates: Array<{
+        id: string
+        kind: 'skill' | 'playbook'
+        reason: string
+        failureRate: number
+        daysSinceUse: number | null
+        recommendation: string
+      }>
+    }>(`/evolution/pruning?staleDays=${encodeURIComponent(String(staleDays))}`),
+
+  getEvolutionDrift: () =>
+    req<{
+      ok: boolean
+      total: number
+      regressed: number
+      entries: Array<{
+        signatureHash: string
+        failure: string
+        targetFile: string | null
+        lastStatus: string
+      }>
+    }>('/evolution/drift'),
+
+  replayEvolutionDrift: (opts?: { force?: boolean }) =>
+    req<{
+      ok: boolean
+      report: {
+        checkedAt: number
+        currentFingerprint: string
+        drifted: number
+        clean: number
+        regressed: number
+      }
+    }>('/evolution/drift/replay', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+
+  exportDpoDataset: async (limit = 500): Promise<{ exported: number; content: string }> => {
+    const res = await fetch(
+      `${getBaseUrl()}/admin/training/dpo?limit=${encodeURIComponent(String(limit))}`,
+      { headers: authHeaders() },
+    )
+    if (res.status === 401) throw new Error('unauthorized')
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+    const exported = Number(res.headers.get('X-Exported') ?? '0') || 0
+    const content = await res.text()
+    return { exported, content }
   },
 
   listL5Leases: async (includeRevoked = false): Promise<L5LeaseSummary[]> => {

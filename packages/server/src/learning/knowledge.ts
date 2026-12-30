@@ -147,6 +147,12 @@ export interface RetrieveOptions {
 export interface KnowledgeBaseDeps {
   bus?: Bus
   db?: MiraDB
+  /** Optional embedding function (overrides capability-slot resolution and keyword hash). */
+  embedFn?: (text: string) => Promise<number[]> | number[]
+  /** Optional lazy capability-slot embedder resolver (e.g. tools/embed-relevance.resolveEmbedder). */
+  resolveEmbedder?: () => Promise<{ fn: (text: string) => Promise<number[]>; id?: string } | null>
+  /** When true, resolves the `embed` capability slot automatically when no embedFn is injected. */
+  useCapabilityEmbedder?: boolean
 }
 
 /** Raw knowledge_entries row as returned by bun:sqlite (snake_case columns) */
@@ -280,6 +286,32 @@ export class KnowledgeBase {
   onStoreToMemoryController?: KBToMemoryController['onStoreToMemoryController']
 
   constructor(private deps: KnowledgeBaseDeps = {}) {}
+
+  private async computeEmbedding(text: string): Promise<{ vec: number[]; real: boolean }> {
+    if (this.deps.embedFn) {
+      try {
+        const vec = await this.deps.embedFn(text)
+        if (Array.isArray(vec) && vec.length > 0) return { vec, real: true }
+      } catch {
+        // Fall back to deterministic keyword embedding
+      }
+    }
+    if (this.deps.resolveEmbedder || this.deps.useCapabilityEmbedder) {
+      try {
+        const resolver =
+          this.deps.resolveEmbedder ??
+          (await import('../tools/embed-relevance.js')).resolveEmbedder
+        const embedder = await resolver()
+        if (embedder) {
+          const vec = await embedder.fn(text)
+          if (Array.isArray(vec) && vec.length > 0) return { vec, real: true }
+        }
+      } catch {
+        // Fall back to deterministic keyword embedding
+      }
+    }
+    return { vec: embedKeyword(text), real: false }
+  }
 
   // ── Lifecycle ──────────────────────────────────────────────────────
 
@@ -437,6 +469,7 @@ export class KnowledgeBase {
           .map((e) => ({ provenance: e.provenance, confidence: e.confidence })),
       },
     )
+    const embResult = await this.computeEmbedding(input.title + ' ' + input.content)
     const entry: MemoryEntry = {
       id: `mem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       tier: input.tier,
@@ -445,7 +478,7 @@ export class KnowledgeBase {
       content: input.content.slice(0, 4000),
       tags: (input.tags ?? []).slice(0, 8),
       graphLinks: (input.links ?? []).slice(0, 12),
-      embedding: embedKeyword(input.title + ' ' + input.content),
+      embedding: embResult.vec,
       metadata: stampScope(input, scope),
       ...provenance,
       createdAt: now,
@@ -675,7 +708,9 @@ export class KnowledgeBase {
    */
   async retrieve(opts: RetrieveOptions, scope?: MemoryScope): Promise<MemoryEntry[]> {
     await this.load()
-    const qEmb = embedKeyword(opts.query)
+    const qResult = await this.computeEmbedding(opts.query)
+    const qEmb = qResult.vec
+    const qKwFallback = qResult.real ? embedKeyword(opts.query) : qEmb
     const limit = opts.limit ?? 8
     const minScore = opts.minScore ?? 0.15
     const now = Date.now()
@@ -695,7 +730,10 @@ export class KnowledgeBase {
         if (cv !== 'verified' && cv !== 'corroborated') continue
       }
       const emb = e.embedding ?? embedKeyword(e.title + ' ' + e.content)
-      const s = cosine(qEmb, emb)
+      const s =
+        emb.length === qEmb.length
+          ? cosine(qEmb, emb)
+          : cosine(qKwFallback, embedKeyword(e.title + ' ' + e.content))
       // Tag overlap bonus
       const qTags = new Set(opts.query.toLowerCase().split(/\W+/).filter(Boolean))
       const overlap = e.tags.filter((t) => qTags.has(t.toLowerCase())).length
@@ -938,7 +976,7 @@ export class KnowledgeBase {
     if (patch.title !== undefined) e.title = patch.title.slice(0, 200)
     if (patch.content !== undefined) {
       e.content = patch.content.slice(0, 4000)
-      e.embedding = embedKeyword(e.title + ' ' + e.content)
+      e.embedding = (await this.computeEmbedding(e.title + ' ' + e.content)).vec
     }
     if (patch.tags !== undefined) e.tags = patch.tags.slice(0, 8)
     if (patch.metadata !== undefined) e.metadata = { ...e.metadata, ...patch.metadata }
@@ -1190,7 +1228,14 @@ export class KnowledgeBase {
     const scored: Array<{ e: MemoryEntry; s: number }> = []
     for (const other of this.entries.values()) {
       if (other.id === entry.id) continue
-      const s = cosine(qEmb, other.embedding ?? embedKeyword(other.title + ' ' + other.content))
+      const otherEmb = other.embedding ?? embedKeyword(other.title + ' ' + other.content)
+      const s =
+        otherEmb.length === qEmb.length
+          ? cosine(qEmb, otherEmb)
+          : cosine(
+              embedKeyword(entry.title + ' ' + entry.content),
+              embedKeyword(other.title + ' ' + other.content),
+            )
       scored.push({ e: other, s })
     }
     scored.sort((a, b) => b.s - a.s)

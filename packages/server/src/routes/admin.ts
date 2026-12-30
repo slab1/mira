@@ -1,7 +1,11 @@
 import {
   TrainingApprovals,
+  buildEvolutionPreferencePairs,
+  deduplicateTrainingRecords,
   sessionToTrainingRecord,
+  type EvolutionOutcomeRecord,
   type ExportMessage,
+  type TrainingRecord,
 } from '../learning/training-export.js'
 import type { Hono } from 'hono'
 import { randomBytes, createHash } from 'node:crypto'
@@ -521,7 +525,8 @@ export function mountAdminRoutes(
     if (!isAdmin(c)) return deny(c)
     const approvals = new TrainingApprovals(db)
     const limit = Math.min(10000, Math.max(1, Number(c.req.query('limit') ?? '10000') || 10000))
-    const lines: string[] = []
+    const shouldDedupe = c.req.query('dedupe') !== '0'
+    const records: TrainingRecord[] = []
     let skipped = 0
     for (const id of approvals.list(limit)) {
       const messages = await db.query.messages.findMany({
@@ -531,13 +536,58 @@ export function mountAdminRoutes(
       })
       const rec = sessionToTrainingRecord(id, messages as ExportMessage[])
       if (typeof rec === 'string') skipped++
-      else lines.push(JSON.stringify(rec))
+      else records.push(rec)
     }
+    const { records: finalRecords, duplicatesRemoved } = shouldDedupe
+      ? deduplicateTrainingRecords(records)
+      : { records, duplicatesRemoved: 0 }
+    const lines = finalRecords.map((r) => JSON.stringify(r))
     return new Response(lines.length ? lines.join('\n') + '\n' : '', {
       headers: {
         'Content-Type': 'application/x-ndjson; charset=utf-8',
         'X-Exported': String(lines.length),
         'X-Skipped': String(skipped),
+        'X-Duplicates-Removed': String(duplicatesRemoved),
+      },
+    })
+  })
+
+  // ── GET /admin/training/dpo — redacted DPO preference pairs from evolution
+  // cycle outcomes (PROMOTED vs REJECTED/ROLLED_BACK/BLOCKED).
+  app.get('/admin/training/dpo', (c) => {
+    if (!isAdmin(c)) return deny(c)
+    const limit = Math.min(1000, Math.max(1, Number(c.req.query('limit') ?? '500') || 500))
+    let cycles: EvolutionOutcomeRecord[] = []
+    try {
+      const rows = (db.sqlite
+        ?.prepare(
+          'SELECT cycle_id, failure, target_file, patch, state, created_at FROM evolution_cycles ORDER BY created_at DESC LIMIT 2000',
+        )
+        .all() ?? []) as Array<{
+        cycle_id: string
+        failure: string
+        target_file: string | null
+        patch: string | null
+        state: string
+        created_at: number
+      }>
+      cycles = rows.map((r) => ({
+        cycleId: r.cycle_id,
+        failure: r.failure,
+        targetFile: r.target_file,
+        patch: r.patch,
+        state: r.state,
+        createdAt: r.created_at,
+      }))
+    } catch {
+      cycles = []
+    }
+    const pairs = buildEvolutionPreferencePairs(cycles, limit)
+    const lines = pairs.map((p) => JSON.stringify(p))
+    return new Response(lines.length ? lines.join('\n') + '\n' : '', {
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'X-Exported': String(lines.length),
       },
     })
   })

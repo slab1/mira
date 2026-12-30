@@ -508,7 +508,7 @@ export default defineConfig({
     target: 'esnext',
     rollupOptions: {
       output: {
-        manualChunks(id) {
+        manualChunks(id: string) {
           if (id.includes('node_modules/solid-js')) return 'solid'
           if (id.includes('node_modules')) return 'vendor'
         },

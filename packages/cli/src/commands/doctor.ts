@@ -177,7 +177,7 @@ export async function cmdDoctor(
     >
     offlineModels?: {
       installedRuntimes?: Array<{ id: string; installed: boolean }>
-      onDiskModels?: Array<{ id: string }>
+      onDiskModels?: Array<{ name: string; format?: string; source?: string }>
     }
   }
   let serverReachable = false
@@ -230,6 +230,7 @@ export async function cmdDoctor(
     caps?.offlineModels?.installedRuntimes
       ?.filter((r) => r.installed)
       .map((r) => r.id) ?? []
+  const onDiskModelCount = caps?.offlineModels?.onDiskModels?.length ?? 0
   const capabilityDetail = caps
     ? [
         chatSlot
@@ -239,6 +240,7 @@ export async function cmdDoctor(
           ? `embed=${embedSlot.available ? (embedSlot.model ?? embedSlot.tier ?? 'ready') : (embedSlot.mode ?? 'unavailable')}`
           : null,
         installedOfflineBins.length > 0 ? `offline-bins=${installedOfflineBins.join(',')}` : null,
+        onDiskModelCount > 0 ? `on-disk-models=${onDiskModelCount}` : null,
       ]
         .filter(Boolean)
         .join('; ') || 'reported'

@@ -294,6 +294,44 @@ describe('resolveCapability', () => {
     expect(compact.savedModel).toBe('ollama/missing-model')
     expect(compact.available).toBe(true)
     expect(compact.note).toContain('saved-model-not-installed')
+
+    // llama-server GGUF assignments are classified as local (not unkeyed cloud) and report honest unreachable note
+    const ggufConfig: MiraConfig = {
+      ...makeConfig({}),
+      routing: {
+        slots: { embed: 'llama-server/bge-small-en-v1.5-q8_0.gguf' },
+        slotPolicy: { embed: 'local-only' },
+      },
+    }
+    const ggufEmbed = await resolveCapability('embed', {
+      config: ggufConfig,
+      env: {},
+      localProviders: [],
+    })
+    expect(ggufEmbed.tier).toBe('offline')
+    expect(ggufEmbed.note).toContain('local-runtime-unreachable')
+    expect(ggufEmbed.note).not.toContain('missing-key')
+    expect(ggufEmbed.note).not.toContain('blocked-by-local-only')
+    expect(ggufEmbed.candidates[0]?.tier).toBe('local')
+
+    // reachable local runtime returning 0 models must report saved-model-not-installed
+    const emptyOllama: DiscoveredLocalProvider[] = [
+      {
+        id: 'ollama',
+        name: 'Ollama (Local)',
+        baseURL: 'http://127.0.0.1:11434/v1',
+        status: 'local',
+        reachable: true,
+        models: [],
+      },
+    ]
+    const emptyRes = await resolveCapability('compact', {
+      config,
+      env: {},
+      localProviders: emptyOllama,
+    })
+    expect(emptyRes.tier).toBe('cloud')
+    expect(emptyRes.note).toContain('saved-model-not-installed')
   })
 })
 
@@ -469,5 +507,68 @@ describe('createGateway capability-slot inference dispatch', () => {
       clearBreakerRegistry()
     }
   })
+
+  test('resolves vision capability slot across cloud, local vision, and offline fallback tiers', async () => {
+    expect(CAPABILITY_SLOTS).toContain('vision')
+
+    const cloudConfig = makeConfig({
+      openai: {
+        name: 'OpenAI',
+        options: { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-test-cloud-key-999' },
+        models: {},
+      },
+    })
+    const cloudVision = await resolveCapability('vision', {
+      config: cloudConfig,
+      env: {},
+      localProviders: [],
+    })
+    expect(cloudVision.tier).toBe('cloud')
+    expect(cloudVision.model).toBe('openai/gpt-4o')
+    expect(cloudVision.available).toBe(true)
+
+    const localVisionProviders: DiscoveredLocalProvider[] = [
+      {
+        id: 'ollama',
+        name: 'Ollama (Local)',
+        baseURL: 'http://127.0.0.1:11434/v1',
+        status: 'local',
+        reachable: true,
+        models: [
+          { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', context: 32_768 },
+          { id: 'ollama/qwen2.5vl:3b', name: 'qwen2.5vl:3b', context: 32_768 },
+        ],
+      },
+    ]
+    const localVision = await resolveCapability('vision', {
+      config: makeConfig({}),
+      env: {},
+      localProviders: localVisionProviders,
+    })
+    expect(localVision.tier).toBe('local')
+    expect(localVision.model).toBe('ollama/qwen2.5vl:3b')
+
+    const noVisionLocal = await resolveCapability('vision', {
+      config: makeConfig({}),
+      env: {},
+      localProviders: LOCAL_OLLAMA_CHAT_ONLY,
+    })
+    expect(noVisionLocal.tier).toBe('offline')
+    expect(noVisionLocal.available).toBe(false)
+    expect(noVisionLocal.model).toBeNull()
+    expect(noVisionLocal.note).toBe('no-offline-vision-model')
+    expect(noVisionLocal.candidates.find((c) => c.tier === 'local')?.reason).toBe(
+      'no-local-vision-model',
+    )
+  })
+
+  test('curated offline catalog includes vision, fast code, and multilingual embedder models', async () => {
+    const { OFFLINE_MODEL_CATALOG } = await import('./offline-catalog.js')
+    const ids = OFFLINE_MODEL_CATALOG.map((m) => m.id)
+    expect(ids).toContain('qwen2.5-vl-3b')
+    expect(ids).toContain('qwen2.5-coder-1.5b')
+    expect(ids).toContain('bge-m3')
+  })
 })
+
 

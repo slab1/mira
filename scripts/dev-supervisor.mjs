@@ -145,7 +145,7 @@ async function main() {
     const startedAt = Date.now()
     const child = spawn(
       turboBin,
-      ['dev', '--continue', '--env-mode=loose', '--filter=!@mira/slack', '--filter=!mira-cli-ts'],
+      ['dev', '--continue', '--env-mode=loose', '--filter=@mira/web', '--filter=@mira/server'],
       {
         cwd: ROOT_DIR,
         stdio: 'inherit',

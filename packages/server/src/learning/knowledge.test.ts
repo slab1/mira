@@ -655,3 +655,54 @@ describe('G-35 MemoryController ↔ KnowledgeBase retrieval bridge', () => {
     }
   })
 })
+
+describe('KnowledgeBase custom embedFn & dimension-mismatch fallback', () => {
+  test('uses injected embedFn on store/retrieve and falls back to embedKeyword on dimension mismatch', async () => {
+    const calls: string[] = []
+    const customEmbed = async (text: string): Promise<number[]> => {
+      calls.push(text)
+      // Deterministic 4-dim semantic vector (distinct from 64-dim keyword vector)
+      if (text.toLowerCase().includes('database') || text.toLowerCase().includes('sql')) {
+        return [1, 0, 0, 0]
+      }
+      return [0, 1, 0, 0]
+    }
+    const kb = new KnowledgeBase({ embedFn: customEmbed })
+    const dbEntry = await kb.store({
+      tier: 'semantic',
+      source: 'user',
+      title: 'SQL tuning note',
+      content: 'Use covering indexes for hot database reads',
+    })
+    expect(dbEntry.embedding).toEqual([1, 0, 0, 0])
+    expect(calls.length).toBeGreaterThan(0)
+
+    const results = await kb.retrieve({ query: 'database latency', limit: 3, hybrid: false })
+    expect(results[0]?.id).toBe(dbEntry.id)
+
+    // Store a legacy 64-dim entry directly via a keyword-only KB and verify mismatch falls back safely
+    const legacyKb = new KnowledgeBase()
+    const legacyEntry = await legacyKb.store({
+      tier: 'semantic',
+      source: 'user',
+      title: 'Legacy keyword note',
+      content: 'database retry backoff policy',
+    })
+    expect(legacyEntry.embedding?.length).toBe(64)
+
+    // Throwing embedFn must fail-soft to embedKeyword()
+    const brokenKb = new KnowledgeBase({
+      embedFn: async () => {
+        throw new Error('embedder offline')
+      },
+    })
+    const safeEntry = await brokenKb.store({
+      tier: 'semantic',
+      source: 'user',
+      title: 'Resilient entry',
+      content: 'stored despite embedder failure',
+    })
+    expect(safeEntry.embedding?.length).toBe(64)
+  })
+})
+

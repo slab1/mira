@@ -1745,17 +1745,41 @@ export function ChatView(props: {
     const sessionId = props.store.state.currentId
     const messageId = m.id
     if (!sessionId || !messageId) return
+    const restoreText = m.role === 'user' ? contentOf(m).trim() : ''
     void api
       .revertSession(sessionId, messageId)
       .then((res) => {
         void props.store.loadMessages(sessionId)
+        if (restoreText) {
+          props.store.setInput(restoreText)
+          queueMicrotask(() => inputRef?.focus())
+        }
         toast.success(
           res.reverted > 0
-            ? `Rewound ${res.reverted} file change${res.reverted === 1 ? '' : 's'}`
-            : 'Rewound conversation to message',
+            ? `Rewound ${res.reverted} file change${res.reverted === 1 ? '' : 's'}${restoreText ? ' — prompt restored to composer' : ''}`
+            : restoreText
+              ? 'Rewound turn — prompt restored to composer'
+              : 'Rewound conversation to message',
         )
       })
       .catch((e) => toast.error(`Rewind failed: ${(e as Error).message}`))
+  }
+
+  const executeUndoFiles = (m: Message) => {
+    const sessionId = props.store.state.currentId
+    const messageId = m.id
+    if (!sessionId || !messageId) return
+    void api
+      .revertSession(sessionId, messageId, { filesOnly: true })
+      .then((res) => {
+        void props.store.loadMessages(sessionId)
+        toast.success(
+          res.reverted > 0
+            ? `Undid ${res.reverted} file change${res.reverted === 1 ? '' : 's'} (messages kept)`
+            : 'No file snapshots to undo for this turn',
+        )
+      })
+      .catch((e) => toast.error(`Undo files failed: ${(e as Error).message}`))
   }
 
   const requestRewind = (m: Message) => {
@@ -1772,16 +1796,23 @@ export function ChatView(props: {
     const msgs = s().messages
     const idx = msgs.findIndex((msg) => msg.id === target.id)
     if (idx === -1) return []
-    const subsequent = msgs.slice(idx + 1)
+    // Backend revertToMessage uses inclusive (created_at, rowid) >= boundary
+    const affected = msgs.slice(idx)
     const out: PreviewResource[] = []
-    if (subsequent.length > 0) {
+    if (affected.length > 0) {
       out.push({
-        name: `${subsequent.length} subsequent ${subsequent.length === 1 ? 'message' : 'messages'} will be removed`,
+        name: `${affected.length} ${affected.length === 1 ? 'message' : 'messages'} (including selected turn) will be removed`,
         type: 'Conversation',
       })
     }
+    if (target.role === 'user' && contentOf(target).trim()) {
+      out.push({
+        name: 'Your prompt text will be restored to the composer to edit and resend',
+        type: 'Composer',
+      })
+    }
     const seenFiles = new Set<string>()
-    for (const msg of subsequent) {
+    for (const msg of affected) {
       for (const part of msg.parts ?? []) {
         if (part.type !== 'tool_call' && part.type !== 'tool_result') continue
         const t = String(part.tool || '').toLowerCase()
@@ -2613,6 +2644,7 @@ export function ChatView(props: {
                     void launchSessionResearch(snippet, 'quick-grounded')
                   }}
                   onRewind={requestRewind}
+                  onUndoFiles={executeUndoFiles}
                   onPin={togglePin}
                   onClearError={() => props.store.clearError()}
                 />
@@ -3381,7 +3413,7 @@ export function ChatView(props: {
       <PreviewModal
         open={pendingRewindMsg() !== null}
         title="Preview rewind"
-        description="Rewinding restores workspace snapshots and removes messages added after the selected turn."
+        description="Rewinding restores workspace snapshots, removes the selected turn and any later messages, and restores your prompt to the composer so you can edit and resend."
         resources={rewindPreviewResources()}
         confirmLabel="Rewind to here"
         cancelLabel="Keep current state"

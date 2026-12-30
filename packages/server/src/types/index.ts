@@ -312,10 +312,12 @@ export interface RoutingConfig {
   lanes?: Record<string, string>
   /** Models that should no longer be used — sessions using them are migrated to fallbacks */
   retiredModels?: string[]
-  /** Persisted capability slot model bindings (chat, reasoning, embed, compact, classify, extract) */
+  /** Persisted capability slot model bindings (chat, reasoning, embed, compact, classify, extract, vision) */
   slots?: Partial<Record<CapabilitySlotName, string>>
   /** Per-slot tier routing policy (auto, local-only, cloud-first) */
   slotPolicy?: Partial<Record<CapabilitySlotName, CapabilitySlotPolicy>>
+  /** Additional host directories to scan for offline model files */
+  modelDirs?: string[]
 }
 
 export interface SubgatewayConfig {

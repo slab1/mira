@@ -39,7 +39,15 @@ import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { JsonValue } from '../types/index.js'
 
-export type VariantCheckKind = 'typecheck' | 'test'
+import {
+  compareGoldenReports,
+  loadGoldenSuite,
+  runGoldenSuite,
+  type GoldenSuiteDelta,
+  type GoldenSuiteReport,
+} from './golden-suite.js'
+
+export type VariantCheckKind = 'typecheck' | 'test' | 'golden'
 
 export interface EvaluationProfile {
   name: string
@@ -141,6 +149,8 @@ export interface VariantMeasurement {
   profile?: string
   profilePassed?: boolean
   behavioralScore?: number
+  goldenReport?: GoldenSuiteReport
+  goldenDelta?: GoldenSuiteDelta
 }
 
 export interface VariantMeasureOptions {
@@ -153,6 +163,8 @@ export interface VariantMeasureOptions {
   checks?: VariantCheckKind[]
   /** Optional improvement/engine category selecting an EvaluationProfile. */
   profile?: string
+  /** Optional baseline golden report for regression delta gating via compareGoldenReports(). */
+  baselineGoldenReport?: GoldenSuiteReport
 }
 
 interface CheckSpec {
@@ -268,6 +280,26 @@ export async function measureVariant(
   const t0 = Date.now()
 
   const results: VariantCheck[] = []
+  let goldenReport: GoldenSuiteReport | undefined
+  let goldenDelta: GoldenSuiteDelta | undefined
+  const recordGoldenCheck = (suite: NonNullable<ReturnType<typeof loadGoldenSuite>>) => {
+    goldenReport = runGoldenSuite(suite, dir)
+    if (opts.baselineGoldenReport) {
+      goldenDelta = compareGoldenReports(opts.baselineGoldenReport, goldenReport)
+    }
+    const regressed = goldenDelta?.regressedCases ?? []
+    const passedGolden = goldenReport.failed === 0 && regressed.length === 0
+    const detail =
+      regressed.length > 0
+        ? `${goldenReport.passed}/${goldenReport.total} golden cases passed (${regressed.length} regressed vs baseline: ${regressed.slice(0, 3).join(', ')})`
+        : `${goldenReport.passed}/${goldenReport.total} golden cases passed`
+    results.push({
+      name: 'golden',
+      outcome: passedGolden ? 'pass' : 'fail',
+      latencyMs: goldenReport.totalDurationMs,
+      detail,
+    })
+  }
   for (const name of wanted) {
     if (name === 'typecheck') {
       const tsc = resolveTsc(dir)
@@ -309,6 +341,27 @@ export async function measureVariant(
       results.push(await run({ name: 'test', cmd: 'bun', args: testArgs }, dir, timeoutMs))
       continue
     }
+    if (name === 'golden') {
+      const suite = loadGoldenSuite(dir)
+      if (!suite || suite.cases.length === 0) {
+        results.push({
+          name: 'golden',
+          outcome: 'skipped',
+          latencyMs: 0,
+          detail: 'no .mira/golden-suite.json found in variant tree',
+        })
+        continue
+      }
+      recordGoldenCheck(suite)
+      continue
+    }
+  }
+
+  if (!wanted.includes('golden')) {
+    const suite = loadGoldenSuite(dir)
+    if (suite && suite.cases.length > 0) {
+      recordGoldenCheck(suite)
+    }
   }
 
   // No check produced a verdict → no measurement (never invent one).
@@ -344,6 +397,8 @@ export async function measureVariant(
           behavioralScore,
         }
       : {}),
+    ...(goldenReport ? { goldenReport } : {}),
+    ...(goldenDelta ? { goldenDelta } : {}),
   }
 }
 
@@ -358,6 +413,7 @@ export function measurementToJson(m: VariantMeasurement): JsonValue {
     ...(m.profile !== undefined ? { profile: m.profile } : {}),
     ...(m.profilePassed !== undefined ? { profilePassed: m.profilePassed } : {}),
     ...(m.behavioralScore !== undefined ? { behavioralScore: m.behavioralScore } : {}),
+    ...(m.goldenDelta !== undefined ? { goldenDelta: m.goldenDelta } : {}),
     source: 'variant-tree-execution',
   } as unknown as JsonValue
 }

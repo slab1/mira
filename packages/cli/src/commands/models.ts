@@ -22,6 +22,24 @@ interface CatalogEntry {
   recommendedModelId: string
 }
 
+interface DetectedOnDiskModel {
+  name: string
+  format: string
+  source: string
+  family: string
+  sizeBytes: number | null
+  quant?: string
+  suggestedRuntime: string
+}
+
+interface ScanSourceSummary {
+  source: string
+  label: string
+  origin: 'default' | 'env' | 'config'
+  exists: boolean
+  modelCount: number
+}
+
 interface CatalogResponse {
   ok: boolean
   hardware: {
@@ -31,8 +49,50 @@ interface CatalogResponse {
     modelsDirLabel: string
   }
   catalog: CatalogEntry[]
+  onDiskModels?: DetectedOnDiskModel[]
+  installedRuntimes?: Array<{ id: string; bin: string; installed: boolean }>
+  scanSources?: ScanSourceSummary[]
   slotBindings?: Record<string, string>
   slotPolicies?: Record<string, string>
+}
+
+const VALUE_FLAGS = new Set([
+  'for',
+  'policy',
+  'method',
+  'purpose',
+  'source',
+  'id',
+  'slot',
+  'model',
+  'path',
+  'api-url',
+  'token',
+  'workspace',
+  'cwd',
+])
+
+function extractPositionals(argv: string[] = Bun.argv): string[] {
+  const args = argv.slice(3)
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a.startsWith('--')) {
+      const key = a.slice(2)
+      if (VALUE_FLAGS.has(key) && args[i + 1] && !args[i + 1]!.startsWith('-')) {
+        i++
+      }
+      continue
+    }
+    if (a.startsWith('-') && a.length === 2) {
+      if (args[i + 1] && !args[i + 1]!.startsWith('-')) {
+        i++
+      }
+      continue
+    }
+    out.push(a)
+  }
+  return out
 }
 
 interface DownloadJob {
@@ -58,7 +118,8 @@ export async function cmdModelsList(
   deps: ModelsCliDeps,
   recommendOnly = false,
 ): Promise<void> {
-  const res = await deps.apiFetch('/models/offline/catalog')
+  const refresh = opts.refresh === true ? '?refresh=1' : ''
+  const res = await deps.apiFetch(`/models/offline/catalog${refresh}`)
   if (!res.ok) {
     console.error(`models list failed: ${res.status} ${await res.text()}`)
     process.exit(1)
@@ -101,13 +162,33 @@ export async function cmdModelsList(
       console.log(`  ${slot.padEnd(10)} -> ${modelId} (policy: ${pol})`)
     }
   }
+  const onDisk = data.onDiskModels ?? []
+  if (!recommendOnly && onDisk.length > 0) {
+    console.log('\nDetected on-disk models:')
+    for (const m of onDisk) {
+      const size = m.sizeBytes !== null ? `  ${formatSize(m.sizeBytes)}` : ''
+      const quant = m.quant ? `  ${m.quant}` : ''
+      console.log(
+        `  ${m.name}  [${m.format}]  source:${m.source}  family:${m.family}${quant}${size}  runtime:${m.suggestedRuntime}`,
+      )
+    }
+  }
+  const activeSources = (data.scanSources ?? []).filter((s) => s.exists || s.origin !== 'default')
+  if (!recommendOnly && activeSources.length > 0) {
+    console.log('\nScanned host locations:')
+    for (const s of activeSources) {
+      console.log(
+        `  ${s.label.padEnd(38)}  [${s.origin}]  ${s.exists ? `${s.modelCount} model(s)` : 'missing'}`,
+      )
+    }
+  }
 }
 
 export async function cmdModelsPull(
   opts: Record<string, string | boolean>,
   deps: ModelsCliDeps,
 ): Promise<void> {
-  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const positional = extractPositionals()
   const rawId = String(opts.id ?? positional[1] ?? positional[0] ?? '').trim()
   const catalogId = rawId === 'pull' || rawId === 'download' ? String(positional[1] ?? '').trim() : rawId
   if (!catalogId) {
@@ -176,7 +257,7 @@ export async function cmdModelsAssign(
   opts: Record<string, string | boolean>,
   deps: ModelsCliDeps,
 ): Promise<void> {
-  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const positional = extractPositionals()
   // positional[0] is 'assign', positional[1] is slot, positional[2] is model
   const slot = String(opts.slot ?? positional[1] ?? '').trim()
   const rawModel = opts.reset ? null : opts.model !== undefined ? String(opts.model) : positional[2]
@@ -222,7 +303,7 @@ export async function cmdModelsRemove(
   opts: Record<string, string | boolean>,
   deps: ModelsCliDeps,
 ): Promise<void> {
-  const positional = Bun.argv.slice(3).filter((a) => !a.startsWith('-'))
+  const positional = extractPositionals()
   const rawId = String(opts.id ?? positional[1] ?? '').trim()
   const id = rawId === 'remove' || rawId === 'rm' || rawId === 'delete' ? String(positional[2] ?? '').trim() : rawId
   if (!id) {
@@ -238,4 +319,103 @@ export async function cmdModelsRemove(
     process.exit(1)
   }
   console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+export async function cmdModelsPaths(
+  opts: Record<string, string | boolean>,
+  deps: ModelsCliDeps,
+): Promise<void> {
+  const positional = extractPositionals()
+  // positional[0] = 'paths'|'dirs', positional[1] = action ('add'|'remove'|'rm'|'list'), positional[2] = path
+  const rawAction = String(positional[1] ?? 'list').trim().toLowerCase()
+  const action =
+    rawAction === 'add' || rawAction === 'remove' || rawAction === 'rm' || rawAction === 'delete'
+      ? rawAction
+      : 'list'
+  const targetPath = String(opts.path ?? positional[2] ?? '').trim()
+
+  if (action === 'add') {
+    if (!targetPath) {
+      console.error('models paths add requires <dir> — e.g. mira models paths add ~/ai/models')
+      process.exit(1)
+    }
+    const res = await deps.apiFetch('/models/offline/paths', {
+      method: 'POST',
+      body: JSON.stringify({ path: targetPath }),
+    })
+    if (!res.ok) {
+      console.error(`models paths add failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as {
+      modelDirs: string[]
+      onDiskModels: DetectedOnDiskModel[]
+      scanSources: ScanSourceSummary[]
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    console.log(`Added scan path. Custom paths: ${data.modelDirs.length} · Detected models: ${data.onDiskModels.length}`)
+    for (const d of data.modelDirs) console.log(`  ${d}`)
+    return
+  }
+
+  if (action === 'remove' || action === 'rm' || action === 'delete') {
+    if (!targetPath) {
+      console.error('models paths remove requires <dir>')
+      process.exit(1)
+    }
+    const res = await deps.apiFetch(
+      `/models/offline/paths?path=${encodeURIComponent(targetPath)}`,
+      { method: 'DELETE' },
+    )
+    if (!res.ok) {
+      console.error(`models paths remove failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as {
+      removed: boolean
+      modelDirs: string[]
+      onDiskModels: DetectedOnDiskModel[]
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    console.log(
+      `${data.removed ? 'Removed' : 'Not found in'} custom scan paths. Remaining: ${data.modelDirs.length} · Detected models: ${data.onDiskModels.length}`,
+    )
+    return
+  }
+
+  const refresh = opts.refresh === true ? '?refresh=1' : ''
+  const res = await deps.apiFetch(`/models/offline/paths${refresh}`)
+  if (!res.ok) {
+    console.error(`models paths failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    modelDirs: string[]
+    scanSources: ScanSourceSummary[]
+    onDiskModels: DetectedOnDiskModel[]
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  console.log(`Custom model scan paths (${data.modelDirs.length}):`)
+  if (data.modelDirs.length === 0) {
+    console.log('  (none configured — use `mira models paths add <dir>`)')
+  } else {
+    for (const d of data.modelDirs) console.log(`  ${d}`)
+  }
+  console.log(`\nScanned host locations (${data.scanSources.length}):`)
+  for (const s of data.scanSources) {
+    if (!s.exists && s.origin === 'default') continue
+    console.log(
+      `  ${s.label.padEnd(38)}  [${s.origin}]  ${s.exists ? `${s.modelCount} model(s)` : 'missing'}`,
+    )
+  }
+  console.log(`\nTotal detected on-disk models: ${data.onDiskModels.length}`)
 }

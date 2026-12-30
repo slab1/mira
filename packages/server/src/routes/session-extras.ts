@@ -664,7 +664,9 @@ export function mountSessionExtrasRoutes(
     if (!(await deps.authorizedSession(id, c))) return c.json({ error: 'not found' }, 404)
     try {
       const outcome = body.messageID
-        ? await revertToMessage(db, id, body.messageID)
+        ? await revertToMessage(db, id, body.messageID, {
+            filesOnly: body.filesOnly === true,
+          })
         : await revertLast(db, id)
       const reverted = outcome.reverted.filter(Boolean)
       bus.publish({

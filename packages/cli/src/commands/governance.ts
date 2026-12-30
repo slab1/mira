@@ -21,6 +21,8 @@ const BOOLEAN_FLAGS = new Set([
   '--json',
   '--all',
   '--offline',
+  '--replay',
+  '--force',
   '--help',
   '-h',
   '--version',
@@ -282,4 +284,156 @@ export async function cmdL5Revoke(
     process.exit(1)
   }
   console.log(JSON.stringify(await res.json(), null, 2))
+}
+
+export async function cmdEvolutionRoi(
+  opts: Record<string, string | boolean>,
+  deps: GovernanceCommandDeps,
+): Promise<void> {
+  const days = typeof opts.days === 'string' && opts.days.trim() ? Number(opts.days) : 30
+  const windowDays = Number.isFinite(days) && days > 0 ? Math.round(days) : 30
+  const res = await deps.apiFetch(`/evolution/roi?windowDays=${windowDays}`)
+  if (!res.ok) {
+    console.error(`evolution roi failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    ok: boolean
+    roi: {
+      totalCycles: number
+      promoted: number
+      rejected: number
+      rolledBack: number
+      blocked: number
+      inProgress: number
+      successRate: number | null
+      rollbackRate: number | null
+      avgTimeToPromoteMs: number | null
+      recentWindowDays: number
+      recentCycles: number
+    }
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  const r = data.roi
+  const succ = r.successRate !== null ? `${Math.round(r.successRate * 100)}%` : 'n/a'
+  const roll = r.rollbackRate !== null ? `${Math.round(r.rollbackRate * 100)}%` : 'n/a'
+  console.log(
+    `Evolution ROI (${r.recentWindowDays}d): cycles=${r.totalCycles} (recent=${r.recentCycles}) promoted=${r.promoted} rejected=${r.rejected} rolledBack=${r.rolledBack} blocked=${r.blocked} successRate=${succ} rollbackRate=${roll}`,
+  )
+}
+
+export async function cmdEvolutionDrift(
+  opts: Record<string, string | boolean>,
+  deps: GovernanceCommandDeps,
+): Promise<void> {
+  if (opts.replay || opts.force) {
+    const res = await deps.apiFetch('/evolution/drift/replay', {
+      method: 'POST',
+      body: JSON.stringify({ force: Boolean(opts.force) }),
+    })
+    if (!res.ok) {
+      console.error(`evolution drift replay failed: ${res.status} ${await res.text()}`)
+      process.exit(1)
+    }
+    const data = (await res.json()) as {
+      ok: boolean
+      report: {
+        currentFingerprint: string
+        drifted: number
+        clean: number
+        regressed: number
+      }
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(data, null, 2))
+      return
+    }
+    console.log(
+      `Drift replay (${data.report.currentFingerprint}): checked=${data.report.drifted} clean=${data.report.clean} regressed=${data.report.regressed}`,
+    )
+    return
+  }
+
+  const res = await deps.apiFetch('/evolution/drift')
+  if (!res.ok) {
+    console.error(`evolution drift failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    ok: boolean
+    total: number
+    regressed: number
+    entries: Array<{
+      signatureHash: string
+      lastStatus: string
+      targetFile: string | null
+      failure: string
+    }>
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  console.log(`Drift registry: ${data.total} tracked (${data.regressed} regressed)`)
+  for (const e of data.entries.slice(0, 20)) {
+    console.log(`  ${e.signatureHash}  [${e.lastStatus}]  ${e.targetFile ?? '-'}  ${e.failure}`)
+  }
+}
+
+export async function cmdEvolutionPruning(
+  opts: Record<string, string | boolean>,
+  deps: GovernanceCommandDeps,
+): Promise<void> {
+  const days = typeof opts.days === 'string' && opts.days.trim() ? Number(opts.days) : 45
+  const staleDays = Number.isFinite(days) && days > 0 ? Math.round(days) : 45
+  const res = await deps.apiFetch(`/evolution/pruning?staleDays=${staleDays}`)
+  if (!res.ok) {
+    console.error(`evolution pruning failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const data = (await res.json()) as {
+    ok: boolean
+    count: number
+    staleDays: number
+    candidates: Array<{
+      id: string
+      kind: string
+      reason: string
+      failureRate: number
+      recommendation: string
+    }>
+  }
+  if (opts.json) {
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  if (data.candidates.length === 0) {
+    console.log(`No pruning candidates found (staleDays=${data.staleDays})`)
+    return
+  }
+  for (const c of data.candidates) {
+    console.log(
+      `${c.id}  [${c.kind}]  reason=${c.reason}  failRate=${Math.round(c.failureRate * 100)}%  -> ${c.recommendation}`,
+    )
+  }
+}
+
+export async function cmdEvolutionDpo(
+  opts: Record<string, string | boolean>,
+  deps: GovernanceCommandDeps,
+): Promise<void> {
+  const limitRaw = typeof opts.limit === 'string' && opts.limit.trim() ? Number(opts.limit) : 500
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(1000, Math.round(limitRaw)) : 500
+  const res = await deps.apiFetch(`/admin/training/dpo?limit=${limit}`)
+  if (!res.ok) {
+    console.error(`evolution dpo failed: ${res.status} ${await res.text()}`)
+    process.exit(1)
+  }
+  const text = await res.text()
+  if (text.trim()) {
+    console.log(text.trimEnd())
+  }
 }

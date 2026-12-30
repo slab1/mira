@@ -965,7 +965,23 @@ export default function App() {
                   })
                 }
                 onDelete={(id) => void store.deleteSession(id)}
-                onRewind={(messageID) => void store.undoLast(messageID)}
+                onRewind={(messageID) => {
+                  const target = store.state.messages.find((m) => m.id === messageID)
+                  const restoredText =
+                    target?.role === 'user'
+                      ? (target.parts ?? [])
+                          .filter((p) => p.type === 'text' && typeof p.text === 'string')
+                          .map((p) => p.text ?? '')
+                          .join('\n')
+                          .trim()
+                      : ''
+                  void store.undoLast(messageID).then((out) => {
+                    if (out && restoredText) {
+                      store.setInput(restoredText)
+                      inputRef?.focus()
+                    }
+                  })
+                }}
                 focusGroup={focusMgr.active()}
                 onFocusGroupChange={focusMgr.setActive}
               />

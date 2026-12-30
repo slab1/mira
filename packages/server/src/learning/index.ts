@@ -135,7 +135,7 @@ export interface LearningSystem {
  */
 export function createLearningSystem(deps: LearningSystemDeps = {}): LearningSystem {
   const repoRoot = resolveMiraRepoRoot(deps.rootDir)
-  const knowledge = new KnowledgeBase({ bus: deps.bus, db: deps.db })
+  const knowledge = new KnowledgeBase({ bus: deps.bus, db: deps.db, useCapabilityEmbedder: true })
 
   // G-35: Wire SQLite KnowledgeBase and file-based MemoryController together so
   // writes to either system are mirrored to the other, and reads can search both.

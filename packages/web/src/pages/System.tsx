@@ -86,6 +86,17 @@ function formatBytes(bytes: number | null | undefined): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`
 }
 
+function formatCapabilityNote(note: string | undefined): string | null {
+  if (!note) return null
+  return note
+    .replaceAll('saved-model-blocked-by-local-only', 'saved model blocked by local-only policy')
+    .replaceAll('saved-config-missing-key', 'saved model missing API key')
+    .replaceAll('saved-config-circuit-open', 'saved provider circuit open')
+    .replaceAll('local-runtime-unreachable', 'local runtime not running')
+    .replaceAll('saved-model-not-installed', 'saved model not installed')
+    .replaceAll('explicit-override-missing-key', 'env override missing API key')
+}
+
 export default function SystemPage() {
   const [health, setHealth] = createSignal<HealthStatus | null>(null)
   const [config, setConfig] = createSignal<SystemConfig | null>(null)
@@ -99,6 +110,9 @@ export default function SystemPage() {
   const [selectedPurposeByModel, setSelectedPurposeByModel] = createSignal<Record<string, CapabilitySlotKey>>({})
   const [busySlot, setBusySlot] = createSignal<string | null>(null)
   const [busyCatalogId, setBusyCatalogId] = createSignal<string | null>(null)
+  const [modelDirs, setModelDirs] = createSignal<string[]>([])
+  const [newModelPath, setNewModelPath] = createSignal('')
+  const [busyPaths, setBusyPaths] = createSignal(false)
   const [actionMessage, setActionMessage] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [state, setState] = createSignal<OperationalState>('loading')
@@ -114,10 +128,21 @@ export default function SystemPage() {
 
   const refreshDownloadsAndCatalog = async () => {
     try {
-      const dlRes = await api.getOfflineDownloads()
       const current = offlineCatalog()
+      const prevActiveIds = new Set(
+        (current?.downloads ?? [])
+          .filter((d) => d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying')
+          .map((d) => d.id),
+      )
+      const dlRes = await api.getOfflineDownloads()
       if (current && Array.isArray(dlRes.downloads)) {
         setOfflineCatalog({ ...current, downloads: dlRes.downloads })
+      }
+      const newlyFailed = dlRes.downloads.find(
+        (d) => prevActiveIds.has(d.id) && d.status === 'failed',
+      )
+      if (newlyFailed) {
+        setError(`${newlyFailed.modelName}: ${newlyFailed.error || newlyFailed.detail || 'Download failed'}`)
       }
       const hasActive = dlRes.downloads.some(
         (d) => d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying',
@@ -213,6 +238,12 @@ export default function SystemPage() {
         setOfflineCatalog(catRes)
         ensureDownloadPolling(catRes.downloads ?? [])
       }
+      api
+        .getOfflineModelPaths(false)
+        .then((res) => {
+          if (res?.ok && Array.isArray(res.modelDirs)) setModelDirs(res.modelDirs)
+        })
+        .catch(() => {})
       if (Array.isArray(engRes?.engines)) setEngines(engRes.engines)
       const healthMap = healthRes?.health
       if (healthMap && typeof healthMap === 'object' && !Array.isArray(healthMap)) {
@@ -230,6 +261,58 @@ export default function SystemPage() {
     } catch (e) {
       setError(String(e))
       setState('error')
+    }
+  }
+
+  const handleRescanOfflineModels = async () => {
+    setBusyPaths(true)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const [catRes, capRes, pathsRes] = await Promise.all([
+        api.getOfflineCatalog(true),
+        api.getGatewayCapabilities().catch(() => null),
+        api.getOfflineModelPaths(true).catch(() => null),
+      ])
+      if (catRes?.ok) setOfflineCatalog(catRes)
+      if (capRes?.slots) setCapabilities(capRes)
+      if (pathsRes?.ok && Array.isArray(pathsRes.modelDirs)) setModelDirs(pathsRes.modelDirs)
+      setActionMessage(`Rescanned host: ${catRes.onDiskModels?.length ?? 0} on-disk model(s) detected.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyPaths(false)
+    }
+  }
+
+  const handleAddModelPath = async () => {
+    const p = newModelPath().trim()
+    if (!p) return
+    setBusyPaths(true)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.addOfflineModelPath(p)
+      setModelDirs(res.modelDirs)
+      setNewModelPath('')
+      await handleRescanOfflineModels()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusyPaths(false)
+    }
+  }
+
+  const handleRemoveModelPath = async (p: string) => {
+    setBusyPaths(true)
+    setActionMessage(null)
+    setError(null)
+    try {
+      const res = await api.removeOfflineModelPath(p)
+      setModelDirs(res.modelDirs)
+      await handleRescanOfflineModels()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusyPaths(false)
     }
   }
 
@@ -350,6 +433,10 @@ export default function SystemPage() {
       if (item.installed) {
         push(item.recommendedModelId, `${item.recommendedModelId} (${item.name})`)
       }
+    }
+    for (const disk of cat?.onDiskModels ?? []) {
+      const id = `${disk.suggestedRuntime}/${disk.name}`
+      push(id, `${id} (on disk · ${disk.format})`)
     }
     for (const slot of Object.values(capabilities()?.slots ?? {})) {
       if (slot.savedModel) push(slot.savedModel, `${slot.savedModel} (saved)`)
@@ -569,6 +656,9 @@ export default function SystemPage() {
                                   <Show when={slot().savedModel}>
                                     {' '}· Saved: {slot().savedModel}
                                   </Show>
+                                  <Show when={slot().savedModel && slot().note}>
+                                    {' '}· {formatCapabilityNote(slot().note)}
+                                  </Show>
                                 </div>
                               </div>
                               <div
@@ -681,6 +771,8 @@ export default function SystemPage() {
                   d.catalogId === catalogId &&
                   (d.status === 'queued' || d.status === 'downloading' || d.status === 'verifying'),
               )
+            const latestJobFor = (catalogId: string) =>
+              (cat().downloads ?? []).find((d) => d.catalogId === catalogId)
             const filteredCatalog = () => {
               const f = purposeFilter()
               if (f === 'all') return cat().catalog
@@ -739,6 +831,7 @@ export default function SystemPage() {
                 <For each={filteredCatalog()}>
                   {(model) => {
                     const activeJob = () => activeJobFor(model.id)
+                    const latestJob = () => latestJobFor(model.id)
                     const chosenPurpose = () =>
                       selectedPurposeByModel()[model.id] ?? model.primaryPurpose
                     return (
@@ -961,10 +1054,187 @@ export default function SystemPage() {
                             </div>
                           )}
                         </Show>
+                        <Show when={!model.installed && !activeJob() && latestJob()?.status === 'failed'}>
+                          <div
+                            style={{
+                              'font-size': 'var(--fs-xs)',
+                              color: 'var(--danger)',
+                            }}
+                          >
+                            {latestJob()!.detail || latestJob()!.error || 'Download failed'}
+                          </div>
+                        </Show>
                       </div>
                     )
                   }}
                 </For>
+                <Show when={(cat().onDiskModels ?? []).length > 0}>
+                  <div
+                    style={{
+                      'border-top': '1px solid var(--border)',
+                      'margin-top': '10px',
+                      'padding-top': '10px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-muted)',
+                        'margin-bottom': '6px',
+                      }}
+                    >
+                      Detected On-Disk Models ({(cat().onDiskModels ?? []).length})
+                    </div>
+                    <For each={cat().onDiskModels ?? []}>
+                      {(disk) => (
+                        <div
+                          style={{
+                            display: 'flex',
+                            'justify-content': 'space-between',
+                            'align-items': 'center',
+                            gap: '8px',
+                            'flex-wrap': 'wrap',
+                            padding: '4px 0',
+                            'font-size': 'var(--fs-xs)',
+                            color: 'var(--fg-subtle)',
+                          }}
+                        >
+                          <span style={{ color: 'var(--fg)' }}>{disk.name}</span>
+                          <span style={{ 'font-variant-numeric': 'tabular-nums' }}>
+                            {disk.format} · {disk.source} · {disk.family}
+                            {disk.quant ? ` · ${disk.quant}` : ''}
+                            {disk.sizeBytes !== null ? ` · ${formatBytes(disk.sizeBytes)}` : ''}
+                            {' '}· runtime: {disk.suggestedRuntime}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+                <div
+                  style={{
+                    'border-top': '1px solid var(--border)',
+                    'margin-top': '10px',
+                    'padding-top': '10px',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      'justify-content': 'space-between',
+                      'align-items': 'center',
+                      gap: '8px',
+                      'flex-wrap': 'wrap',
+                    }}
+                  >
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        'font-weight': '600',
+                        color: 'var(--fg-muted)',
+                      }}
+                    >
+                      Host Model Scan Paths ({modelDirs().length} custom)
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyPaths()}
+                      onClick={() => void handleRescanOfflineModels()}
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        padding: '3px 8px',
+                        'border-radius': '6px',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-elevated)',
+                        color: 'var(--fg)',
+                        cursor: busyPaths() ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {busyPaths() ? 'Scanning…' : 'Rescan Host'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
+                    <input
+                      type="text"
+                      value={newModelPath()}
+                      onInput={(e) => setNewModelPath(e.currentTarget.value)}
+                      placeholder="Add directory (e.g. ~/ai/models or /mnt/models)"
+                      style={{
+                        flex: '1',
+                        'min-width': '220px',
+                        'font-size': 'var(--fs-xs)',
+                        padding: '4px 8px',
+                        'border-radius': '6px',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-canvas)',
+                        color: 'var(--fg)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={busyPaths() || !newModelPath().trim()}
+                      onClick={() => void handleAddModelPath()}
+                      style={{
+                        'font-size': 'var(--fs-xs)',
+                        padding: '4px 10px',
+                        'border-radius': '6px',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-elevated)',
+                        color: 'var(--fg)',
+                        cursor: busyPaths() || !newModelPath().trim() ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      Add Path
+                    </button>
+                  </div>
+                  <For each={modelDirs()}>
+                    {(dir) => (
+                      <div
+                        style={{
+                          display: 'flex',
+                          'justify-content': 'space-between',
+                          'align-items': 'center',
+                          gap: '8px',
+                          'font-size': 'var(--fs-xs)',
+                          color: 'var(--fg-subtle)',
+                        }}
+                      >
+                        <code style={{ color: 'var(--fg)' }}>{dir}</code>
+                        <button
+                          type="button"
+                          disabled={busyPaths()}
+                          onClick={() => void handleRemoveModelPath(dir)}
+                          style={{
+                            'font-size': 'var(--fs-xs)',
+                            padding: '2px 7px',
+                            'border-radius': '5px',
+                            border: '1px solid var(--border)',
+                            background: 'transparent',
+                            color: 'var(--fg-muted)',
+                            cursor: busyPaths() ? 'wait' : 'pointer',
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                  <Show
+                    when={(cat().scanSources ?? []).some((s) => s.exists || s.origin !== 'default')}
+                  >
+                    <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+                      Scanned:{' '}
+                      {(cat().scanSources ?? [])
+                        .filter((s) => s.exists || s.origin !== 'default')
+                        .map((s) => `${s.label} (${s.exists ? `${s.modelCount}` : 'missing'})`)
+                        .join(' · ')}
+                    </div>
+                  </Show>
+                </div>
               </Card>
             )
           }}

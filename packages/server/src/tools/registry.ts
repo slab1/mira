@@ -139,13 +139,13 @@ function coerceToolArgs(rawArgs: JsonValue, issues: readonly z.ZodIssue[]): Json
         validWalk = false
         break
       }
-      const next = (target as Record<string | number, JsonValue>)[seg]
+      const next: JsonValue = (target as Record<string | number, JsonValue>)[seg]
       if (Array.isArray(next)) {
-        const copy = [...next]
+        const copy: JsonValue[] = [...next]
         ;(target as Record<string | number, JsonValue>)[seg] = copy
         target = copy
       } else if (next && typeof next === 'object') {
-        const copy = { ...(next as Record<string, JsonValue>) }
+        const copy: Record<string, JsonValue> = { ...(next as Record<string, JsonValue>) }
         ;(target as Record<string | number, JsonValue>)[seg] = copy
         target = copy
       } else {

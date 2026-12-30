@@ -35,6 +35,8 @@ import type { KnowledgeBase } from './knowledge.js'
 import type { MiraDB } from '../storage/db.js'
 import type { JsonValue } from '../types/index.js'
 import type { PatchingEngine } from '../patching/index.js'
+import { FailureReplayRegistry } from '../evolution/drift-replay.js'
+import { findPruningCandidates, type AssetUsageRecord } from '../evolution/roi-analytics.js'
 
 /** Phase 5 ops hygiene: consecutive zero-insight cycles before one HIGH finding. */
 const ZERO_RESULT_STREAK_THRESHOLD = 3
@@ -621,8 +623,41 @@ export class LearningScheduler {
       const recentInsights = await this.collectRecentInsights()
       const analysis = await this.deps.usage.analyze().catch(() => null)
       const result = await this.deps.improvement.runCycle(recentInsights, analysis)
+      let driftSummary: { tracked: number; regressed: number } | undefined
+      let pruningCount = 0
+      if (this.deps.db?.sqlite) {
+        try {
+          const replays = new FailureReplayRegistry(this.deps.db).list(200)
+          driftSummary = {
+            tracked: replays.length,
+            regressed: replays.filter((r) => r.lastStatus === 'regressed').length,
+          }
+          const rows = this.deps.db.sqlite
+            .prepare(
+              `SELECT candidate_id, COUNT(*) AS uses,
+                 SUM(CASE WHEN state IN ('REJECTED','ROLLED_BACK','BLOCKED') THEN 1 ELSE 0 END) AS failures,
+                 MAX(updated_at) AS last_used
+               FROM evolution_cycles
+               GROUP BY candidate_id`,
+            )
+            .all() as Array<{ candidate_id: string; uses: number; failures: number; last_used: number | null }>
+          const assets: AssetUsageRecord[] = rows.map((r) => ({
+            id: r.candidate_id,
+            kind: r.candidate_id === 'playbook' ? 'playbook' : 'skill',
+            uses: Number(r.uses) || 0,
+            failures: Number(r.failures) || 0,
+            lastUsedAt: r.last_used ?? null,
+          }))
+          pruningCount = findPruningCandidates(assets).length
+        } catch {}
+      }
       this.lastRun.improvement = Date.now()
-      this.lastResult['improvement'] = toJsonValue({ ...result, at: this.lastRun.improvement })
+      this.lastResult['improvement'] = toJsonValue({
+        ...result,
+        ...(driftSummary ? { driftSummary } : {}),
+        pruningCandidates: pruningCount,
+        at: this.lastRun.improvement,
+      })
       this.publish('improvement', toJsonValue(result))
       // Phase 5 telemetry: duration + input-insight count (+ gateway token stats)
       this.recordCycleTelemetry('improvement', startedAt, recentInsights.length)

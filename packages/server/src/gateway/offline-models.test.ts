@@ -162,6 +162,105 @@ describe('scanOfflineModelFiles', () => {
       suggestedRuntime: 'lmstudio',
     })
   })
+
+  test('respects OLLAMA_MODELS and HF_HUB_CACHE environment overrides', () => {
+    const root = makeTempDir()
+    const ollamaDir = join(root, 'ollama-models')
+    const hfDir = join(root, 'hf-hub')
+
+    const customManifest = join(
+      ollamaDir,
+      'manifests',
+      'registry.ollama.ai',
+      'library',
+      'qwen3',
+      '8b',
+    )
+    mkdirSync(join(customManifest, '..'), { recursive: true })
+    writeFileSync(customManifest, '{}')
+    mkdirSync(join(hfDir, 'models--Qwen--Qwen2.5-3B-Instruct-GGUF'), { recursive: true })
+
+    const models = scanOfflineModelFiles({
+      cwd: join(root, 'empty-cwd'),
+      homeDir: join(root, 'empty-home'),
+      env: { OLLAMA_MODELS: ollamaDir, HF_HUB_CACHE: hfDir },
+    })
+    const byName = Object.fromEntries(models.map((m) => [m.name, m]))
+    expect(byName['qwen3:8b']).toMatchObject({ source: 'ollama', format: 'ollama-manifest' })
+    expect(byName['Qwen/Qwen2.5-3B-Instruct-GGUF']).toMatchObject({
+      source: 'huggingface',
+      format: 'hf-repo',
+    })
+  })
+
+  test('detects models across MIRA_MODELS_DIRS, extraDirs, ~ paths, LM Studio v0.3, llama.cpp, GPT4All, and Jan without leaking host paths', () => {
+    const root = makeTempDir()
+    const home = join(root, 'home')
+    const dirA = join(root, 'disk-a')
+    const dirB = join(root, 'disk-b')
+    const customCfgDir = join(root, 'cfg-dir')
+    const directOllamaManifests = join(root, 'ollama-direct', 'manifests')
+
+    mkdirSync(dirA, { recursive: true })
+    mkdirSync(dirB, { recursive: true })
+    mkdirSync(customCfgDir, { recursive: true })
+    mkdirSync(join(home, 'ai', 'gguf'), { recursive: true })
+    mkdirSync(join(home, '.lmstudio', 'models'), { recursive: true })
+    mkdirSync(join(home, '.cache', 'llama.cpp'), { recursive: true })
+    mkdirSync(join(home, '.local', 'share', 'nomic.ai', 'GPT4All'), { recursive: true })
+    mkdirSync(join(home, 'jan', 'models'), { recursive: true })
+    mkdirSync(join(directOllamaManifests, 'registry.ollama.ai', 'library', 'mistral'), {
+      recursive: true,
+    })
+    mkdirSync(join(dirB, 'models--BAAI--bge-small-en-v1.5'), { recursive: true })
+
+    writeFileSync(join(dirA, 'model-a-Q4_K_M.gguf'), 'a')
+    writeFileSync(join(customCfgDir, 'model-cfg-Q5_K_M.gguf'), 'c')
+    writeFileSync(join(home, 'ai', 'gguf', 'model-tilde.gguf'), 't')
+    writeFileSync(join(home, '.lmstudio', 'models', 'lmstudio-v3.gguf'), 'l')
+    writeFileSync(join(home, '.cache', 'llama.cpp', 'llama-cached.gguf'), 'lc')
+    writeFileSync(join(home, '.local', 'share', 'nomic.ai', 'GPT4All', 'gpt4all-mini.gguf'), 'g')
+    writeFileSync(join(home, 'jan', 'models', 'jan-local.gguf'), 'j')
+    writeFileSync(
+      join(directOllamaManifests, 'registry.ollama.ai', 'library', 'mistral', '7b'),
+      '{}',
+    )
+
+    const inventory = detectOfflineModels({
+      cwd: join(root, 'empty-cwd'),
+      homeDir: home,
+      extraDirs: [customCfgDir, '~/ai/gguf'],
+      env: {
+        MIRA_MODELS_DIRS: `${dirA}:${dirB}`,
+        OLLAMA_MODELS: directOllamaManifests,
+      },
+      platform: 'linux',
+    })
+
+    // Neither onDiskModels nor scanSources may leak raw root path
+    expect(JSON.stringify(inventory)).not.toContain(root)
+
+    const byName = Object.fromEntries(inventory.onDiskModels.map((m) => [m.name, m]))
+    expect(byName['model-a-Q4_K_M']).toMatchObject({ source: 'env', format: 'gguf' })
+    expect(byName['BAAI/bge-small-en-v1.5']).toMatchObject({
+      source: 'env',
+      format: 'hf-repo',
+      family: 'embed',
+    })
+    expect(byName['model-cfg-Q5_K_M']).toMatchObject({ source: 'config', format: 'gguf' })
+    expect(byName['model-tilde']).toMatchObject({ source: 'config', format: 'gguf' })
+    expect(byName['lmstudio-v3']).toMatchObject({ source: 'lmstudio', suggestedRuntime: 'lmstudio' })
+    expect(byName['llama-cached']).toMatchObject({ source: 'llamacpp', format: 'gguf' })
+    expect(byName['gpt4all-mini']).toMatchObject({ source: 'gpt4all', format: 'gguf' })
+    expect(byName['jan-local']).toMatchObject({ source: 'jan', format: 'gguf' })
+    expect(byName['mistral:7b']).toMatchObject({ source: 'ollama', format: 'ollama-manifest' })
+
+    expect(Array.isArray(inventory.scanSources)).toBe(true)
+    expect(inventory.scanSources!.some((s) => s.origin === 'config' && s.modelCount === 1)).toBe(
+      true,
+    )
+    expect(inventory.scanSources!.some((s) => s.origin === 'env' && s.exists)).toBe(true)
+  })
 })
 
 describe('detectOfflineModels + describeCapabilities integration', () => {

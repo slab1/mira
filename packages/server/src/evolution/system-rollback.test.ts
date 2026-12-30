@@ -279,3 +279,49 @@ describe('SystemRollbackManager — executeRollback adapters & fail-closed check
     expect(exec.steps).toEqual([])
   })
 })
+
+describe('SystemRollbackStore — SQLite optimistic CAS & captureSchemaState', () => {
+  test('enforces optimistic CAS version increments and detects schema drift', async () => {
+    const { createDatabase } = await import('../storage/db.js')
+    const { createSqliteSystemRollbackStore, captureSchemaState } = await import('./system-rollback.js')
+
+    const db = createDatabase(':memory:')
+    const store = createSqliteSystemRollbackStore(db)
+    const entry = {
+      proposalId: 'p_cas',
+      before: snap(),
+      after: null,
+      metadata: {
+        proposalId: 'p_cas',
+        candidateVersion: null,
+        parentVersion: { model: '1.0.0' },
+        changedComponents: [],
+        changedDependencies: [],
+        changedConfig: [],
+        rollback: { strategy: 'manual' as const, steps: [], capturedAt: Date.now() },
+      },
+    }
+
+    const r1 = store.saveWithCas!(entry, 0)
+    expect(r1).toEqual({ ok: true, version: 1 })
+    // Duplicate initial insert must fail CAS and return current version
+    const rDup = store.saveWithCas!(entry, 0)
+    expect(rDup).toEqual({ ok: false, version: 1 })
+    // Correct version advances to 2
+    const r2 = store.saveWithCas!(entry, 1)
+    expect(r2).toEqual({ ok: true, version: 2 })
+    // Stale version fails
+    const rStale = store.saveWithCas!(entry, 1)
+    expect(rStale).toEqual({ ok: false, version: 2 })
+
+    const s1 = captureSchemaState(db)
+    expect(Number(s1.tables)).toBeGreaterThanOrEqual(1)
+    expect(s1.schema).toMatch(/^[a-f0-9]{16}$/)
+
+    db.sqlite.exec('CREATE TABLE schema_probe_extra (id INTEGER PRIMARY KEY)')
+    const s2 = captureSchemaState(db)
+    expect(Number(s2.tables)).toBe(Number(s1.tables) + 1)
+    expect(s2.schema).not.toBe(s1.schema)
+  })
+})
+

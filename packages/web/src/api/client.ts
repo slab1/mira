@@ -1887,7 +1887,16 @@ export type GatewayCapabilitiesResponse = {
   }>
   offlineModels: {
     installedRuntimes: Array<{ id: string; bin: string; installed: boolean }>
-    onDiskModels: Array<{ id: string; path: string; source: string }>
+    onDiskModels: Array<{
+      name: string
+      format: string
+      source: string
+      family: string
+      status: 'on-disk'
+      sizeBytes: number | null
+      quant?: string
+      suggestedRuntime: string
+    }>
     builtIn: {
       id: string
       name: string
@@ -1967,6 +1976,24 @@ export type OfflineCatalogResponse = {
     modelsDirLabel: string
   }
   catalog: OfflineCatalogModel[]
+  onDiskModels?: Array<{
+    name: string
+    format: string
+    source: string
+    family: string
+    status: 'on-disk'
+    sizeBytes: number | null
+    quant?: string
+    suggestedRuntime: string
+  }>
+  installedRuntimes?: Array<{ id: string; bin: string; installed: boolean }>
+  scanSources?: Array<{
+    source: string
+    label: string
+    origin: 'default' | 'env' | 'config'
+    exists: boolean
+    modelCount: number
+  }>
   downloads: OfflineDownloadJob[]
   slotBindings: Partial<Record<CapabilitySlotKey, string>>
   slotPolicies: Partial<Record<CapabilitySlotKey, CapabilitySlotPolicy>>
@@ -2167,12 +2194,15 @@ export const api = {
     req<{ cleared: number }>(`/session/${id}/queue`, { method: 'DELETE' }),
 
   /** File snapshot undo — revert last mutation or rewind to a message */
-  revertSession: (id: string, messageID?: string) =>
+  revertSession: (id: string, messageID?: string, opts?: { filesOnly?: boolean }) =>
     req<{ ok: boolean; reverted: number; files: string[]; messagesDeleted?: number }>(
       `/session/${id}/revert`,
       {
         method: 'POST',
-        body: JSON.stringify(messageID ? { messageID } : {}),
+        body: JSON.stringify({
+          ...(messageID ? { messageID } : {}),
+          ...(opts?.filesOnly ? { filesOnly: true } : {}),
+        }),
       },
     ),
 
@@ -2446,7 +2476,38 @@ export const api = {
       timestamp: number
     }>('/gateway/health'),
   getGatewayCapabilities: () => req<GatewayCapabilitiesResponse>('/gateway/capabilities'),
-  getOfflineCatalog: () => req<OfflineCatalogResponse>('/models/offline/catalog'),
+  getOfflineCatalog: (refresh = false) =>
+    req<OfflineCatalogResponse>(`/models/offline/catalog${refresh ? '?refresh=1' : ''}`),
+  getOfflineModelPaths: (refresh = false) =>
+    req<{
+      ok: boolean
+      modelDirs: string[]
+      scanSources: NonNullable<OfflineCatalogResponse['scanSources']>
+      onDiskModels: NonNullable<OfflineCatalogResponse['onDiskModels']>
+      installedRuntimes: NonNullable<OfflineCatalogResponse['installedRuntimes']>
+    }>(`/models/offline/paths${refresh ? '?refresh=1' : ''}`),
+  addOfflineModelPath: (path: string) =>
+    req<{
+      ok: boolean
+      modelDirs: string[]
+      scanSources: NonNullable<OfflineCatalogResponse['scanSources']>
+      onDiskModels: NonNullable<OfflineCatalogResponse['onDiskModels']>
+      installedRuntimes: NonNullable<OfflineCatalogResponse['installedRuntimes']>
+    }>('/models/offline/paths', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  removeOfflineModelPath: (path: string) =>
+    req<{
+      ok: boolean
+      removed: boolean
+      modelDirs: string[]
+      scanSources: NonNullable<OfflineCatalogResponse['scanSources']>
+      onDiskModels: NonNullable<OfflineCatalogResponse['onDiskModels']>
+      installedRuntimes: NonNullable<OfflineCatalogResponse['installedRuntimes']>
+    }>(`/models/offline/paths?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
   getOfflineDownloads: () => req<{ ok: boolean; downloads: OfflineDownloadJob[] }>('/models/offline/downloads'),
   startOfflineDownload: (body: {
     catalogId: string
@@ -3966,6 +4027,104 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     }),
+
+  getEvolutionRoi: (windowDays = 30) =>
+    req<{
+      ok: boolean
+      roi: {
+        totalCycles: number
+        promoted: number
+        rejected: number
+        rolledBack: number
+        blocked: number
+        inProgress: number
+        successRate: number | null
+        rollbackRate: number | null
+        avgTimeToPromoteMs: number | null
+        recentWindowDays: number
+        recentCycles: number
+      }
+    }>(`/evolution/roi?windowDays=${encodeURIComponent(String(windowDays))}`),
+
+  getEvolutionPruning: (staleDays = 45) =>
+    req<{
+      ok: boolean
+      count: number
+      staleDays: number
+      candidates: Array<{
+        id: string
+        kind: 'skill' | 'playbook'
+        reason: string
+        failureRate: number
+        daysSinceUse: number | null
+        recommendation: string
+      }>
+    }>(`/evolution/pruning?staleDays=${encodeURIComponent(String(staleDays))}`),
+
+  getEvolutionDrift: () =>
+    req<{
+      ok: boolean
+      total: number
+      regressed: number
+      entries: Array<{
+        signatureHash: string
+        failure: string
+        targetFile: string | null
+        lastStatus: string
+        lastDetail: string | null
+      }>
+    }>('/evolution/drift'),
+
+  replayEvolutionDrift: (opts?: { force?: boolean; model?: string; version?: string }) =>
+    req<{
+      ok: boolean
+      report: {
+        checkedAt: number
+        currentFingerprint: string
+        drifted: number
+        clean: number
+        regressed: number
+      }
+    }>('/evolution/drift/replay', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+
+  exportDpoDataset: async (limit = 500): Promise<{ exported: number }> => {
+    const res = await fetch(
+      `${baseUrl()}/admin/training/dpo?limit=${encodeURIComponent(String(limit))}`,
+      { mode: 'cors', headers: authHeaders() },
+    )
+    if (res.status === 401) {
+      clearTokenOn401()
+      throw new ApiError(401, 'unauthorized')
+    }
+    if (!res.ok) {
+      const t = await res.text().catch(() => '')
+      const parsed = parseHttpErrorBody(
+        res.status,
+        res.statusText,
+        t,
+        res.headers.get('content-type') || '',
+        'DPO export failed',
+      )
+      throw new ApiError(res.status, parsed.message, t, parsed.code)
+    }
+    const exported = Number(res.headers.get('X-Exported') ?? '0') || 0
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `mira-dpo-pairs-${Date.now()}.ndjson`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+    return { exported }
+  },
 
   // ── Online Deep Research ───────────────────────────────────────────
   researchStatus: () =>

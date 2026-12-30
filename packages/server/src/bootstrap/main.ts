@@ -1151,6 +1151,7 @@ async function main() {
       observer: evolutionObserver,
       repoRoot: miraRepoRoot,
       workspaceManager,
+      gateway,
       // Approval identity is resolved from the caller's credentials, so a body
       // field cannot claim to be an approver (section 5). resolveRole establishes
       // the approval capability itself — a viewer key must not be able to approve.

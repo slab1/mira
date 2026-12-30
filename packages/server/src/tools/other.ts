@@ -362,13 +362,18 @@ export const imageTool = {
     }
     if (!data) return { ok: false, error: 'Provide path or base64' }
 
-    const model = process.env.MIRA_VISION_MODEL ?? 'nvidia/meta/llama-3.2-90b-vision-instruct'
+    let model = process.env.MIRA_VISION_MODEL ?? 'nvidia/meta/llama-3.2-90b-vision-instruct'
     try {
       const { createGateway } = await import('../gateway/index.js')
       const { loadConfig } = await import('../config/index.js')
       const gw = createGateway(await loadConfig())
+      const cap = await gw.resolveCapability?.('vision')
+      if (cap?.available && cap.model) {
+        model = cap.model
+      }
       const out = await gw.complete({
         model,
+        slot: 'vision',
         prompt: [
           {
             type: 'text',
@@ -384,7 +389,7 @@ export const imageTool = {
         ok: false,
         model,
         error: String(e),
-        note: 'Set MIRA_VISION_MODEL to a vision-capable model your provider serves.',
+        note: 'Assign a vision slot model or set MIRA_VISION_MODEL to a vision-capable model your provider serves.',
       }
     }
   },

@@ -50,6 +50,11 @@ export type AutopilotRpc = Pick<
       | 'startCanary'
       | 'promoteCanary'
       | 'rollbackCanary'
+      | 'getEvolutionRoi'
+      | 'getEvolutionPruning'
+      | 'getEvolutionDrift'
+      | 'replayEvolutionDrift'
+      | 'exportDpoDataset'
     >
   >
 
@@ -298,11 +303,37 @@ export function createAutopilotController(client: AutopilotRpc = rpc) {
   const [startingCanary, setStartingCanary] = createSignal(false)
   const [benchmarkingId, setBenchmarkingId] = createSignal<string | null>(null)
 
+  const [evolutionRoi, setEvolutionRoi] = createSignal<{
+    totalCycles: number
+    promoted: number
+    rolledBack: number
+    successRate: number | null
+  } | null>(null)
+  const [pruningCount, setPruningCount] = createSignal(0)
+  const [driftStatus, setDriftStatus] = createSignal<{ total: number; regressed: number } | null>(null)
+  const [replayingDrift, setReplayingDrift] = createSignal(false)
+  const [exportingDpo, setExportingDpo] = createSignal(false)
+
   const load = async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true)
     setError(null)
     try {
-      const [s, d, cList, p, l, aw, wlist, canList, engList, healthRes, rootWs] = await Promise.all([
+      const [
+        s,
+        d,
+        cList,
+        p,
+        l,
+        aw,
+        wlist,
+        canList,
+        engList,
+        healthRes,
+        rootWs,
+        roiRes,
+        pruneRes,
+        driftRes,
+      ] = await Promise.all([
         client.getLearningSchedulerStatus().catch(() => ({ status: 'idle' }) as SchedulerStatus),
         client.getLearningLastEvalDelta().catch(() => ({ delta: 0, sessionID: '' }) as EvalDelta),
         client.listAutopilotCycles
@@ -332,7 +363,15 @@ export function createAutopilotController(client: AutopilotRpc = rpc) {
         client.listWorkspaces
           ? client.listWorkspaces().catch(() => [] as Array<{ id: string; path: string; name?: string }>)
           : Promise.resolve([] as Array<{ id: string; path: string; name?: string }>),
+        client.getEvolutionRoi ? client.getEvolutionRoi(30).catch(() => null) : Promise.resolve(null),
+        client.getEvolutionPruning
+          ? client.getEvolutionPruning(45).catch(() => null)
+          : Promise.resolve(null),
+        client.getEvolutionDrift ? client.getEvolutionDrift().catch(() => null) : Promise.resolve(null),
       ])
+      if (roiRes?.roi) setEvolutionRoi(roiRes.roi)
+      if (pruneRes) setPruningCount(pruneRes.count ?? 0)
+      if (driftRes) setDriftStatus({ total: driftRes.total ?? 0, regressed: driftRes.regressed ?? 0 })
       setStatus(s)
       setDelta(d)
       setCycles(cList.length > 0 ? cList : (s.cycleHistory ?? []))
@@ -698,6 +737,11 @@ export function createAutopilotController(client: AutopilotRpc = rpc) {
     canaryBusyId,
     startingCanary,
     benchmarkingId,
+    evolutionRoi,
+    pruningCount,
+    driftStatus,
+    replayingDrift,
+    exportingDpo,
     load,
     triggerCycle,
     togglePause,
@@ -713,6 +757,55 @@ export function createAutopilotController(client: AutopilotRpc = rpc) {
     promoteCanary,
     rollbackCanary,
     benchmarkEngine,
+    replayDrift: async (force = false) => {
+      if (!client.replayEvolutionDrift) return null
+      setReplayingDrift(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const res = await client.replayEvolutionDrift({ force })
+        setNotice(
+          `Drift replay: ${res.report.drifted} checked (${res.report.clean} clean, ${res.report.regressed} regressed)`,
+        )
+        await load({ silent: true })
+        return res.report
+      } catch (e) {
+        setError((e as Error).message ?? 'Failed to replay drift checks')
+        return null
+      } finally {
+        setReplayingDrift(false)
+      }
+    },
+    exportDpo: async (limit = 500) => {
+      if (!client.exportDpoDataset) return null
+      setExportingDpo(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const res = await client.exportDpoDataset(limit)
+        if (typeof document !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+          const blob = new Blob([res.content], { type: 'application/x-ndjson' })
+          const url = URL.createObjectURL(blob)
+          try {
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `mira-dpo-pairs-${Date.now()}.ndjson`
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+          } finally {
+            URL.revokeObjectURL(url)
+          }
+        }
+        setNotice(`Exported ${res.exported} DPO preference pairs`)
+        return res
+      } catch (e) {
+        setError((e as Error).message ?? 'Failed to export DPO dataset')
+        return null
+      } finally {
+        setExportingDpo(false)
+      }
+    },
     handleBusEvent,
     statusLabel: () => deriveAutopilotStatusLabel(status()),
     isPaused: () => Boolean(status()?.paused || status()?.status === 'paused'),

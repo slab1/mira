@@ -89,6 +89,20 @@ import {
   type SearchCandidateInput,
   type SearchStepOptions,
 } from '../evolution/bandit.js'
+import {
+  findPruningCandidates,
+  queryEvolutionRoi,
+  type AssetUsageRecord,
+} from '../evolution/roi-analytics.js'
+import {
+  computeDriftFingerprint,
+  computeRoutingConfigHash,
+  FailureReplayRegistry,
+} from '../evolution/drift-replay.js'
+import type { DiagnosisGateway } from '../evolution/diagnosis.js'
+import { loadGoldenSuite, runGoldenSuite, type GoldenSuiteReport } from '../shadow/golden-suite.js'
+import { existsSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 
 export interface EvolutionRouteDeps {
   db: MiraDB
@@ -130,6 +144,8 @@ export interface EvolutionRouteDeps {
   systemAdapters?: SystemRollbackAdapters
   /** Repository root candidates resolve against (default canonical Mira repo root). */
   repoRoot?: string
+  /** Optional gateway for capability-slot evidence compaction and diagnosis classification. */
+  gateway?: DiagnosisGateway | null
   /** Optional WorkspaceManager for unified candidate variant isolation. */
   workspaceManager?: WorkspaceManager
   /** Require bearer authentication across mutating evolution endpoints. */
@@ -554,6 +570,7 @@ export function mountEvolutionRoutes(
       workspaceManager: deps.workspaceManager,
       repoRoot: deps.repoRoot,
       candidateSynthesizer: deps.candidateSynthesizer,
+      gateway: deps.gateway,
     })
 
   const banditSearch = (() => {
@@ -2394,6 +2411,128 @@ export function mountEvolutionRoutes(
       ...result,
       summary: lineageStore.summary(),
     })
+  })
+
+  // ── GET /evolution/roi — operational ROI metrics across evolution cycles ──
+  app.get('/evolution/roi', (c) => {
+    const windowDaysRaw = Number(c.req.query('windowDays') ?? '30')
+    const windowDays = Number.isFinite(windowDaysRaw)
+      ? Math.max(1, Math.min(365, Math.round(windowDaysRaw)))
+      : 30
+    return c.json({ ok: true, roi: queryEvolutionRoi(deps.db, { windowDays }) })
+  })
+
+  // ── GET /evolution/pruning — stale/high-failure skill & playbook audit ──
+  app.get('/evolution/pruning', (c) => {
+    const staleDaysRaw = Number(c.req.query('staleDays') ?? '45')
+    const staleDays = Number.isFinite(staleDaysRaw)
+      ? Math.max(1, Math.min(365, Math.round(staleDaysRaw)))
+      : 45
+    const assets: AssetUsageRecord[] = []
+    if (deps.db?.sqlite) {
+      try {
+        const cycleRows = deps.db.sqlite
+          .prepare(
+            `SELECT candidate_id, COUNT(*) AS uses,
+               SUM(CASE WHEN state IN ('REJECTED','ROLLED_BACK','BLOCKED') THEN 1 ELSE 0 END) AS failures,
+               MAX(updated_at) AS last_used
+             FROM evolution_cycles
+             GROUP BY candidate_id`,
+          )
+          .all() as Array<{
+          candidate_id: string
+          uses: number
+          failures: number
+          last_used: number | null
+        }>
+        for (const r of cycleRows) {
+          assets.push({
+            id: r.candidate_id,
+            kind: r.candidate_id === 'playbook' ? 'playbook' : 'skill',
+            uses: Number(r.uses) || 0,
+            failures: Number(r.failures) || 0,
+            lastUsedAt: r.last_used ?? null,
+          })
+        }
+      } catch {}
+    }
+    const candidates = findPruningCandidates(assets, { staleDays })
+    return c.json({ ok: true, count: candidates.length, staleDays, candidates })
+  })
+
+  // ── GET /evolution/drift — list tracked resolved failure replay entries ──
+  app.get('/evolution/drift', (c) => {
+    const registry = new FailureReplayRegistry(deps.db)
+    const entries = registry.list(200)
+    const regressed = entries.filter((e) => e.lastStatus === 'regressed').length
+    return c.json({ ok: true, total: entries.length, regressed, entries })
+  })
+
+  // ── POST /evolution/drift/replay — replay drifted failure signatures ──
+  app.post('/evolution/drift/replay', async (c) => {
+    const auth = enforceEvolutionAuth(c, true, 'replay drifted evolution checks')
+    if (auth instanceof Response) return auth
+    let body = null as { force?: unknown; model?: unknown; version?: unknown } | null
+    try {
+      body = (await c.req.json()) as { force?: unknown; model?: unknown; version?: unknown } | null
+    } catch {
+      body = null
+    }
+    const cfgHash = (() => {
+      try {
+        return computeRoutingConfigHash(getConfig()?.routing)
+      } catch {
+        return ''
+      }
+    })()
+    const currentFingerprint = computeDriftFingerprint({
+      model:
+        typeof body?.model === 'string' && body.model.trim()
+          ? body.model.trim()
+          : process.env.MIRA_EVOLUTION_MODEL?.trim() || 'auto',
+      configHash: cfgHash,
+      version:
+        typeof body?.version === 'string' && body.version.trim()
+          ? body.version.trim()
+          : process.env.MIRA_VERSION?.trim() || '0.0.0',
+    })
+    const repoRoot = resolve(deps.repoRoot ?? resolveMiraRepoRoot())
+    let cachedGoldenReport: GoldenSuiteReport | null | undefined
+    const getGoldenReport = (): GoldenSuiteReport | null => {
+      if (cachedGoldenReport !== undefined) return cachedGoldenReport
+      const suite = loadGoldenSuite(repoRoot)
+      cachedGoldenReport = suite && suite.cases.length > 0 ? runGoldenSuite(suite, repoRoot) : null
+      return cachedGoldenReport
+    }
+
+    const registry = new FailureReplayRegistry(deps.db)
+    const report = await registry.replayDrifted(
+      currentFingerprint,
+      async (entry) => {
+        const tf = entry.targetFile?.trim()
+        if (tf && !tf.includes('@')) {
+          const resolved = resolve(repoRoot, tf)
+          if (resolved.startsWith(repoRoot + sep) && !existsSync(resolved)) {
+            return { ok: false, detail: `targetFile missing: ${tf}` }
+          }
+        }
+        const golden = getGoldenReport()
+        if (golden && golden.failed > 0) {
+          return {
+            ok: false,
+            detail: `golden suite regressed (${golden.failed}/${golden.total} failed)`,
+          }
+        }
+        return {
+          ok: true,
+          detail: golden
+            ? `verified (${golden.passed}/${golden.total} golden cases passed)`
+            : 'target integrity verified',
+        }
+      },
+      { force: body?.force === true },
+    )
+    return c.json({ ok: true, report })
   })
 
   // Governance pipeline (patch proposals) — only when a gate was passed in;

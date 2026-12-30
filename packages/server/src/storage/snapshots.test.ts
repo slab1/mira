@@ -386,3 +386,30 @@ describe('revertSnapshot & listSnapshots ordering', () => {
     }
   })
 })
+
+describe('revertToMessage filesOnly', () => {
+  test('restores snapshots at/after boundary while preserving conversation messages', async () => {
+    const s = 's-files-only'
+    await mkSession(s)
+    const p = join(dir, 'keep-msgs.txt')
+    writeFileSync(p, 'before')
+    await db
+      .insert(db.schema.messages)
+      .values({ id: 'u1', sessionID: s, role: 'user', createdAt: 1000 })
+    await db
+      .insert(db.schema.messages)
+      .values({ id: 'a1', sessionID: s, role: 'assistant', createdAt: 2000 })
+    snapshotFile(db, { sessionID: s, messageID: 'a1', path: p })
+    writeFileSync(p, 'after-agent-edit')
+
+    const outcome = revertToMessage(db, s, 'u1', { filesOnly: true })
+    expect(outcome.reverted).toHaveLength(1)
+    expect(outcome.messagesDeleted).toBe(0)
+    expect(readFileSync(p, 'utf-8')).toBe('before')
+
+    const remaining = db.sqlite
+      .prepare(`SELECT id FROM messages WHERE session_id = ? ORDER BY created_at`)
+      .all(s) as Array<{ id: string }>
+    expect(remaining.map((r) => r.id)).toEqual(['u1', 'a1'])
+  })
+})

@@ -227,3 +227,45 @@ function truncateJson(v: JsonValue, maxChars: number): JsonValue {
     return String(v).slice(0, maxChars) as unknown as JsonValue
   }
 }
+
+export async function summarizeEvidenceWithCapability(
+  evidence: JsonValue,
+  gateway?: {
+    complete(opts: {
+      model: string
+      slot?: 'compact' | 'classify' | 'reasoning' | 'chat' | 'extract'
+      system?: string
+      prompt: string
+      maxTokens?: number
+    }): Promise<{ text: string }>
+  } | null,
+  maxChars = 4000,
+): Promise<JsonValue> {
+  let serialized = ''
+  try {
+    serialized = JSON.stringify(evidence)
+  } catch {
+    serialized = String(evidence ?? '')
+  }
+  if (serialized.length <= maxChars) return evidence
+  if (!gateway) return truncateJson(evidence, maxChars)
+  try {
+    const out = await gateway.complete({
+      model: 'auto',
+      slot: 'compact',
+      system:
+        'Compress this failure evidence into a concise factual summary preserving errors, file paths, exit codes, and counts. Do not include secrets.',
+      prompt: serialized.slice(0, 16_000),
+      maxTokens: 500,
+    })
+    const summary = (out.text ?? '').trim()
+    if (!summary) return truncateJson(evidence, maxChars)
+    return {
+      compacted: true,
+      originalChars: serialized.length,
+      summary: summary.slice(0, maxChars),
+    } as JsonValue
+  } catch {
+    return truncateJson(evidence, maxChars)
+  }
+}

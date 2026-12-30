@@ -186,7 +186,12 @@ export function revertLast(db: MiraDB, sessionID: string): RevertOutcome {
 }
 
 /** Rewind to a message boundary: revert every snapshot tied to that message or later ones. */
-export function revertToMessage(db: MiraDB, sessionID: string, messageID: string): RevertOutcome {
+export function revertToMessage(
+  db: MiraDB,
+  sessionID: string,
+  messageID: string,
+  opts?: { filesOnly?: boolean },
+): RevertOutcome {
   const sqlite = db.sqlite
   if (!sqlite) return { reverted: [], messagesDeleted: 0 }
   const target = messageBoundary(db, sessionID, messageID)
@@ -242,7 +247,7 @@ export function revertToMessage(db: MiraDB, sessionID: string, messageID: string
         restored.push(rowToSnapshot(row))
       }
     }
-    const messagesDeleted = deleteMessagesAtOrAfter(db, sessionID, target)
+    const messagesDeleted = opts?.filesOnly ? 0 : deleteMessagesAtOrAfter(db, sessionID, target)
     sqlite.exec('COMMIT')
     return { reverted: restored, messagesDeleted }
   } catch (e) {

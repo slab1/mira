@@ -96,6 +96,87 @@ export function diagnose(observed: ObservedFailure): Diagnosis {
   }
 }
 
+export interface DiagnosisGateway {
+  complete(opts: {
+    model: string
+    slot?: "classify" | "reasoning" | "compact" | "chat" | "extract"
+    system?: string
+    prompt: string
+    maxTokens?: number
+  }): Promise<{ text: string }>
+}
+
+const VALID_ENGINES = new Set<AffectedEngine>([
+  "gateway",
+  "memory",
+  "tool",
+  "session",
+  "guardrails",
+  "model",
+  "metric",
+  "unknown",
+])
+
+/**
+ * Capability-slot-backed diagnosis helper: runs fast heuristic `diagnose()`
+ * first and only invokes `slot: 'classify'` when heuristic confidence is low.
+ * Always fails soft to the deterministic heuristic diagnosis.
+ */
+export async function diagnoseWithCapability(
+  observed: ObservedFailure,
+  deps?: {
+    gateway?: DiagnosisGateway | null
+    model?: string
+    minHeuristicConfidence?: number
+  },
+): Promise<Diagnosis> {
+  const base = diagnose(observed)
+  const threshold = deps?.minHeuristicConfidence ?? 0.7
+  if (base.confidence >= threshold || !deps?.gateway) return base
+
+  const evSummary = (() => {
+    try {
+      return JSON.stringify(observed.evidence).slice(0, 1500)
+    } catch {
+      return String(observed.evidence ?? "").slice(0, 1500)
+    }
+  })()
+
+  try {
+    const res = await deps.gateway.complete({
+      model: deps.model ?? "auto",
+      slot: "classify",
+      system:
+        'Classify this failure into JSON only: {"cause":"short cause","affectedEngine":"gateway|memory|tool|session|guardrails|model|metric|unknown","confidence":0.0}.',
+      prompt: `FAILURE: ${base.failure}\nEVIDENCE: ${evSummary}`,
+      maxTokens: 200,
+    })
+    const raw = (res.text ?? "").trim()
+    const match = raw.match(/\{[\s\S]*\}/)
+    if (!match) return base
+    const parsed = JSON.parse(match[0]) as {
+      cause?: unknown
+      affectedEngine?: unknown
+      confidence?: unknown
+    }
+    const cause = typeof parsed.cause === "string" ? parsed.cause.trim().slice(0, 200) : ""
+    const engine = typeof parsed.affectedEngine === "string" ? parsed.affectedEngine.trim() : ""
+    const conf = typeof parsed.confidence === "number" ? parsed.confidence : NaN
+    if (!cause || !VALID_ENGINES.has(engine as AffectedEngine) || !Number.isFinite(conf)) {
+      return base
+    }
+    return {
+      ...base,
+      cause,
+      affectedEngine: engine as AffectedEngine,
+      confidence: Math.max(0.1, Math.min(0.95, conf)),
+      notes: "classified via capability slot (classify)",
+    }
+  } catch {
+    return base
+  }
+}
+
 export interface CausalHypothesis {
   cause: string
   confidence: number
@@ -145,9 +226,10 @@ export function investigate(
       createdAt: number
     }>
     candidateFiles?: string[]
+    baseDiagnosis?: Diagnosis
   },
 ): CausalDiagnosis {
-  const base = diagnose(observed)
+  const base = opts?.baseDiagnosis ?? diagnose(observed)
   const evStr = (() => {
     try {
       return JSON.stringify(observed.evidence)

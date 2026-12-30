@@ -95,6 +95,7 @@ export const capabilitySlotSchema = z.enum([
   'compact',
   'classify',
   'extract',
+  'vision',
 ])
 export type CapabilitySlot = z.infer<typeof capabilitySlotSchema>
 
@@ -109,6 +110,7 @@ const routingSlotsSchema = z
     compact: z.string().min(1),
     classify: z.string().min(1),
     extract: z.string().min(1),
+    vision: z.string().min(1),
   })
   .partial()
 
@@ -120,6 +122,7 @@ const routingSlotPolicySchema = z
     compact: capabilitySlotPolicySchema,
     classify: capabilitySlotPolicySchema,
     extract: capabilitySlotPolicySchema,
+    vision: capabilitySlotPolicySchema,
   })
   .partial()
 

@@ -33,7 +33,9 @@ describe('Web engineHealthHelpers', () => {
           latencyMs: 4,
           message: 'readonly check failed',
           timestamp: 100,
-          failingChecks: [{ name: 'readonly_safety', detail: 'bad bash' }],
+          failingChecks: [
+            { name: 'readonly_safety', detail: 'bad bash', remediation: 'Fix allowlist' },
+          ],
           remediation: ['Fix allowlist'],
         },
         model: {
@@ -43,7 +45,13 @@ describe('Web engineHealthHelpers', () => {
           latencyMs: 5,
           message: 'missing primary key',
           timestamp: 100,
-          failingChecks: [{ name: 'primary_credential', detail: 'none' }],
+          failingChecks: [
+            {
+              name: 'primary_credential',
+              detail: 'none',
+              remediation: 'Configure a provider API key',
+            },
+          ],
         },
       },
       [

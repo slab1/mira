@@ -66,6 +66,36 @@ describe('offline catalog hardware sizing & matching', () => {
     expect(nomic.installed).toBe(true)
     expect(nomic.assignedSlots).toEqual(['embed'])
     expect(nomic.recommendedModelId).toBe('ollama/nomic-embed-text:latest')
+
+    const ggufList = buildCatalogStatusList({
+      hardware: hw,
+      localProviders: [
+        {
+          id: 'ollama',
+          name: 'Ollama',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          status: 'local',
+          reachable: true,
+          models: [],
+        },
+      ],
+      onDiskModels: [
+        {
+          name: 'bge-small-en-v1.5-q8_0',
+          format: 'gguf',
+          source: 'home',
+          family: 'embed',
+          status: 'on-disk',
+          sizeBytes: 70_000_000,
+          quant: 'Q8_0',
+          suggestedRuntime: 'llama-server',
+        },
+      ],
+    })
+    const bge = ggufList.find((m) => m.id === 'bge-small-en-v1.5')!
+    expect(bge.installedOnDisk).toBe(true)
+    expect(bge.installedInOllama).toBe(false)
+    expect(bge.recommendedModelId).toBe('llama-server/bge-small-en-v1.5-q8_0.gguf')
   })
 })
 
@@ -142,6 +172,39 @@ describe('OfflineModelDownloader security and lifecycle', () => {
     expect(existsSync(join(modelsDir, 'bge-small-en-v1.5-q8_0.gguf.part'))).toBe(false)
   })
 
+  test('allows HuggingFace *.cdn.hf.co Xet redirect and ignores Xet CAS etag mismatch', async () => {
+    const payload = new Uint8Array([0x47, 0x47, 0x55, 0x46, 9, 8, 7, 6])
+    const expectedSha = createHash('sha256').update(payload).digest('hex')
+    const xetCasHash = '0'.repeat(64)
+    const downloader = new OfflineModelDownloader({
+      env: { MIRA_MODELS_DIR: modelsDir },
+      fetchFn: (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.startsWith('https://huggingface.co/')) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: `https://us.aws.cdn.hf.co/xet-bridge-us/repo/${xetCasHash}`,
+              'x-linked-etag': `"${expectedSha}"`,
+            },
+          })
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: {
+            'content-length': String(payload.byteLength),
+            etag: `"${xetCasHash}"`,
+          },
+        })
+      }) as unknown as typeof fetch,
+    })
+    const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+    const done = await waitForJob(downloader, job.id)
+    expect(done?.status).toBe('ready')
+    expect(done?.sha256).toBe(expectedSha)
+    expect(existsSync(join(modelsDir, 'bge-small-en-v1.5-q8_0.gguf'))).toBe(true)
+  })
+
   test('refuses overwriting symlink targets inside MIRA_MODELS_DIR', async () => {
     const outsideTarget = join(tmpdir(), `mira-outside-${Date.now()}.txt`)
     writeFileSync(outsideTarget, 'protected')
@@ -215,6 +278,12 @@ describe('OfflineModelDownloader security and lifecycle', () => {
     const del = await downloader.deleteModel({ id: 'qwen2.5-3b', source: 'ollama' })
     expect(del.removed).toBe(true)
     expect(del.clearedSlots).toEqual(['compact', 'classify'])
+
+    // Also clears slots saved without ':latest' suffix when deleting an Ollama :latest catalog tag
+    savedConfig.routing = { slots: { embed: 'ollama/nomic-embed-text' } }
+    const delNomic = await downloader.deleteModel({ id: 'nomic-embed-text', source: 'ollama' })
+    expect(delNomic.removed).toBe(true)
+    expect(delNomic.clearedSlots).toEqual(['embed'])
   })
 })
 
@@ -235,7 +304,16 @@ describe('offline model HTTP routes admin RBAC and validation', () => {
         getLocalProviders: async () => [],
       })
 
-      expect((await app.request('/models/offline/catalog', { headers: { authorization: 'Bearer op' } })).status).toBe(200)
+      const catRes = await app.request('/models/offline/catalog', {
+        headers: { authorization: 'Bearer op' },
+      })
+      expect(catRes.status).toBe(200)
+      const catBody = (await catRes.json()) as {
+        onDiskModels?: unknown[]
+        installedRuntimes?: unknown[]
+      }
+      expect(Array.isArray(catBody.onDiskModels)).toBe(true)
+      expect(Array.isArray(catBody.installedRuntimes)).toBe(true)
       expect(
         (
           await app.request('/models/offline/download', {
@@ -273,3 +351,276 @@ function unlinkIfPossible(path: string) {
     rmSync(path, { force: true })
   } catch {}
 }
+
+describe('OfflineModelDownloader Range resume, SQLite job store & custom catalog', () => {
+  test('resumes partial .gguf.part download with HTTP 206 and computes full SHA-256', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-models-resume-'))
+    try {
+      const part1 = new Uint8Array([0x47, 0x47, 0x55, 0x46])
+      const part2 = new Uint8Array([5, 6, 7, 8])
+      const full = new Uint8Array([...part1, ...part2])
+      const expectedSha = createHash('sha256').update(full).digest('hex')
+      writeFileSync(join(dir, 'bge-small-en-v1.5-q8_0.gguf.part'), part1)
+
+      let seenRange = null as string | null
+      const downloader = new OfflineModelDownloader({
+        env: { MIRA_MODELS_DIR: dir },
+        fetchFn: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const hdrs = (init?.headers ?? {}) as Record<string, string>
+          seenRange = hdrs.Range ?? null
+          return new Response(part2, {
+            status: 206,
+            headers: {
+              'content-range': `bytes ${part1.byteLength}-${full.byteLength - 1}/${full.byteLength}`,
+            },
+          })
+        }) as unknown as typeof fetch,
+      })
+
+      const job = await downloader.startDownload({ catalogId: 'bge-small-en-v1.5', method: 'gguf' })
+      const done = await waitForJob(downloader, job.id)
+      expect(seenRange).toBe(`bytes=${part1.byteLength}-`)
+      expect(done?.status).toBe('ready')
+      expect(done?.sha256).toBe(expectedSha)
+      expect(readFileSync(join(dir, 'bge-small-en-v1.5-q8_0.gguf'))).toEqual(Buffer.from(full))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('persists jobs in SQLite and marks previously in-flight jobs interrupted on restart', async () => {
+    const { createDatabase } = await import('../storage/db.js')
+    const { createSqliteOfflineDownloadJobStore } = await import('./offline-downloader.js')
+
+    const db = createDatabase(':memory:')
+    const store = createSqliteOfflineDownloadJobStore(db)
+    store.save({
+      id: 'dl_inflight_1',
+      catalogId: 'bge-small-en-v1.5',
+      modelName: 'BGE Small',
+      method: 'gguf',
+      status: 'downloading',
+      detail: 'Downloading...',
+      bytesDownloaded: 1024,
+      totalBytes: 4096,
+      progressPct: 25,
+      sha256: null,
+      assignedSlots: [],
+      assignedModelId: null,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+
+    const restarted = new OfflineModelDownloader({ jobStore: store })
+    const recovered = restarted.getJob('dl_inflight_1')
+    expect(recovered?.status).toBe('failed')
+    expect(recovered?.error).toMatch(/interrupted/i)
+  })
+
+  test('validates custom catalog entries and rejects invalid hosts, filenames, or hashes', async () => {
+    const { validateCustomCatalogEntries, findCatalogEntry } = await import('./offline-catalog.js')
+    const validSha = 'a'.repeat(64)
+    const entries = validateCustomCatalogEntries([
+      {
+        id: 'my-custom-gguf',
+        name: 'Custom Model',
+        ggufUrl: 'https://huggingface.co/org/repo/resolve/main/custom-q4_k_m.gguf',
+        ggufFilename: 'custom-q4_k_m.gguf',
+        sizeBytes: 100 * 1024 * 1024,
+        sha256: validSha,
+      },
+      {
+        id: 'evil-host',
+        name: 'Evil',
+        ggufUrl: 'https://evil.example/model.gguf',
+        ggufFilename: 'model.gguf',
+        sizeBytes: 1024,
+      },
+      {
+        id: 'bad-path',
+        name: 'Traversal',
+        ggufUrl: 'https://huggingface.co/org/repo/resolve/main/model.gguf',
+        ggufFilename: '../escape.gguf',
+        sizeBytes: 1024,
+      },
+      {
+        id: 'bad-sha',
+        name: 'BadHash',
+        ggufUrl: 'https://huggingface.co/org/repo/resolve/main/model.gguf',
+        ggufFilename: 'model.gguf',
+        sizeBytes: 1024,
+        sha256: 'not-a-sha',
+      },
+    ])
+    expect(entries).toHaveLength(1)
+    expect(entries[0].id).toBe('my-custom-gguf')
+    expect(entries[0].sha256).toBe(validSha)
+    expect(findCatalogEntry('my-custom-gguf', entries)?.ggufFilename).toBe('custom-q4_k_m.gguf')
+  })
+})
+
+describe('LocalModelRunner security invariants & HTTP route RBAC', () => {
+  test('rejects non-loopback bind host, traversal filenames, symlinks, and spawns with shell: false', async () => {
+    const { LocalModelRunner } = await import('./local-runner.js')
+    const { EventEmitter } = await import('node:events')
+    const dir = mkdtempSync(join(tmpdir(), 'mira-runner-'))
+    const outside = join(tmpdir(), `mira-runner-out-${Date.now()}.gguf`)
+    try {
+      const modelFile = 'tiny-q4_k_m.gguf'
+      writeFileSync(join(dir, modelFile), 'GGUF')
+      writeFileSync(outside, 'GGUF')
+      symlinkSync(outside, join(dir, 'link.gguf'))
+
+      let capturedOpts = null as { shell: false; stdio?: string[] } | null
+      let capturedArgs: string[] = []
+      const runner = new LocalModelRunner({
+        env: { MIRA_MODELS_DIR: dir },
+        detectBinaryFn: () => true,
+        fetchFn: (async () => new Response('ok', { status: 200 })) as unknown as typeof fetch,
+        spawnFn: (_bin, args, opts) => {
+          capturedArgs = args
+          capturedOpts = opts
+          const ee = new EventEmitter() as InstanceType<typeof EventEmitter> & {
+            pid?: number
+            exitCode: number | null
+            killed: boolean
+            kill: (sig?: NodeJS.Signals | number) => boolean
+          }
+          ee.pid = 4242
+          ee.exitCode = null
+          ee.killed = false
+          ee.kill = () => {
+            ee.killed = true
+            ee.exitCode = 0
+            ee.emit('exit', 0, 'SIGTERM')
+            return true
+          }
+          return ee
+        },
+      })
+
+      await expect(
+        runner.start({ runtime: 'llama-server', model: modelFile, host: '0.0.0.0' }),
+      ).rejects.toThrow(/non-loopback/i)
+      await expect(
+        runner.start({ runtime: 'llama-server', model: '../escape.gguf' }),
+      ).rejects.toThrow(/invalid GGUF/i)
+      await expect(
+        runner.start({ runtime: 'llama-server', model: 'link.gguf' }),
+      ).rejects.toThrow(/symlink/i)
+
+      const started = await runner.start({ runtime: 'llama-server', model: modelFile, port: 8099 })
+      expect(started.running).toBe(true)
+      expect(started.baseURL).toBe('http://127.0.0.1:8099')
+      expect(capturedOpts).toEqual({ shell: false, stdio: ['ignore', 'ignore', 'pipe'] })
+      expect(capturedArgs).toContain('--host')
+      expect(capturedArgs).toContain('127.0.0.1')
+
+      const stopped = await runner.stop()
+      expect(stopped.running).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      unlinkIfPossible(outside)
+    }
+  })
+
+  test('gates /models/offline/runner/start and /stop behind admin RBAC', async () => {
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    const creds = {
+      resolveOwner: (t: string) => ({ adm: 'root', op: 'dev' })[t],
+      resolveRole: (t: string): Role => (t === 'adm' ? 'admin' : 'operator'),
+      bearerOf: (h?: string) => (h ?? '').replace(/^Bearer /, ''),
+    }
+    mountOfflineModelRoutes(app, { ...creds, getLocalProviders: async () => [] })
+
+    expect((await app.request('/models/offline/runner?probe=0')).status).toBe(200)
+    expect(
+      (
+        await app.request('/models/offline/runner/start', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer op' },
+          body: JSON.stringify({ runtime: 'llama-server', model: 'tiny.gguf' }),
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await app.request('/models/offline/runner/stop', {
+          method: 'POST',
+          headers: { authorization: 'Bearer op' },
+        })
+      ).status,
+    ).toBe(403)
+  })
+
+  test('gates /models/offline/paths behind admin RBAC and scans added custom host directory', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mira-paths-cwd-'))
+    const modelsDir = mkdtempSync(join(tmpdir(), 'mira-paths-dir-'))
+    try {
+      writeFileSync(join(modelsDir, 'custom-host-Q4_K_M.gguf'), 'GGUF')
+      const app = new Hono<{ Variables: { requestId: string } }>()
+      const creds = {
+        resolveOwner: (t: string) => ({ adm: 'root', op: 'dev' })[t],
+        resolveRole: (t: string): Role => (t === 'adm' ? 'admin' : 'operator'),
+        bearerOf: (h?: string) => (h ?? '').replace(/^Bearer /, ''),
+      }
+      mountOfflineModelRoutes(app, { ...creds, cwd, getLocalProviders: async () => [] })
+
+      // Operator cannot read or mutate host scan paths
+      expect(
+        (
+          await app.request('/models/offline/paths', {
+            headers: { authorization: 'Bearer op' },
+          })
+        ).status,
+      ).toBe(403)
+      expect(
+        (
+          await app.request('/models/offline/paths', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer op' },
+            body: JSON.stringify({ path: modelsDir }),
+          })
+        ).status,
+      ).toBe(403)
+
+      // Admin adds custom dir and immediately sees model detected
+      const addRes = await app.request('/models/offline/paths', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer adm' },
+        body: JSON.stringify({ path: modelsDir }),
+      })
+      expect(addRes.status).toBe(200)
+      const addBody = (await addRes.json()) as {
+        ok: boolean
+        modelDirs: string[]
+        onDiskModels: Array<{ name: string; source: string }>
+      }
+      expect(addBody.ok).toBe(true)
+      expect(addBody.modelDirs).toContain(modelsDir)
+      expect(
+        addBody.onDiskModels.some((m) => m.name === 'custom-host-Q4_K_M' && m.source === 'config'),
+      ).toBe(true)
+
+      // Public catalog includes scanSources + model, but does NOT leak raw absolute modelsDir
+      const catRes = await app.request('/models/offline/catalog?refresh=1')
+      expect(catRes.status).toBe(200)
+      const catText = await catRes.text()
+      expect(catText).toContain('custom-host-Q4_K_M')
+      expect(catText).not.toContain(modelsDir)
+
+      // Admin removes custom dir
+      const rmRes = await app.request(
+        `/models/offline/paths?path=${encodeURIComponent(modelsDir)}`,
+        { method: 'DELETE', headers: { authorization: 'Bearer adm' } },
+      )
+      expect(rmRes.status).toBe(200)
+      const rmBody = (await rmRes.json()) as { removed: boolean; modelDirs: string[] }
+      expect(rmBody.removed).toBe(true)
+      expect(rmBody.modelDirs).toEqual([])
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      rmSync(modelsDir, { recursive: true, force: true })
+    }
+  })
+})

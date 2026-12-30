@@ -185,7 +185,9 @@ export async function resolveEmbedder(
         depsOverride?.localProviders?.find((p) => p.id === resolved.provider)?.baseURL ??
         (resolved.provider === 'lmstudio'
           ? 'http://127.0.0.1:1234/v1'
-          : 'http://127.0.0.1:11434/v1')
+          : resolved.provider === 'llama-server' || resolved.provider === 'mlx-lm'
+            ? 'http://127.0.0.1:8080/v1'
+            : 'http://127.0.0.1:11434/v1')
       const slash = resolved.model.indexOf('/')
       const bareModel = slash > 0 ? resolved.model.slice(slash + 1) : resolved.model
       return {

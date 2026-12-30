@@ -26,31 +26,60 @@
  * | 7 | Operational procedures | Implemented | capture() at rollback-point time in observe; metadata exposed via GET /evolution/rollback/:id/metadata |
  * | 8 | Migration strategy | Implemented | additive; durable store optional (SQLite evolution_system_rollback, write-through) — rollback metadata survives restarts, which is the point of rollback metadata |
  * | 9 | Rollback strategy | Implemented | this module IS the §6 rollback strategy: diff + metadata drive engine rollback()/snapshot restore; in-memory mode unchanged without a store |
- * | 10 | Known limitations | Implemented | durable store single-process (multi-process CAS Target); DB-schema components not yet tracked; migration-state capture implemented (schema fingerprint via collectors) |
+ * | 10 | Known limitations | Implemented | durable store uses optimistic CAS versioning; DB-schema objects tracked via captureSchemaState(db) fingerprint (restore still requires migrationRecover adapter) |
  */
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import type { MiraDB } from '../storage/db.js'
 
+export interface StoredSystemRollbackEntry {
+  proposalId: string
+  before: SystemStateSnapshot
+  after: SystemStateSnapshot | null
+  metadata: SystemRollbackMetadata
+  version?: number
+}
+
 /** Durable §6 metadata store — rollback metadata must outlive the process. */
 export interface SystemRollbackStore {
-  load(): Array<{
-    proposalId: string
-    before: SystemStateSnapshot
-    after: SystemStateSnapshot | null
-    metadata: SystemRollbackMetadata
-  }>
-  save(entry: {
-    proposalId: string
-    before: SystemStateSnapshot
-    after: SystemStateSnapshot | null
-    metadata: SystemRollbackMetadata
-  }): void
+  load(): StoredSystemRollbackEntry[]
+  save(entry: StoredSystemRollbackEntry): void
+  /** Optimistic compare-and-swap save for multi-process concurrency. */
+  saveWithCas?(
+    entry: StoredSystemRollbackEntry,
+    expectedVersion: number,
+  ): { ok: boolean; version: number }
   clear(proposalId: string): void
 }
 
-/** SQLite-backed store — write-through, fail-soft at call sites. */
+/** Capture a deterministic SQLite schema fingerprint for §6 migration-state tracking. */
+export function captureSchemaState(db?: MiraDB | null): Record<string, string> {
+  const sqlite = db?.sqlite
+  if (!sqlite) return {}
+  try {
+    const rows = sqlite
+      .prepare(
+        `SELECT type, name, sql FROM sqlite_master
+         WHERE type IN ('table', 'index', 'trigger', 'view')
+           AND name NOT LIKE 'sqlite_%'
+         ORDER BY type ASC, name ASC`,
+      )
+      .all() as Array<{ type: string; name: string; sql: string | null }>
+    const tableNames = rows.filter((r) => r.type === 'table').map((r) => r.name)
+    const canonical = rows.map((r) => `${r.type}:${r.name}:${r.sql ?? ''}`).join('\n')
+    const hash = createHash('sha256').update(canonical).digest('hex').slice(0, 16)
+    return {
+      tables: String(tableNames.length),
+      objects: String(rows.length),
+      schema: hash,
+    }
+  } catch {
+    return {}
+  }
+}
+
+/** SQLite-backed store — write-through with optimistic CAS versioning, fail-soft at call sites. */
 export function createSqliteSystemRollbackStore(db: MiraDB): SystemRollbackStore {
   const sqlite = db.sqlite
   if (!sqlite) throw new Error('no sqlite handle')
@@ -59,27 +88,38 @@ export function createSqliteSystemRollbackStore(db: MiraDB): SystemRollbackStore
       proposal_id TEXT PRIMARY KEY,
       before_state TEXT NOT NULL,
       after_state TEXT,
-      metadata TEXT NOT NULL
+      metadata TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1
     );
   `)
+  // Additive migration for pre-existing tables created without version column.
+  try {
+    sqlite.exec(
+      `ALTER TABLE evolution_system_rollback ADD COLUMN version INTEGER NOT NULL DEFAULT 1`,
+    )
+  } catch {
+    // Column already exists
+  }
   return {
     load() {
       try {
         const rows = sqlite
           .prepare(
-            'SELECT proposal_id, before_state, after_state, metadata FROM evolution_system_rollback',
+            'SELECT proposal_id, before_state, after_state, metadata, version FROM evolution_system_rollback',
           )
           .all() as Array<{
           proposal_id: string
           before_state: string
           after_state: string | null
           metadata: string
+          version: number | null
         }>
         return rows.map((r) => ({
           proposalId: r.proposal_id,
           before: JSON.parse(r.before_state) as SystemStateSnapshot,
           after: r.after_state ? (JSON.parse(r.after_state) as SystemStateSnapshot) : null,
           metadata: JSON.parse(r.metadata) as SystemRollbackMetadata,
+          version: typeof r.version === 'number' && r.version >= 1 ? r.version : 1,
         }))
       } catch {
         return []
@@ -89,7 +129,13 @@ export function createSqliteSystemRollbackStore(db: MiraDB): SystemRollbackStore
       try {
         sqlite
           .prepare(
-            `INSERT OR REPLACE INTO evolution_system_rollback (proposal_id, before_state, after_state, metadata) VALUES (?, ?, ?, ?)`,
+            `INSERT INTO evolution_system_rollback (proposal_id, before_state, after_state, metadata, version)
+             VALUES (?, ?, ?, ?, 1)
+             ON CONFLICT(proposal_id) DO UPDATE SET
+               before_state = excluded.before_state,
+               after_state = excluded.after_state,
+               metadata = excluded.metadata,
+               version = evolution_system_rollback.version + 1`,
           )
           .run(
             entry.proposalId,
@@ -98,6 +144,44 @@ export function createSqliteSystemRollbackStore(db: MiraDB): SystemRollbackStore
             JSON.stringify(entry.metadata),
           )
       } catch {}
+    },
+    saveWithCas(entry, expectedVersion) {
+      try {
+        const beforeJson = JSON.stringify(entry.before)
+        const afterJson = entry.after ? JSON.stringify(entry.after) : null
+        const metaJson = JSON.stringify(entry.metadata)
+        if (expectedVersion <= 0) {
+          const info = sqlite
+            .prepare(
+              `INSERT OR IGNORE INTO evolution_system_rollback (proposal_id, before_state, after_state, metadata, version)
+               VALUES (?, ?, ?, ?, 1)`,
+            )
+            .run(entry.proposalId, beforeJson, afterJson, metaJson)
+          if (info.changes > 0) {
+            return { ok: true, version: 1 }
+          }
+          const existing = sqlite
+            .prepare('SELECT version FROM evolution_system_rollback WHERE proposal_id = ?')
+            .get(entry.proposalId) as { version: number } | undefined
+          return { ok: false, version: existing?.version ?? 1 }
+        }
+        const info = sqlite
+          .prepare(
+            `UPDATE evolution_system_rollback
+             SET before_state = ?, after_state = ?, metadata = ?, version = version + 1
+             WHERE proposal_id = ? AND version = ?`,
+          )
+          .run(beforeJson, afterJson, metaJson, entry.proposalId, expectedVersion)
+        if (info.changes > 0) {
+          return { ok: true, version: expectedVersion + 1 }
+        }
+        const existing = sqlite
+          .prepare('SELECT version FROM evolution_system_rollback WHERE proposal_id = ?')
+          .get(entry.proposalId) as { version: number } | undefined
+        return { ok: false, version: existing?.version ?? expectedVersion }
+      } catch {
+        return { ok: false, version: expectedVersion }
+      }
     },
     clear(proposalId) {
       try {
@@ -245,6 +329,7 @@ export class SystemRollbackManager {
   >()
   private readonly maxEntries: number
   private store?: SystemRollbackStore
+  private versions = new Map<string, number>()
 
   constructor(
     collectors: SystemRollbackCollectors = {},
@@ -260,8 +345,9 @@ export class SystemRollbackManager {
     if (opts.store) {
       this.store = opts.store
       try {
-        for (const { proposalId, before, after, metadata } of this.store.load()) {
+        for (const { proposalId, before, after, metadata, version } of this.store.load()) {
           this.candidates.set(proposalId, { before, after, metadata })
+          this.versions.set(proposalId, typeof version === 'number' && version >= 1 ? version : 1)
         }
       } catch {}
     }
@@ -357,12 +443,28 @@ export class SystemRollbackManager {
     }
     this.candidates.set(proposalId, { before, after: after ?? null, metadata })
     try {
-      this.store?.save({ proposalId, before, after: after ?? null, metadata })
+      const entry = { proposalId, before, after: after ?? null, metadata }
+      if (this.store?.saveWithCas) {
+        const expectedVersion = this.versions.get(proposalId) ?? 0
+        const res = this.store.saveWithCas(entry, expectedVersion)
+        if (res.ok) {
+          this.versions.set(proposalId, res.version)
+        } else {
+          // Multi-process conflict: fall back to last-writer-wins save only after refreshing version
+          this.versions.set(proposalId, res.version)
+          const retry = this.store.saveWithCas(entry, res.version)
+          if (retry.ok) this.versions.set(proposalId, retry.version)
+          else this.store.save(entry)
+        }
+      } else {
+        this.store?.save(entry)
+      }
     } catch {}
     if (this.candidates.size > this.maxEntries) {
       const oldest = [...this.candidates.keys()][0]
       if (oldest) {
         this.candidates.delete(oldest)
+        this.versions.delete(oldest)
         try {
           this.store?.clear(oldest)
         } catch {}
