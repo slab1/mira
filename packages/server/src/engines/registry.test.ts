@@ -180,6 +180,7 @@ describe('Remaining engine lifecycle probes', () => {
   it('EvolutionEngine upgrade route stages and accepts a verified candidate', async () => {
     const registry = new EngineRegistry()
     registry.register(new EvolutionEngine())
+    registry.setArtifactVerifier(() => ({ ok: true }))
     const app = new Hono()
     mountEngineRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, { registry })
 
@@ -389,7 +390,7 @@ describe('engines registry', () => {
       upgrade: { upgraded: boolean; reason?: string }
     }
     expect(upgradeJson.upgrade.upgraded).toBe(false)
-    expect(upgradeJson.upgrade.reason).toContain('verified engine artifact')
+    expect(upgradeJson.upgrade.reason).toContain('no governance verifier')
     // POST /engines/:id/rollback
     const verBefore = r.get('tool')!.version
     res = await app.fetch(new Request('http://x/engines/tool/rollback', { method: 'POST' }))
@@ -413,7 +414,7 @@ describe('PatchEngine rollback safety', () => {
     const initialVersion = patch.version
     const upgraded = await registry.upgrade('patch')
     expect(upgraded.upgraded).toBe(false)
-    expect(upgraded.reason).toContain('verified patch engine artifact')
+    expect(upgraded.reason).toContain('no governance verifier')
     expect(patch.version).toBe(initialVersion)
 
     await registry.rollback('patch')
@@ -823,6 +824,7 @@ describe('Engine hardening: auth/RBAC, bus events, persistence, and dynamic prim
       const reg1 = new EngineRegistry()
       reg1.setStateStore(store)
       reg1.register(new AgentEngine())
+      reg1.setArtifactVerifier(() => ({ ok: true }))
 
       const up = await reg1.upgrade('agent', {
         proposalId: 'prop_persist_1',
