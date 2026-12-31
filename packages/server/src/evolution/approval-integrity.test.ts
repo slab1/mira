@@ -122,53 +122,49 @@ describe('§5: a proposal may not approve itself', () => {
   })
 })
 
-describe('§5: a mock approval is never presented as a human one', () => {
-  test('mock approval is opt-in and off by default', () => {
+describe('D8: no proposal is ever auto-approved', () => {
+  const LOWR = { level: 'low' as const, score: 0.1, reasons: [] }
+
+  test('low risk at level 0 waits for a human by default', () => {
     const g = new ApprovalGate()
-    // level 4 == Canary, where requiresApproval() is true for medium risk
-    const r = g.requestApproval(proposal(), 4, MEDIUM)
+    const r = g.requestApproval(proposal(), 0, LOWR)
     expect(r.approved).toBe(false)
     expect(r.pending).toBe(true)
-    expect(r.reason).toContain('no mock approver is configured')
-  })
-
-  test('even when enabled, a mock approval is not authoritative', () => {
-    const g = new ApprovalGate({ allowMockApproval: true })
-    const r = g.requestApproval(proposal(), 4, MEDIUM)
-    expect(r.approved).toBe(true)
-    expect(r.approver).toBe('mock-human')
-    // the key property: it cannot stand in for a human on a high-risk change
-    expect(r.authoritative).toBe(false)
-  })
-
-  test('a low-risk proposal needing no approval is approved but still not authoritative', () => {
-    const g = new ApprovalGate()
-    const r = g.requestApproval(proposal(), 0, { level: 'low', score: 0.1, reasons: [] })
-    expect(r.approved).toBe(true)
-    expect(r.approver).toBe('auto')
-    expect(r.authoritative).toBeFalsy()
-    // but it is explicitly marked as a §18 Level 5 policy decision
-    expect(r.policyAuto).toBe(true)
-  })
-
-  test('MIRA_APPROVAL_AUTO_LOW=0: even low risk waits for an authenticated human', () => {
-    const g = new ApprovalGate({ autoApproveLowRisk: false })
-    const r = g.requestApproval(proposal(), 0, { level: 'low', score: 0.1, reasons: [] })
-    expect(r.approved).toBe(false)
-    expect(r.pending).toBe(true)
+    expect(r.approver).toBeUndefined()
     expect(r.policyAuto).toBeUndefined()
-    expect(r.reason).toContain('MIRA_APPROVAL_AUTO_LOW=0')
-    // and an authenticated non-author human can then approve it
+  })
+
+  test('legacy autoApproveLowRisk:true and allowMockApproval:true are ignored', () => {
+    const g = new ApprovalGate({ autoApproveLowRisk: true, allowMockApproval: true })
+    for (const [lvl, risk] of [
+      [0, LOWR],
+      [4, MEDIUM],
+      [3, HIGH],
+    ] as const) {
+      const r = g.requestApproval(proposal({ id: `p${lvl}` }), lvl, risk)
+      expect(r.approved).toBe(false)
+      expect(r.pending).toBe(true)
+    }
+  })
+
+  test('MIRA_APPROVAL_AUTO_LOW=1 cannot enable auto-approval', () => {
+    const prev = process.env.MIRA_APPROVAL_AUTO_LOW
+    process.env.MIRA_APPROVAL_AUTO_LOW = '1'
+    try {
+      const r = new ApprovalGate().requestApproval(proposal(), 0, LOWR)
+      expect(r.approved).toBe(false)
+    } finally {
+      if (prev === undefined) delete process.env.MIRA_APPROVAL_AUTO_LOW
+      else process.env.MIRA_APPROVAL_AUTO_LOW = prev
+    }
+  })
+
+  test('an authenticated non-author human can then approve, authoritatively', () => {
+    const g = new ApprovalGate()
+    g.requestApproval(proposal(), 0, LOWR)
     const a = g.approve(proposal().id, { owner: 'human', authenticated: true, role: 'operator' })
     expect(a.approved).toBe(true)
     expect(a.authoritative).toBe(true)
-  })
-
-  test('high risk always goes pending, even with mock approval enabled', () => {
-    const g = new ApprovalGate({ allowMockApproval: true })
-    const r = g.requestApproval(proposal(), 3, HIGH)
-    expect(r.approved).toBe(false)
-    expect(r.pending).toBe(true)
   })
 })
 
@@ -187,12 +183,20 @@ describe('human operator is the approval authority', () => {
     const g = new ApprovalGate({ operators: ['the-operator'] })
     g.requestApproval(proposal(), 3, HIGH)
     // authenticated but not an operator → refused, stays pending
-    const r = g.approve(proposal().id, { owner: 'random-human', authenticated: true, role: 'operator' })
+    const r = g.approve(proposal().id, {
+      owner: 'random-human',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(r.approved).toBe(false)
     expect(r.pending).toBe(true)
     expect(r.reason).toContain('not a designated operator')
     // the designated operator succeeds
-    const r2 = g.approve(proposal().id, { owner: 'the-operator', authenticated: true, role: 'operator' })
+    const r2 = g.approve(proposal().id, {
+      owner: 'the-operator',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(r2.approved).toBe(true)
     expect(r2.approverKind).toBe('human-operator')
   })
@@ -200,22 +204,28 @@ describe('human operator is the approval authority', () => {
   test('MIRA_OPERATORS applies to deny() as well', () => {
     const g = new ApprovalGate({ operators: ['the-operator'] })
     g.requestApproval(proposal(), 3, HIGH)
-    const r = g.deny(proposal().id, { owner: 'random-human', authenticated: true, role: 'operator' })
+    const r = g.deny(proposal().id, {
+      owner: 'random-human',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(r.approved).toBe(false)
     expect(r.reason).toContain('not a designated operator')
-    const r2 = g.deny(proposal().id, { owner: 'the-operator', authenticated: true, role: 'operator' })
+    const r2 = g.deny(proposal().id, {
+      owner: 'the-operator',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(r2.approved).toBe(false)
     expect(r2.approverKind).toBe('human-operator')
     expect(r2.reason).toContain('denied by human operator')
   })
 
-  test('policy and mock decisions are labelled, never mistaken for operators', () => {
-    const g = new ApprovalGate()
-    const auto = g.requestApproval(proposal(), 0, { level: 'low', score: 0.1, reasons: [] })
-    expect(auto.approverKind).toBe('policy')
-    const g2 = new ApprovalGate({ allowMockApproval: true })
-    const mock = g2.requestApproval(proposal(), 4, { level: 'medium', score: 0.5, reasons: [] })
-    if (mock.approver === 'mock-human') expect(mock.approverKind).toBe('mock')
+  test('no decision is ever labelled policy or mock (D8)', () => {
+    const g = new ApprovalGate({ autoApproveLowRisk: true, allowMockApproval: true })
+    const low = g.requestApproval(proposal(), 0, { level: 'low', score: 0.1, reasons: [] })
+    expect(low.approverKind).toBeUndefined()
+    expect(low.approver).toBeUndefined()
   })
 })
 
@@ -234,7 +244,11 @@ describe('two-person rule — high-risk needs two distinct operators (§18)', ()
     expect(dup.approved).toBe(false)
     expect(dup.reason).toContain('already approved')
     // second distinct operator completes the quorum
-    const second = g.approve(proposal().id, { owner: 'op-b', authenticated: true, role: 'operator' })
+    const second = g.approve(proposal().id, {
+      owner: 'op-b',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(second.approved).toBe(true)
     expect(second.approvers).toEqual(['op-a', 'op-b'])
     expect(second.reason).toContain('two-person rule')
@@ -272,7 +286,11 @@ describe('two-person rule — high-risk needs two distinct operators (§18)', ()
     g1.approve(proposal().id, { owner: 'op-a', authenticated: true, role: 'operator' })
     // restart: partial quorum persisted
     const g2 = new ApprovalGate({ operators: ['op-a', 'op-b'], twoPersonRule: true, store })
-    const second = g2.approve(proposal().id, { owner: 'op-b', authenticated: true, role: 'operator' })
+    const second = g2.approve(proposal().id, {
+      owner: 'op-b',
+      authenticated: true,
+      role: 'operator',
+    })
     expect(second.approved).toBe(true)
     expect(second.approvers).toEqual(['op-a', 'op-b'])
   })
@@ -301,7 +319,7 @@ describe('§18 meta-rule — policy changes invalidate in-flight approvals', () 
   test('deny also refuses under stale policy', () => {
     const g = new ApprovalGate({ operators: ['op-a'] })
     g.requestApproval(proposal(), 3, HIGH)
-    ;(g as unknown as { autoApproveLowRisk: boolean }).autoApproveLowRisk = false
+    ;(g as unknown as { operators: Set<string> }).operators = new Set(['op-a', 'op-b'])
     g.refreshPolicy()
     const r = g.deny(proposal().id, { owner: 'op-a', authenticated: true, role: 'operator' })
     expect(r.approved).toBe(false)
@@ -387,9 +405,9 @@ describe('durable approval state — operator queue survives restart', () => {
     expect(r.approved).toBe(true)
     expect(r.approverKind).toBe('human-operator')
     // decided replay is durable too
-    expect(g2.approve(pr.id, { owner: 'human', authenticated: true, role: 'operator' }).reason).toContain(
-      'recorded decision',
-    )
+    expect(
+      g2.approve(pr.id, { owner: 'human', authenticated: true, role: 'operator' }).reason,
+    ).toContain('recorded decision')
   })
 
   test('decided replay survives a restart', () => {
