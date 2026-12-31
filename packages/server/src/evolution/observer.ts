@@ -2,7 +2,7 @@
  * Evolution Observer — watches Bus + metrics + gateway hasKey/appendActiveWork
  *
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 1,
- *       MIRA_EVOLUTION_SPEC.md (Observe → Implemented via aether_core.py; Target automation here),
+ *       MIRA_EVOLUTION_SPEC.md (Observe → Implemented via the core pulse; Target automation here),
  *       MIRA_SYSTEM_DOCUMENTATION.md:2 lifecycle Observe→Learn→Diagnose→…→Remember.
  *
  * Keeps nvidia primary + colibri opportunistic — observer never requires local hardware.
@@ -136,9 +136,7 @@ export class EvolutionObserver {
           Boolean(payload?.error)
         if (!isDegraded) return
         const failure =
-          (payload?.error as string) ??
-          (payload?.reason as string) ??
-          'server.heartbeat degraded'
+          (payload?.error as string) ?? (payload?.reason as string) ?? 'server.heartbeat degraded'
         const evidence: JsonValue = {
           busType: t,
           payload: truncateJson(payload as JsonValue, 4000),
@@ -161,7 +159,12 @@ export class EvolutionObserver {
       }
     }
     // Subscribe to error streams + degraded server.heartbeat
-    for (const type of ['server.error', 'cost.warning', 'gateway.fallback', 'server.heartbeat'] as const) {
+    for (const type of [
+      'server.error',
+      'cost.warning',
+      'gateway.fallback',
+      'server.heartbeat',
+    ] as const) {
       try {
         const unsub = this.bus.subscribe(
           type as import('../types/index.js').BusEventType,

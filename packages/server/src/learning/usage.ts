@@ -4,8 +4,8 @@
  * Learns from real usage: session logs, tool traces, token/latency
  * metrics, success vs failure patterns, and user feedback.
  *
- * Mirrors Project Aether's `strategy_effectiveness` (logic_evolve.py) but
- * generalized for Mira's SessionPrompt.loop + ToolRegistry + BusEvent.
+ * Tracks `strategy_effectiveness` for Mira's SessionPrompt.loop +
+ * ToolRegistry + BusEvent.
  *
  * Pipeline:
  *   record() → analyze() → identify failure/success patterns → suggest

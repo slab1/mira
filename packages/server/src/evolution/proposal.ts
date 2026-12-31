@@ -2,7 +2,7 @@
  * Evolution Proposal — generates ImprovementProposal
  *
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 1 (ImprovementProposal),
- *       MIRA_EVOLUTION_SPEC.md Propose (Target → logic_evolve.py scaffold; Phase 1 here),
+ *       MIRA_EVOLUTION_SPEC.md Propose (Target; Phase 1 here),
  *       MIRA_SYSTEM_DOCUMENTATION.md:2.
  *
  * Keeps nvidia primary + colibri opportunistic — no model call required Phase 1; heuristic priority P0/P1.
