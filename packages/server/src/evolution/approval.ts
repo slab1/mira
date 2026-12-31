@@ -27,7 +27,7 @@ import { isDevLike, isProduction } from '../auth/dev-mode.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ImprovementProposal } from './proposal.js'
-import type { RiskAssessment } from './risk.js'
+import { RiskEngine, type RiskAssessment } from './risk.js'
 import { requiresApproval, AutonomyLevels } from './autonomy.js'
 import { appendDecision } from '../learning/ledger.js'
 import type { MiraDB } from '../storage/db.js'
@@ -341,6 +341,9 @@ export function policyFingerprint(p: {
   return createHash('sha256').update(canonical).digest('hex').slice(0, 16)
 }
 
+const hostRisk = new RiskEngine()
+const RISK_ORDER: Record<RiskAssessment['level'], number> = { low: 0, medium: 1, high: 2 }
+
 export class ApprovalGate {
   private bus?: Bus
   private pending = new Map<string, ApprovalRequest>()
@@ -549,10 +552,27 @@ export class ApprovalGate {
      */
     artifact?: ApprovalArtifact,
   ): ApprovalResult {
-    const r: RiskAssessment = risk ?? {
-      level: (proposal.risk as RiskAssessment['level']) ?? 'low',
-      score: 0.3,
-      reasons: ['proposal.risk fallback'],
+    // R3: risk is host-authoritative. A caller that supplies none gets HIGH (fail-closed);
+    // `proposal.risk` is provider-influenced and is never trusted to lower the tier.
+    // When the artifact bytes are known the gate re-assesses them itself and keeps the
+    // higher of (supplied, recomputed) — supplied risk can only raise, never lower.
+    let r: RiskAssessment = risk ?? {
+      level: 'high',
+      score: 0.9,
+      reasons: ['no host risk assessment supplied — fail-closed to high'],
+    }
+    if (artifact && (artifact.change || artifact.targetFile)) {
+      const own = hostRisk.assess({
+        ...proposal,
+        changedFiles: artifact.targetFile ? [artifact.targetFile] : [],
+        patch: artifact.change ?? '',
+      })
+      if (RISK_ORDER[own.level] > RISK_ORDER[r.level]) {
+        r = {
+          ...own,
+          reasons: [...own.reasons, 'raised by approval-gate re-assessment of artifact'],
+        }
+      }
     }
     const needs = requiresApproval(level as AutonomyLevels, r)
 
