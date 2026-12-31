@@ -8,6 +8,7 @@ import type { MiraConfig } from '../types/index.js'
 import type { ProviderConfig } from '../providers/types.js'
 import { ProviderRegistry } from '../providers/registry.js'
 import { RateLimiter } from '../providers/rate-limiter.js'
+import { DEFAULT_EMBED_PORT, DEFAULT_SLM_PORT } from './local-runner.js'
 
 // Re-export from providers/auth.ts — single source of truth for env expansion
 export { expandEnv, expandEnvArray, expandHeaders } from '../providers/auth.js'
@@ -78,6 +79,39 @@ export function buildRegistry(config: MiraConfig): ProviderRegistry {
       npm: '@ai-sdk/openai-compatible',
       name: 'vLLM (Local)',
       options: { baseURL: 'http://127.0.0.1:8000/v1', apiKey: '', timeout: 180_000, kind: 'vllm' },
+      models: {},
+    },
+    'llama-server': {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'llama.cpp (Local)',
+      options: {
+        baseURL: `http://127.0.0.1:${DEFAULT_SLM_PORT}/v1`,
+        apiKey: '',
+        timeout: 180_000,
+        kind: 'llama-server',
+      },
+      models: {},
+    },
+    'llama-embed': {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'llama.cpp Embed (Local)',
+      options: {
+        baseURL: `http://127.0.0.1:${DEFAULT_EMBED_PORT}/v1`,
+        apiKey: '',
+        timeout: 60_000,
+        kind: 'llama-embed',
+      },
+      models: {},
+    },
+    'mlx-lm': {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'MLX LM (Local)',
+      options: {
+        baseURL: `http://127.0.0.1:${DEFAULT_SLM_PORT}/v1`,
+        apiKey: '',
+        timeout: 180_000,
+        kind: 'mlx-lm',
+      },
       models: {},
     },
   }

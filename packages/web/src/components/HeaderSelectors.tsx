@@ -37,6 +37,9 @@ function providerDisplayName(raw: string): string {
     local: 'Local',
     vllm: 'vLLM',
     omlx: 'oMLX',
+    'llama-server': 'llama.cpp',
+    'mlx-lm': 'MLX LM',
+    offline: 'Offline Mode',
   }
   return m[raw.toLowerCase()] ?? raw.charAt(0).toUpperCase() + raw.slice(1)
 }
@@ -422,10 +425,13 @@ export function HeaderModelSelector(props: {
       'Google',
       'DeepSeek',
       'Ollama',
+      'llama.cpp',
+      'MLX LM',
       'LM Studio',
       'Local',
       'vLLM',
       'oMLX',
+      'Offline Mode',
       'Custom',
     ]
     // Sort keyed provider groups first, then fallback to canonical display order

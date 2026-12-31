@@ -28,7 +28,11 @@ import { cmdDoctor, collectOfflineSandboxDiagnostics } from './commands/doctor.j
 import {
   cmdEvolutionApprovals,
   cmdEvolutionDecide,
+  cmdEvolutionDpo,
+  cmdEvolutionDrift,
   cmdEvolutionExport,
+  cmdEvolutionPruning,
+  cmdEvolutionRoi,
   cmdEvolutionRollback,
   cmdL5List,
   cmdL5Revoke,
@@ -39,6 +43,7 @@ import {
   cmdModelsPaths,
   cmdModelsPull,
   cmdModelsRemove,
+  cmdModelsRunner,
 } from './commands/models.js'
 
 /**
@@ -295,6 +300,7 @@ Usage:
   mira models pull <id> [--for <slot>] [--policy ...]     Download model and optionally save for purpose
   mira models assign <slot> <model|--reset> [--policy ..] Pin model/policy for a capability slot
   mira models remove <id> [--source gguf|ollama]          Remove downloaded offline model
+  mira models runner status|start <model>|stop            Manage local loopback model runner
   mira config get [key]                                   Get config (or filtered by key)
   mira config set <key> <value>                            Set config (dot notation, JSON value)
   mira finding list [--status open] [--limit 20]          List findings
@@ -1798,9 +1804,11 @@ async function main(): Promise<void> {
         await cmdModelsRemove(opts, { apiFetch })
       } else if (sub === 'paths' || sub === 'dirs' || sub === 'scan') {
         await cmdModelsPaths(opts, { apiFetch })
+      } else if (sub === 'runner') {
+        await cmdModelsRunner(opts, { apiFetch })
       } else {
         console.error(
-          `unknown models subcommand: ${sub ?? ''} — try: list, recommend, pull, assign, remove, paths`,
+          `unknown models subcommand: ${sub ?? ''} — try: list, recommend, pull, assign, remove, paths, runner`,
         )
         process.exit(1)
       }
@@ -1886,9 +1894,17 @@ async function main(): Promise<void> {
         await cmdEvolutionExport(opts, { apiFetch })
       } else if (sub === 'rollback') {
         await cmdEvolutionRollback(opts, { apiFetch })
+      } else if (sub === 'roi') {
+        await cmdEvolutionRoi(opts, { apiFetch })
+      } else if (sub === 'drift') {
+        await cmdEvolutionDrift(opts, { apiFetch })
+      } else if (sub === 'pruning' || sub === 'prune') {
+        await cmdEvolutionPruning(opts, { apiFetch })
+      } else if (sub === 'dpo') {
+        await cmdEvolutionDpo(opts, { apiFetch })
       } else {
         console.error(
-          `unknown evolution subcommand: ${sub} — try: approvals, approve, deny, export, rollback`,
+          `unknown evolution subcommand: ${sub} — try: approvals, approve, deny, export, rollback, roi, drift, pruning, dpo`,
         )
         process.exit(1)
       }

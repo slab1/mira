@@ -316,4 +316,38 @@ describe('gateway-routed embedder', () => {
     resetEmbedFn()
     rmSync(dir, { recursive: true, force: true })
   })
+
+  test('missing API key (NO_API_KEY) returns null silently without console.warn', () => {
+    resetEmbedFn()
+    const origWarn = console.warn
+    const warnings: string[] = []
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'mira-embed-nokey-'))
+    const origKey = process.env.OPENAI_API_KEY
+    try {
+      delete process.env.OPENAI_API_KEY
+      delete process.env.MIRA_EMBEDDING_MODEL
+      delete process.env.MIRA_CAP_EMBED_MODEL
+      writeFileSync(
+        join(dir, 'mira.json'),
+        JSON.stringify({
+          provider: {
+            openai: {
+              npm: '@ai-sdk/openai',
+              options: { baseURL: 'https://api.openai.com/v1', apiKey: '{env:OPENAI_API_KEY}' },
+            },
+          },
+        }),
+      )
+      expect(getEmbedder(dir)).toBeNull()
+      expect(warnings.filter((w) => w.includes('[edit-target]'))).toEqual([])
+    } finally {
+      console.warn = origWarn
+      if (origKey !== undefined) process.env.OPENAI_API_KEY = origKey
+      resetEmbedFn()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

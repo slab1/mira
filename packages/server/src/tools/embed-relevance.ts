@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto'
 import { getConfig } from '../config/index.js'
 import { resolveCapability, type CapabilityDeps } from '../gateway/capabilities.js'
+import { DEFAULT_EMBED_PORT, defaultDualLocalModelRunner } from '../gateway/local-runner.js'
 import { isLocalBaseUrl } from '../gateway/models.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { embedText } from '../providers/embedding.js'
@@ -148,7 +149,12 @@ export function getEmbedder(cwd?: string): Embedder | null {
       model: target.modelID,
     }
   } catch (e) {
-    console.warn('[edit-target] embedder unavailable:', String(e))
+    const code = (e as { code?: string } | null)?.code
+    // Missing credentials are an expected state when another provider or local
+    // runtime serves embeddings (or when embedding relevance is unconfigured).
+    if (code !== 'NO_API_KEY') {
+      console.warn('[edit-target] embedder unavailable:', String(e))
+    }
     cachedEmbedder = null
   }
   return cachedEmbedder
@@ -171,6 +177,25 @@ export async function resolveEmbedder(
   if (sync) return sync
 
   try {
+    // Prefer Mira's dedicated running dual-slot embed runner (default port 11451) when no cloud key is active.
+    const embedSlotStatus = await defaultDualLocalModelRunner.embed.status({ probe: false })
+    if (embedSlotStatus.running && embedSlotStatus.model) {
+      const baseURL = `${embedSlotStatus.baseURL}/v1`
+      const bareModel = embedSlotStatus.model
+      return {
+        fn: (text: string) =>
+          embedText({
+            baseURL,
+            apiKey: '',
+            modelID: bareModel,
+            input: text,
+          }),
+        id: `llama-server/${bareModel}`,
+        provider: 'llama-server',
+        model: bareModel,
+      }
+    }
+
     const config = depsOverride?.config ?? getConfig(cwd)
     const resolved = await resolveCapability('embed', {
       config,
@@ -186,7 +211,7 @@ export async function resolveEmbedder(
         (resolved.provider === 'lmstudio'
           ? 'http://127.0.0.1:1234/v1'
           : resolved.provider === 'llama-server' || resolved.provider === 'mlx-lm'
-            ? 'http://127.0.0.1:8080/v1'
+            ? `http://127.0.0.1:${DEFAULT_EMBED_PORT}/v1`
             : 'http://127.0.0.1:11434/v1')
       const slash = resolved.model.indexOf('/')
       const bareModel = slash > 0 ? resolved.model.slice(slash + 1) : resolved.model
@@ -224,7 +249,10 @@ export async function resolveEmbedder(
       }
     }
   } catch (e) {
-    console.warn('[edit-target] capability embedder resolution failed:', String(e))
+    const code = (e as { code?: string } | null)?.code
+    if (code !== 'NO_API_KEY') {
+      console.warn('[edit-target] capability embedder resolution failed:', String(e))
+    }
   }
   return null
 }

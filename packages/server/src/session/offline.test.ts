@@ -47,6 +47,10 @@ describe('built-in Offline Mode (offline/mira-local)', () => {
     const status = await generateOfflineReply('status')
     expect(status).toContain('Server memory (RSS)')
     expect(status).toContain('8088')
+
+    const localModels = await generateOfflineReply('local models')
+    expect(localModels).toContain('Server memory (RSS)')
+    expect(localModels).toContain('Reachable local runtimes:')
   })
 
   test('streamResponse with offline/mira-local persists messages and completes SSE stream without API keys', async () => {

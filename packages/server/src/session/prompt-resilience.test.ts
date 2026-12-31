@@ -9,7 +9,7 @@ import { PermissionManager } from '../permission/index.js'
 import { ToolRegistry } from '../tools/registry.js'
 import { readTool } from '../tools/read.js'
 import { SubgatewayError } from '../gateway/subgateway.js'
-import type { Gateway, GatewayChunk } from '../gateway/index.js'
+import type { Gateway, GatewayChunk, GatewayMessage } from '../gateway/index.js'
 
 const stubGateway: Gateway = {
   stream: () => Promise.resolve((async function* () {})()),
@@ -347,4 +347,177 @@ describe('SessionPrompt resilience (reasoning nudge & CIRCUIT_OPEN fail-fast)', 
     expect(abortRec?.success).toBe(false)
     db.sqlite.close()
   })
+
+  test('bounds reasoning nudge excerpt and strips <think> blocks from persisted assistant history across turns', async () => {
+    const db = createDatabase(join(dir, 'bounded-reasoning-history.db'))
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({ read: { '*': 'allow' } })
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+    tools.register(readTool)
+
+    const seenAssistantContents: string[][] = []
+    let calls = 0
+    const hugeCoT = 'internal monologue '.repeat(120)
+    const gateway: Gateway = {
+      ...stubGateway,
+      stream: (opts) => {
+        calls++
+        seenAssistantContents.push(
+          opts.messages
+            .filter((m) => m.role === 'assistant')
+            .map((m) => (typeof m.content === 'string' ? m.content : '')),
+        )
+        if (calls === 1) {
+          return Promise.resolve(
+            (async function* () {
+              yield { type: 'reasoning-delta', text: hugeCoT } as GatewayChunk
+              yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+            })(),
+          )
+        }
+        return Promise.resolve(
+          (async function* () {
+            yield { type: 'text-delta', text: 'Final concise response.' } as GatewayChunk
+            yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+          })(),
+        )
+      },
+    }
+
+    const sp = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const sess = await sp.createSession({ title: 'Token Hygiene', cwd: dir })
+
+    // Seed an older turn whose assistant DB text part accidentally contained <think>...</think>
+    const legacyAssistantId = crypto.randomUUID()
+    await db.insert(db.schema.messages).values([
+      { id: crypto.randomUUID(), sessionID: sess.id, role: 'user', createdAt: Date.now() - 2000 },
+      { id: legacyAssistantId, sessionID: sess.id, role: 'assistant', createdAt: Date.now() - 1000 },
+    ])
+    await db.insert(db.schema.parts).values({
+      id: crypto.randomUUID(),
+      messageID: legacyAssistantId,
+      sessionID: sess.id,
+      type: 'text',
+      text: '<think>2000 hidden thought tokens</think>\nPrior verified answer.',
+      createdAt: Date.now() - 1000,
+    })
+
+    const assistantMessageID = crypto.randomUUID()
+    await db.insert(db.schema.messages).values([
+      { id: crypto.randomUUID(), sessionID: sess.id, role: 'user', createdAt: Date.now() },
+      { id: assistantMessageID, sessionID: sess.id, role: 'assistant', createdAt: Date.now() },
+    ])
+
+    await (sp as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }).runLoop({
+      sessionID: sess.id,
+      assistantMessageID,
+      userText: 'Follow up question',
+      model: 'openai/gpt-4o',
+      systemPrompt: 'test prompt',
+      send: () => {},
+      writer: noopWriter,
+    })
+
+    // Turn 1 loaded history must NOT re-send the old <think> block
+    expect(seenAssistantContents[0]?.[0]).toBe('Prior verified answer.')
+    // Nudge call 2 must cap the hugeCoT excerpt rather than re-injecting thousands of chars
+    const nudgedAssistant = seenAssistantContents[1]?.[seenAssistantContents[1].length - 1] ?? ''
+    expect(nudgedAssistant.length).toBeLessThanOrEqual(605)
+    db.sqlite.close()
+  })
+
+  test('loadContext strips assistant error banners and omits empty failed turns', async () => {
+    const db = createDatabase(join(dir, 'err-strip.db'))
+    await migrate(db)
+    const bus = new Bus()
+    const permissions = new PermissionManager({ read: { '*': 'allow' } })
+    const tools = new ToolRegistry({ db, bus, permissions, gateway: stubGateway })
+
+    const seenHistories: GatewayMessage[][] = []
+    const gateway: Gateway = {
+      ...stubGateway,
+      stream: (opts) => {
+        seenHistories.push(opts.messages)
+        return Promise.resolve(
+          (async function* () {
+            yield { type: 'text-delta', text: 'All good' } as GatewayChunk
+            yield { type: 'finish', finishReason: 'stop' } as GatewayChunk
+          })(),
+        )
+      },
+    }
+
+    const sp = new SessionPrompt({ db, bus, gateway, tools, permissions })
+    const sess = await sp.createSession({ title: 'Error Strip', cwd: dir })
+
+    // Seed prior error turns: user "Hi", assistant "⚠️ Gateway 400...", user "Hi" again, plus active "Hello Mira"
+    const errUser1Id = crypto.randomUUID()
+    const errAssistantId = crypto.randomUUID()
+    const errUser2Id = crypto.randomUUID()
+    const activeUserId = crypto.randomUUID()
+    const assistantMessageID = crypto.randomUUID()
+    const now = Date.now()
+    await db.insert(db.schema.messages).values([
+      { id: errUser1Id, sessionID: sess.id, role: 'user', createdAt: now - 4000 },
+      { id: errAssistantId, sessionID: sess.id, role: 'assistant', createdAt: now - 3000 },
+      { id: errUser2Id, sessionID: sess.id, role: 'user', createdAt: now - 2000 },
+      { id: activeUserId, sessionID: sess.id, role: 'user', createdAt: now - 1000 },
+      { id: assistantMessageID, sessionID: sess.id, role: 'assistant', createdAt: now },
+    ])
+    await db.insert(db.schema.parts).values([
+      {
+        id: crypto.randomUUID(),
+        messageID: errUser1Id,
+        sessionID: sess.id,
+        type: 'text',
+        text: 'Hi',
+        createdAt: now - 4000,
+      },
+      {
+        id: crypto.randomUUID(),
+        messageID: errAssistantId,
+        sessionID: sess.id,
+        type: 'text',
+        text: '⚠️ Gateway 400: {"error":{"code":400,"message":"request (6472 tokens) exceeds the available context size"}}',
+        createdAt: now - 3000,
+      },
+      {
+        id: crypto.randomUUID(),
+        messageID: errUser2Id,
+        sessionID: sess.id,
+        type: 'text',
+        text: 'Hi',
+        createdAt: now - 2000,
+      },
+      {
+        id: crypto.randomUUID(),
+        messageID: activeUserId,
+        sessionID: sess.id,
+        type: 'text',
+        text: 'Hello Mira',
+        createdAt: now - 1000,
+      },
+    ])
+
+    await (sp as unknown as { runLoop: (o: Record<string, unknown>) => Promise<void> }).runLoop({
+      sessionID: sess.id,
+      assistantMessageID,
+      userText: 'Hello Mira',
+      model: 'openai/gpt-4o',
+      systemPrompt: 'test prompt',
+      send: () => {},
+      writer: noopWriter,
+    })
+
+    // History sent to LLM should strip the error assistant message and collapse the duplicate "Hi"
+    const sentMessages = seenHistories[0] ?? []
+    const assistantMessages = sentMessages.filter((m) => m.role === 'assistant')
+    expect(assistantMessages.length).toBe(0)
+    const userMessages = sentMessages.filter((m) => m.role === 'user')
+    expect(userMessages.map((m) => m.content)).toEqual(['Hi', 'Hello Mira'])
+
+    db.sqlite.close()
+  })
 })
+

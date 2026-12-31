@@ -225,6 +225,7 @@ function normalizeTag(value: string): string {
 export class OfflineModelDownloader {
   private jobs = new Map<string, OfflineDownloadJob>()
   private controllers = new Map<string, AbortController>()
+  private lastPersisted = new Map<string, { at: number; pct: number | null }>()
 
   constructor(private deps: OfflineDownloaderDeps = {}) {
     if (deps.jobStore) {
@@ -239,7 +240,19 @@ export class OfflineModelDownloader {
   private persistJob(job: OfflineDownloadJob): void {
     try {
       this.deps.jobStore?.save(job)
+      this.lastPersisted.set(job.id, { at: Date.now(), pct: job.progressPct })
     } catch {}
+  }
+
+  private persistJobThrottled(job: OfflineDownloadJob): void {
+    if (!this.deps.jobStore) return
+    const prev = this.lastPersisted.get(job.id)
+    const now = Date.now()
+    const pctJump =
+      job.progressPct !== null && (prev?.pct === null || prev?.pct === undefined || job.progressPct - prev.pct >= 5)
+    if (!prev || now - prev.at >= 2_000 || pctJump) {
+      this.persistJob(job)
+    }
   }
 
   private env(): Record<string, string | undefined> {
@@ -262,6 +275,7 @@ export class OfflineModelDownloader {
       if (j.status === 'downloading' || j.status === 'verifying' || j.status === 'queued') continue
       this.jobs.delete(j.id)
       this.controllers.delete(j.id)
+      this.lastPersisted.delete(j.id)
       try {
         this.deps.jobStore?.delete(j.id)
       } catch {}
@@ -337,8 +351,22 @@ export class OfflineModelDownloader {
     }
 
     const hw = getMachineHardwareInfo({ env: this.env(), homeDir: this.home() })
-    if (hw.freeDiskBytes !== null && hw.freeDiskBytes < entry.sizeBytes * 1.05) {
-      const needGb = ((entry.sizeBytes * 1.05) / 1024 ** 3).toFixed(1)
+    let reusablePartBytes = 0
+    if (method === 'gguf') {
+      try {
+        const { dir } = resolveModelsDownloadDir(this.env(), this.home())
+        const partPath = resolveConfinedPath(dir, `${entry.ggufFilename}.part`)
+        const st = lstatSync(partPath)
+        if (st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size < entry.sizeBytes) {
+          reusablePartBytes = st.size
+        }
+      } catch {
+        // no reusable .part file
+      }
+    }
+    const remainingBytes = Math.max(0, entry.sizeBytes - reusablePartBytes)
+    if (hw.freeDiskBytes !== null && hw.freeDiskBytes < remainingBytes * 1.05) {
+      const needGb = ((remainingBytes * 1.05) / 1024 ** 3).toFixed(1)
       throw new Error(`insufficient free disk space (needs ~${needGb} GB free)`)
     }
 
@@ -406,29 +434,41 @@ export class OfflineModelDownloader {
           : `llama-server/${entry.ggufFilename}`
       job.assignedModelId = modelId
 
+      let assignWarning: string | undefined
       if (assignSlots.length > 0 && this.deps.saveConfig) {
-        const slotsPatch: Partial<Record<CapabilitySlot, string>> = {}
-        const policyPatch: Partial<Record<CapabilitySlot, CapabilitySlotPolicy>> = {}
-        for (const slot of assignSlots) {
-          slotsPatch[slot] = modelId
-          if (assignPolicy) policyPatch[slot] = assignPolicy
+        try {
+          const slotsPatch: Partial<Record<CapabilitySlot, string>> = {}
+          const policyPatch: Partial<Record<CapabilitySlot, CapabilitySlotPolicy>> = {}
+          for (const slot of assignSlots) {
+            slotsPatch[slot] = modelId
+            if (assignPolicy) policyPatch[slot] = assignPolicy
+          }
+          const merged = await this.deps.saveConfig({
+            routing: {
+              slots: slotsPatch,
+              ...(assignPolicy ? { slotPolicy: policyPatch } : {}),
+            },
+          })
+          resetCapabilitiesCache()
+          this.deps.onConfigUpdated?.(merged)
+        } catch (assignErr) {
+          // Weights are already downloaded and verified on disk; keep job ready
+          // and surface the slot-assignment error clearly.
+          assignWarning = assignErr instanceof Error ? assignErr.message : String(assignErr)
         }
-        const merged = await this.deps.saveConfig({
-          routing: {
-            slots: slotsPatch,
-            ...(assignPolicy ? { slotPolicy: policyPatch } : {}),
-          },
-        })
-        resetCapabilitiesCache()
-        this.deps.onConfigUpdated?.(merged)
       }
 
       job.status = 'ready'
       job.progressPct = 100
-      job.detail =
-        assignSlots.length > 0
-          ? `Ready and saved for ${assignSlots.join(', ')}`
-          : `Ready (${modelId})`
+      if (assignWarning) {
+        job.error = `slot assignment failed: ${assignWarning}`
+        job.detail = `Ready (${modelId}), but slot assignment failed: ${assignWarning}`
+      } else {
+        job.detail =
+          assignSlots.length > 0
+            ? `Ready and saved for ${assignSlots.join(', ')}`
+            : `Ready (${modelId})`
+      }
       job.updatedAt = Date.now()
       this.persistJob(job)
     } catch (err) {
@@ -482,12 +522,14 @@ export class OfflineModelDownloader {
         buffer = buffer.slice(nl + 1)
         if (line) {
           this.applyOllamaProgressLine(job, line)
+          this.persistJobThrottled(job)
         }
         nl = buffer.indexOf('\n')
       }
     }
     if (buffer.trim()) {
       this.applyOllamaProgressLine(job, buffer.trim())
+      this.persistJobThrottled(job)
     }
   }
 
@@ -631,6 +673,10 @@ export class OfflineModelDownloader {
         unlinkSync(partPath)
       } catch {}
       existingPartBytes = 0
+      job.bytesDownloaded = 0
+      job.progressPct = 0
+      job.updatedAt = Date.now()
+      this.persistJob(job)
       const retry = await this.fetchWithAllowlistedRedirects(entry.ggufUrl, signal, 0)
       res = retry.res
       discoveredSha256 = retry.discoveredSha256 ?? discoveredSha256
@@ -677,9 +723,13 @@ export class OfflineModelDownloader {
     if (resuming) {
       await this.hashExistingPartFile(partPath, hash)
       job.bytesDownloaded = existingPartBytes
+      if (job.totalBytes && job.totalBytes > 0) {
+        job.progressPct = Math.min(99, Math.round((existingPartBytes / job.totalBytes) * 100))
+      }
       job.detail = `Resuming ${entry.ggufFilename}`
     } else {
       job.bytesDownloaded = 0
+      job.progressPct = 0
     }
 
     const writer = createWriteStream(partPath, { mode: 0o644, flags: resuming ? 'a' : 'w' })
@@ -710,6 +760,7 @@ export class OfflineModelDownloader {
         }
         job.detail = resuming ? `Resuming ${entry.ggufFilename}` : `Downloading ${entry.ggufFilename}`
         job.updatedAt = Date.now()
+        this.persistJobThrottled(job)
       }
 
       await new Promise<void>((resolveClose, rejectClose) => {
@@ -754,6 +805,28 @@ export class OfflineModelDownloader {
     const ggufName = entry ? entry.ggufFilename : opts.id
     const ollamaTag = entry ? entry.ollamaTag : opts.id
 
+    // Cancel any active download for this model before deleting files/tags so
+    // an in-flight writer cannot recreate the file after delete returns.
+    const activeIds: string[] = []
+    for (const active of this.jobs.values()) {
+      const matchesCatalog = entry && active.catalogId === entry.id
+      const matchesName =
+        active.catalogId.toLowerCase() === opts.id.trim().toLowerCase() ||
+        active.assignedModelId?.toLowerCase().endsWith(`/${opts.id.trim().toLowerCase()}`)
+      if (
+        (matchesCatalog || matchesName) &&
+        (active.status === 'queued' || active.status === 'downloading' || active.status === 'verifying')
+      ) {
+        activeIds.push(active.id)
+      }
+    }
+    for (const id of activeIds) {
+      this.cancelJob(id)
+    }
+    if (activeIds.length > 0) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+
     let removed = false
     let usedSource: 'gguf' | 'ollama' = opts.source ?? 'gguf'
 
@@ -773,6 +846,8 @@ export class OfflineModelDownloader {
           const partStat = lstatSync(stalePart)
           if (partStat.isFile() && !partStat.isSymbolicLink()) {
             unlinkSync(stalePart)
+            removed = true
+            usedSource = 'gguf'
           }
         } catch {
           // no stale .part file present

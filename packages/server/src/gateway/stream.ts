@@ -15,6 +15,13 @@ import { ProviderError } from './errors.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
 import { chatCompletionsUrl } from '../providers/auth.js'
 import { warn } from '../util/logger.js'
+import {
+  createInlineReasoningSplitter,
+  isUnsupportedKwargs400,
+  markChatTemplateKwargsRejected,
+  shouldSendDisableThinking,
+  type SplitReasoningPiece,
+} from './thinking.js'
 
 interface ChatRequestMessage {
   role: string
@@ -40,6 +47,8 @@ interface ChatCompletionRequest {
   tool_choice?: 'auto'
   max_tokens?: number
   temperature?: number
+  chat_template_kwargs?: { enable_thinking: boolean }
+  reasoning_effort?: 'none' | 'low' | 'medium' | 'high'
 }
 
 interface ChatCompletionResponse {
@@ -219,6 +228,19 @@ export async function liveOpenAIStream(ctx: {
   }
   if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens
   if (opts.temperature !== undefined) body.temperature = opts.temperature
+  const wantDisableThinking =
+    opts.disableThinking === true || opts.reasoningEffort === 'none'
+  const sendKwargs = shouldSendDisableThinking({
+    baseURL,
+    modelID,
+    allowKeylessLocal,
+    disableThinking: wantDisableThinking,
+  })
+  if (sendKwargs) {
+    body.chat_template_kwargs = { enable_thinking: false }
+  } else if (opts.reasoningEffort && !allowKeylessLocal) {
+    body.reasoning_effort = opts.reasoningEffort
+  }
 
   const timeoutSignal = AbortSignal.timeout(timeout ?? 120_000)
   const combinedSignal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal
@@ -236,23 +258,38 @@ export async function liveOpenAIStream(ctx: {
     })
   }
 
-  let res: Response
-  try {
-    const authHeader: Record<string, string> = apiKey.trim()
-      ? { Authorization: `Bearer ${apiKey}` }
-      : {}
-    res = await fetch(fetchUrl, {
+  const authHeader: Record<string, string> = apiKey.trim()
+    ? { Authorization: `Bearer ${apiKey}` }
+    : {}
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeader,
+    'HTTP-Referer': 'https://mira.ai',
+    'X-Title': 'Mira',
+    ...headers,
+  }
+  const doFetch = (reqBody: ChatCompletionRequest) =>
+    fetch(fetchUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeader,
-        'HTTP-Referer': 'https://mira.ai',
-        'X-Title': 'Mira',
-        ...headers,
-      },
-      body: JSON.stringify(body),
+      headers: requestHeaders,
+      body: JSON.stringify(reqBody),
       signal: combinedSignal,
     })
+
+  let res: Response
+  let preReadErrText: string | null = null
+  try {
+    res = await doFetch(body)
+    if (!res.ok && res.status === 400 && sendKwargs) {
+      preReadErrText = await res.text()
+      if (isUnsupportedKwargs400(res.status, preReadErrText)) {
+        markChatTemplateKwargsRejected(baseURL, modelID)
+        const retryBody: ChatCompletionRequest = { ...body }
+        delete retryBody.chat_template_kwargs
+        preReadErrText = null
+        res = await doFetch(retryBody)
+      }
+    }
   } catch (e) {
     if (
       (e as Error).name === 'AbortError' ||
@@ -270,7 +307,7 @@ export async function liveOpenAIStream(ctx: {
   }
 
   if (!res.ok) {
-    const errText = await res.text()
+    const errText = preReadErrText ?? (await res.text())
     const status = res.status
     const retryAfter = res.headers.get('retry-after')
     const code =
@@ -342,7 +379,21 @@ export async function liveOpenAIStream(ctx: {
     let finishEmitted = false
     let hasEmittedText = false
     let accumulatedReasoning = ''
+    const reasoningSplitter = createInlineReasoningSplitter()
     const pendingChunks: GatewayChunk[] = []
+    const emitSplitPieces = (pieces: SplitReasoningPiece[], target: GatewayChunk[]): void => {
+      for (const piece of pieces) {
+        if (piece.type === 'reasoning') {
+          accumulatedReasoning += piece.text
+          outChars += piece.text.length
+          target.push({ type: 'reasoning-delta', text: piece.text })
+        } else {
+          hasEmittedText = true
+          outChars += piece.text.length
+          target.push({ type: 'text-delta', text: piece.text })
+        }
+      }
+    }
     // Malformed chunks are skipped so one bad frame cannot kill the stream, but
     // they are counted and reported once at the end so provider faults are visible.
     let malformedChunks = 0
@@ -403,9 +454,7 @@ export async function liveOpenAIStream(ctx: {
             pendingChunks.push({ type: 'reasoning-delta', text: reasoningDelta })
           }
           if (choice.delta?.content) {
-            hasEmittedText = true
-            outChars += choice.delta.content.length
-            pendingChunks.push({ type: 'text-delta', text: choice.delta.content })
+            emitSplitPieces(reasoningSplitter.push(choice.delta.content), pendingChunks)
           }
           if (choice.delta?.tool_calls) {
             for (const tc of choice.delta.tool_calls) {
@@ -431,6 +480,7 @@ export async function liveOpenAIStream(ctx: {
             }
           }
           if (choice.finish_reason && !finishEmitted) {
+            emitSplitPieces(reasoningSplitter.flush(), pendingChunks)
             // Flush tool calls — validate JSON once at flush
             for (const [id, acc] of [...toolCallAccum.entries()]) {
               const assembled = acc.argsFragments.join('')
@@ -589,6 +639,11 @@ export async function liveOpenAIStream(ctx: {
         }
         toolCallAccum.clear()
       }
+
+      // Flush any remaining buffered inline text/reasoning before checking promotion
+      const endPieces: GatewayChunk[] = []
+      emitSplitPieces(reasoningSplitter.flush(), endPieces)
+      for (const c of endPieces) yield c
 
       // If no text was ever emitted, but reasoning was accumulated and no tool calls, promote reasoning to text
       if (!hasEmittedText && !flushedToolCalls && accumulatedReasoning.trim().length > 0) {

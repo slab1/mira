@@ -85,6 +85,29 @@ export class DoomLoopDetector {
     }
   }
 
+  /**
+   * Non-mutating batch check: simulates calling `check()` sequentially for each call
+   * against cloned detector history so preflight batch inspection never pollutes
+   * state when falling back to sequential execution.
+   */
+  peekBatch(calls: ToolCall[]): { detected: boolean; index: number; signal: LoopSignal } {
+    const clone = new DoomLoopDetector()
+    clone.history = [...this.history]
+    clone.pollHistory = this.pollHistory.map((e) => ({ ...e }))
+    clone.fileEditHistory = new Map(
+      Array.from(this.fileEditHistory.entries()).map(([k, v]) => [k, { ...v }]),
+    )
+    clone.errorHistory = [...this.errorHistory]
+    clone.llmOutputHistory = [...this.llmOutputHistory]
+    for (let i = 0; i < calls.length; i++) {
+      const sig = clone.check(calls[i]!)
+      if (sig.detected) {
+        return { detected: true, index: i, signal: sig }
+      }
+    }
+    return { detected: false, index: -1, signal: { detected: false } }
+  }
+
   check(call: ToolCall): LoopSignal {
     const fp = this.fingerprint(call.name, call.args)
     const resultHash = call.result ? this.hashResult(call.result) : undefined

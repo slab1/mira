@@ -70,6 +70,9 @@ export interface StreamOptions {
   signal?: AbortSignal
   /** Session ID for per-session cost tracking and enforcement */
   sessionID?: string
+  /** Suppress chain-of-thought reasoning output on hybrid thinking endpoints for non-reasoning slots. */
+  disableThinking?: boolean
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
 }
 
 export interface GatewayStats {
@@ -93,6 +96,7 @@ export interface Gateway {
     prompt: string | GatewayContentPart[]
     maxTokens?: number
     sessionID?: string
+    disableThinking?: boolean
   }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }>
   summarize(
     messages: GatewayMessage[],

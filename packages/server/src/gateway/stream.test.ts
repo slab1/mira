@@ -701,3 +701,96 @@ describe('Gemini 3 missing thought_signature bypass', () => {
     expect((await sent(G, 'gemini-2.5-flash'))[0].extra_content).toBeUndefined()
   })
 })
+
+describe('inline <think>/<reasoning> extraction & disableThinking control', () => {
+  test('splits chunked <think>...</think> in delta.content into reasoning-delta and text-delta without leaking tags', async () => {
+    const sse =
+      event({ choices: [{ delta: { content: '<th' } }] }) +
+      event({ choices: [{ delta: { content: 'ink>plan step 1\nstep 2</th' } }] }) +
+      event({ choices: [{ delta: { content: 'ink>\n\nFinal ' } }] }) +
+      event({ choices: [{ delta: { content: 'answer.' }, finish_reason: 'stop' }] })
+    const f = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    f.restore()
+
+    const reasoningText = chunks
+      .filter((c) => c.type === 'reasoning-delta')
+      .map((c) => (c as { text?: string }).text ?? '')
+      .join('')
+    const answerText = textOf(chunks)
+    expect(reasoningText).toBe('plan step 1\nstep 2')
+    expect(answerText).toBe('Final answer.')
+    expect(answerText).not.toContain('<think>')
+  })
+
+  test('strips template-prefilled closing </think> tag at stream start', async () => {
+    const sse =
+      event({ choices: [{ delta: { content: 'hidden prefill</think>\nVisible reply' } }] }) +
+      event({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+    const f = stubFetch(sse)
+    const chunks = await drain(
+      await liveOpenAIStream({ baseURL: BASE, apiKey: 'k', modelID: 'm', opts: makeOpts() }),
+    )
+    f.restore()
+
+    expect(textOf(chunks)).toBe('Visible reply')
+    const reasoningText = chunks
+      .filter((c) => c.type === 'reasoning-delta')
+      .map((c) => (c as { text?: string }).text ?? '')
+      .join('')
+    expect(reasoningText).toBe('hidden prefill')
+  })
+
+  test('sends chat_template_kwargs.enable_thinking=false on local endpoints and retries cleanly on 400', async () => {
+    const prevFetch = globalThis.fetch
+    const capturedBodies: Array<Record<string, unknown>> = []
+    let attempt = 0
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      attempt++
+      capturedBodies.push(JSON.parse((init?.body as string) || '{}'))
+      if (attempt === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Unknown parameter: chat_template_kwargs' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        event({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch
+
+    try {
+      const localUrl = 'http://127.0.0.1:11450/v1'
+      const chunks1 = await drain(
+        await liveOpenAIStream({
+          baseURL: localUrl,
+          apiKey: '',
+          allowKeylessLocal: true,
+          modelID: 'custom-local-test-400',
+          opts: makeOpts({ disableThinking: true }),
+        }),
+      )
+      expect(textOf(chunks1)).toBe('ok')
+      expect(capturedBodies[0]?.chat_template_kwargs).toEqual({ enable_thinking: false })
+      expect(capturedBodies[1]?.chat_template_kwargs).toBeUndefined()
+
+      // Cached rejection avoids sending chat_template_kwargs on subsequent calls
+      await drain(
+        await liveOpenAIStream({
+          baseURL: localUrl,
+          apiKey: '',
+          allowKeylessLocal: true,
+          modelID: 'custom-local-test-400',
+          opts: makeOpts({ disableThinking: true }),
+        }),
+      )
+      expect(capturedBodies[2]?.chat_template_kwargs).toBeUndefined()
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+})
+

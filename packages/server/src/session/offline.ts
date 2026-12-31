@@ -11,6 +11,7 @@ import { SYSTEM_MEMORY_SCOPE } from '../memory/scope.js'
 import { discoverLocalProviders } from '../gateway/models.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { getConfig } from '../config/index.js'
+import { routeOfflineIntent } from '../gateway/offline-pipeline.js'
 
 export const OFFLINE_LOCAL_MODEL = 'offline/mira-local'
 
@@ -49,9 +50,10 @@ export async function generateOfflineReply(userText: string): Promise<string> {
     }
   }
 
+  const routed = await routeOfflineIntent(text)
   const lines: string[] = ['**Offline Mode** (`offline/mira-local` — local fallback, no cloud API key used)', '']
 
-  if (!text || /^(hi|hello|hey|yo|greetings|good (morning|afternoon|evening))\b/.test(lower)) {
+  if (!text || routed.route === 'greeting' || /^(hi|hello|hey|yo|greetings|good (morning|afternoon|evening))\b/.test(lower)) {
     lines.push(
       'I am running in built-in Offline Mode right now. I can check local status, search saved memory, and help you connect a cloud API key or a local runtime like Ollama or LM Studio.',
       '',
@@ -77,7 +79,11 @@ export async function generateOfflineReply(userText: string): Promise<string> {
     return lines.join('\n')
   }
 
-  if (/\b(status|health|provider|providers|key|keys|setup|connect|help|ollama|lm ?studio|colibri)\b/.test(lower)) {
+  if (
+    routed.route === 'status' ||
+    routed.route === 'local_models' ||
+    /\b(status|health|provider|providers|key|keys|setup|connect|help|local|model|models|ollama|lm ?studio|colibri)\b/.test(lower)
+  ) {
     const memMB = Math.round(process.memoryUsage().rss / (1024 * 1024))
     lines.push(
       `- **Server memory (RSS):** ${memMB} MB`,

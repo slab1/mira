@@ -59,6 +59,60 @@ function ErrorCard(props: {
     return m?.[1]
   }
   const isMissingKey = () => /no api key configured|NO_API_KEY/i.test(props.message)
+  const isMissingLocalRuntime = () =>
+    /local runtime ["']?llama-server["']? is not installed/i.test(props.message)
+  const [installingRuntime, setInstallingRuntime] = createSignal(false)
+  const [runtimeInstallText, setRuntimeInstallText] = createSignal<string | null>(null)
+  let runtimePollTimer: ReturnType<typeof setInterval> | null = null
+
+  const clearRuntimePoll = () => {
+    if (runtimePollTimer !== null) {
+      clearInterval(runtimePollTimer)
+      runtimePollTimer = null
+    }
+  }
+  onCleanup(clearRuntimePoll)
+
+  const handleInstallRuntime = async () => {
+    if (installingRuntime()) return
+    setInstallingRuntime(true)
+    setRuntimeInstallText('Starting runtime install…')
+    try {
+      const res = await api.installOfflineRuntime()
+      setRuntimeInstallText(res.job?.detail || 'Downloading llama-server…')
+      clearRuntimePoll()
+      runtimePollTimer = setInterval(() => {
+        void (async () => {
+          try {
+            const st = await api.getOfflineRuntime()
+            const job = st.runtime.job
+            if (job) {
+              setRuntimeInstallText(
+                `${job.detail}${job.progressPct !== null && job.status === 'downloading' ? ` (${job.progressPct}%)` : ''}`,
+              )
+            }
+            if (st.runtime.installed || job?.status === 'ready') {
+              clearRuntimePoll()
+              setInstallingRuntime(false)
+              setRuntimeInstallText('Runtime installed — click Retry to continue.')
+              window.dispatchEvent(new CustomEvent('mira:providers-refresh'))
+              toast('llama-server runtime installed', 'success')
+            } else if (job?.status === 'failed') {
+              clearRuntimePoll()
+              setInstallingRuntime(false)
+              setRuntimeInstallText(job.error || job.detail || 'Runtime installation failed.')
+            }
+          } catch {
+            // Keep polling on transient error
+          }
+        })()
+      }, 1000)
+    } catch (err) {
+      setInstallingRuntime(false)
+      setRuntimeInstallText(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const isWorkspaceErr = () =>
     /WORKSPACE_LIFECYCLE_ERROR|missing or unavailable|Isolated working directory .* is missing|WORKSPACE_FORBIDDEN|WORKSPACE_CONFINEMENT_VIOLATION/i.test(
       props.message,
@@ -74,6 +128,7 @@ function ErrorCard(props: {
     /STREAM_INTERRUPTED|interrupted by a server restart/i.test(props.message)
 
   const title = () => {
+    if (isMissingLocalRuntime()) return 'Local runtime required'
     if (isMissingKey()) return 'Provider API key required'
     if (isWorkspaceErr()) return 'Workspace unavailable'
     if (isSessionNotFound()) return 'Chat session expired'
@@ -84,6 +139,9 @@ function ErrorCard(props: {
   }
 
   const whyText = () => {
+    if (isMissingLocalRuntime()) {
+      return 'Your downloaded GGUF model is ready on disk, but the llama-server engine is not installed yet. Install the verified runtime once (it loads models automatically and unloads when idle), or switch to built-in offline mode.'
+    }
     if (isMissingKey()) {
       return 'No API key is configured for this model or provider yet. Connect a provider key or switch to a configured model.'
     }
@@ -114,7 +172,36 @@ function ErrorCard(props: {
       <div class="error-card-why">
         <strong>Why:</strong> {whyText()}
       </div>
+      <Show when={runtimeInstallText()}>
+        <div class="error-card-why" style={{ color: 'var(--fg)' }}>
+          {runtimeInstallText()}
+        </div>
+      </Show>
       <div class="error-card-next">
+        <Show when={isMissingLocalRuntime()}>
+          <button
+            type="button"
+            class="btn btn-solid"
+            disabled={installingRuntime()}
+            onClick={() => void handleInstallRuntime()}
+            style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+          >
+            {installingRuntime() ? 'Installing Runtime…' : 'Install Runtime'}
+          </button>
+          <Show when={props.onUseOfflineMode}>
+            <button
+              type="button"
+              class="btn btn-outline"
+              onClick={() => {
+                props.onUseOfflineMode?.()
+                props.onDismiss()
+              }}
+              style={{ padding: '6px 12px', 'font-size': 'var(--fs-xs)' }}
+            >
+              Use Offline Mode
+            </button>
+          </Show>
+        </Show>
         <Show when={isMissingKey()}>
           <button
             type="button"
@@ -197,6 +284,7 @@ function ErrorCard(props: {
           <button
             type="button"
             class={
+              isMissingLocalRuntime() ||
               isWorkspaceErr() ||
               isSessionNotFound() ||
               isStreamExhausted() ||

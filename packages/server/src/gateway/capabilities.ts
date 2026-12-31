@@ -424,7 +424,7 @@ function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
       model: null,
       available: false,
       mode: 'rule-based',
-      reason: 'no-vision-model',
+      reason: 'no-offline-vision-model',
     }
   }
   if (slot === 'compact') {

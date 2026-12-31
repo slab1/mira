@@ -55,11 +55,92 @@ export interface CatalogModelStatus extends OfflineCatalogEntry {
   recommendedModelId: string
 }
 
+export interface OfflineMicroBundle {
+  id: string
+  name: string
+  description: string
+  totalSizeBytes: number
+  models: ReadonlyArray<{
+    catalogId: string
+    role: 'embed' | 'route' | 'extract' | 'classify' | 'compact' | 'chat'
+    slots: readonly CapabilitySlot[]
+  }>
+  pipelineStages: readonly string[]
+}
+
 export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
+  {
+    id: 'bge-micro-v2',
+    name: 'BGE Micro v2 (Q8_0)',
+    description: 'Ultra-tiny ~19 MiB English embedder for instant local memory search and intent routing.',
+    family: 'embed',
+    quant: 'Q8_0',
+    purposes: ['embed'],
+    primaryPurpose: 'embed',
+    ollamaTag: 'hf.co/mradermacher/bge-micro-v2-GGUF:Q8_0',
+    ggufUrl:
+      'https://huggingface.co/mradermacher/bge-micro-v2-GGUF/resolve/main/bge-micro-v2.Q8_0.gguf',
+    ggufFilename: 'bge-micro-v2.Q8_0.gguf',
+    sizeBytes: 19_577_088,
+    minRamGb: 1,
+    recommendedRamGb: 1,
+    sha256: '4f11548f17846dd3c57e3359b30507354da986332abd3214148ee0da1f8f7cfb',
+  },
+  {
+    id: 'all-minilm-l6-v2',
+    name: 'All-MiniLM-L6-v2 (Q8_0)',
+    description: 'Compact ~24 MiB semantic encoder ideal for fast local intent routing and RAG.',
+    family: 'embed',
+    quant: 'Q8_0',
+    purposes: ['embed'],
+    primaryPurpose: 'embed',
+    ollamaTag: 'all-minilm:l6-v2',
+    ggufUrl:
+      'https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/main/all-MiniLM-L6-v2-Q8_0.gguf',
+    ggufFilename: 'all-MiniLM-L6-v2-Q8_0.gguf',
+    sizeBytes: 25_008_064,
+    minRamGb: 1,
+    recommendedRamGb: 1,
+    sha256: '263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed',
+  },
+  {
+    id: 'snowflake-arctic-embed-xs',
+    name: 'Snowflake Arctic Embed XS (Q8_0)',
+    description: 'Best-in-class ~24 MiB retrieval-tuned embedder for hybrid search and tool routing.',
+    family: 'embed',
+    quant: 'Q8_0',
+    purposes: ['embed'],
+    primaryPurpose: 'embed',
+    ollamaTag: 'snowflake-arctic-embed:22m',
+    ggufUrl:
+      'https://huggingface.co/mradermacher/snowflake-arctic-embed-xs-GGUF/resolve/main/snowflake-arctic-embed-xs.Q8_0.gguf',
+    ggufFilename: 'snowflake-arctic-embed-xs.Q8_0.gguf',
+    sizeBytes: 25_279_840,
+    minRamGb: 1,
+    recommendedRamGb: 1,
+    sha256: 'a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582',
+  },
+  {
+    id: 'gte-small',
+    name: 'GTE Small (Q8_0)',
+    description: 'High-precision ~35 MiB English semantic encoder for memory and code relevance.',
+    family: 'embed',
+    quant: 'Q8_0',
+    purposes: ['embed'],
+    primaryPurpose: 'embed',
+    ollamaTag: 'hf.co/ggml-org/gte-small-Q8_0-GGUF:Q8_0',
+    ggufUrl:
+      'https://huggingface.co/ggml-org/gte-small-Q8_0-GGUF/resolve/main/gte-small-q8_0.gguf',
+    ggufFilename: 'gte-small-q8_0.gguf',
+    sizeBytes: 36_685_056,
+    minRamGb: 1,
+    recommendedRamGb: 1,
+    sha256: '945a2da32e7bfb2cdb3a3fde50bc40c5d103db84fedc078adf415f3bb10f2ed0',
+  },
   {
     id: 'bge-small-en-v1.5',
     name: 'BGE Small EN v1.5 (Q8_0)',
-    description: 'Ultra-light English semantic embeddings for fast local memory search.',
+    description: 'Ultra-light ~35 MiB English semantic embeddings for fast local memory search.',
     family: 'embed',
     quant: 'Q8_0',
     purposes: ['embed'],
@@ -68,9 +149,95 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     ggufUrl:
       'https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q8_0.gguf',
     ggufFilename: 'bge-small-en-v1.5-q8_0.gguf',
-    sizeBytes: 70 * 1024 * 1024,
+    sizeBytes: 36_806_944,
     minRamGb: 1,
     recommendedRamGb: 2,
+    sha256: 'ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514',
+  },
+  {
+    id: 'smollm2-135m',
+    name: 'SmolLM2 135M Instruct (Q8_0)',
+    description: 'Snappy ~138 MiB micro-SLM for grammar-constrained classification, extraction, and short summaries.',
+    family: 'chat',
+    quant: 'Q8_0',
+    purposes: ['classify', 'extract', 'compact', 'chat'],
+    primaryPurpose: 'classify',
+    ollamaTag: 'smollm2:135m',
+    ggufUrl:
+      'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf',
+    ggufFilename: 'SmolLM2-135M-Instruct-Q8_0.gguf',
+    sizeBytes: 144_811_360,
+    minRamGb: 1,
+    recommendedRamGb: 2,
+    sha256: '5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83',
+  },
+  {
+    id: 'granite-4.0-h-350m',
+    name: 'Granite 4.0 H 350M (Q3_K_M)',
+    description: 'Hybrid Mamba-2+attention ~180 MiB micro-model built for low-RAM function routing and RAG.',
+    family: 'chat',
+    quant: 'Q3_K_M',
+    purposes: ['classify', 'extract', 'compact', 'chat'],
+    primaryPurpose: 'classify',
+    ollamaTag: 'granite4:350m-h',
+    ggufUrl:
+      'https://huggingface.co/unsloth/granite-4.0-h-350m-GGUF/resolve/main/granite-4.0-h-350m-Q3_K_M.gguf',
+    ggufFilename: 'granite-4.0-h-350m-Q3_K_M.gguf',
+    sizeBytes: 188_700_064,
+    minRamGb: 1,
+    recommendedRamGb: 2,
+    sha256: 'e56b7272abb7e5374b15c4006d1cbb309abd58900891c6135d3aedfd336fc3da',
+  },
+  {
+    id: 'lfm2-350m',
+    name: 'LFM2 350M (Q3_K_M)',
+    description: 'Hybrid conv+attention ~184 MiB edge SLM optimized for structured extraction and tool routing.',
+    family: 'chat',
+    quant: 'Q3_K_M',
+    purposes: ['extract', 'classify', 'compact', 'chat'],
+    primaryPurpose: 'extract',
+    ollamaTag: 'lfm2:350m',
+    ggufUrl:
+      'https://huggingface.co/unsloth/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q3_K_M.gguf',
+    ggufFilename: 'LFM2-350M-Q3_K_M.gguf',
+    sizeBytes: 193_149_664,
+    minRamGb: 1,
+    recommendedRamGb: 2,
+    sha256: '2f596419ea04276ad85c92c21cdfe962312c3ff6b66b565d17ac7685e7ff5379',
+  },
+  {
+    id: 'smollm2-360m',
+    name: 'SmolLM2 360M Instruct (Q3_K_S)',
+    description: 'Compact ~208 MiB micro-SLM for offline compaction, routing, and brief chat.',
+    family: 'chat',
+    quant: 'Q3_K_S',
+    purposes: ['compact', 'classify', 'extract', 'chat'],
+    primaryPurpose: 'compact',
+    ollamaTag: 'smollm2:360m',
+    ggufUrl:
+      'https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q3_K_S.gguf',
+    ggufFilename: 'SmolLM2-360M-Instruct-Q3_K_S.gguf',
+    sizeBytes: 218_674_080,
+    minRamGb: 1,
+    recommendedRamGb: 2,
+    sha256: '1f9887d42aba8663229628833f363ffa6d45d1c77c81640ef05700c0c54f85de',
+  },
+  {
+    id: 'embeddinggemma-300m',
+    name: 'EmbeddingGemma 300M (IQ4_XS)',
+    description: 'Compact ~217 MiB multilingual (100+ languages) & code embedder with Matryoshka dims.',
+    family: 'embed',
+    quant: 'IQ4_XS',
+    purposes: ['embed'],
+    primaryPurpose: 'embed',
+    ollamaTag: 'embeddinggemma:300m',
+    ggufUrl:
+      'https://huggingface.co/mradermacher/embeddinggemma-300m-GGUF/resolve/main/embeddinggemma-300m.IQ4_XS.gguf',
+    ggufFilename: 'embeddinggemma-300m.IQ4_XS.gguf',
+    sizeBytes: 227_084_704,
+    minRamGb: 1,
+    recommendedRamGb: 2,
+    sha256: '8330ed7c4f5f89394c95ecc94992ac3aae6179198b10f50a5171d08a8a17fcf1',
   },
   {
     id: 'nomic-embed-text',
@@ -229,6 +396,52 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 440 * 1024 * 1024,
     minRamGb: 2,
     recommendedRamGb: 4,
+  },
+]
+
+export const OFFLINE_MICRO_BUNDLES: readonly OfflineMicroBundle[] = [
+  {
+    id: 'ultra-lean',
+    name: 'Ultra-Lean Router & Search (~24 MiB)',
+    description: 'Zero-SLM bundle pairing retrieval-tuned embeddings with hybrid BM25 + lexical reranking for instant intent & tool routing.',
+    totalSizeBytes: 25_279_840,
+    models: [
+      { catalogId: 'snowflake-arctic-embed-xs', role: 'embed', slots: ['embed'] },
+    ],
+    pipelineStages: ['semantic-route', 'hybrid-retrieve', 'lexical-rerank'],
+  },
+  {
+    id: 'balanced-micro',
+    name: 'Balanced Coordinated Micro-Stack (~162 MiB)',
+    description: 'Coordinates Arctic Embed XS (~24 MiB) for routing/retrieval with SmolLM2 135M Q8_0 (~138 MiB) for grammar-constrained classification, extraction, and summaries.',
+    totalSizeBytes: 25_279_840 + 144_811_360,
+    models: [
+      { catalogId: 'snowflake-arctic-embed-xs', role: 'embed', slots: ['embed'] },
+      { catalogId: 'smollm2-135m', role: 'classify', slots: ['classify', 'extract', 'compact'] },
+    ],
+    pipelineStages: ['semantic-route', 'hybrid-retrieve', 'lexical-rerank', 'schema-constrained-slm'],
+  },
+  {
+    id: 'max-power-micro',
+    name: 'Max-Power Micro Agents (~199 MiB)',
+    description: 'Pairs BGE Micro v2 (~19 MiB) with hybrid Mamba-2 Granite 4.0 H 350M (~180 MiB) for strong function routing and extraction strictly within 208 MiB.',
+    totalSizeBytes: 19_577_088 + 188_700_064,
+    models: [
+      { catalogId: 'bge-micro-v2', role: 'embed', slots: ['embed'] },
+      { catalogId: 'granite-4.0-h-350m', role: 'classify', slots: ['classify', 'extract', 'compact', 'chat'] },
+    ],
+    pipelineStages: ['semantic-route', 'hybrid-retrieve', 'lexical-rerank', 'schema-constrained-slm'],
+  },
+  {
+    id: 'smart-bge-lfm2',
+    name: 'Extraction Micro-Stack (~203 MiB)',
+    description: 'Pairs BGE Micro v2 (~19 MiB) with hybrid conv+attention LFM2 350M (~184 MiB) for structured JSON extraction and tool selection.',
+    totalSizeBytes: 19_577_088 + 193_149_664,
+    models: [
+      { catalogId: 'bge-micro-v2', role: 'embed', slots: ['embed'] },
+      { catalogId: 'lfm2-350m', role: 'extract', slots: ['extract', 'classify', 'compact', 'chat'] },
+    ],
+    pipelineStages: ['semantic-route', 'hybrid-retrieve', 'lexical-rerank', 'schema-constrained-slm'],
   },
 ]
 

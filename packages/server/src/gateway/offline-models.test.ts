@@ -6,6 +6,7 @@ import type { MiraConfig } from '../types/index.js'
 import {
   detectLocalRuntimes,
   detectOfflineModels,
+  resolveLocalRuntimeExecutable,
   scanOfflineModelFiles,
 } from './offline-models.js'
 import { describeCapabilities } from './capabilities.js'
@@ -61,6 +62,29 @@ describe('detectLocalRuntimes', () => {
     expect(byId.ollama).toBe(true)
     expect(byId.colibri).toBe(true)
     expect(byId['llama-server']).toBe(false)
+  })
+
+  test('resolveLocalRuntimeExecutable finds executable in ~/.local/bin system dir', () => {
+    const home = makeTempDir()
+    const localBin = join(home, '.local', 'bin')
+    mkdirSync(localBin, { recursive: true })
+    const llamaPath = join(localBin, 'llama-server')
+    writeFileSync(llamaPath, '#!/bin/sh\necho ok\n')
+    chmodSync(llamaPath, 0o755)
+
+    const resolved = resolveLocalRuntimeExecutable(
+      'llama-server',
+      { PATH: '' },
+      { homeDir: home, platform: 'linux', includeSystemBinDirs: true },
+    )
+    expect(resolved).toBe(llamaPath)
+    expect(
+      resolveLocalRuntimeExecutable(
+        'llama-server',
+        { PATH: '' },
+        { homeDir: home, platform: 'linux', includeSystemBinDirs: false },
+      ),
+    ).toBeNull()
   })
 })
 
