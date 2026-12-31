@@ -10,7 +10,6 @@ import { ImprovementLedger } from './ledger.js'
 import { EvolutionObserver } from './observer.js'
 import { EvolutionCoordinator } from './coordinator.js'
 import type { GovernanceGateLike } from '../patching/governance/index.js'
-import { HumanApprovedGate } from './approval-test-support.js'
 
 const PATCH = [
   '--- a/src/widget.ts',
@@ -70,7 +69,6 @@ describe('coordinator: governance submission failure', () => {
     const coordinator = new EvolutionCoordinator({
       db,
       bus,
-      approvalGate: new HumanApprovedGate({ bus }),
       observer,
       ledger: new ImprovementLedger(db, bus),
       systemRollback: new SystemRollbackManager({}),

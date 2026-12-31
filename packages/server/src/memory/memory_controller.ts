@@ -1,7 +1,7 @@
 /**
  * Mira MemoryController — Hierarchical Cognitive Memory (HCM)
  *
- * Taxonomy (HCM 4-tier):
+ * Taxonomy (Aether-aligned, HCM 4-tier):
  *   L1 Working    — live context: active messages, tool traces, working set (ephemeral, per-turn)
  *   L2 Episodic   — events/traces: what happened (trajectory log, session outcomes, online fetches)
  *   L3 Semantic   — facts/insights: what is true (triples S/P/O, distilled learnings, knowledge graph)

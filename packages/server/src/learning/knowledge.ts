@@ -1,7 +1,7 @@
 /**
  * Mira Knowledge Base — Hierarchical Memory (Episodic, Semantic, Procedural)
  *
- * Taxonomy (O'Reilly 2026 3-tier):
+ * Taxonomy (Aether-aligned, O'Reilly 2026 3-tier):
  *   L1 Episodic   — events/traces: what happened (session logs, tool traces, online fetches)
  *   L2 Semantic   — facts/insights: what is true (distilled learnings, patterns)
  *   L3 Procedural — skills/how-to: how to do it (verified patches, prompt improvements)
@@ -299,7 +299,8 @@ export class KnowledgeBase {
     if (this.deps.resolveEmbedder || this.deps.useCapabilityEmbedder) {
       try {
         const resolver =
-          this.deps.resolveEmbedder ?? (await import('../tools/embed-relevance.js')).resolveEmbedder
+          this.deps.resolveEmbedder ??
+          (await import('../tools/embed-relevance.js')).resolveEmbedder
         const embedder = await resolver()
         if (embedder) {
           const vec = await embedder.fn(text)
@@ -782,10 +783,7 @@ export class KnowledgeBase {
           if (seen.has(linkId)) continue
           const n = this.entries.get(linkId)
           if (n && n.metadata.tombstone !== 1 && entryReadableBy(n, effectiveScope)) {
-            if (
-              opts.minConfidence !== undefined &&
-              effectiveConfidence(n, now) < opts.minConfidence
-            )
+            if (opts.minConfidence !== undefined && effectiveConfidence(n, now) < opts.minConfidence)
               continue
             if (opts.verifiedOnly) {
               const cv = provenanceDimensions(n, now).claimVerification
@@ -811,10 +809,7 @@ export class KnowledgeBase {
             if (seen.has(eid)) continue
             const n = this.entries.get(eid)
             if (!n || n.metadata.tombstone === 1 || !entryReadableBy(n, effectiveScope)) continue
-            if (
-              opts.minConfidence !== undefined &&
-              effectiveConfidence(n, now) < opts.minConfidence
-            )
+            if (opts.minConfidence !== undefined && effectiveConfidence(n, now) < opts.minConfidence)
               continue
             if (opts.verifiedOnly) {
               const cv = provenanceDimensions(n, now).claimVerification

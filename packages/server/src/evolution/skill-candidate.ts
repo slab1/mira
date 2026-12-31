@@ -25,12 +25,22 @@ import {
   scanSkillContent,
   type SkillScanReport,
 } from '../skills/scanner.js'
-import type {
-  EvidenceBoundApprovalReceipt,
-  EvidenceReceiptAuthority,
-} from './evidence-receipt-types.js'
+import {
+  canonicalizeApprovalReceipt,
+  evidenceSigningConfigured,
+  signEvidenceBoundApproval,
+  verifyEvidenceBoundApproval,
+  type EvidenceBoundApprovalReceipt,
+} from './approval-signing.js'
 
-export type { EvidenceBoundApprovalReceipt, EvidenceReceiptAuthority }
+// Receipt signing/verification lives in approval-signing.ts (R2: signing isolation).
+// Re-exported so existing importers keep working.
+export {
+  canonicalizeApprovalReceipt,
+  signEvidenceBoundApproval,
+  verifyEvidenceBoundApproval,
+  type EvidenceBoundApprovalReceipt,
+}
 
 export type SkillCandidateState =
   | 'PROPOSED'
@@ -595,12 +605,8 @@ export class SkillCandidateRegistry {
   private inMemCandidates = new Map<string, SkillCandidate>()
   private inMemVersions = new Map<string, SkillVersionRecord[]>()
 
-  private authority?: EvidenceReceiptAuthority
-
-  /** `authority` is supplied by governance wiring; without it approve/promote refuse. */
-  constructor(db?: MiraDB, authority?: EvidenceReceiptAuthority) {
+  constructor(db?: MiraDB) {
     this.db = db
-    this.authority = authority
     if (db) {
       this.ensureTables()
     }
@@ -802,21 +808,11 @@ export class SkillCandidateRegistry {
     return { candidate, result }
   }
 
-  private requireAuthority(): EvidenceReceiptAuthority {
-    if (!this.authority) {
-      throw new Error(
-        'No receipt authority configured — approval/promotion refused (fail-closed). Governance wiring must supply one.',
-      )
-    }
-    return this.authority
-  }
-
   public approveCandidate(opts: { candidateId: string; approver: string; signingKey?: string }): {
     candidate: SkillCandidate
     receipt: EvidenceBoundApprovalReceipt
     signature: string | null
   } {
-    const authority = this.requireAuthority()
     const candidate = this.getCandidate(opts.candidateId)
     if (!candidate) throw new Error(`Candidate "${opts.candidateId}" not found`)
 
@@ -846,7 +842,7 @@ export class SkillCandidateRegistry {
       authoritative: true,
     }
 
-    const signature = authority.sign(receipt, opts.signingKey)
+    const signature = signEvidenceBoundApproval(receipt, opts.signingKey)
     candidate.state = 'HUMAN_APPROVED'
     candidate.approvalReceiptJson = JSON.stringify(receipt)
     candidate.approvalSignature = signature ?? undefined
@@ -861,7 +857,6 @@ export class SkillCandidateRegistry {
     newVersion: string
     signingKey?: string
   }): SkillVersionRecord {
-    const authority = this.requireAuthority()
     const candidate = this.getCandidate(opts.candidateId)
     if (!candidate) throw new Error(`Candidate "${opts.candidateId}" not found`)
 
@@ -883,7 +878,7 @@ export class SkillCandidateRegistry {
       )
     }
 
-    const valid = authority.verify({
+    const valid = verifyEvidenceBoundApproval({
       receipt,
       signature: candidate.approvalSignature,
       candidate,
@@ -895,7 +890,7 @@ export class SkillCandidateRegistry {
       signingKey: opts.signingKey,
     })
 
-    const hasSigningKey = authority.configured(opts.signingKey)
+    const hasSigningKey = evidenceSigningConfigured(opts.signingKey)
     if (!valid && (hasSigningKey || candidate.approvalSignature)) {
       throw new Error(
         'Approval receipt verification failed — candidate content or evidence has been tampered with',

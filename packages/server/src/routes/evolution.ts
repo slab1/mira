@@ -49,7 +49,6 @@ import { selectLevel, requiresApproval, AutonomyLevels } from '../evolution/auto
 import {
   ApprovalGate,
   createSqliteApprovalStore,
-  originOf,
   setActiveApprovalGate,
 } from '../evolution/approval.js'
 import { WARNING_SIGNING_DISABLED, signingEnabled } from '../evolution/approval-signing.js'
@@ -1839,7 +1838,6 @@ export function mountEvolutionRoutes(
         cause: p.proposal?.cause ?? '',
         painPointId: p.proposal?.affectedEngine ?? 'evolution',
         affectedEngine: p.proposal?.affectedEngine,
-        origin: p.proposal ? originOf(p.proposal) : { createdBy: 'unknown', kind: 'unknown' },
         targetFile: p.artifact?.targetFile ?? null,
         change: p.artifact?.change ?? '',
         artifactHash: p.artifactHash ?? null,

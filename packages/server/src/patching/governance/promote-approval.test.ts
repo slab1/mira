@@ -202,7 +202,7 @@ describe('approvals are bound to the exact artifact', () => {
     expect(g.authorizesArtifact(ARTIFACT).ok).toBe(false)
   })
 
-  test('a low-risk request never authorizes an artifact until a human approves', () => {
+  test('a policy auto-approval never authorizes an artifact', () => {
     // Low-risk policy auto-approval returns approved:true with
     // authoritative:false. It must not create an artifact authorization.
     const g = new ApprovalGate()
@@ -212,8 +212,8 @@ describe('approvals are bound to the exact artifact', () => {
       { level: 'low', score: 0.1, reasons: [] },
       ARTIFACT,
     )
-    expect(res.approved).toBe(false)
-    expect(res.pending).toBe(true)
+    expect(res.approved).toBe(true)
+    expect(res.authoritative).toBe(false)
     expect(g.authorizesArtifact(ARTIFACT).ok).toBe(false)
   })
 

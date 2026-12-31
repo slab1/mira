@@ -1,7 +1,7 @@
 ﻿{
   "meta": {
     "version": "1.0",
-    "description": "Mira RCSI baseline for shadow eval verifier gate (shadow eval verifier gate)",
+    "description": "Mira RCSI baseline for shadow eval verifier gate (port logic_evolve.py:152-242)",
     "created_at": "2026-09-08T00:00:00Z",
     "provider": "mock"
   },

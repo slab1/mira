@@ -41,16 +41,6 @@ When a credential resolves, these require the admin role:
 - `forget`, `promote` and `remember type=successful` on evolution memory
 - evolution approval has its own approver-role gate in `evolution/approval.ts`
 
-### No automatic approval (D8)
-
-Nothing is ever approved automatically. Every evolution proposal, whatever its origin
-(system, session or operator) and whatever its risk, waits for an authenticated human
-operator who did not author it (`POST /evolution/approve/:id`). High risk can need two
-operators (two-person rule). The old low-risk auto-approval and the mock approver are
-removed; `MIRA_APPROVAL_AUTO_LOW`, `autoApproveLowRisk` and `allowMockApproval` are ignored
-and cannot turn either back on. Each approval event and queue entry carries the proposal's
-`origin` for audit. Expect a longer approval queue than before.
-
 Treat admin as "can run code on the host". Give it to as few people as possible.
 
 ## 4. Trust ladder

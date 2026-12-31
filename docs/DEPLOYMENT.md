@@ -65,7 +65,6 @@ See `.env.example` for the full annotated list. Key variables:
 | `MIRA_DB`               | No             | SQLite path (default `./data/mira.db`)                             |
 | `CORS_ORIGINS`          | No             | Comma-separated allowed origins for browser clients                |
 | `MIRA_API_KEYS`         | No             | Multi-tenant keys: `key-alice:alice,key-bob:bob`                   |
-| `MIRA_USER_EMAIL`       | No             | Default user's email/name; unset keeps name `user`                 |
 | `MIRA_MAX_STEPS`        | No             | Max LLM turns per prompt (default `32`)                            |
 | `MIRA_CONTEXT_LIMIT`    | No             | Tokens before compaction (default `128000`)                        |
 | `MIRA_DOOM_THRESHOLD`   | No             | Repeated identical tool calls before doom-loop guard (default `5`) |

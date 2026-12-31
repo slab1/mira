@@ -2,7 +2,6 @@
  * Phase 2 Safety — Risk + Autonomy + Approval + Resources + Security + Rollback
  * Keeps nvidia primary + colibri opportunistic, MIRA_NO_AUTOPROVISION respected, no local hardware.
  */
-import { HumanApprovedGate } from './approval-test-support.js'
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import { Bus } from '../bus/index.js'
 import { RiskEngine } from './risk.js'
@@ -105,7 +104,7 @@ describe('Phase 2 Safety — AutonomyLevels', () => {
 })
 
 describe('Phase 2 Safety — ApprovalGate', () => {
-  test('requestApproval low-risk pending (no auto-approval), high-risk pending, emits evolution.approval', () => {
+  test('requestApproval low-risk auto-approved, high-risk pending, emits evolution.approval', () => {
     const bus = new Bus()
     const seen: unknown[] = []
     bus.subscribe(
@@ -124,8 +123,7 @@ describe('Phase 2 Safety — ApprovalGate', () => {
       score: 0.1,
       reasons: ['low'],
     })
-    expect(low.approved).toBe(false)
-    expect(low.pending).toBe(true)
+    expect(low.approved).toBe(true)
     // high-risk at Canary → pending
     const highProp = {
       id: 'prop_high',
@@ -637,7 +635,6 @@ describe('Phase 2 Safety — wired routes (Risk→Autonomy→Approval→Resource
       mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
         db: db as unknown as import('../storage/db.js').MiraDB,
         bus,
-        approvalGate: new HumanApprovedGate({ bus }),
         shadowMira: stubShadow,
         repoRoot: candRepo,
         resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),
@@ -699,7 +696,6 @@ describe('Phase 2 Safety — wired routes (Risk→Autonomy→Approval→Resource
       mountEvolutionRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, {
         db: db as unknown as import('../storage/db.js').MiraDB,
         bus,
-        approvalGate: new HumanApprovedGate({ bus }),
         shadowMira: stubShadow,
         repoRoot: candRepo,
         resolveOwner: (t: string) => (t === 'tok' ? 'test-human' : undefined),

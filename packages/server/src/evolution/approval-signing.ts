@@ -23,10 +23,6 @@
  *   existing deployment, but it warns loudly at boot.
  */
 
-import type {
-  EvidenceBoundApprovalReceipt,
-  EvidenceReceiptAuthority,
-} from './evidence-receipt-types.js'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export const SIGNING_KEY_ENV = 'MIRA_APPROVAL_SIGNING_KEY'
@@ -117,7 +113,17 @@ export function verifyReceipt(
 
 // ── Evidence-bound skill approval receipts (R2: isolated here) ──
 
-export type { EvidenceBoundApprovalReceipt, EvidenceReceiptAuthority }
+export interface EvidenceBoundApprovalReceipt {
+  candidateId: string
+  skillSlug: string
+  artifactHash: string
+  evaluationEvidenceHash: string
+  heldOutSetHash: string
+  baselineConfigHash: string
+  approvedBy: string
+  decidedAt: number
+  authoritative: true
+}
 
 export function canonicalizeApprovalReceipt(r: EvidenceBoundApprovalReceipt): string {
   return JSON.stringify({
@@ -200,11 +206,4 @@ export function verifyEvidenceBoundApproval(opts: {
 /** True when an explicit key, the signing-key env, or the legacy secret env is configured. */
 export function evidenceSigningConfigured(signingKey?: string): boolean {
   return Boolean(signingKey || loadSigningKeys().length > 0 || process.env.MIRA_APPROVAL_SECRET)
-}
-
-/** The governance-owned authority handed to registries by wiring code. */
-export const evidenceReceiptAuthority: EvidenceReceiptAuthority = {
-  sign: signEvidenceBoundApproval,
-  verify: verifyEvidenceBoundApproval,
-  configured: evidenceSigningConfigured,
 }

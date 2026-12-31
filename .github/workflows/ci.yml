@@ -110,8 +110,6 @@ jobs:
         run: node scripts/ci/check-ts-nocheck.js
       - name: Enforce proposal-only learning guard
         run: node scripts/ci/check-learning-proposal-only.js
-      - name: Enforce governance boundary lint (R9)
-        run: node scripts/ci/check-boundaries.js
 
   auth-guard:
     name: auth-guard

@@ -1,7 +1,7 @@
 /**
  * Mira RCSI Ledger — strategy_effectiveness persisted to shared/context.json
  *
- * Mira's own strategy-effectiveness ledger (RCSI = recursive self-improvement)
+ * Port of Project Aether RCSI `opencode_improvement/logic_evolve.py:78-103`
  *   analyze_failures() → success_rate < 0.6 over >=3 applications
  * and `record_outcome(strategy, success)` → updates successes/count/success_rate
  *
@@ -196,7 +196,7 @@ export function recordOutcome(strategy: string, success: boolean, rootDir?: stri
   se[strategy] = stats
   ctx.strategy_effectiveness = se
   ctx.last_updated = new Date().toISOString()
-  // Append to strategy_log for analyze_failures agent resolution
+  // Append to strategy_log for analyze_failures agent resolution (like logic_evolve.py:105-111)
   if (!ctx.strategy_log) ctx.strategy_log = []
   saveContext(ctx, rootDir)
   return stats
