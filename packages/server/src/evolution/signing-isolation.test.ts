@@ -35,9 +35,14 @@ describe('R2 signing isolation', () => {
     expect(read('approval-signing.ts')).not.toMatch(/skill-candidate|\.\.\/skills\//)
   })
 
-  it('re-exports remain the same functions', () => {
-    expect(skillCandidate.signEvidenceBoundApproval).toBe(signEvidenceBoundApproval)
-    expect(skillCandidate.verifyEvidenceBoundApproval).toBe(verifyEvidenceBoundApproval)
+  it('registry with no authority refuses to approve or promote (fail-closed)', () => {
+    const reg = new skillCandidate.SkillCandidateRegistry()
+    expect(() => reg.approveCandidate({ candidateId: 'x', approver: 'a' })).toThrow(
+      /receipt authority/,
+    )
+    expect(() => reg.promoteCandidate({ candidateId: 'x', newVersion: '1' })).toThrow(
+      /receipt authority/,
+    )
   })
 
   it('sign/verify round-trips and rejects tampering', () => {
