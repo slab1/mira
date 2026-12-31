@@ -245,7 +245,7 @@ export interface MiraConfig {
    * routed through the same approval gate it configures.
    */
   approvals?: {
-    /** §18 Level 5: low-risk autonomous promotion (default: on unless MIRA_APPROVAL_AUTO_LOW=0) */
+    /** @deprecated Ignored (D8): no proposal is ever auto-approved. Kept for config compatibility. */
     autoLowRisk?: boolean
     /** Designated human operators (owner ids). Unset → any authenticated
      * non-author human is the operator (single-operator deployments). */
@@ -295,13 +295,7 @@ export interface ProviderConfig {
   models?: Record<string, { name?: string; limit?: { context?: number; output?: number } }>
 }
 
-export type CapabilitySlotName =
-  | 'chat'
-  | 'reasoning'
-  | 'embed'
-  | 'compact'
-  | 'classify'
-  | 'extract'
+export type CapabilitySlotName = 'chat' | 'reasoning' | 'embed' | 'compact' | 'classify' | 'extract'
 
 export type CapabilitySlotPolicy = 'auto' | 'local-only' | 'cloud-first'
 

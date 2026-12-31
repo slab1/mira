@@ -24,6 +24,7 @@ import { EvolutionCoordinator } from './coordinator.js'
 import { EvolutionMemory } from '../memory-evolution/evolution-memory.js'
 import { mountEvolutionRoutes } from '../routes/evolution.js'
 import type { ImprovementProposal } from './proposal.js'
+import { HumanApprovedGate } from './approval-test-support.js'
 
 function initTempGitRepo(prefix = 'mira-audit-remed-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -155,6 +156,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     mountEvolutionRoutes(app, {
       db,
       bus,
+      approvalGate: new HumanApprovedGate({ bus }),
       observer,
       ledger,
       repoRoot: repo,
@@ -194,6 +196,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     mountEvolutionRoutes(app, {
       db,
       bus,
+      approvalGate: new HumanApprovedGate({ bus }),
       observer,
       ledger,
       repoRoot: repo,
@@ -503,6 +506,7 @@ describe('Mira Evolution Module Audit Remediation — 10 Regression Tests', () =
     mountEvolutionRoutes(app, {
       db,
       bus,
+      approvalGate: new HumanApprovedGate({ bus }),
       observer,
       ledger,
       repoRoot: repo,

@@ -97,6 +97,16 @@ mira/
 └── .github/       — CI/CD workflows
 ```
 
+## Governance boundary lint
+
+`node scripts/ci/check-boundaries.js` (run in CI) keeps authority code separate from code that
+generates or suggests changes: signing primitives (`createHmac`, signing-key env names) only in
+`evolution/approval-signing.ts`; governance files must not import provider-facing files;
+provider-facing files (gateway, candidate/synthesizer/research code) must not import approval,
+signing, budget or rollback mutators. The baseline (`scripts/ci/boundaries-baseline.json`) is
+empty and may only shrink. If it fails, fix the import; never add to the baseline without the
+owner's approval. The rule lists live at the top of the script.
+
 ## Lint ratchet
 
 `bun run lint` fails if the repo has more than 0 warnings (`--max-warnings` in the root `package.json`), so new unused imports, unused variables and `let` that should be `const` cannot slip in. When you remove warnings, lower the number in the same PR. Never raise it; fix the warning or prefix an intentionally unused name with `_`.

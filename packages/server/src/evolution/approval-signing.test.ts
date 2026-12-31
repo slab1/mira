@@ -221,7 +221,7 @@ describe('the gate signs and enforces receipts', () => {
     expect(r.reason).toContain('failed signature verification')
   })
 
-  test('a policy auto-approval produces no receipt and never authorizes', () => {
+  test('a low-risk request is pending: no receipt and never authorizes until a human approves', () => {
     process.env[SIGNING_KEY_ENV] = KEY
     const g = gate()
     const res = g.requestApproval(
@@ -230,7 +230,8 @@ describe('the gate signs and enforces receipts', () => {
       { level: 'low', score: 0.1, reasons: [] },
       ARTIFACT,
     )
-    expect(res.approved).toBe(true)
+    expect(res.approved).toBe(false)
+    expect(res.pending).toBe(true)
     expect(res.signature).toBeUndefined()
     expect(g.authorizesArtifact(ARTIFACT).ok).toBe(false)
   })

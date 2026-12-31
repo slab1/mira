@@ -1,12 +1,11 @@
 /**
  * Approval Gate — §18 human approval boundaries (P0) per MIRA_WEAKNESSES_AND_OBSTACLES.md:18 + :23
  *
- * §18 Level 5 (Autonomous) allows promoting LOW-risk improvements "within
- * strict policy" — auto-approval of low-risk IS that policy, and it is now
- * explicit + configurable: MIRA_APPROVAL_AUTO_LOW=0 (or autoApproveLowRisk:
- * false) requires an explicit authenticated POST /evolution/approve/:id even
- * for low risk. Medium risk auto-approves ONLY with allowMockApproval and the
- * result is non-authoritative; HIGH risk ALWAYS waits for a real human.
+ * D8 (owner decision, 30 Dec 2026): NO proposal is ever automatically approved, whatever
+ * its origin or risk. Every change waits for an explicit authenticated human decision
+ * (POST /evolution/approve/:id). The former low-risk auto-approval (§18 Level 5) and the
+ * mock approver are removed; `autoApproveLowRisk`, `allowMockApproval` and
+ * MIRA_APPROVAL_AUTO_LOW are accepted but ignored and cannot re-enable either.
  *
  * Documentation Maintenance — 10 items:
  * | # | Item | Status | Evidence |
@@ -23,7 +22,7 @@
  * | 10 | Known limitations | Implemented | no human UI yet (operator approves via API); two-person rule for high risk is Target; real human UI Target Phase 6 |
  */
 
-import { isDevLike, isProduction } from '../auth/dev-mode.js'
+import { isDevLike } from '../auth/dev-mode.js'
 import type { Bus } from '../bus/index.js'
 import type { JsonValue } from '../types/index.js'
 import type { ImprovementProposal } from './proposal.js'
@@ -306,6 +305,24 @@ export function authorizePromotion(artifact: ApprovalArtifact): {
   return activeGate.authorizesArtifact(artifact)
 }
 
+/**
+ * Origin stamp (D8 audit): who/what produced the proposal, derived from the immutable
+ * `createdBy`. Audit metadata only — it never lowers the bar: EVERY origin needs the same
+ * explicit authenticated human approval.
+ */
+export type ProposalOriginKind = 'system' | 'session' | 'operator' | 'unknown'
+export interface ProposalOrigin {
+  createdBy: string
+  kind: ProposalOriginKind
+}
+export function originOf(proposal: ImprovementProposal): ProposalOrigin {
+  const by = proposalAuthor(proposal)
+  if (!by) return { createdBy: 'unknown', kind: 'unknown' }
+  if (by === 'system') return { createdBy: by, kind: 'system' }
+  if (by.startsWith('session:')) return { createdBy: by, kind: 'session' }
+  return { createdBy: by, kind: 'operator' }
+}
+
 /** Whoever produced the proposal — used to forbid self-approval. */
 function proposalAuthor(proposal: ImprovementProposal): string | undefined {
   const p = proposal as unknown as {
@@ -400,8 +417,8 @@ export class ApprovalGate {
    * auto-granted by a mock approver. OFF by default, and even then the result
    * is marked `authoritative: false` so it cannot authorize a high-risk change.
    * @param autoApproveLowRisk §18 Level 5 policy: low-risk improvements may be
-   * promoted autonomously. Default reads MIRA_APPROVAL_AUTO_LOW (on unless
-   * '0'); when OFF, even low risk waits for an authenticated human approval.
+   * promoted autonomously. IGNORED since D8: never enabled; MIRA_APPROVAL_AUTO_LOW has
+   * no effect. Even low risk waits for an authenticated human approval.
    * @param operators designated human operators. Default reads MIRA_OPERATORS
    * (comma-separated). When configured, ONLY listed operators may approve/deny
    * (fail-closed for everyone else); when unset, any authenticated human who
@@ -452,8 +469,10 @@ export class ApprovalGate {
   }) {
     this.bus = opts?.bus
     this.rootDir = opts?.rootDir
-    this.allowMockApproval = isProduction() ? false : (opts?.allowMockApproval ?? false)
-    this.autoApproveLowRisk = opts?.autoApproveLowRisk ?? process.env.MIRA_APPROVAL_AUTO_LOW !== '0'
+    this.allowMockApproval = false // D8: no mock approver; legacy option ignored
+    // D8: auto-approval cannot be enabled. The option and env var are accepted for
+    // backwards compatibility but ignored; the stored value is always false.
+    this.autoApproveLowRisk = false
     const opRaw =
       opts?.operators !== undefined
         ? opts.operators
@@ -576,34 +595,21 @@ export class ApprovalGate {
     }
     const needs = requiresApproval(level as AutonomyLevels, r)
 
-    // low-risk not needing approval → §18 Level 5 auto-approval (configurable)
+    // D8: NO proposal is ever auto-approved, whatever its origin or risk. A change that
+    // `requiresApproval` says is low-risk still waits for an explicit authenticated human
+    // decision. (autoApproveLowRisk / MIRA_APPROVAL_AUTO_LOW are retained only as ignored
+    // legacy options — see the constructor.)
     if (!needs) {
-      if (!this.autoApproveLowRisk) {
-        // Stricter policy: no autonomous promotion at all — every change
-        // requires an explicit authenticated human decision (§18 default hardening).
-        this.raisePending(proposal, level, r, artifact)
-        return {
-          approved: false,
-          pending: true,
-          reason:
-            'low-risk approval required by policy (MIRA_APPROVAL_AUTO_LOW=0) — POST /evolution/approve/:id',
-        }
-      }
-      this.emit(proposal, level, r, 'approved', 'auto')
+      this.raisePending(proposal, level, r, artifact)
       return {
-        approved: true,
-        approver: 'auto',
-        // A policy decision is not a human decision — it never counts as
-        // `authoritative` (that is reserved for authenticated humans, §5/§18);
-        // `policyAuto` marks that it proceeded via §18 Level 5 low-risk policy.
-        authoritative: false,
-        policyAuto: true,
-        approverKind: 'policy',
-        reason: 'low-risk auto-approved per §18 Level 5 (MIRA_APPROVAL_AUTO_LOW unset/1)',
+        approved: false,
+        pending: true,
+        reason:
+          'approval required — no automatic approval exists (D8); POST /evolution/approve/:id',
       }
     }
 
-    // For mock human: low/medium auto-approved, high stays pending
+    // High risk always waits for a human (no mock approver, no policy auto-approval — D8).
     // But per requiresApproval, high already needs approval → we keep it pending to exercise POST /evolution/approve/:id
     // For medium at canary, also pending
     // High risk ALWAYS waits for a real human, whatever the mock setting.
@@ -626,25 +632,13 @@ export class ApprovalGate {
       }
     }
 
-    // Medium risk at Canary or above: pending unless a mock is explicitly
-    // enabled. The mock result is marked non-authoritative so it can never be
-    // mistaken for a human decision on a high-risk change.
+    // Medium risk at Canary or above: always waits for a human (no mock approver, D8).
     if (r.level === 'medium' && level >= AutonomyLevels.Canary) {
-      if (this.allowMockApproval) {
-        this.emit(proposal, level, r, 'approved', 'mock-human')
-        return {
-          approved: true,
-          approver: 'mock-human',
-          authoritative: false,
-          approverKind: 'mock',
-          reason: 'mock human approved (medium risk) — not authoritative for high-risk changes',
-        }
-      }
       this.raisePending(proposal, level, r, artifact)
       return {
         approved: false,
         pending: true,
-        reason: 'approval required — no mock approver is configured; POST /evolution/approve/:id',
+        reason: 'approval required — POST /evolution/approve/:id',
       }
     }
 
@@ -1187,6 +1181,7 @@ export class ApprovalGate {
           risk,
           status,
           approver: approver ?? null,
+          origin: originOf(proposal),
           timestamp: Date.now(),
         } as unknown as JsonValue,
         timestamp: Date.now(),
