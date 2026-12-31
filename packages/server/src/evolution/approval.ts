@@ -305,6 +305,24 @@ export function authorizePromotion(artifact: ApprovalArtifact): {
   return activeGate.authorizesArtifact(artifact)
 }
 
+/**
+ * Origin stamp (D8 audit): who/what produced the proposal, derived from the immutable
+ * `createdBy`. Audit metadata only — it never lowers the bar: EVERY origin needs the same
+ * explicit authenticated human approval.
+ */
+export type ProposalOriginKind = 'system' | 'session' | 'operator' | 'unknown'
+export interface ProposalOrigin {
+  createdBy: string
+  kind: ProposalOriginKind
+}
+export function originOf(proposal: ImprovementProposal): ProposalOrigin {
+  const by = proposalAuthor(proposal)
+  if (!by) return { createdBy: 'unknown', kind: 'unknown' }
+  if (by === 'system') return { createdBy: by, kind: 'system' }
+  if (by.startsWith('session:')) return { createdBy: by, kind: 'session' }
+  return { createdBy: by, kind: 'operator' }
+}
+
 /** Whoever produced the proposal — used to forbid self-approval. */
 function proposalAuthor(proposal: ImprovementProposal): string | undefined {
   const p = proposal as unknown as {
@@ -1163,6 +1181,7 @@ export class ApprovalGate {
           risk,
           status,
           approver: approver ?? null,
+          origin: originOf(proposal),
           timestamp: Date.now(),
         } as unknown as JsonValue,
         timestamp: Date.now(),
