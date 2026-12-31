@@ -110,3 +110,100 @@ export function verifyReceipt(
   }
   return ok
 }
+
+// ── Evidence-bound skill approval receipts (R2: isolated here) ──
+
+export interface EvidenceBoundApprovalReceipt {
+  candidateId: string
+  skillSlug: string
+  artifactHash: string
+  evaluationEvidenceHash: string
+  heldOutSetHash: string
+  baselineConfigHash: string
+  approvedBy: string
+  decidedAt: number
+  authoritative: true
+}
+
+export function canonicalizeApprovalReceipt(r: EvidenceBoundApprovalReceipt): string {
+  return JSON.stringify({
+    candidateId: r.candidateId,
+    skillSlug: r.skillSlug,
+    artifactHash: r.artifactHash,
+    evaluationEvidenceHash: r.evaluationEvidenceHash,
+    heldOutSetHash: r.heldOutSetHash,
+    baselineConfigHash: r.baselineConfigHash,
+    approvedBy: r.approvedBy,
+    decidedAt: r.decidedAt,
+    authoritative: r.authoritative,
+  })
+}
+
+export function signEvidenceBoundApproval(
+  receipt: EvidenceBoundApprovalReceipt,
+  signingKey?: string,
+): string | null {
+  const key = signingKey || loadSigningKeys()[0] || process.env.MIRA_APPROVAL_SECRET
+  if (!key) return null
+  return createHmac('sha256', key).update(canonicalizeApprovalReceipt(receipt)).digest('hex')
+}
+
+export function verifyEvidenceBoundApproval(opts: {
+  receipt: EvidenceBoundApprovalReceipt
+  signature: string | undefined | null
+  candidate: { candidateHash: string }
+  evidence: {
+    evidenceHash: string
+    heldOutSetHash: string
+    baselineConfigHash: string
+  }
+  signingKey?: string
+}): boolean {
+  const { receipt, signature, candidate, evidence, signingKey } = opts
+  if (!signature) return false
+
+  // 1. Check candidate artifact match
+  if (candidate.candidateHash !== receipt.artifactHash) {
+    return false
+  }
+
+  // 2. Check evaluation evidence hash match
+  if (evidence.evidenceHash !== receipt.evaluationEvidenceHash) {
+    return false
+  }
+
+  // 3. Check held-out set hash match
+  if (evidence.heldOutSetHash !== receipt.heldOutSetHash) {
+    return false
+  }
+
+  // 4. Check baseline config hash match
+  if (evidence.baselineConfigHash !== receipt.baselineConfigHash) {
+    return false
+  }
+
+  // 5. Verify HMAC signature
+  const keys = signingKey ? [signingKey] : loadSigningKeys()
+  if (keys.length === 0 && process.env.MIRA_APPROVAL_SECRET) {
+    keys.push(process.env.MIRA_APPROVAL_SECRET)
+  }
+  if (keys.length === 0) return false
+
+  const canonical = canonicalizeApprovalReceipt(receipt)
+  const provided = Buffer.from(signature, 'hex')
+  if (provided.length !== 32) return false
+
+  let valid = false
+  for (const k of keys) {
+    const expected = createHmac('sha256', k).update(canonical).digest()
+    if (timingSafeEqual(expected, provided)) {
+      valid = true
+    }
+  }
+  return valid
+}
+
+/** True when an explicit key, the signing-key env, or the legacy secret env is configured. */
+export function evidenceSigningConfigured(signingKey?: string): boolean {
+  return Boolean(signingKey || loadSigningKeys().length > 0 || process.env.MIRA_APPROVAL_SECRET)
+}
