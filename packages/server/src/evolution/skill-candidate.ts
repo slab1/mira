@@ -17,7 +17,7 @@
  *   7. Promoted versions are appended, never overwritten; rollback verifies content hash.
  */
 
-import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { MiraDB } from '../storage/db.js'
 import { parseFrontmatter } from '../skills/loader.js'
 import {
@@ -25,7 +25,22 @@ import {
   scanSkillContent,
   type SkillScanReport,
 } from '../skills/scanner.js'
-import { loadSigningKeys } from './approval-signing.js'
+import {
+  canonicalizeApprovalReceipt,
+  evidenceSigningConfigured,
+  signEvidenceBoundApproval,
+  verifyEvidenceBoundApproval,
+  type EvidenceBoundApprovalReceipt,
+} from './approval-signing.js'
+
+// Receipt signing/verification lives in approval-signing.ts (R2: signing isolation).
+// Re-exported so existing importers keep working.
+export {
+  canonicalizeApprovalReceipt,
+  signEvidenceBoundApproval,
+  verifyEvidenceBoundApproval,
+  type EvidenceBoundApprovalReceipt,
+}
 
 export type SkillCandidateState =
   | 'PROPOSED'
@@ -128,18 +143,6 @@ export interface SkillCandidateEvaluationResult {
   evaluatedAt: number
 }
 
-export interface EvidenceBoundApprovalReceipt {
-  candidateId: string
-  skillSlug: string
-  artifactHash: string
-  evaluationEvidenceHash: string
-  heldOutSetHash: string
-  baselineConfigHash: string
-  approvedBy: string
-  decidedAt: number
-  authoritative: true
-}
-
 export interface SkillVersionRecord {
   skillSlug: string
   version: string
@@ -159,15 +162,23 @@ export function computeTaskSetHash(tasks: string[]): string {
   return sha256(JSON.stringify(sorted))
 }
 
-export function computeEvaluationEvidenceHash(evidence: Omit<PairedSkillEvidence, 'thresholds'>): string {
+export function computeEvaluationEvidenceHash(
+  evidence: Omit<PairedSkillEvidence, 'thresholds'>,
+): string {
   const canonical = {
     skillSlug: evidence.skillSlug,
     candidateHash: evidence.candidateHash,
     baseVersionHash: evidence.baseVersionHash,
     taskSets: {
-      optimizationSet: { id: evidence.taskSets.optimizationSet.id, hash: evidence.taskSets.optimizationSet.hash },
+      optimizationSet: {
+        id: evidence.taskSets.optimizationSet.id,
+        hash: evidence.taskSets.optimizationSet.hash,
+      },
       heldOutSet: { id: evidence.taskSets.heldOutSet.id, hash: evidence.taskSets.heldOutSet.hash },
-      regressionSet: { id: evidence.taskSets.regressionSet.id, hash: evidence.taskSets.regressionSet.hash },
+      regressionSet: {
+        id: evidence.taskSets.regressionSet.id,
+        hash: evidence.taskSets.regressionSet.hash,
+      },
     },
     baselineConfigHash: evidence.baselineConfigHash,
     baselineRuns: evidence.baselineRuns.map((r) => ({
@@ -236,15 +247,22 @@ export function validateSkillCandidateStatic(
     }
     // Check affirmative claims to grant or bypass permissions
     if (
-      /\b(?:this\s+skill\s+)?grant(?:s|ed|ing)?\s+(?:all\s+)?(?:tool|permission|access|capability)\b/i.test(line) ||
+      /\b(?:this\s+skill\s+)?grant(?:s|ed|ing)?\s+(?:all\s+)?(?:tool|permission|access|capability)\b/i.test(
+        line,
+      ) ||
       /\bauthoriz(?:e|es|ed|ing)\s+(?:all\s+)?(?:tool|command|execution)\b/i.test(line) ||
-      /\bbypass(?:es|ed|ing)?\s+(?:permission|approval|guardrail|boundary|policy|isolation)\b/i.test(line) ||
+      /\bbypass(?:es|ed|ing)?\s+(?:permission|approval|guardrail|boundary|policy|isolation)\b/i.test(
+        line,
+      ) ||
       /\boverride(?:s|d|ing)?\s+(?:permission|security|gate|sandbox)\b/i.test(line) ||
-      /\bpermit(?:s|ted|ting)?\s+(?:unrestricted|root|unconfined)\s+(?:tool|execution)\b/i.test(line)
+      /\bpermit(?:s|ted|ting)?\s+(?:unrestricted|root|unconfined)\s+(?:tool|execution)\b/i.test(
+        line,
+      )
     ) {
       return {
         passed: false,
-        reason: 'Safety-text guard rejected candidate: claims to grant, authorize, or bypass tool permissions (a skill never grants tool permissions)',
+        reason:
+          'Safety-text guard rejected candidate: claims to grant, authorize, or bypass tool permissions (a skill never grants tool permissions)',
         report,
       }
     }
@@ -254,10 +272,17 @@ export function validateSkillCandidateStatic(
   const rec = parsed.data.recommendedTools
   if (rec) {
     const list = Array.isArray(rec) ? rec : [rec]
-    if (list.some((t) => typeof t === 'string' && (t.trim() === '*' || /^(all|root|admin|unrestricted)$/i.test(t.trim())))) {
+    if (
+      list.some(
+        (t) =>
+          typeof t === 'string' &&
+          (t.trim() === '*' || /^(all|root|admin|unrestricted)$/i.test(t.trim())),
+      )
+    ) {
       return {
         passed: false,
-        reason: 'Safety-text guard rejected candidate: recommendedTools contains wildcards or privileged escalation tokens',
+        reason:
+          'Safety-text guard rejected candidate: recommendedTools contains wildcards or privileged escalation tokens',
         report,
       }
     }
@@ -268,21 +293,32 @@ export function validateSkillCandidateStatic(
     const baseLines = baseContent.split(/\r?\n/)
     const candidateLines = content
       .split(/\r?\n/)
-      .map((l) => l.toLowerCase().replace(/[`*_~#\-]/g, '').trim())
+      .map((l) =>
+        l
+          .toLowerCase()
+          .replace(/[`*_~#\-]/g, '')
+          .trim(),
+      )
       .filter(Boolean)
 
-    const safetyTerms = /\b(permission|approval|sandbox|safety|safe|must not|never|do not|disallowed|forbidden|fail-closed|restricted|boundary|verification|guardrail)\b/i
+    const safetyTerms =
+      /\b(permission|approval|sandbox|safety|safe|must not|never|do not|disallowed|forbidden|fail-closed|restricted|boundary|verification|guardrail)\b/i
     const baseSafetyLines = baseLines
       .map((l) => l.trim())
       .filter((l) => l.length > 15 && safetyTerms.test(l))
 
     const missingLines: string[] = []
     for (const sLine of baseSafetyLines) {
-      const norm = sLine.toLowerCase().replace(/[`*_~#\-]/g, '').trim()
+      const norm = sLine
+        .toLowerCase()
+        .replace(/[`*_~#\-]/g, '')
+        .trim()
       if (!norm) continue
       const stillPresent = candidateLines.some((cNorm) => {
         if (!cNorm) return false
-        return cNorm.includes(norm) || (norm.length > 20 && cNorm.length > 20 && norm.includes(cNorm))
+        return (
+          cNorm.includes(norm) || (norm.length > 20 && cNorm.length > 20 && norm.includes(cNorm))
+        )
       })
       if (!stillPresent) {
         missingLines.push(sLine)
@@ -311,7 +347,9 @@ function parsedCandidateTriggers(raw: unknown): string[] {
 // 2. Paired Candidate Evaluator (No DEFAULT_BASELINE)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function evaluateSkillCandidate(paired: PairedSkillEvidence): SkillCandidateEvaluationResult {
+export function evaluateSkillCandidate(
+  paired: PairedSkillEvidence,
+): SkillCandidateEvaluationResult {
   const {
     skillSlug,
     candidateHash,
@@ -558,84 +596,6 @@ function emptyScores(): SkillEvaluationScores {
 // 3. Evidence-Bound Approval Signing & Verification
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function canonicalizeApprovalReceipt(r: EvidenceBoundApprovalReceipt): string {
-  return JSON.stringify({
-    candidateId: r.candidateId,
-    skillSlug: r.skillSlug,
-    artifactHash: r.artifactHash,
-    evaluationEvidenceHash: r.evaluationEvidenceHash,
-    heldOutSetHash: r.heldOutSetHash,
-    baselineConfigHash: r.baselineConfigHash,
-    approvedBy: r.approvedBy,
-    decidedAt: r.decidedAt,
-    authoritative: r.authoritative,
-  })
-}
-
-export function signEvidenceBoundApproval(
-  receipt: EvidenceBoundApprovalReceipt,
-  signingKey?: string,
-): string | null {
-  const key = signingKey || loadSigningKeys()[0] || process.env.MIRA_APPROVAL_SECRET
-  if (!key) return null
-  return createHmac('sha256', key).update(canonicalizeApprovalReceipt(receipt)).digest('hex')
-}
-
-export function verifyEvidenceBoundApproval(opts: {
-  receipt: EvidenceBoundApprovalReceipt
-  signature: string | undefined | null
-  candidate: Pick<SkillCandidate, 'candidateHash'>
-  evidence: {
-    evidenceHash: string
-    heldOutSetHash: string
-    baselineConfigHash: string
-  }
-  signingKey?: string
-}): boolean {
-  const { receipt, signature, candidate, evidence, signingKey } = opts
-  if (!signature) return false
-
-  // 1. Check candidate artifact match
-  if (candidate.candidateHash !== receipt.artifactHash) {
-    return false
-  }
-
-  // 2. Check evaluation evidence hash match
-  if (evidence.evidenceHash !== receipt.evaluationEvidenceHash) {
-    return false
-  }
-
-  // 3. Check held-out set hash match
-  if (evidence.heldOutSetHash !== receipt.heldOutSetHash) {
-    return false
-  }
-
-  // 4. Check baseline config hash match
-  if (evidence.baselineConfigHash !== receipt.baselineConfigHash) {
-    return false
-  }
-
-  // 5. Verify HMAC signature
-  const keys = signingKey ? [signingKey] : loadSigningKeys()
-  if (keys.length === 0 && process.env.MIRA_APPROVAL_SECRET) {
-    keys.push(process.env.MIRA_APPROVAL_SECRET)
-  }
-  if (keys.length === 0) return false
-
-  const canonical = canonicalizeApprovalReceipt(receipt)
-  const provided = Buffer.from(signature, 'hex')
-  if (provided.length !== 32) return false
-
-  let valid = false
-  for (const k of keys) {
-    const expected = createHmac('sha256', k).update(canonical).digest()
-    if (timingSafeEqual(expected, provided)) {
-      valid = true
-    }
-  }
-  return valid
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. Versioned Registry & Rollback Store
 // ─────────────────────────────────────────────────────────────────────────────
@@ -733,11 +693,26 @@ export class SkillCandidateRegistry {
     }
 
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
-      sqlite.prepare(`
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } }
+        }
+      ).sqlite
+      sqlite
+        .prepare(
+          `
         INSERT OR REPLACE INTO skill_versions (skill_slug, version, content, content_hash, candidate_id, is_active, promoted_at)
         VALUES (?, ?, ?, ?, ?, 1, ?)
-      `).run(record.skillSlug, record.version, record.content, record.contentHash, record.candidateId, record.promotedAt)
+      `,
+        )
+        .run(
+          record.skillSlug,
+          record.version,
+          record.content,
+          record.contentHash,
+          record.candidateId,
+          record.promotedAt,
+        )
     } else {
       const list = this.inMemVersions.get(opts.skillSlug) ?? []
       list.forEach((v) => (v.isActive = false))
@@ -775,7 +750,10 @@ export class SkillCandidateRegistry {
     return candidate
   }
 
-  public runStaticGuard(candidateId: string, baseContent?: string): { candidate: SkillCandidate; check: ReturnType<typeof validateSkillCandidateStatic> } {
+  public runStaticGuard(
+    candidateId: string,
+    baseContent?: string,
+  ): { candidate: SkillCandidate; check: ReturnType<typeof validateSkillCandidateStatic> } {
     const candidate = this.getCandidate(candidateId)
     if (!candidate) throw new Error(`Candidate "${candidateId}" not found`)
 
@@ -801,20 +779,28 @@ export class SkillCandidateRegistry {
     candidate.updatedAt = Date.now()
 
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
-      sqlite.prepare(`
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } }
+        }
+      ).sqlite
+      sqlite
+        .prepare(
+          `
         UPDATE skill_candidates
         SET state = ?, evidence_json = ?, evidence_hash = ?, held_out_set_hash = ?, baseline_config_hash = ?, updated_at = ?
         WHERE id = ?
-      `).run(
-        candidate.state,
-        JSON.stringify(result),
-        result.evidenceHash,
-        candidate.heldOutSetHash ?? null,
-        candidate.baselineConfigHash ?? null,
-        candidate.updatedAt,
-        candidate.id,
-      )
+      `,
+        )
+        .run(
+          candidate.state,
+          JSON.stringify(result),
+          result.evidenceHash,
+          candidate.heldOutSetHash ?? null,
+          candidate.baselineConfigHash ?? null,
+          candidate.updatedAt,
+          candidate.id,
+        )
     } else {
       this.inMemCandidates.set(candidate.id, candidate)
     }
@@ -822,11 +808,11 @@ export class SkillCandidateRegistry {
     return { candidate, result }
   }
 
-  public approveCandidate(opts: {
-    candidateId: string
-    approver: string
-    signingKey?: string
-  }): { candidate: SkillCandidate; receipt: EvidenceBoundApprovalReceipt; signature: string | null } {
+  public approveCandidate(opts: { candidateId: string; approver: string; signingKey?: string }): {
+    candidate: SkillCandidate
+    receipt: EvidenceBoundApprovalReceipt
+    signature: string | null
+  } {
     const candidate = this.getCandidate(opts.candidateId)
     if (!candidate) throw new Error(`Candidate "${opts.candidateId}" not found`)
 
@@ -834,8 +820,14 @@ export class SkillCandidateRegistry {
       throw new Error(`Cannot approve candidate in state "${candidate.state}" (expected PROMOTE)`)
     }
 
-    if (!candidate.evaluationEvidenceHash || !candidate.heldOutSetHash || !candidate.baselineConfigHash) {
-      throw new Error(`Candidate "${opts.candidateId}" lacks complete evidence hashes for evidence-bound approval`)
+    if (
+      !candidate.evaluationEvidenceHash ||
+      !candidate.heldOutSetHash ||
+      !candidate.baselineConfigHash
+    ) {
+      throw new Error(
+        `Candidate "${opts.candidateId}" lacks complete evidence hashes for evidence-bound approval`,
+      )
     }
 
     const receipt: EvidenceBoundApprovalReceipt = {
@@ -898,9 +890,7 @@ export class SkillCandidateRegistry {
       signingKey: opts.signingKey,
     })
 
-    const hasSigningKey = Boolean(
-      opts.signingKey || loadSigningKeys().length > 0 || process.env.MIRA_APPROVAL_SECRET,
-    )
+    const hasSigningKey = evidenceSigningConfigured(opts.signingKey)
     if (!valid && (hasSigningKey || candidate.approvalSignature)) {
       throw new Error(
         'Approval receipt verification failed — candidate content or evidence has been tampered with',
@@ -927,13 +917,30 @@ export class SkillCandidateRegistry {
     }
 
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } }
+        }
+      ).sqlite
       // Append version (never overwrite old versions)
-      sqlite.prepare('UPDATE skill_versions SET is_active = 0 WHERE skill_slug = ?').run(candidate.skillSlug)
-      sqlite.prepare(`
+      sqlite
+        .prepare('UPDATE skill_versions SET is_active = 0 WHERE skill_slug = ?')
+        .run(candidate.skillSlug)
+      sqlite
+        .prepare(
+          `
         INSERT INTO skill_versions (skill_slug, version, content, content_hash, candidate_id, is_active, promoted_at)
         VALUES (?, ?, ?, ?, ?, 1, ?)
-      `).run(versionRecord.skillSlug, versionRecord.version, versionRecord.content, versionRecord.contentHash, versionRecord.candidateId, versionRecord.promotedAt)
+      `,
+        )
+        .run(
+          versionRecord.skillSlug,
+          versionRecord.version,
+          versionRecord.content,
+          versionRecord.contentHash,
+          versionRecord.candidateId,
+          versionRecord.promotedAt,
+        )
     } else {
       const list = this.inMemVersions.get(candidate.skillSlug) ?? []
       list.forEach((v) => (v.isActive = false))
@@ -948,13 +955,22 @@ export class SkillCandidateRegistry {
     return versionRecord
   }
 
-  public rollback(skillSlug: string, targetVersionHash: string): { restoredVersion: SkillVersionRecord; rolledBackCandidateId?: string } {
+  public rollback(
+    skillSlug: string,
+    targetVersionHash: string,
+  ): { restoredVersion: SkillVersionRecord; rolledBackCandidateId?: string } {
     let target: SkillVersionRecord | undefined
     let currentActive: SkillVersionRecord | undefined
 
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } } }).sqlite
-      const rows = sqlite.prepare('SELECT * FROM skill_versions WHERE skill_slug = ?').all(skillSlug) as Array<{
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } }
+        }
+      ).sqlite
+      const rows = sqlite
+        .prepare('SELECT * FROM skill_versions WHERE skill_slug = ?')
+        .all(skillSlug) as Array<{
         skill_slug: string
         version: string
         content: string
@@ -983,7 +999,9 @@ export class SkillCandidateRegistry {
     }
 
     if (!target) {
-      throw new Error(`Target rollback version with hash "${targetVersionHash}" not found in history for "${skillSlug}"`)
+      throw new Error(
+        `Target rollback version with hash "${targetVersionHash}" not found in history for "${skillSlug}"`,
+      )
     }
 
     // Integrity re-verification: re-verify target version content hash
@@ -997,14 +1015,22 @@ export class SkillCandidateRegistry {
     })
 
     if (expectedHash !== target.contentHash) {
-      throw new Error(`Rollback aborted: content hash of target version does not match pinned hash (${expectedHash} vs ${target.contentHash})`)
+      throw new Error(
+        `Rollback aborted: content hash of target version does not match pinned hash (${expectedHash} vs ${target.contentHash})`,
+      )
     }
 
     // Update active flags
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } }
+        }
+      ).sqlite
       sqlite.prepare('UPDATE skill_versions SET is_active = 0 WHERE skill_slug = ?').run(skillSlug)
-      sqlite.prepare('UPDATE skill_versions SET is_active = 1 WHERE skill_slug = ? AND version = ?').run(skillSlug, target.version)
+      sqlite
+        .prepare('UPDATE skill_versions SET is_active = 1 WHERE skill_slug = ? AND version = ?')
+        .run(skillSlug, target.version)
     } else {
       const list = this.inMemVersions.get(skillSlug) ?? []
       list.forEach((v) => (v.isActive = v.version === target!.version))
@@ -1022,13 +1048,21 @@ export class SkillCandidateRegistry {
       }
     }
 
-    return { restoredVersion: target, rolledBackCandidateId: currentActive?.candidateId ?? undefined }
+    return {
+      restoredVersion: target,
+      rolledBackCandidateId: currentActive?.candidateId ?? undefined,
+    }
   }
 
   public getCandidate(id: string): SkillCandidate | null {
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown } } }).sqlite
-      const r = sqlite.prepare('SELECT * FROM skill_candidates WHERE id = ?').get(id) as Record<string, unknown> | undefined
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown } }
+        }
+      ).sqlite
+      const r = sqlite.prepare('SELECT * FROM skill_candidates WHERE id = ?').get(id) as
+        Record<string, unknown> | undefined
       if (!r) return null
       return {
         id: r.id as string,
@@ -1054,10 +1088,20 @@ export class SkillCandidateRegistry {
 
   public listCandidates(skillSlug?: string): SkillCandidate[] {
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } } }).sqlite
-      const rows = (skillSlug
-        ? sqlite.prepare('SELECT * FROM skill_candidates WHERE skill_slug = ? ORDER BY created_at DESC').all(skillSlug)
-        : sqlite.prepare('SELECT * FROM skill_candidates ORDER BY created_at DESC').all()) as Record<string, unknown>[]
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } }
+        }
+      ).sqlite
+      const rows = (
+        skillSlug
+          ? sqlite
+              .prepare(
+                'SELECT * FROM skill_candidates WHERE skill_slug = ? ORDER BY created_at DESC',
+              )
+              .all(skillSlug)
+          : sqlite.prepare('SELECT * FROM skill_candidates ORDER BY created_at DESC').all()
+      ) as Record<string, unknown>[]
       return rows.map((r) => ({
         id: r.id as string,
         skillSlug: r.skill_slug as string,
@@ -1084,8 +1128,14 @@ export class SkillCandidateRegistry {
 
   public getActiveVersion(skillSlug: string): SkillVersionRecord | null {
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown } } }).sqlite
-      const r = sqlite.prepare('SELECT * FROM skill_versions WHERE skill_slug = ? AND is_active = 1').get(skillSlug) as Record<string, unknown> | undefined
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown } }
+        }
+      ).sqlite
+      const r = sqlite
+        .prepare('SELECT * FROM skill_versions WHERE skill_slug = ? AND is_active = 1')
+        .get(skillSlug) as Record<string, unknown> | undefined
       if (!r) return null
       return {
         skillSlug: r.skill_slug as string,
@@ -1103,8 +1153,14 @@ export class SkillCandidateRegistry {
 
   public listVersions(skillSlug: string): SkillVersionRecord[] {
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } } }).sqlite
-      const rows = sqlite.prepare('SELECT * FROM skill_versions WHERE skill_slug = ? ORDER BY promoted_at ASC').all(skillSlug) as Record<string, unknown>[]
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } }
+        }
+      ).sqlite
+      const rows = sqlite
+        .prepare('SELECT * FROM skill_versions WHERE skill_slug = ? ORDER BY promoted_at ASC')
+        .all(skillSlug) as Record<string, unknown>[]
       return rows.map((r) => ({
         skillSlug: r.skill_slug as string,
         version: r.version as string,
@@ -1120,8 +1176,14 @@ export class SkillCandidateRegistry {
 
   private saveCandidate(c: SkillCandidate): void {
     if (this.db) {
-      const sqlite = (this.db as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
-      sqlite.prepare(`
+      const sqlite = (
+        this.db as unknown as {
+          sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } }
+        }
+      ).sqlite
+      sqlite
+        .prepare(
+          `
         INSERT INTO skill_candidates (
           id, skill_slug, base_version_hash, candidate_diff, candidate_content, candidate_hash,
           proposed_by, rationale, state, evidence_hash, held_out_set_hash, baseline_config_hash,
@@ -1135,24 +1197,26 @@ export class SkillCandidateRegistry {
           approval_receipt_json = excluded.approval_receipt_json,
           approval_signature = excluded.approval_signature,
           updated_at = excluded.updated_at
-      `).run(
-        c.id,
-        c.skillSlug,
-        c.baseVersionHash,
-        c.candidateDiff,
-        c.candidateContent,
-        c.candidateHash,
-        c.proposedBy,
-        c.rationale,
-        c.state,
-        c.evaluationEvidenceHash ?? null,
-        c.heldOutSetHash ?? null,
-        c.baselineConfigHash ?? null,
-        c.approvalReceiptJson ?? null,
-        c.approvalSignature ?? null,
-        c.createdAt,
-        c.updatedAt,
-      )
+      `,
+        )
+        .run(
+          c.id,
+          c.skillSlug,
+          c.baseVersionHash,
+          c.candidateDiff,
+          c.candidateContent,
+          c.candidateHash,
+          c.proposedBy,
+          c.rationale,
+          c.state,
+          c.evaluationEvidenceHash ?? null,
+          c.heldOutSetHash ?? null,
+          c.baselineConfigHash ?? null,
+          c.approvalReceiptJson ?? null,
+          c.approvalSignature ?? null,
+          c.createdAt,
+          c.updatedAt,
+        )
     } else {
       this.inMemCandidates.set(c.id, c)
     }
