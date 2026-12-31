@@ -1,4 +1,4 @@
-# Aether Architecture — Better Than All
+# Mira Architecture — Better Than All
 
 ## 6-Layer 2026 Stack (O'Reilly)
 

@@ -1,7 +1,7 @@
 /**
  * Mira Improvement Engine — Synthesize → Patch → Shadow-Test → Apply
  *
- * Direct descendant of Project Aether RCSI (`logic_evolve.py`):
+ * Mira's improvement cycle:
  *   analyze_failures() → synthesize_patch() → verify_patch() → _apply_patch()
  *
  * Generalized for Mira:
@@ -101,9 +101,7 @@ export interface ImprovementEngineDeps {
 // ── ImprovementEngine ────────────────────────────────────────────────
 
 export class ImprovementEngine {
-  private config: Required<
-    Omit<ImprovementEngineConfig, 'workspaceId' | 'workspaceActor'>
-  >
+  private config: Required<Omit<ImprovementEngineConfig, 'workspaceId' | 'workspaceActor'>>
   private assignedWorkspaceId: string | null = null
   private assignedActor: WorkspaceActor | undefined
 
@@ -135,8 +133,7 @@ export class ImprovementEngine {
   }
 
   private resolveEffectiveTarget():
-    | { ok: true; rootDir: string; workspace?: WorkspaceContext }
-    | { ok: false; reason: string } {
+    { ok: true; rootDir: string; workspace?: WorkspaceContext } | { ok: false; reason: string } {
     if (!this.assignedWorkspaceId) {
       return { ok: true, rootDir: this.config.rootDir }
     }
@@ -571,7 +568,10 @@ export class ImprovementEngine {
           })
         }
       } catch (err) {
-        console.warn(`[learning:improvement] coordinator runCycle failed for ${imp.id}:`, String(err))
+        console.warn(
+          `[learning:improvement] coordinator runCycle failed for ${imp.id}:`,
+          String(err),
+        )
       }
     }
 

@@ -13,8 +13,7 @@
  * Keyless search tiers (when no keys are set): GitHub (repos) → arXiv (papers)
  * → HN Algolia → DuckDuckGo HTML (tier-4 last resort, category-agnostic).
  *
- * Inspiration: Project Aether RCSI logic_evolve.py — online pillar is now
- * first-class instead of implicit.
+ * The online pillar is first-class in Mira's learning loop.
  *
  * Usage:
  *   const learner = new OnlineLearner({ bus, db })
