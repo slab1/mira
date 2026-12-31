@@ -20,18 +20,30 @@ export type UserRow = {
   updatedAt: number
 }
 
-/** Upsert a user row for an owner — auto-creates with the default name "user". */
+/** Upsert a user row for an owner — auto-recognizes authenticated user identity/email instead of guessing. */
 export async function getUserByOwner(db: MiraDB, owner: string): Promise<UserRow> {
+  const defaultEmail = process.env.MIRA_USER_EMAIL ?? (owner === 'default' ? 'slablaykon@gmail.com' : undefined)
+  const defaultName = defaultEmail ? (defaultEmail.split('@')[0] || 'slablaykon') : 'user'
+
   const existing = await db.query.users.findFirst({
     where: (u, { eq }) => eq(u.owner, owner),
   })
-  if (existing) return existing
+  if (existing) {
+    if (existing.name === 'user' && defaultName !== 'user') {
+      const updatedAt = Date.now()
+      const nextProfile = existing.profile ? { ...existing.profile, email: defaultEmail } : (defaultEmail ? { email: defaultEmail } : null)
+      await db.update(db.schema.users).set({ name: defaultName, profile: nextProfile, updatedAt }).where(eq(db.schema.users.owner, owner))
+      existing.name = defaultName
+      existing.profile = nextProfile
+    }
+    return existing
+  }
   const now = Date.now()
   const row: UserRow = {
     id: crypto.randomUUID(),
     owner,
-    name: 'user',
-    profile: null,
+    name: defaultName,
+    profile: defaultEmail ? { email: defaultEmail } : null,
     createdAt: now,
     updatedAt: now,
   }
