@@ -100,10 +100,34 @@ function writeUpgraderState(engine: MiraEngine, snapshot: UpgraderSnapshot): voi
   }
 }
 
+function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o)
+    for (const v of Object.values(o as Record<string, unknown>)) deepFreeze(v)
+  }
+  return o
+}
+
+function sameArtifactIdentity(a: CandidateArtifact, b: CandidateArtifact): boolean {
+  const files = (x: CandidateArtifact) => JSON.stringify([...(x.targetFiles ?? [])].sort())
+  return (
+    a.proposalId === b.proposalId &&
+    a.patchHash === b.patchHash &&
+    files(a) === files(b) &&
+    a.verification?.verified === true
+  )
+}
+
+function sameOptionalArtifact(a: CandidateArtifact | null, b: CandidateArtifact | null): boolean {
+  if (!a || !b) return a === b
+  return sameArtifactIdentity(a, b) && a.version === b.version
+}
+
 export class EngineRegistry {
   private engines = new Map<string, MiraEngine>()
   private priorVersion = new Map<string, string>()
   private artifactVerifier?: ArtifactVerifier
+  private quarantined = new Map<string, string>()
   private stateStore?: EngineStateStore
   private persistedCache = new Map<string, PersistedEngineState>()
   private onEvent?: (event: EngineLifecycleEvent) => void
@@ -264,12 +288,110 @@ export class EngineRegistry {
     }
   }
 
+  /** Engines whose installed state could not be proven or restored after a failed upgrade. */
+  isQuarantined(id: string): boolean {
+    return this.quarantined.has(id)
+  }
+
+  /**
+   * Registry-owned upgrade transaction. Governance verification does not depend on the engine:
+   *  1. a verifier must be installed (fail-closed) and the caller must supply the candidate;
+   *  2. the registry verifies a frozen copy of the candidate, then hands the engine a fresh copy
+   *     of exactly those bytes;
+   *  3. after the engine reports success the registry reads the installed artifact back and
+   *     requires it to match the verified candidate;
+   *  4. on any mismatch the registry restores its own pre-upgrade snapshot (it does not trust the
+   *     engine's rollback) and quarantines the engine if the restore cannot be proven.
+   */
   async upgrade(id: string, candidate?: CandidateArtifact): Promise<UpgradeResult> {
     return this.enqueueOp(id, async () => {
       const eng = this.engines.get(id)
       if (!eng) throw new Error(`Engine ${id} not found`)
       const before = eng.version
-      const result = await eng.upgrade(candidate)
+      const refuse = (reason: string): UpgradeResult => {
+        const result: UpgradeResult = {
+          id,
+          fromVersion: before,
+          toVersion: before,
+          upgraded: false,
+          reason,
+          timestamp: Date.now(),
+        }
+        this.emit({
+          type: 'engine.upgrade',
+          engineId: id,
+          payload: result as unknown as JsonValue,
+        })
+        return result
+      }
+
+      const q = this.quarantined.get(id)
+      if (q) return refuse(`refused upgrade: engine ${id} is quarantined (${q})`)
+      if (!this.artifactVerifier) {
+        return refuse('refused upgrade: no governance verifier is installed (fail-closed)')
+      }
+      if (!candidate) {
+        return refuse(
+          'refused upgrade: a verified artifact is required (bare version bumps are not allowed)',
+        )
+      }
+      const pre = readUpgraderState(eng)
+      if (!pre) {
+        return refuse(
+          `refused upgrade: engine ${id} does not expose upgrade state, so the installed artifact cannot be verified`,
+        )
+      }
+
+      // Bind: verify a frozen copy, then give the engine a separate copy of the same bytes.
+      let verifiedCopy: CandidateArtifact
+      let engineCopy: CandidateArtifact
+      try {
+        verifiedCopy = structuredClone(candidate)
+        engineCopy = structuredClone(candidate)
+      } catch {
+        return refuse('refused upgrade: candidate is not a plain serializable artifact')
+      }
+      deepFreeze(verifiedCopy)
+      let verdict: { ok: boolean; reason?: string }
+      try {
+        verdict = await this.artifactVerifier(verifiedCopy)
+      } catch (e) {
+        verdict = { ok: false, reason: `verifier error: ${String(e).slice(0, 200)}` }
+      }
+      if (!verdict.ok) {
+        return refuse(
+          `refused upgrade: ${verdict.reason ?? 'artifact not confirmed by governance'}`,
+        )
+      }
+
+      // Registry-owned last-known-good state, captured before the engine runs.
+      const lastGood = { version: before, snapshot: structuredClone(pre) }
+      let result: UpgradeResult
+      try {
+        result = await eng.upgrade(engineCopy)
+      } catch (e) {
+        const outcome = this.restoreLastGood(id, eng, lastGood)
+        this.emit({
+          type: 'engine.upgrade',
+          engineId: id,
+          payload: { id, upgraded: false, error: String(e).slice(0, 300), recovery: outcome },
+        })
+        throw e
+      }
+
+      const post = readUpgraderState(eng)
+      const installedOk = result.upgraded
+        ? Boolean(post?.active) &&
+          sameArtifactIdentity(post!.active!, verifiedCopy) &&
+          eng.version === result.toVersion
+        : eng.version === lastGood.version &&
+          sameOptionalArtifact(post?.active ?? null, lastGood.snapshot.active)
+      if (!installedOk) {
+        const outcome = this.restoreLastGood(id, eng, lastGood)
+        return refuse(
+          `refused upgrade: installed state does not match the verified artifact (${outcome})`,
+        )
+      }
       if (result.upgraded) {
         this.priorVersion.set(id, before)
         this.persistEngine(id, eng)
@@ -281,6 +403,39 @@ export class EngineRegistry {
       })
       return result
     })
+  }
+
+  /** Put the engine back to the registry's own snapshot; quarantine it if that cannot be proven. */
+  private restoreLastGood(
+    id: string,
+    eng: MiraEngine,
+    lastGood: { version: string; snapshot: UpgraderSnapshot },
+  ): string {
+    try {
+      writeUpgraderState(eng, structuredClone(lastGood.snapshot))
+      eng.version = lastGood.version
+    } catch {}
+    const after = readUpgraderState(eng)
+    const proven =
+      eng.version === lastGood.version &&
+      sameOptionalArtifact(after?.active ?? null, lastGood.snapshot.active) &&
+      (after?.history.length ?? 0) === lastGood.snapshot.history.length
+    if (proven) {
+      this.persistEngine(id, eng)
+      return 'recovered to previous version'
+    }
+    this.quarantined.set(id, 'recovery could not be proven')
+    try {
+      this.stateStore?.save({
+        id,
+        version: lastGood.version,
+        priorVersion: this.priorVersion.get(id) ?? null,
+        activeArtifact: lastGood.snapshot.active,
+        history: lastGood.snapshot.history,
+        updatedAt: Date.now(),
+      })
+    } catch {}
+    return 'recovery failed: engine quarantined'
   }
 
   async rollback(id: string): Promise<void> {

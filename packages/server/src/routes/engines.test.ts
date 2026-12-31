@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import type { CandidateArtifact } from '../engines/artifact-upgrade.js'
+import type { CandidateArtifact, UpgraderSnapshot } from '../engines/artifact-upgrade.js'
 import {
   EngineRegistry,
   type BenchmarkReport,
@@ -17,6 +17,14 @@ class WireEngine implements MiraEngine {
   throwHealth = false
   throwBenchmark = false
   delayMs = 0
+  private state: UpgraderSnapshot = { active: null, history: [] }
+
+  getUpgraderState(): UpgraderSnapshot {
+    return structuredClone(this.state)
+  }
+  restoreUpgraderState(s: UpgraderSnapshot): void {
+    this.state = structuredClone(s)
+  }
 
   async health(): Promise<HealthReport> {
     if (this.throwHealth) throw new Error('health exploded')
@@ -58,6 +66,8 @@ class WireEngine implements MiraEngine {
     const from = this.version
     const parts = from.split('.').map(Number)
     parts[2] = (parts[2] ?? 0) + 1
+    this.state.history.push({ version: from, artifact: this.state.active })
+    this.state.active = structuredClone(candidate)
     this.version = parts.join('.')
     return {
       id: this.id,
@@ -74,6 +84,8 @@ class WireEngine implements MiraEngine {
     if ((parts[2] ?? 0) > 0) {
       parts[2] = parts[2]! - 1
       this.version = parts.join('.')
+      const prev = this.state.history.pop()
+      this.state.active = prev?.artifact ?? null
     }
   }
 }
@@ -82,6 +94,7 @@ function mkWire() {
   const registry = new EngineRegistry()
   const engine = new WireEngine()
   registry.register(engine)
+  registry.setArtifactVerifier(() => ({ ok: true }))
   const app = new Hono()
   mountEngineRoutes(app as unknown as Hono<{ Variables: { requestId: string } }>, { registry })
   return { registry, engine, app }
