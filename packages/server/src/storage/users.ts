@@ -22,8 +22,9 @@ export type UserRow = {
 
 /** Upsert a user row for an owner — auto-recognizes authenticated user identity/email instead of guessing. */
 export async function getUserByOwner(db: MiraDB, owner: string): Promise<UserRow> {
-  const defaultEmail = process.env.MIRA_USER_EMAIL ?? (owner === 'default' ? 'slablaykon@gmail.com' : undefined)
-  const defaultName = defaultEmail ? (defaultEmail.split('@')[0] || 'slablaykon') : 'user'
+  // Identity comes only from deployment config — never a personal address hardcoded in source.
+  const defaultEmail = process.env.MIRA_USER_EMAIL || undefined
+  const defaultName = defaultEmail ? defaultEmail.split('@')[0] || 'slablaykon' : 'user'
 
   const existing = await db.query.users.findFirst({
     where: (u, { eq }) => eq(u.owner, owner),
@@ -31,8 +32,15 @@ export async function getUserByOwner(db: MiraDB, owner: string): Promise<UserRow
   if (existing) {
     if (existing.name === 'user' && defaultName !== 'user') {
       const updatedAt = Date.now()
-      const nextProfile = existing.profile ? { ...existing.profile, email: defaultEmail } : (defaultEmail ? { email: defaultEmail } : null)
-      await db.update(db.schema.users).set({ name: defaultName, profile: nextProfile, updatedAt }).where(eq(db.schema.users.owner, owner))
+      const nextProfile = existing.profile
+        ? { ...existing.profile, email: defaultEmail }
+        : defaultEmail
+          ? { email: defaultEmail }
+          : null
+      await db
+        .update(db.schema.users)
+        .set({ name: defaultName, profile: nextProfile, updatedAt })
+        .where(eq(db.schema.users.owner, owner))
       existing.name = defaultName
       existing.profile = nextProfile
     }
@@ -84,10 +92,7 @@ export async function setUserNameForOwner(
   }
   const existing = await getUserByOwner(db, owner)
   const updatedAt = Date.now()
-  await db
-    .update(db.schema.users)
-    .set({ name, updatedAt })
-    .where(eq(db.schema.users.owner, owner))
+  await db.update(db.schema.users).set({ name, updatedAt }).where(eq(db.schema.users.owner, owner))
   return {
     ...existing,
     name,
