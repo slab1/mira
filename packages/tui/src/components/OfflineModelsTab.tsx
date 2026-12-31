@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * OfflineModelsTab — TUI Offline Model Library & Managed Local Runner panel.
  *
@@ -230,7 +229,12 @@ export default function OfflineModelsTab() {
             Hardware-sized GGUF/Ollama downloads, on-disk detection, and capability slot routing.
           </div>
         </div>
-        <button type="button" style={btnStyle} onClick={() => void load(false)} disabled={loading()}>
+        <button
+          type="button"
+          style={btnStyle}
+          onClick={() => void load(false)}
+          disabled={loading()}
+        >
           {loading() ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
@@ -278,7 +282,10 @@ export default function OfflineModelsTab() {
             }}
           >
             <span>
-              RAM: <strong style={{ color: '#e5e7eb' }}>{hw().freeRamGb} / {hw().totalRamGb} GB</strong>
+              RAM:{' '}
+              <strong style={{ color: '#e5e7eb' }}>
+                {hw().freeRamGb} / {hw().totalRamGb} GB
+              </strong>
             </span>
             <span>
               Free disk:{' '}
@@ -296,7 +303,13 @@ export default function OfflineModelsTab() {
       <Show when={data()?.runner}>
         {(runner) => (
           <div style={cardStyle}>
-            <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+            <div
+              style={{
+                display: 'flex',
+                'justify-content': 'space-between',
+                'align-items': 'center',
+              }}
+            >
               <div style={{ 'font-size': '12px', color: '#e5e7eb' }}>
                 <strong>Loopback Runner:</strong>{' '}
                 {runner().running
@@ -388,7 +401,10 @@ export default function OfflineModelsTab() {
                       {item.fitReason} · Purposes: {item.purposes.join(', ')}
                       <Show when={item.assignedSlots.length > 0}>
                         {' '}
-                        · Assigned: <strong style={{ color: '#e5b842' }}>{item.assignedSlots.join(', ')}</strong>
+                        · Assigned:{' '}
+                        <strong style={{ color: '#e5b842' }}>
+                          {item.assignedSlots.join(', ')}
+                        </strong>
                       </Show>
                     </div>
                   </div>
@@ -405,7 +421,14 @@ export default function OfflineModelsTab() {
                     {badge.label}
                   </span>
                 </div>
-                <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'flex-wrap': 'wrap' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    gap: '6px',
+                    'flex-wrap': 'wrap',
+                  }}
+                >
                   <select
                     value={slotFor(item.id, item.purposes[0] ?? 'chat')}
                     onChange={(e) =>
@@ -436,7 +459,9 @@ export default function OfflineModelsTab() {
                         >
                           Assign Slot
                         </button>
-                        <Show when={ggufFile && data()?.runner?.availableRuntimes?.['llama-server']}>
+                        <Show
+                          when={ggufFile && data()?.runner?.availableRuntimes?.['llama-server']}
+                        >
                           <button
                             type="button"
                             style={btnStyle}
@@ -486,7 +511,8 @@ export default function OfflineModelsTab() {
           <For each={data()!.onDiskModels!.slice(0, 12)}>
             {(m) => (
               <div style={{ 'font-size': '11px', color: '#d1d5db' }}>
-                <code>{m.name}</code> · {m.format} · {m.source} · {m.family} · runtime: {m.suggestedRuntime}
+                <code>{m.name}</code> · {m.format} · {m.source} · {m.family} · runtime:{' '}
+                {m.suggestedRuntime}
               </div>
             )}
           </For>
@@ -552,11 +578,7 @@ export default function OfflineModelsTab() {
             </div>
           )}
         </For>
-        <Show
-          when={
-            (data()?.scanSources ?? []).some((s) => s.exists || s.origin !== 'default')
-          }
-        >
+        <Show when={(data()?.scanSources ?? []).some((s) => s.exists || s.origin !== 'default')}>
           <div style={{ 'font-size': '10px', color: '#9ca3af' }}>
             Active locations:{' '}
             {(data()?.scanSources ?? [])
