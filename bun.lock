@@ -83,7 +83,7 @@
         "playwright": "^1.63.0",
         "typescript": "^5.8.0",
         "typescript-language-server": "^6.1.0",
-        "ws": "^8.18.0",
+        "ws": "^8.23.4",
         "zod": "^4.1.0",
       },
       "devDependencies": {
