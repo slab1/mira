@@ -23,3 +23,16 @@ describe('evolution page helpers', () => {
     expect(fmtProposalTime(NaN)).toBe('—')
   })
 })
+
+describe('deriveCandidate', () => {
+  test('prefers an active proposal, falls back to ledger, else null', async () => {
+    const { deriveCandidate } = await import('../pages/evolution/candidate')
+    expect(deriveCandidate([], [])).toBeNull()
+    const p = { id: 'p1', state: 'PROPOSED', reason: 'why', severity: 'High' } as never
+    const fromProposal = deriveCandidate([p], [])
+    expect(fromProposal?.sourceKind).toBe('proposal')
+    expect(fromProposal?.id).toBe('#p1')
+    const l = { id: 'l1', title: 'T', verdict: 'Verified' } as never
+    expect(deriveCandidate([], [l])?.sourceKind).toBe('ledger')
+  })
+})
