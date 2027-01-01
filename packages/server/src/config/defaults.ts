@@ -46,7 +46,11 @@ export const DEFAULT_CONFIG: MiraConfig = {
       name: 'Google Generative AI',
       options: {
         baseURL: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: ['{env:GOOGLE_GENERATIVE_AI_API_KEY}', '{env:GOOGLE_API_KEY}'],
+        apiKey: [
+          '{env:GOOGLE_GENERATIVE_AI_API_KEY}',
+          '{env:GOOGLE_API_KEY}',
+          '{env:GEMINI_API_KEY}',
+        ],
         headers: {},
         timeout: 120_000,
         kind: 'google',
@@ -255,7 +259,13 @@ export const DEFAULT_CONFIG: MiraConfig = {
     local: {
       provider: 'openrouter',
       model: 'openrouter/google/gemini-2.5-flash',
-      fallback: ['colibri/qwen3.6', 'colibri/olmoe', 'openrouter/google/gemini-2.0-flash'],
+      fallback: [
+        'openrouter/google/gemini-2.0-flash',
+        'google/gemini-3.5-flash-lite',
+        'nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
+        'anthropic/claude-sonnet-4',
+        'openai/gpt-4o',
+      ],
       rateLimit: { rps: 10, burst: 20 },
       retry: { maxAttempts: 2, baseMs: 500, maxMs: 5_000 },
       timeout: 180_000,
@@ -265,7 +275,13 @@ export const DEFAULT_CONFIG: MiraConfig = {
     compaction: {
       provider: 'openrouter',
       model: 'openrouter/google/gemini-2.0-flash',
-      fallback: ['colibri/olmoe', 'colibri/qwen3.6', 'openrouter/google/gemini-2.5-flash'],
+      fallback: [
+        'openrouter/google/gemini-2.5-flash',
+        'google/gemini-3.5-flash-lite',
+        'nvidia/nvidia/nemotron-3.5-bolt-e4b',
+        'anthropic/claude-3-5-haiku-20241022',
+        'openai/gpt-4o-mini',
+      ],
       rateLimit: { rps: 10, burst: 20 },
       retry: { maxAttempts: 2, baseMs: 300, maxMs: 5_000 },
       timeout: 180_000,

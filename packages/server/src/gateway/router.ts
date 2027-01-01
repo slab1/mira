@@ -27,7 +27,7 @@ import { generateOfflineReply, isOfflineLocalModel } from '../session/offline.js
 import { extractiveFallback } from './summarize.js'
 import { ProviderError } from './errors.js'
 import {
-  defaultLocalModelRunner,
+  defaultDualLocalModelRunner,
   getMicroRunnerDefaults,
   type LocalRunnerStatus,
 } from './local-runner.js'
@@ -389,65 +389,71 @@ export function createRoutingGateway(
     const slash = modelId.indexOf('/')
     if (slash <= 0) return null
     const provider = modelId.slice(0, slash).trim().toLowerCase()
-    if (provider !== 'llama-server' && provider !== 'mlx-lm') return null
+    if (provider !== 'llama-server' && provider !== 'llama-embed' && provider !== 'mlx-lm') return null
     const bareModel = modelId.slice(slash + 1).trim()
     if (!bareModel) return null
 
-    const current = await defaultLocalModelRunner.status({ probe: true })
+    const runnerSlot = provider === 'llama-embed' ? 'embed' : 'slm'
+    const targetRuntime = provider === 'mlx-lm' ? 'mlx-lm' : 'llama-server'
+    const runner = defaultDualLocalModelRunner.runnerFor(runnerSlot)
+
+    const current = await runner.status({ probe: true })
     // Already serving on loopback (either managed by Mira with this exact model, or started externally)
     if (
       current.healthy &&
-      (!current.running || (current.runtime === provider && current.model === bareModel))
+      (!current.running || (current.runtime === targetRuntime && current.model === bareModel))
     ) {
       if (current.running) {
-        defaultLocalModelRunner.touch()
+        runner.touch()
       }
       return current
     }
-    if (!current.availableRuntimes?.[provider]) {
-      const binLabel = provider === 'llama-server' ? 'llama-server (llama.cpp)' : 'mlx_lm.server (mlx-lm)'
+    if (!current.availableRuntimes?.[targetRuntime]) {
+      const binLabel = targetRuntime === 'llama-server' ? 'llama-server (llama.cpp)' : 'mlx_lm.server (mlx-lm)'
       const installHint =
-        provider === 'llama-server'
+        targetRuntime === 'llama-server'
           ? 'Click Install Runtime here or on the System page (or switch to offline/mira-local).'
           : `Install ${binLabel} on PATH (or switch to offline/mira-local).`
       throw new ProviderError({
-        message: `Local runtime "${provider}" is not installed on this host, so "${modelId}" cannot be started on ${current.baseURL}. ${installHint}`,
+        message: `Local runtime "${targetRuntime}" is not installed on this host, so "${modelId}" cannot be started on ${current.baseURL}. ${installHint}`,
         code: 'PROVIDER_ERROR',
         provider,
         retryable: false,
         remediation:
-          provider === 'llama-server'
+          targetRuntime === 'llama-server'
             ? `Install the verified llama-server runtime from the System page (or this error card), place ${binLabel} on PATH, run an OpenAI-compatible server at ${current.baseURL}, or select offline/mira-local in the model picker.`
             : `Install ${binLabel} on PATH and restart Mira, run an OpenAI-compatible server at ${current.baseURL}, or select offline/mira-local in the model picker.`,
       })
     }
 
-    const microDefaults = provider === 'llama-server' ? getMicroRunnerDefaults(bareModel, 'slm') : {}
+    const microDefaults = targetRuntime === 'llama-server' ? getMicroRunnerDefaults(bareModel, runnerSlot) : {}
+    const extraDirs = router.getConfig()?.routing?.modelDirs
     let started: LocalRunnerStatus
     try {
-      started = await defaultLocalModelRunner.ensureRunning({
-        runtime: provider,
+      started = await runner.ensureRunning({
+        runtime: targetRuntime,
         model: bareModel,
+        extraDirs,
         ...microDefaults,
       })
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       throw new ProviderError({
-        message: `Failed to start local runtime "${provider}" for "${modelId}": ${reason}`,
+        message: `Failed to start local runtime "${targetRuntime}" for "${modelId}": ${reason}`,
         code: 'PROVIDER_ERROR',
         provider,
         retryable: false,
-        remediation: `Verify "${bareModel}" exists in your models directory and ${provider} can start on ${current.baseURL}.`,
+        remediation: `Verify "${bareModel}" exists in your models directory and ${targetRuntime} can start on ${current.baseURL}.`,
       })
     }
     if (!started.healthy) {
       const detail = started.lastError ? `: ${started.lastError}` : ' (health probe timed out)'
       throw new ProviderError({
-        message: `Local runtime "${provider}" did not become healthy for "${modelId}" on ${started.baseURL}${detail}`,
+        message: `Local runtime "${targetRuntime}" did not become healthy for "${modelId}" on ${started.baseURL}${detail}`,
         code: 'PROVIDER_ERROR',
         provider,
         retryable: false,
-        remediation: `Check ${provider} startup logs/flags or test starting it from the System page.`,
+        remediation: `Check ${targetRuntime} startup logs/flags or test starting it from the System page.`,
       })
     }
     return started
@@ -518,7 +524,22 @@ export function createRoutingGateway(
         return await gw.stream(streamOpts)
       } catch (err) {
         const overflow = parseContextOverflowError(err)
-        if (!overflow) throw err
+        if (!overflow) {
+          const isAutoReq = !opts.model || opts.model === 'auto'
+          const errMsg = err instanceof Error ? err.message : String(err)
+          if (
+            isAutoReq &&
+            !isVision &&
+            process.env.MIRA_OFFLINE_FALLBACK === '1' &&
+            /ECONNREFUSED|connection refused/i.test(errMsg)
+          ) {
+            const reply = await generateOfflineReply(
+              promptTextFromMessages(opts.messages as GatewayMessage[]),
+            )
+            return offlineChunks(reply)
+          }
+          throw err
+        }
         const tightenedOpts = fitLocalStreamOptions(baseStreamOpts, {
           modelId: effectiveModel,
           nCtx: overflow.nCtx,
@@ -536,7 +557,14 @@ export function createRoutingGateway(
       maxTokens?: number
       sessionID?: string
       disableThinking?: boolean
-    }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }> {
+    }): Promise<{
+      text: string
+      inputTokens?: number
+      outputTokens?: number
+      model?: string
+      provider?: string
+      baseURL?: string
+    }> {
       const isVision =
         Array.isArray(opts.prompt) &&
         opts.prompt.some((p) => (p as { type?: string }).type === 'image_url')
@@ -549,7 +577,7 @@ export function createRoutingGateway(
               .join('\n')
       if (isOfflineLocalModel(opts.model)) {
         const reply = await generateOfflineReply(promptStr)
-        return { text: reply, inputTokens: 0, outputTokens: 0 }
+        return { text: reply, inputTokens: 0, outputTokens: 0, model: 'offline/mira-local', provider: 'offline' }
       }
       const slot: CapabilitySlot = opts.slot ?? 'chat'
       const defaultDisableThinking = opts.disableThinking ?? slot !== 'reasoning'
@@ -567,7 +595,7 @@ export function createRoutingGateway(
         !isVision
       ) {
         const reply = await generateOfflineReply(promptStr)
-        return { text: reply, inputTokens: 0, outputTokens: 0 }
+        return { text: reply, inputTokens: 0, outputTokens: 0, model: 'offline/mira-local', provider: 'offline' }
       }
       const lane = router.resolve({
         model: effectiveModel,

@@ -538,11 +538,13 @@ export class ApprovalGate {
     extra?: Partial<ApprovalRequest>,
   ): ApprovalRequest {
     // Model-tier gate: a proposal written by a reduced-tier (local/offline/unknown) model
-    // needs two distinct human approvals. This only ever tightens; it never relaxes.
+    // needs two distinct human approvals, unless the deployment explicitly restricts operators
+    // to a single-person allowlist (where 2 distinct operators cannot exist).
     const reducedTier = /\[model tier: (local|offline|unknown)\]/i.test(
       `${proposal.title ?? ''} ${(proposal as { cause?: string }).cause ?? ''}`,
     )
-    if (reducedTier && (extra?.requiredApprovals ?? 1) < 2) {
+    const singleOperatorOnly = this.operators !== null && this.operators.size === 1
+    if (reducedTier && !singleOperatorOnly && (extra?.requiredApprovals ?? 1) < 2) {
       extra = { ...extra, approvers: extra?.approvers ?? [], requiredApprovals: 2 }
     }
     const req: ApprovalRequest = {

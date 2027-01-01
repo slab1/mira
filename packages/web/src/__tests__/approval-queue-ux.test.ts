@@ -73,4 +73,36 @@ describe('queue filters, pagination, bulk deny', () => {
     expect(body.slice(0, 900)).toContain('/evolution/deny/')
     expect(body.slice(0, 900)).not.toContain('/evolution/approve')
   })
+
+  test('decision feedback distinguishes partial 2-person approval from final approval', async () => {
+    const { summarizeDecisionFeedback } = await import('../components/approval-queue-helpers')
+    const partial = summarizeDecisionFeedback('approve', {
+      ok: true,
+      approved: false,
+      pending: true,
+      approvers: ['alice'],
+      requiredApprovals: 2,
+      reason: 'two-person rule: 1 of 2 operator approvals recorded',
+    })
+    expect(partial.tone).toBe('warn')
+    expect(partial.toast).toContain('1 of 2')
+    expect(partial.toast).not.toBe('Approved by operator')
+
+    const final = summarizeDecisionFeedback('approve', {
+      ok: true,
+      approved: true,
+      pending: false,
+      approvers: ['alice', 'bob'],
+      requiredApprovals: 2,
+    })
+    expect(final.tone).toBe('success')
+    expect(final.toast).toBe('Approved by operator')
+
+    const denied = summarizeDecisionFeedback('deny', {
+      ok: true,
+      approved: false,
+      reason: 'denied by human operator',
+    })
+    expect(denied.tone).toBe('warn')
+  })
 })

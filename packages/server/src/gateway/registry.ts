@@ -98,7 +98,9 @@ export class SubgatewayRegistry {
         return {
           provider: 'anthropic',
           model: config.smallModel ?? config.loop?.smallModel ?? 'claude-3.5-sonnet',
-          fallback: [],
+          fallback:
+            (config as MiraConfig & { routing?: { fallbacks?: string[] } }).routing?.fallbacks ??
+            [],
           rateLimit: { rps: 10, burst: 20 },
           retry: { maxAttempts: 2, baseMs: 300, maxMs: 5_000 },
           timeout: 45_000,
@@ -118,7 +120,9 @@ export class SubgatewayRegistry {
         return {
           provider: 'ollama',
           model: config.model,
-          fallback: [],
+          fallback:
+            (config as MiraConfig & { routing?: { fallbacks?: string[] } }).routing?.fallbacks ??
+            [],
           rateLimit: { rps: 10, burst: 20 },
           retry: { maxAttempts: 2, baseMs: 500, maxMs: 5_000 },
           timeout: 180_000,

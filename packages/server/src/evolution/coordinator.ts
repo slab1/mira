@@ -52,7 +52,7 @@ import { evaluate, defaultBaseline, type CandidateMetrics } from './evaluator.js
 import { ImprovementLedger, type LedgerVerdict } from './ledger.js'
 import { RiskEngine } from './risk.js'
 import { selectLevel, AutonomyLevels } from './autonomy.js'
-import { ApprovalGate } from './approval.js'
+import { ApprovalGate, type ApprovalResult } from './approval.js'
 import { ResourceLimits } from './resources.js'
 import { SecurityValidator } from './security.js'
 import { RollbackManager } from './rollback.js'
@@ -1077,6 +1077,7 @@ export class EvolutionCoordinator {
     let patch = typeof input.patch === 'string' ? input.patch.slice(0, 10000) : undefined
     let changedFiles = input.changedFiles?.slice(0, 20)
     let synthesized = false
+    let synthesizedTier: SynthesizedCandidate['servingTier'] | null = null
 
     if (patch === undefined && this.synthesizer) {
       try {
@@ -1092,6 +1093,13 @@ export class EvolutionCoordinator {
           patch = synth.patch.slice(0, 10000)
           changedFiles = synth.changedFiles?.slice(0, 20) ?? diagnosis.suspectedFiles
           synthesized = true
+          synthesizedTier = synth.servingTier ?? null
+          if (synthesizedTier && synthesizedTier !== 'cloud') {
+            const tierTag = `[model tier: ${synthesizedTier}]`
+            if (!`${proposal.title ?? ''} ${proposal.cause ?? ''}`.includes(tierTag)) {
+              proposal.cause = proposal.cause ? `${proposal.cause} ${tierTag}` : tierTag
+            }
+          }
         }
       } catch {}
     }
@@ -1166,7 +1174,7 @@ export class EvolutionCoordinator {
         }
       }
 
-      // 6. Safety Gates: Risk → Autonomy → Confidence → Approval → Budget → Security
+      // 6. Safety Gates: Risk → Autonomy → Confidence → Budget → Security → (Materialize/Verify) → Approval
       const risk = this.deps.riskEngine.assess({
         ...proposal,
         changedFiles: changedFiles ?? (experiment.virtualDiff ? [experiment.virtualDiff.file] : []),
@@ -1178,12 +1186,6 @@ export class EvolutionCoordinator {
       const confidenceGate = gateByConfidence(diagnosis.confidence, DEFAULT_CONFIDENCE_THRESHOLD)
       const effectiveLevel =
         !confidenceGate.passed && level > AutonomyLevels.Suggest ? AutonomyLevels.Suggest : level
-      const approval = this.deps.approvalGate.requestApproval(
-        proposal,
-        effectiveLevel,
-        risk,
-        candidate ? { targetFile: candidate.targetFile, change: patch } : undefined,
-      )
       const budget = this.deps.resourceLimits.checkBudget(
         proposal as unknown as Parameters<ResourceLimits['checkBudget']>[0],
         input.cost ?? 0.05,
@@ -1211,16 +1213,12 @@ export class EvolutionCoordinator {
       } else if (!budget.allowed) {
         blocked = true
         blockedBy = 'budget'
-      } else if (!approval.approved) {
-        // Any non-approved result blocks (not only `pending`): a denial or a future
-        // result shape must never fall through to the verify/apply path.
-        blocked = true
-        blockedBy = 'approval'
       } else if (candidate && materializationError) {
         blocked = true
         blockedBy = 'materialization'
       }
 
+      let approval: ApprovalResult | null = null
       let verdict = 'investigation'
       let verification: Awaited<ReturnType<typeof verify>> | null = null
       let evaluation: ReturnType<typeof evaluate> | null = null
@@ -1233,12 +1231,10 @@ export class EvolutionCoordinator {
         verdict =
           blockedBy === 'materialization'
             ? 'materialization_blocked'
-            : blockedBy === 'approval'
-              ? 'pending_approval'
-              : blockedBy === 'budget'
-                ? 'budget_blocked'
-                : 'security_blocked'
-        cycleState = blockedBy === 'approval' ? 'APPROVAL_PENDING' : 'BLOCKED'
+            : blockedBy === 'budget'
+              ? 'budget_blocked'
+              : 'security_blocked'
+        cycleState = 'BLOCKED'
       } else if (!candidate || !variantDir) {
         verification = await verify(experiment, {
           runStatic: false,
@@ -1248,6 +1244,8 @@ export class EvolutionCoordinator {
         verdict = 'investigation'
         cycleState = 'DIAGNOSED'
       } else {
+        // Run isolated sandbox verification + shadow benchmark BEFORE requesting human approval,
+        // so operators review real test/tsc/shadow evidence rather than unverified diffs.
         verification = await verify(experiment, {
           runStatic: true,
           category: proposal.affectedEngine,
@@ -1319,52 +1317,58 @@ export class EvolutionCoordinator {
           }
         }
 
-        const fullGate = checkSelfModificationGate(
-          {
-            confidence: diagnosis.confidence,
-            validationPassed: evaluation.decision === 'accept',
-            rollbackAvailable: !!rollbackPoint,
-            riskLevel: risk.level,
-            protectedControlPlane: Boolean(risk.protectedControlPlane),
-            humanAuthorized: Boolean(approval.approved && approval.authoritative),
-          },
-          DEFAULT_CONFIDENCE_THRESHOLD,
-        )
-
         if (evaluation.decision === 'blocked') {
           verdict = 'blocked'
           cycleState = 'BLOCKED'
-        } else if (fullGate.allowed && !shadowErrored) {
-          verdict = 'verified'
-          cycleState = 'VERIFIED'
-        } else if (evaluation.decision === 'accept') {
-          verdict = 'gated'
-          cycleState = approval.pending ? 'APPROVAL_PENDING' : 'BLOCKED'
+        } else if (evaluation.decision !== 'accept' || shadowErrored) {
+          verdict = shadowErrored ? 'gated' : 'rejected'
+          cycleState = shadowErrored ? 'BLOCKED' : 'REJECTED'
         } else {
-          verdict = 'rejected'
-          cycleState = 'REJECTED'
-        }
+          approval = this.deps.approvalGate.requestApproval(proposal, effectiveLevel, risk, {
+            targetFile: candidate.targetFile,
+            change: patch,
+          })
+          const fullGate = checkSelfModificationGate(
+            {
+              confidence: diagnosis.confidence,
+              validationPassed: evaluation.decision === 'accept',
+              rollbackAvailable: !!rollbackPoint,
+              riskLevel: risk.level,
+              protectedControlPlane: Boolean(risk.protectedControlPlane),
+              humanAuthorized: Boolean(approval.approved && approval.authoritative),
+            },
+            DEFAULT_CONFIDENCE_THRESHOLD,
+          )
 
-        // Unified Path A → Path B linkage: submit verified/accepted candidate with canonical hash to GovernanceGate
-        if (
-          this.deps.governance &&
-          verification.verified &&
-          evaluation.decision === 'accept' &&
-          !shadowErrored
-        ) {
-          try {
-            governanceProposalId = await this.submitCandidateToGovernance({
-              cycleId,
-              proposal,
-              targetFile: candidate.targetFile,
-              patch: candidate.patch.change,
-              verification,
-            })
-          } catch (err) {
-            // Visible, not silent: a verified candidate that never reached governance
-            // would otherwise look like a clean VERIFIED cycle with no proposal.
-            governanceSubmitError = `governance submission failed: ${String(err).slice(0, 300)}`
-            console.warn(`[evolution:coordinator] ${governanceSubmitError} (cycle ${cycleId})`)
+          if (fullGate.allowed) {
+            verdict = 'verified'
+            cycleState = 'VERIFIED'
+          } else {
+            verdict = approval.pending ? 'pending_approval' : 'gated'
+            cycleState = approval.pending ? 'APPROVAL_PENDING' : 'BLOCKED'
+          }
+
+          // Unified Path A → Path B linkage: submit verified/approved candidate with canonical hash to GovernanceGate
+          if (
+            this.deps.governance &&
+            verification.verified &&
+            evaluation.decision === 'accept' &&
+            !shadowErrored &&
+            approval.approved &&
+            approval.authoritative
+          ) {
+            try {
+              governanceProposalId = await this.submitCandidateToGovernance({
+                cycleId,
+                proposal,
+                targetFile: candidate.targetFile,
+                patch: candidate.patch.change,
+                verification,
+              })
+            } catch (err) {
+              governanceSubmitError = `governance submission failed: ${String(err).slice(0, 300)}`
+              console.warn(`[evolution:coordinator] ${governanceSubmitError} (cycle ${cycleId})`)
+            }
           }
         }
       }
@@ -1396,7 +1400,7 @@ export class EvolutionCoordinator {
         state: cycleState,
         verdict,
         failure,
-        approvedBy: approval.approved ? (approval.approver ?? null) : null,
+        approvedBy: approval?.approved ? (approval.approver ?? null) : null,
         failureReason: governanceSubmitError ?? evaluation?.reason ?? materializationError ?? null,
         createdAt: now,
         updatedAt: Date.now(),
@@ -1420,6 +1424,8 @@ export class EvolutionCoordinator {
           priorFailuresConsulted: priorFailures.map((f) => ({ id: f.id, type: f.type })),
           usefulResearchConsulted: usefulResearch.map((r) => ({ id: r.id, type: r.type })),
           synthesized,
+          synthesizedTier,
+          approval,
           experiment: {
             id: experiment.simulationId,
             sandboxPath: experiment.sandboxPath,

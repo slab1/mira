@@ -474,6 +474,7 @@ export function createApp(serverConfig: ServerConfig): Hono<{ Variables: { reque
     resolveRole,
     requireAuth,
     shadowMira: shadow ?? undefined,
+    governance: learning.governance,
   })
   learning.governance.setCollaborators({ coordinator: evolutionMount.coordinator })
   learning.improvement.setCoordinator(evolutionMount.coordinator)

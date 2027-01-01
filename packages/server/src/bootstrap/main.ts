@@ -735,6 +735,19 @@ async function main() {
     }
   })
 
+  // Warm / install managed llama-server runtime slots in background without delaying HTTP listen
+  void Promise.all([
+    import('../gateway/local-model-registry.js'),
+    import('../gateway/runtime-bootstrap.js'),
+  ])
+    .then(([{ defaultLocalModelRegistry }, { bootstrapLocalLlamaServers }]) => {
+      defaultLocalModelRegistry.attachDatabase(db)
+      return bootstrapLocalLlamaServers({ config, cwd: process.cwd() })
+    })
+    .catch((e) => {
+      warn('local runtime bootstrap failed:', String(e))
+    })
+
   const miraRepoRoot = resolveMiraRepoRoot()
   const workspaceManager = new WorkspaceManager({ db, sandbox })
   try {
@@ -1152,6 +1165,7 @@ async function main() {
       repoRoot: miraRepoRoot,
       workspaceManager,
       gateway,
+      governance: learning.governance,
       // Approval identity is resolved from the caller's credentials, so a body
       // field cannot claim to be an approver (section 5). resolveRole establishes
       // the approval capability itself — a viewer key must not be able to approve.
@@ -2635,9 +2649,11 @@ async function main() {
     try {
       const { defaultSandboxSessionManager } = await import('../sandbox/session-manager.js')
       const { defaultEgressProxyRegistry } = await import('../workspace/egress-proxy.js')
+      const { defaultDualLocalModelRunner } = await import('../gateway/local-runner.js')
       await Promise.all([
         defaultSandboxSessionManager.disposeAll().catch(() => {}),
         defaultEgressProxyRegistry.disposeAll().catch(() => {}),
+        defaultDualLocalModelRunner.stop().catch(() => {}),
       ])
     } catch {}
     try {

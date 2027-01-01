@@ -868,3 +868,123 @@ describe('LocalModelRunner security invariants & HTTP route RBAC', () => {
   })
 })
 
+describe('custom routing.modelDirs reuse across downloader and LocalModelRunner', () => {
+  test('resolveModelsDownloadDir prefers MIRA_MODELS_DIR, then routing.modelDirs[0], then ~/models', async () => {
+    const { resolveModelsDownloadDir, resolveModelsSearchDirs } = await import('./offline-catalog.js')
+    const customDir = mkdtempSync(join(tmpdir(), 'mira-custom-models-'))
+    const fakeHome = mkdtempSync(join(tmpdir(), 'mira-fake-home-'))
+    try {
+      const fromCustom = resolveModelsDownloadDir({}, fakeHome, [customDir])
+      expect(fromCustom.dir).toBe(customDir)
+      expect(fromCustom.label).toBe('custom[1]')
+
+      const envDir = join(fakeHome, 'env-models')
+      const fromEnv = resolveModelsDownloadDir({ MIRA_MODELS_DIR: envDir }, fakeHome, [customDir])
+      expect(fromEnv.dir).toBe(envDir)
+      expect(fromEnv.label).toBe('MIRA_MODELS_DIR')
+
+      const fromHome = resolveModelsDownloadDir({}, fakeHome, [])
+      expect(fromHome.dir).toBe(join(fakeHome, 'models'))
+      expect(fromHome.label).toBe('~/models')
+
+      const search = resolveModelsSearchDirs({}, fakeHome, [customDir, customDir])
+      expect(search.filter((s) => s.dir === customDir)).toHaveLength(1)
+      expect(search.every((s) => !s.label.includes(customDir))).toBe(true)
+    } finally {
+      rmSync(customDir, { recursive: true, force: true })
+      rmSync(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  test('OfflineModelDownloader reuses an existing GGUF in routing.modelDirs without downloading again', async () => {
+    const customDir = mkdtempSync(join(tmpdir(), 'mira-reuse-dl-'))
+    const fakeHome = mkdtempSync(join(tmpdir(), 'mira-reuse-home-'))
+    const ggufPath = join(customDir, 'bge-small-en-v1.5-q8_0.gguf')
+    writeFileSync(ggufPath, Buffer.alloc(128, 7))
+    let fetchCalled = false
+    let savedPatch: Record<string, unknown> | null = null
+
+    try {
+      const downloader = new OfflineModelDownloader({
+        env: {},
+        homeDir: fakeHome,
+        getConfig: () => ({ routing: { modelDirs: [customDir] } }) as never,
+        saveConfig: async (patch) => {
+          savedPatch = patch as Record<string, unknown>
+          return patch as never
+        },
+        fetchFn: (async () => {
+          fetchCalled = true
+          throw new Error('fetch should not be called when reusing existing local model')
+        }) as unknown as typeof fetch,
+      })
+
+      const job = await downloader.startDownload({
+        catalogId: 'bge-small-en-v1.5',
+        method: 'gguf',
+        assignSlots: ['embed'],
+      })
+
+      expect(fetchCalled).toBe(false)
+      expect(job.status).toBe('ready')
+      expect(job.progressPct).toBe(100)
+      expect(job.assignedModelId).toBe('llama-server/bge-small-en-v1.5-q8_0.gguf')
+      expect(job.detail).toContain('Reused existing file in custom[1]')
+      expect((savedPatch as { routing?: { slots?: { embed?: string } } } | null)?.routing?.slots?.embed).toBe(
+        'llama-server/bge-small-en-v1.5-q8_0.gguf',
+      )
+    } finally {
+      rmSync(customDir, { recursive: true, force: true })
+      rmSync(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  test('LocalModelRunner launches a GGUF found in routing.modelDirs (extraDirs)', async () => {
+    const customDir = mkdtempSync(join(tmpdir(), 'mira-reuse-runner-'))
+    const fakeHome = mkdtempSync(join(tmpdir(), 'mira-reuse-runner-home-'))
+    const modelFile = 'tiny-reuse-Q4_K_M.gguf'
+    const fullPath = join(customDir, modelFile)
+    writeFileSync(fullPath, Buffer.alloc(64, 3))
+    let spawnedArgs: string[] = []
+
+    try {
+      const { LocalModelRunner } = await import('./local-runner.js')
+      const runner = new LocalModelRunner({
+        env: {},
+        homeDir: fakeHome,
+        detectBinaryFn: () => true,
+        freeMemFn: () => 8 * 1024 ** 3,
+        spawnFn: (_cmd, args) => {
+          spawnedArgs = args
+          return {
+            pid: 4242,
+            exitCode: null,
+            killed: false,
+            kill: () => true,
+            on: function () {
+              return this
+            },
+            removeListener: function () {
+              return this
+            },
+          } as never
+        },
+      })
+
+      const status = await runner.start({
+        runtime: 'llama-server',
+        model: modelFile,
+        extraDirs: [customDir],
+      })
+      expect(status.running).toBe(true)
+      expect(spawnedArgs).toContain('-m')
+      expect(spawnedArgs[spawnedArgs.indexOf('-m') + 1]).toBe(fullPath)
+      await runner.stop()
+    } finally {
+      rmSync(customDir, { recursive: true, force: true })
+      rmSync(fakeHome, { recursive: true, force: true })
+    }
+  })
+})
+
+

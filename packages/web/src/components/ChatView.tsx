@@ -1115,8 +1115,11 @@ export function ChatView(props: {
       const isInitialMount = prevModelSid === undefined
       prevModelSid = id
       const sess = activeSession()
-      if (sess?.model) setSelectedModel(sess.model)
-      else if (!id) {
+      if (sess?.model) {
+        const isLegacyOffline =
+          (sess.provider ?? '').toLowerCase() === 'offline' && !sess.model.startsWith('offline/')
+        setSelectedModel(isLegacyOffline ? 'offline/mira-local' : sess.model)
+      } else if (!id) {
         // Keep user's draft selection when starting a fresh draft
       } else {
         setSelectedModel('')
@@ -3175,29 +3178,36 @@ export function ChatView(props: {
                           <code style={{ 'font-family': 'var(--font-mono)' }}>
                             {activeEffectiveModel()}
                           </code>{' '}
-                          has no API key configured for provider{' '}
-                          <strong>{prov.name || prov.id}</strong> on this device.
+                          {prov.isLocal
+                            ? `uses local provider `
+                            : `has no API key configured for provider `}
+                          <strong>{prov.name || prov.id}</strong>
+                          {prov.isLocal
+                            ? ` which is not active on this device.`
+                            : ` on this device.`}
                         </span>
-                        <button
-                          type="button"
-                          class="btn btn-solid"
-                          onClick={() => {
-                            window.dispatchEvent(
-                              new CustomEvent('mira:open-connect', {
-                                detail: { provider: prov.id },
-                              }),
-                            )
-                          }}
-                          style={{
-                            padding: '4px 10px',
-                            'font-size': 'var(--fs-xs)',
-                            'border-radius': 'var(--r-md)',
-                            'min-height': '28px',
-                            flex: 'none',
-                          }}
-                        >
-                          Connect {prov.id} Key
-                        </button>
+                        <Show when={!prov.isLocal}>
+                          <button
+                            type="button"
+                            class="btn btn-solid"
+                            onClick={() => {
+                              window.dispatchEvent(
+                                new CustomEvent('mira:open-connect', {
+                                  detail: { provider: prov.id },
+                                }),
+                              )
+                            }}
+                            style={{
+                              padding: '4px 10px',
+                              'font-size': 'var(--fs-xs)',
+                              'border-radius': 'var(--r-md)',
+                              'min-height': '28px',
+                              flex: 'none',
+                            }}
+                          >
+                            Connect {prov.id} Key
+                          </button>
+                        </Show>
                         <button
                           type="button"
                           class="btn btn-ghost"

@@ -598,6 +598,7 @@ test('loadConfig ignores redacted "***" sentinels so default {env:...} key templ
   expect(config.provider.google?.options?.apiKey).toEqual([
     '{env:GOOGLE_GENERATIVE_AI_API_KEY}',
     '{env:GOOGLE_API_KEY}',
+    '{env:GEMINI_API_KEY}',
   ])
   expect(config.provider.openrouter?.options?.apiKey).toBe('{env:OPENROUTER_API_KEY}')
 })

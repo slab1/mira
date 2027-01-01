@@ -476,19 +476,37 @@ export function resolveEffectiveModel(input: {
         defaultKeyless = (e as { code?: string })?.code === 'NO_API_KEY'
       }
       if (defaultKeyless) {
+        let foundKeyed: string | null = null
         const fallbacks = (cfg.routing?.fallbacks as string[] | undefined) ?? []
         for (const fb of fallbacks) {
           if (isRetired(fb)) continue
           try {
             const r = reg.resolve(fb)
             if (reg.hasKey(r.providerKey)) {
-              candidate = `${r.providerKey}/${r.modelID}`
+              foundKeyed = `${r.providerKey}/${r.modelID}`
               break
             }
           } catch {
             continue
           }
         }
+        if (!foundKeyed) {
+          for (const provKey of reg.keys()) {
+            if (!reg.hasKey(provKey) || !reg.isHealthy(provKey)) continue
+            const prov = reg.getProvider(provKey)
+            for (const modelKey of Object.keys(prov?.models ?? {})) {
+              const fullId = modelKey.startsWith(`${provKey}/`)
+                ? modelKey
+                : `${provKey}/${modelKey}`
+              if (!isRetired(fullId)) {
+                foundKeyed = fullId
+                break
+              }
+            }
+            if (foundKeyed) break
+          }
+        }
+        if (foundKeyed) candidate = foundKeyed
       }
     } catch {}
   }

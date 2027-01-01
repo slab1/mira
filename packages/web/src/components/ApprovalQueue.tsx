@@ -15,6 +15,8 @@ import {
   ORIGIN_LABEL,
   filterQueue,
   paginate,
+  summarizeDecisionFeedback,
+  type ApprovalDecisionResponse,
   type QueueFilter,
   modelTierTag,
   sortQueue,
@@ -159,15 +161,13 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
               body: JSON.stringify({ expectedHash }),
             }
           : { method: 'POST' }
-      await req<{ ok: boolean; approved: boolean; reason?: string }>(
+      const res = await req<ApprovalDecisionResponse>(
         `/evolution/${decision}/${encodeURIComponent(id)}`,
         init,
       )
-      toast(
-        decision === 'approve' ? 'Approved by operator' : 'Denied by operator',
-        decision === 'approve' ? 'success' : 'warn',
-      )
-      setAnnounce(decision === 'approve' ? 'Proposal approved' : 'Proposal denied')
+      const fb = summarizeDecisionFeedback(decision, res)
+      toast(fb.toast, fb.tone)
+      setAnnounce(fb.announce)
       await refresh(false)
       props.onDecided?.()
     } catch (e) {

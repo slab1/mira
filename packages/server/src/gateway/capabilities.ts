@@ -20,7 +20,7 @@
  */
 
 import type { MiraConfig } from '../types/index.js'
-import { expandEnv, isValidApiKey } from '../providers/auth.js'
+import { isValidApiKey, PROVIDER_ENV_FALLBACKS, readMiraEnv } from '../providers/auth.js'
 import {
   discoverLocalProviders,
   isLocalBaseUrl,
@@ -106,13 +106,13 @@ const CLOUD_DEFAULTS: Record<string, Partial<Record<CapabilitySlot, string>>> = 
     vision: 'openai/gpt-4o',
   },
   google: {
-    chat: 'google/gemini-2.5-flash',
+    chat: 'google/gemini-3.5-flash-lite',
     reasoning: 'google/gemini-2.5-pro',
     embed: 'google/text-embedding-004',
-    compact: 'google/gemini-2.5-flash-lite',
-    classify: 'google/gemini-2.5-flash-lite',
-    extract: 'google/gemini-2.5-flash-lite',
-    vision: 'google/gemini-2.5-flash',
+    compact: 'google/gemini-3.5-flash-lite',
+    classify: 'google/gemini-3.5-flash-lite',
+    extract: 'google/gemini-3.5-flash-lite',
+    vision: 'google/gemini-3.5-flash-lite',
   },
   openrouter: {
     chat: 'openrouter/anthropic/claude-sonnet-4',
@@ -213,24 +213,64 @@ function providerIdFromModel(modelId: string): string {
   return (idx > 0 ? modelId.slice(0, idx) : '').trim().toLowerCase()
 }
 
-function resolveRawApiKey(rawKey: unknown): string {
+function expandTemplateInEnv(
+  value: string,
+  env: Record<string, string | undefined>,
+  allowMiraEnv: boolean,
+): string {
+  if (!value) return value
+  return value.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
+    if (env[name]) return env[name]!
+    if (allowMiraEnv) {
+      const envs = readMiraEnv()
+      return envs[name] ?? ''
+    }
+    return ''
+  })
+}
+
+function resolveRawApiKey(
+  rawKey: unknown,
+  providerId: string | undefined,
+  env: Record<string, string | undefined>,
+  allowMiraEnv: boolean,
+): string {
   if (Array.isArray(rawKey)) {
     for (const item of rawKey) {
       if (typeof item === 'string') {
-        const expanded = expandEnv(item)
+        const expanded = expandTemplateInEnv(item, env, allowMiraEnv)
         if (isValidApiKey(expanded)) return expanded
       }
     }
-    return ''
+  } else if (typeof rawKey === 'string') {
+    const expanded = expandTemplateInEnv(rawKey, env, allowMiraEnv)
+    if (isValidApiKey(expanded)) return expanded
   }
-  return typeof rawKey === 'string' ? expandEnv(rawKey) : ''
+  if (providerId) {
+    const key = providerId.toLowerCase()
+    const envVars = PROVIDER_ENV_FALLBACKS[key] ?? [`${key.toUpperCase()}_API_KEY`]
+    for (const envVar of envVars) {
+      const direct = env[envVar]
+      if (direct && isValidApiKey(direct)) return direct
+      if (allowMiraEnv) {
+        const fileVal = readMiraEnv()[envVar]
+        if (fileVal && isValidApiKey(fileVal)) return fileVal
+      }
+    }
+  }
+  return ''
 }
 
-function isKeyedProvider(config: MiraConfig, providerId: string): boolean {
+function isKeyedProvider(
+  config: MiraConfig,
+  providerId: string,
+  env: Record<string, string | undefined>,
+  allowMiraEnv: boolean,
+): boolean {
   const key = providerId.toLowerCase()
   const entry = Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === key)?.[1]
   if (!entry) return false
-  return isValidApiKey(resolveRawApiKey(entry.options?.apiKey))
+  return isValidApiKey(resolveRawApiKey(entry.options?.apiKey, key, env, allowMiraEnv))
 }
 
 function isConfiguredLocalProvider(config: MiraConfig, providerId: string): boolean {
@@ -286,13 +326,15 @@ function isCircuitOpenInHealth(
 function findCloudCandidate(
   slot: CapabilitySlot,
   config: MiraConfig,
+  env: Record<string, string | undefined>,
+  allowMiraEnv: boolean,
   providersHealth?: Record<string, CapabilityHealthEntry>,
 ): CapabilityCandidate | null {
   const configuredKeys = new Set<string>()
   for (const [rawKey, entry] of Object.entries(config.provider ?? {})) {
     const key = rawKey.toLowerCase()
     if (isConfiguredLocalProvider(config, key)) continue
-    if (isValidApiKey(resolveRawApiKey(entry.options?.apiKey))) {
+    if (isValidApiKey(resolveRawApiKey(entry.options?.apiKey, key, env, allowMiraEnv))) {
       configuredKeys.add(key)
     }
   }
@@ -450,14 +492,79 @@ function offlineCandidate(slot: CapabilitySlot): CapabilityCandidate {
 let cachedLocalProviders: { value: DiscoveredLocalProvider[]; expiresAt: number } | null = null
 const LOCAL_CACHE_TTL_MS = 5_000
 
+async function probeCustomLoopbackProvider(
+  providerId: string,
+  name: string,
+  baseURL: string,
+  timeoutMs: number,
+): Promise<DiscoveredLocalProvider> {
+  const cleanBase = baseURL.replace(/\/$/, '')
+  try {
+    const res = await fetch(`${cleanBase}/models`, { signal: AbortSignal.timeout(timeoutMs) })
+    if (res.ok) {
+      const data = (await res.json()) as {
+        data?: Array<{ id?: string; name?: string; context_length?: number; contextLength?: number }>
+      }
+      const models = (data.data ?? [])
+        .map((m) => {
+          const raw = (m.id ?? '').trim()
+          if (!raw) return null
+          const id = raw.startsWith(`${providerId}/`) ? raw : `${providerId}/${raw}`
+          return {
+            id,
+            name: m.name ?? raw,
+            context: (m.context_length ?? m.contextLength ?? 32_768) as number,
+          }
+        })
+        .filter((m): m is { id: string; name: string; context: number } => Boolean(m))
+      return {
+        id: providerId,
+        name,
+        baseURL,
+        status: 'local',
+        reachable: true,
+        models,
+      }
+    }
+  } catch {
+    // loopback endpoint not reachable
+  }
+  return {
+    id: providerId,
+    name,
+    baseURL,
+    status: 'local',
+    reachable: false,
+    models: [],
+  }
+}
+
 async function getLocalProviders(deps: CapabilityDeps): Promise<DiscoveredLocalProvider[]> {
   if (deps.localProviders !== undefined) return deps.localProviders
   const now = Date.now()
+  let value: DiscoveredLocalProvider[]
   if (cachedLocalProviders && now < cachedLocalProviders.expiresAt) {
-    return cachedLocalProviders.value
+    value = [...cachedLocalProviders.value]
+  } else {
+    value = await discoverLocalProviders({ timeoutMs: deps.localTimeoutMs ?? 400 })
+    cachedLocalProviders = { value, expiresAt: now + LOCAL_CACHE_TTL_MS }
   }
-  const value = await discoverLocalProviders({ timeoutMs: deps.localTimeoutMs ?? 400 })
-  cachedLocalProviders = { value, expiresAt: now + LOCAL_CACHE_TTL_MS }
+  // If any saved routing slot targets an explicit loopback provider (such as colibri)
+  // that discoverLocalProviders() does not cover by default, probe it directly.
+  const slots = deps.config?.routing?.slots ?? {}
+  const customTimeout = Math.max(200, Math.min(deps.localTimeoutMs ?? 400, 2000))
+  for (const rawSlotModel of Object.values(slots)) {
+    const modelId = (rawSlotModel ?? '').trim()
+    if (!modelId) continue
+    const pid = providerIdFromModel(modelId)
+    if (!pid || value.some((p) => p.id.toLowerCase() === pid)) continue
+    const provEntry = Object.entries(deps.config?.provider ?? {}).find(
+      ([k]) => k.toLowerCase() === pid,
+    )?.[1]
+    const base = (provEntry?.options?.baseURL ?? '').trim()
+    if (!base || !isLocalBaseUrl(base) || base.includes(':11434')) continue
+    value.push(await probeCustomLoopbackProvider(pid, provEntry?.name ?? pid, base, customTimeout))
+  }
   return value
 }
 
@@ -466,6 +573,7 @@ export async function resolveCapability(
   slot: CapabilitySlot,
   deps: CapabilityDeps,
 ): Promise<ResolvedCapability> {
+  const allowMiraEnv = deps.env === undefined
   const env = deps.env ?? process.env
   const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
   const localProviders = await getLocalProviders(deps)
@@ -474,6 +582,7 @@ export async function resolveCapability(
     deps.config,
     localProviders,
     env,
+    allowMiraEnv,
     fallbackOrder,
     deps.providersHealth,
   )
@@ -492,12 +601,6 @@ function effectiveOrderForPolicy(
   return baseOrder
 }
 
-function isConfiguredExplicitLocalProvider(config: MiraConfig, providerId: string): boolean {
-  const key = providerId.toLowerCase()
-  const entry = Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === key)?.[1]
-  return Boolean(entry?.options?.baseURL && isLocalBaseUrl(entry.options.baseURL))
-}
-
 function localModelMatches(
   models: Array<{ id: string; name: string }>,
   savedModelId: string,
@@ -505,13 +608,16 @@ function localModelMatches(
 ): boolean {
   const wantFull = savedModelId.trim().toLowerCase()
   const wantBare = wantFull.startsWith(`${providerId}/`) ? wantFull.slice(providerId.length + 1) : wantFull
+  const wantBase = wantBare.replace(/\\/g, '/').split('/').pop() ?? wantBare
   const wantWithLatest = wantBare.includes(':') ? wantBare : `${wantBare}:latest`
   for (const m of models) {
     const id = m.id.trim().toLowerCase()
     const bare = id.startsWith(`${providerId}/`) ? id.slice(providerId.length + 1) : id
+    const base = bare.replace(/\\/g, '/').split('/').pop() ?? bare
     if (
       id === wantFull ||
       bare === wantBare ||
+      base === wantBase ||
       bare === wantWithLatest ||
       `${bare}:latest` === wantBare
     ) {
@@ -526,6 +632,7 @@ function resolveCapabilitySync(
   config: MiraConfig,
   localProviders: DiscoveredLocalProvider[],
   env: Record<string, string | undefined>,
+  allowMiraEnv: boolean,
   fallbackOrder: FallbackTier[],
   providersHealth?: Record<string, CapabilityHealthEntry>,
 ): ResolvedCapability {
@@ -538,7 +645,7 @@ function resolveCapabilitySync(
   // Build ordered tier candidates first so callers can inspect the full chain.
   for (const tier of effectiveOrder) {
     if (tier === 'cloud') {
-      const c = findCloudCandidate(slot, config, providersHealth)
+      const c = findCloudCandidate(slot, config, env, allowMiraEnv, providersHealth)
       candidates.push(
         c ?? {
           tier: 'cloud',
@@ -581,7 +688,7 @@ function resolveCapabilitySync(
         ? true
         : tier === 'local'
           ? !isCircuitOpenInHealth(provider, providersHealth, true)
-          : isKeyedProvider(config, provider) &&
+          : isKeyedProvider(config, provider, env, allowMiraEnv) &&
             !isCircuitOpenInHealth(provider, providersHealth, false)
     const mode: CapabilityMode =
       tier === 'offline'
@@ -649,7 +756,7 @@ function resolveCapabilitySync(
         candidates: [offline, ...candidates],
       }
     } else if (tier === 'cloud') {
-      const keyed = isKeyedProvider(config, provider)
+      const keyed = isKeyedProvider(config, provider, env, allowMiraEnv)
       const open = isCircuitOpenInHealth(provider, providersHealth, false)
       const available = keyed && !open
       const reason = !keyed ? 'saved-config-missing-key' : open ? 'saved-config-circuit-open' : undefined
@@ -683,21 +790,46 @@ function resolveCapabilitySync(
       // tier === 'local'
       const open = isCircuitOpenInHealth(provider, providersHealth, true)
       const rt = localProviders.find((p) => p.id.toLowerCase() === provider)
-      const explicitCustomLocal = isConfiguredExplicitLocalProvider(config, provider)
+      const embedSlotRt =
+        slot === 'embed' && provider === 'llama-server'
+          ? localProviders.find((p) => p.id.toLowerCase() === 'llama-embed')
+          : undefined
+      const instinctBase = (
+        Object.entries(config.provider ?? {}).find(([k]) => k.toLowerCase() === provider)?.[1]
+          ?.options?.baseURL ?? ''
+      ).toLowerCase()
+      const candidateRts: DiscoveredLocalProvider[] = []
+      if (embedSlotRt) candidateRts.push(embedSlotRt)
+      if (rt) candidateRts.push(rt)
+      if (candidateRts.length === 0 && provider === 'instinct' && instinctBase.includes(':11434')) {
+        const ollamaRt = localProviders.find((p) => p.id.toLowerCase() === 'ollama')
+        if (ollamaRt) candidateRts.push(ollamaRt)
+      }
       let available = false
       let reason: string | undefined
       if (open) {
         reason = 'saved-config-circuit-open'
-      } else if (rt) {
-        if (!rt.reachable) {
+      } else if (candidateRts.length > 0) {
+        const reachableRts = candidateRts.filter((candidate) => candidate.reachable)
+        if (reachableRts.length === 0) {
           reason = 'local-runtime-unreachable'
-        } else if (!localModelMatches(rt.models, savedModel, provider)) {
-          reason = 'saved-model-not-installed'
         } else {
-          available = true
+          const matchedRt = reachableRts.find((candidate) => {
+            const matchProvider = candidate.id.toLowerCase()
+            const matchModel =
+              matchProvider === provider
+                ? savedModel
+                : savedModel.toLowerCase().startsWith(`${provider}/`)
+                  ? savedModel.slice(provider.length + 1)
+                  : savedModel
+            return localModelMatches(candidate.models, matchModel, matchProvider)
+          })
+          if (matchedRt) {
+            available = true
+          } else {
+            reason = 'saved-model-not-installed'
+          }
         }
-      } else if (explicitCustomLocal || provider === 'colibri' || provider === 'instinct') {
-        available = true
       } else {
         reason = 'local-runtime-unreachable'
       }
@@ -756,6 +888,7 @@ function resolveCapabilitySync(
 
 /** Return a secret-free snapshot of all capability slots and local runtime reachability. */
 export async function describeCapabilities(deps: CapabilityDeps): Promise<CapabilitiesSnapshot> {
+  const allowMiraEnv = deps.env === undefined
   const env = deps.env ?? process.env
   const fallbackOrder = parseFallbackOrder(env.MIRA_FALLBACK_ORDER)
   const localProviders = await getLocalProviders(deps)
@@ -765,7 +898,15 @@ export async function describeCapabilities(deps: CapabilityDeps): Promise<Capabi
   const slots = Object.fromEntries(
     CAPABILITY_SLOTS.map((slot) => [
       slot,
-      resolveCapabilitySync(slot, deps.config, localProviders, env, fallbackOrder, deps.providersHealth),
+      resolveCapabilitySync(
+        slot,
+        deps.config,
+        localProviders,
+        env,
+        allowMiraEnv,
+        fallbackOrder,
+        deps.providersHealth,
+      ),
     ]),
   ) as Record<CapabilitySlot, ResolvedCapability>
 

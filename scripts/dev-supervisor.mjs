@@ -98,10 +98,19 @@ async function main() {
   const turboCandidate = resolve(ROOT_DIR, 'node_modules/.bin/turbo')
   const webViteCandidate = resolve(ROOT_DIR, 'packages/web/node_modules/.bin/vite')
   if (!existsSync(turboCandidate) || !existsSync(webViteCandidate)) {
-    console.log('[dev-supervisor] waiting for workspace dependencies (turbo & vite)…')
-    const deadline = Date.now() + 300_000
-    while ((!existsSync(turboCandidate) || !existsSync(webViteCandidate)) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 1000))
+    console.log('[dev-supervisor] missing workspace binaries (turbo/vite) — running bun install…')
+    const { spawnSync } = await import('node:child_process')
+    const res = spawnSync('bun', ['install', '--frozen-lockfile'], {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+      env: process.env,
+    })
+    if (res.status !== 0 && (!existsSync(turboCandidate) || !existsSync(webViteCandidate))) {
+      spawnSync('bun', ['install'], {
+        cwd: ROOT_DIR,
+        stdio: 'inherit',
+        env: process.env,
+      })
     }
   }
   const turboBin = existsSync(turboCandidate) ? turboCandidate : 'turbo'

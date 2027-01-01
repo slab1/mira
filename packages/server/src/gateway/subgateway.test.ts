@@ -518,5 +518,254 @@ describe('Per-session cost tracking', () => {
       globalThis.fetch = origFetch
     }
   })
-})
 
+  test('local instinct ECONNREFUSED fails fast without retries and reports endpoint remediation', async () => {
+    const config = makeConfig({
+      provider: {
+        instinct: {
+          name: 'Mira Agent Instinct',
+          options: {
+            baseURL: 'http://127.0.0.1:11434/v1',
+            apiKey: '',
+            headers: {},
+            timeout: 120_000,
+            kind: 'instinct',
+          },
+          models: { 'mira-agent-instinct': { name: 'Instinct' } },
+        },
+      },
+      routing: { aliases: {}, fallbacks: [], defaultProvider: 'instinct' },
+    })
+    const gw = new Subgateway({
+      lane: 'local',
+      config: {
+        provider: 'instinct',
+        model: 'instinct/mira-agent-instinct',
+        rateLimit: { rps: 100, burst: 200 },
+        retry: { maxAttempts: 3, baseMs: 1, maxMs: 2 },
+        circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
+      },
+      globalConfig: config,
+    })
+    const origFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = mock(() => {
+      calls++
+      return Promise.reject(
+        new Error('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'),
+      )
+    }) as unknown as typeof fetch
+    try {
+      const err = await gw
+        .stream({
+          model: 'instinct/mira-agent-instinct',
+          messages: [{ role: 'user', content: 'hi' }],
+        })
+        .catch((e) => e)
+      expect(calls).toBe(1)
+      expect(err).toBeInstanceOf(SubgatewayError)
+      const se = err as SubgatewayError
+      expect(se.message).toContain('http://127.0.0.1:11434/v1')
+      expect(se.message).toContain('Ollama')
+      expect(se.remediation).toContain('offline/mira-local')
+      expect(se.retryable).toBe(false)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('local instinct ECONNREFUSED immediately falls back to next healthy candidate', async () => {
+    const config = makeConfig({
+      provider: {
+        instinct: {
+          name: 'Mira Agent Instinct',
+          options: {
+            baseURL: 'http://127.0.0.1:11434/v1',
+            apiKey: '',
+            headers: {},
+            timeout: 120_000,
+            kind: 'instinct',
+          },
+          models: { 'mira-agent-instinct': { name: 'Instinct' } },
+        },
+        openrouter: {
+          name: 'OpenRouter',
+          options: {
+            baseURL: 'https://openrouter.ai/api/v1',
+            apiKey: 'test-key-openrouter',
+            headers: {},
+            timeout: 120_000,
+            kind: 'openrouter',
+          },
+          models: {},
+        },
+      },
+      routing: {
+        aliases: {},
+        fallbacks: ['openrouter/google/gemini-2.5-flash'],
+        defaultProvider: 'openrouter',
+      },
+    })
+    const gw = new Subgateway({
+      lane: 'local',
+      config: {
+        provider: 'instinct',
+        model: 'instinct/mira-agent-instinct',
+        rateLimit: { rps: 100, burst: 200 },
+        retry: { maxAttempts: 3, baseMs: 1, maxMs: 2 },
+        circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
+      },
+      globalConfig: config,
+    })
+    const origFetch = globalThis.fetch
+    let instinctCalls = 0
+    globalThis.fetch = mock((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('127.0.0.1:11434')) {
+        instinctCalls++
+        return Promise.reject(
+          new Error('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'),
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          'data: {"choices":[{"delta":{"content":"fallback-ok"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+    }) as unknown as typeof fetch
+    try {
+      const iter = await gw.stream({
+        model: 'instinct/mira-agent-instinct',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      let out = ''
+      for await (const chunk of iter) {
+        if (chunk.type === 'text-delta' && chunk.text) out += chunk.text
+      }
+      expect(instinctCalls).toBe(1)
+      expect(out).toBe('fallback-ok')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('complete returns resolved model, provider, and baseURL', async () => {
+    const gw = makeSubgateway()
+    const origFetch = globalThis.fetch
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'done' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 4 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    ) as unknown as typeof fetch
+    try {
+      const res = await gw.complete({
+        model: 'openrouter/anthropic/claude-sonnet-4',
+        prompt: 'ping',
+      })
+      expect(res.text).toBe('done')
+      expect(res.provider).toBe('openrouter')
+      expect(res.model).toBe('openrouter/anthropic/claude-sonnet-4')
+      expect(res.baseURL).toBe('https://openrouter.ai/api/v1')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('DEFAULT_CONFIG.subgateways.local falls back from dead instinct to configured cloud without hitting Colibri 8088', async () => {
+    const config = structuredClone(DEFAULT_CONFIG)
+    config.provider.google!.options = {
+      ...config.provider.google?.options,
+      apiKey: 'test-key-google',
+    }
+    const gw = new Subgateway({
+      lane: 'local',
+      config: {
+        ...config.subgateways!.local!,
+        retry: { maxAttempts: 2, baseMs: 1, maxMs: 2 },
+      },
+      globalConfig: config,
+    })
+    const seenUrls: string[] = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = mock((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      seenUrls.push(url)
+      if (url.includes('127.0.0.1:11434')) {
+        return Promise.reject(
+          new Error('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'),
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          'data: {"choices":[{"delta":{"content":"cloud-fallback-ok"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+    }) as unknown as typeof fetch
+    try {
+      const iter = await gw.stream({
+        model: 'instinct/mira-agent-instinct',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      let out = ''
+      for await (const chunk of iter) {
+        if (chunk.type === 'text-delta' && chunk.text) out += chunk.text
+      }
+      expect(out).toBe('cloud-fallback-ok')
+      expect(seenUrls.some((u) => u.includes(':8088'))).toBe(false)
+      expect(seenUrls.some((u) => u.includes('generativelanguage.googleapis.com'))).toBe(true)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('when primary local instinct and custom colibri fallback both refuse connection, error preserves primary Ollama target', async () => {
+    const config = makeConfig({
+      provider: {
+        instinct: DEFAULT_CONFIG.provider.instinct,
+        colibri: DEFAULT_CONFIG.provider.colibri,
+      },
+      routing: { aliases: {}, fallbacks: [], defaultProvider: 'instinct' },
+    })
+    const gw = new Subgateway({
+      lane: 'local',
+      config: {
+        provider: 'instinct',
+        model: 'instinct/mira-agent-instinct',
+        fallback: ['colibri/qwen3.6'],
+        rateLimit: { rps: 100, burst: 200 },
+        retry: { maxAttempts: 2, baseMs: 1, maxMs: 2 },
+        circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
+      },
+      globalConfig: config,
+    })
+    const origFetch = globalThis.fetch
+    globalThis.fetch = mock(() =>
+      Promise.reject(
+        new Error('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'),
+      ),
+    ) as unknown as typeof fetch
+    try {
+      const err = await gw
+        .stream({
+          model: 'instinct/mira-agent-instinct',
+          messages: [{ role: 'user', content: 'hi' }],
+        })
+        .catch((e) => e)
+      expect(err).toBeInstanceOf(SubgatewayError)
+      const se = err as SubgatewayError
+      expect(se.message).toContain('Ollama')
+      expect(se.message).toContain('127.0.0.1:11434/v1')
+      expect(se.message).toContain('colibri/qwen3.6')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})

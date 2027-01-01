@@ -159,6 +159,7 @@ describe('synced & explicit model API key enforcement', () => {
       'MIRA_DIR',
       'MIRA_OFFLINE_FALLBACK',
       'MIRA_FALLBACK_ORDER',
+      'MIRA_DISABLE_LOCAL_PROBE',
     ]
     const savedExtra: Record<string, string | undefined> = {}
     for (const k of extraEnvKeys) {
@@ -167,6 +168,7 @@ describe('synced & explicit model API key enforcement', () => {
     }
     delete process.env.NVIDIA_API_KEY
     process.env.MIRA_DIR = dir
+    process.env.MIRA_DISABLE_LOCAL_PROBE = '1'
     resetConfigCache()
     resetCapabilitiesCache()
 
@@ -212,6 +214,56 @@ describe('synced & explicit model API key enforcement', () => {
         else process.env[k] = v
       }
       resetConfigCache()
+      resetCapabilitiesCache()
+    }
+  })
+
+  test('legacy offline-provider session with bare mira-agent-instinct model routes to offline mode instead of :11434', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-legacy-offline-'))
+    dirs.push(dir)
+    const db = createDatabase(join(dir, 'test.db'))
+    await migrate(db)
+    dbs.push(db)
+
+    const prevDisable = process.env.MIRA_DISABLE_LOCAL_PROBE
+    process.env.MIRA_DISABLE_LOCAL_PROBE = '1'
+    try {
+      const cfg = await loadConfig(dir)
+      const subRegistry = new SubgatewayRegistry(cfg)
+      const router = new GatewayRouter(subRegistry, cfg)
+      const gateway = createRoutingGateway(subRegistry, router)
+      const bus = new Bus()
+      const permissions = new PermissionManager({ read: { '*': 'allow' } })
+      const tools = new ToolRegistry({ db, bus, permissions, gateway })
+      const sp = new SessionPrompt({
+        db,
+        bus,
+        gateway,
+        registry: subRegistry,
+        router,
+        tools,
+        permissions,
+      })
+
+      const sid = crypto.randomUUID()
+      await db.insert(db.schema.sessions).values({
+        id: sid,
+        title: 'Legacy offline session',
+        model: 'mira-agent-instinct',
+        provider: 'offline',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+
+      // Even when the open browser echoes back the saved model as modelOverride
+      const res = await sp.streamResponse(sid, 'hi', 'mira-agent-instinct')
+      expect(res.status).toBe(200)
+      const body = await res.text()
+      expect(body).toContain('offline/mira-local')
+      expect(body).not.toContain('ECONNREFUSED')
+    } finally {
+      if (prevDisable === undefined) delete process.env.MIRA_DISABLE_LOCAL_PROBE
+      else process.env.MIRA_DISABLE_LOCAL_PROBE = prevDisable
     }
   })
 })

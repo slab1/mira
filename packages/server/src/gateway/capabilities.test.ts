@@ -569,6 +569,165 @@ describe('createGateway capability-slot inference dispatch', () => {
     expect(ids).toContain('qwen2.5-coder-1.5b')
     expect(ids).toContain('bge-m3')
   })
-})
 
+  test('saved instinct slot checks Ollama reachability and installed model on :11434', async () => {
+    const config = makeConfig({
+      instinct: {
+        name: 'Mira Agent Instinct',
+        options: {
+          baseURL: 'http://127.0.0.1:11434/v1',
+          apiKey: '',
+          kind: 'instinct',
+        },
+        models: { 'mira-agent-instinct': { name: 'Instinct' } },
+      },
+    })
+    config.routing = {
+      ...config.routing,
+      slots: { chat: 'instinct/mira-agent-instinct' },
+    }
+
+    const unreachable = await resolveCapability('chat', {
+      config,
+      env: {},
+      localProviders: [
+        {
+          id: 'ollama',
+          name: 'Ollama (Local)',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          status: 'local',
+          reachable: false,
+          models: [],
+        },
+      ],
+    })
+    expect(unreachable.tier).toBe('offline')
+    expect(unreachable.model).toBe(OFFLINE_MODEL_ID)
+    expect(unreachable.candidates[0]?.reason).toBe('local-runtime-unreachable')
+
+    const missingModel = await resolveCapability('chat', {
+      config,
+      env: {},
+      localProviders: LOCAL_OLLAMA_CHAT_ONLY,
+    })
+    expect(missingModel.tier).toBe('local')
+    expect(missingModel.model).toBe('ollama/llama3.2:8b')
+    expect(missingModel.candidates[0]?.reason).toBe('saved-model-not-installed')
+
+    const installed = await resolveCapability('chat', {
+      config,
+      env: {},
+      localProviders: [
+        {
+          id: 'ollama',
+          name: 'Ollama (Local)',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          status: 'local',
+          reachable: true,
+          models: [
+            { id: 'ollama/mira-agent-instinct:latest', name: 'mira-agent-instinct', context: 4096 },
+          ],
+        },
+      ],
+    })
+    expect(installed.tier).toBe('local')
+    expect(installed.provider).toBe('instinct')
+    expect(installed.model).toBe('instinct/mira-agent-instinct')
+    expect(installed.available).toBe(true)
+  })
+
+  test('recognizes GEMINI_API_KEY fallback for google provider and does not mark unreachable colibri/instinct slots available', async () => {
+    const config: MiraConfig = {
+      ...makeConfig({
+        google: {
+          name: 'Google',
+          options: {
+            baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+            apiKey: '{env:GOOGLE_API_KEY}',
+            kind: 'google',
+          },
+          models: {},
+        },
+        colibri: {
+          name: 'Colibri',
+          options: { baseURL: 'http://127.0.0.1:8088/v1', apiKey: '', kind: 'colibri' },
+          models: { 'qwen3.6': { name: 'Qwen3.6' } },
+        },
+      }),
+      routing: {
+        slots: { chat: 'colibri/qwen3.6' },
+      },
+    }
+
+    const res = await resolveCapability('chat', {
+      config,
+      env: { GEMINI_API_KEY: 'AIza-test-gemini-key-12345' },
+      localProviders: [],
+    })
+    expect(res.tier).toBe('cloud')
+    expect(res.provider).toBe('google')
+    expect(res.available).toBe(true)
+    expect(res.candidates[0]?.reason).toBe('local-runtime-unreachable')
+  })
+
+  test('saved llama-server embed slot resolves cleanly against running llama-embed (:11451) and basename matching', async () => {
+    const config: MiraConfig = {
+      ...makeConfig({}),
+      routing: {
+        slots: {
+          embed: 'llama-server/snowflake-arctic-embed-xs.Q8_0.gguf',
+          compact: 'llama-server/SmolLM2-135M-Instruct-Q8_0.gguf',
+        },
+      },
+    }
+    const localProviders: DiscoveredLocalProvider[] = [
+      {
+        id: 'llama-server',
+        name: 'llama.cpp Server (SLM Slot)',
+        baseURL: 'http://127.0.0.1:11450/v1',
+        status: 'local',
+        reachable: true,
+        models: [
+          {
+            id: 'llama-server//root/models/SmolLM2-135M-Instruct-Q8_0.gguf',
+            name: 'SmolLM2-135M-Instruct-Q8_0.gguf',
+            context: 4096,
+          },
+        ],
+      },
+      {
+        id: 'llama-embed',
+        name: 'llama.cpp Server (Embed Slot)',
+        baseURL: 'http://127.0.0.1:11451/v1',
+        status: 'local',
+        reachable: true,
+        models: [
+          {
+            id: 'llama-embed/snowflake-arctic-embed-xs.Q8_0.gguf',
+            name: 'snowflake-arctic-embed-xs.Q8_0.gguf',
+            context: 2048,
+          },
+        ],
+      },
+    ]
+
+    const embedCap = await resolveCapability('embed', {
+      config,
+      env: {},
+      localProviders,
+    })
+    expect(embedCap.tier).toBe('local')
+    expect(embedCap.available).toBe(true)
+    expect(embedCap.model).toBe('llama-server/snowflake-arctic-embed-xs.Q8_0.gguf')
+
+    const compactCap = await resolveCapability('compact', {
+      config,
+      env: {},
+      localProviders,
+    })
+    expect(compactCap.tier).toBe('local')
+    expect(compactCap.available).toBe(true)
+    expect(compactCap.model).toBe('llama-server/SmolLM2-135M-Instruct-Q8_0.gguf')
+  })
+})
 

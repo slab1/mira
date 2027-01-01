@@ -73,3 +73,49 @@ export function paginate<T>(
   const pg = Math.min(Math.max(page, 0), pages - 1)
   return { items: list.slice(pg * size, pg * size + size), pages, page: pg }
 }
+
+export type ApprovalDecisionResponse = {
+  ok: boolean
+  approved: boolean
+  pending?: boolean
+  approvers?: string[]
+  requiredApprovals?: number
+  reason?: string
+}
+
+export function summarizeDecisionFeedback(
+  decision: 'approve' | 'deny',
+  res: ApprovalDecisionResponse,
+): { toast: string; tone: 'success' | 'warn' | 'error'; announce: string } {
+  if (decision === 'deny') {
+    return {
+      toast: res.reason || 'Denied by operator',
+      tone: 'warn',
+      announce: 'Proposal denied',
+    }
+  }
+  if (res.approved) {
+    return {
+      toast: 'Approved by operator',
+      tone: 'success',
+      announce: 'Proposal approved',
+    }
+  }
+  if (res.pending) {
+    const count = res.approvers?.length ?? 1
+    const required = res.requiredApprovals ?? 2
+    const msg =
+      res.reason || `Approval recorded (${count} of ${required}) — awaiting second operator`
+    return {
+      toast: msg,
+      tone: 'warn',
+      announce: msg,
+    }
+  }
+  const msg = res.reason || 'Approval rejected'
+  return {
+    toast: msg,
+    tone: 'error',
+    announce: msg,
+  }
+}

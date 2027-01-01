@@ -183,7 +183,7 @@ export function expandHeaders(headers: Record<string, string> | undefined): Reco
   return out
 }
 
-const PROVIDER_ENV_FALLBACKS: Record<string, string[]> = {
+export const PROVIDER_ENV_FALLBACKS: Record<string, string[]> = {
   nvidia: ['NVIDIA_API_KEY', 'NVAPI_KEY', 'NIM_API_KEY'],
   openai: ['OPENAI_API_KEY'],
   anthropic: ['ANTHROPIC_API_KEY'],
