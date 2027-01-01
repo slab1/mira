@@ -537,6 +537,14 @@ export class ApprovalGate {
     artifact?: ApprovalArtifact,
     extra?: Partial<ApprovalRequest>,
   ): ApprovalRequest {
+    // Model-tier gate: a proposal written by a reduced-tier (local/offline/unknown) model
+    // needs two distinct human approvals. This only ever tightens; it never relaxes.
+    const reducedTier = /\[model tier: (local|offline|unknown)\]/i.test(
+      `${proposal.title ?? ''} ${(proposal as { cause?: string }).cause ?? ''}`,
+    )
+    if (reducedTier && (extra?.requiredApprovals ?? 1) < 2) {
+      extra = { ...extra, approvers: extra?.approvers ?? [], requiredApprovals: 2 }
+    }
     const req: ApprovalRequest = {
       id: proposal.id,
       level,
