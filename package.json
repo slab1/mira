@@ -52,7 +52,7 @@
     "seroval": "^1.6.9",
     "seroval-plugins": "^1.6.9",
     "@ai-sdk/provider-utils>undici": "^6.29.1",
-    "ws": "^8.23.2",
+    "ws": "^8.23.4",
     "@slack/socket-mode>ws": "^7.5.15"
   }
 }
