@@ -480,6 +480,12 @@ export function MiraGoldLayout(props: {
     }
   }
 
+  /** The single place approvals are reviewed and decided (Evolution workspace queue). */
+  const openApprovalQueue = () => {
+    if (!visibleWorkspaces(uxMode()).includes('evolution')) setUxMode('expert')
+    selectWorkspace('evolution')
+  }
+
   const handleTestGuardrail = async () => {
     setGuardrailResult('Checking guardrail...')
     try {
@@ -1045,6 +1051,7 @@ export function MiraGoldLayout(props: {
                         store={props.store}
                         collapsed={false}
                         onToggle={() => toggleActivity(false)}
+                        onReviewApprovals={openApprovalQueue}
                         width={300}
                       />
                     </div>
@@ -1055,6 +1062,7 @@ export function MiraGoldLayout(props: {
                   store={props.store}
                   collapsed={false}
                   onToggle={() => toggleActivity(false)}
+                  onReviewApprovals={openApprovalQueue}
                   width={320}
                 />
               </Show>
@@ -2403,10 +2411,7 @@ export function MiraGoldLayout(props: {
                 (props.store.state.pendingPermissions?.length ?? 0)
               }
               evolutionVisible={() => visibleWorkspaces(uxMode()).includes('evolution')}
-              onOpenEvolution={() => {
-                if (!visibleWorkspaces(uxMode()).includes('evolution')) setUxMode('expert')
-                selectWorkspace('evolution')
-              }}
+              onOpenEvolution={openApprovalQueue}
               onOpenWork={() => selectWorkspace('work', 'chat')}
             />
 

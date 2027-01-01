@@ -3,11 +3,7 @@ import type { AppStore } from '../stores/app'
 import { api, req, type Part, type Todo } from '../api/client'
 import { AutonomyDial, type AutonomyMode } from './AutonomyDial'
 import { ScopeTransparency, type LiveGovernanceScope } from './ScopeTransparency'
-import {
-  extractReasoningStep,
-  groupEntriesByTodo,
-  mergeActivityEntries,
-} from './activityHelpers'
+import { extractReasoningStep, groupEntriesByTodo, mergeActivityEntries } from './activityHelpers'
 import { toast } from './Toast'
 
 type PendingEvolutionApproval = {
@@ -98,7 +94,9 @@ function EntryDetail(props: { entry: ActivityEntry }) {
 
   const isReasoning = () => props.entry.type === 'reasoning'
   const reasoningText = () =>
-    props.entry.output === undefined || props.entry.output === null ? '' : String(props.entry.output)
+    props.entry.output === undefined || props.entry.output === null
+      ? ''
+      : String(props.entry.output)
 
   return (
     <div class="activity-entry-detail">
@@ -440,6 +438,8 @@ export function ActivityPanel(props: {
   collapsed: boolean
   onToggle: () => void
   width?: number
+  /** Opens the one approval queue. Approving happens only there (evidence review + hash). */
+  onReviewApprovals?: () => void
 }) {
   const [filter, setFilter] = createSignal<FilterType>('all')
   const [liveScope, setLiveScope] = createSignal<LiveGovernanceScope | null>(null)
@@ -512,22 +512,23 @@ export function ActivityPanel(props: {
     setPermBusyId(toolCallID)
     try {
       await props.store.answerPermission(toolCallID, nonce, decision)
-      toast(decision === 'allow' ? 'Tool permission allowed' : 'Tool permission denied', decision === 'allow' ? 'success' : 'warn')
+      toast(
+        decision === 'allow' ? 'Tool permission allowed' : 'Tool permission denied',
+        decision === 'allow' ? 'success' : 'warn',
+      )
     } finally {
       setPermBusyId(null)
     }
   }
 
-  async function handleEvoDecision(id: string, decision: 'approve' | 'deny') {
+  /** Deny only: approving requires the evidence review + artifact hash in the approval queue. */
+  async function handleEvoDecision(id: string, decision: 'deny') {
     setEvoBusyId(id)
     try {
       await req<{ ok: boolean }>(`/evolution/${decision}/${encodeURIComponent(id)}`, {
         method: 'POST',
       })
-      toast(
-        decision === 'approve' ? 'Proposal approved' : 'Proposal denied',
-        decision === 'approve' ? 'success' : 'warn',
-      )
+      toast('Proposal denied', 'warn')
       await refreshEvoApprovals()
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
@@ -617,7 +618,8 @@ export function ActivityPanel(props: {
         const p = ev.payload as Record<string, unknown>
         const tcId = String(p.toolCallID ?? p.id ?? '')
         const name = String(p.name ?? '')
-        const running = runningTools.get(tcId) ?? (name ? runningTools.get(`name:${name}`) : undefined)
+        const running =
+          runningTools.get(tcId) ?? (name ? runningTools.get(`name:${name}`) : undefined)
         if (running) {
           running.status = p.isError === true || p.error !== undefined ? 'error' : 'done'
           running.output = p.result ?? p.error
@@ -717,18 +719,19 @@ export function ActivityPanel(props: {
         const id = `${m.id}-p${pIdx}-${raw.toolCallID ?? ''}`
         const pairedResult = isCall && raw.toolCallID ? results.get(raw.toolCallID) : undefined
         const status: ActivityEntry['status'] =
-          (pairedResult?.isError === true || raw.isError === true)
-            ? 'error'
-            : 'done'
+          pairedResult?.isError === true || raw.isError === true ? 'error' : 'done'
         const input = raw.input ?? raw.args
-        const output =
-          isReasoning
-            ? raw.text
-            : isCall
-              ? raw.output ?? pairedResult?.result ?? pairedResult?.output
-              : raw.output ?? raw.result ?? raw.text
+        const output = isReasoning
+          ? raw.text
+          : isCall
+            ? (raw.output ?? pairedResult?.result ?? pairedResult?.output)
+            : (raw.output ?? raw.result ?? raw.text)
         const timestamp = new Date(m.createdAt).getTime()
-        const typeNormalized: ActivityEntry['type'] = isReasoning ? 'reasoning' : isCall ? 'tool_call' : 'tool_result'
+        const typeNormalized: ActivityEntry['type'] = isReasoning
+          ? 'reasoning'
+          : isCall
+            ? 'tool_call'
+            : 'tool_result'
 
         let entry = entryCache.get(id)
         if (entry) {
@@ -940,9 +943,33 @@ export function ActivityPanel(props: {
         </div>
 
         {/* Server-enforced Autonomy & Live Scope Governance Controls */}
-        <div style={{ padding: '8px 12px', 'border-bottom': '1px solid var(--border)', display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '6px', 'flex-wrap': 'wrap' }}>
-            <span style={{ 'font-size': '11px', 'font-weight': '600', color: 'var(--fg-muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.04em' }}>
+        <div
+          style={{
+            padding: '8px 12px',
+            'border-bottom': '1px solid var(--border)',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '8px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'space-between',
+              gap: '6px',
+              'flex-wrap': 'wrap',
+            }}
+          >
+            <span
+              style={{
+                'font-size': '11px',
+                'font-weight': '600',
+                color: 'var(--fg-muted)',
+                'text-transform': 'uppercase',
+                'letter-spacing': '0.04em',
+              }}
+            >
               Autonomy
             </span>
             <AutonomyDial
@@ -1028,7 +1055,14 @@ export function ActivityPanel(props: {
               }}
             >
               <Show when={props.store.state.pendingPermissions.length > 0}>
-                <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '700', 'text-transform': 'uppercase', color: 'var(--warn)' }}>
+                <div
+                  style={{
+                    'font-size': 'var(--fs-2xs)',
+                    'font-weight': '700',
+                    'text-transform': 'uppercase',
+                    color: 'var(--warn)',
+                  }}
+                >
                   Pending Tool Permissions ({props.store.state.pendingPermissions.length})
                 </div>
                 <For each={props.store.state.pendingPermissions}>
@@ -1042,7 +1076,13 @@ export function ActivityPanel(props: {
                         gap: '6px',
                       }}
                     >
-                      <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg)' }}>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '600',
+                          color: 'var(--fg)',
+                        }}
+                      >
                         {perm.tool}
                       </div>
                       <Show when={perm.reason}>
@@ -1069,7 +1109,11 @@ export function ActivityPanel(props: {
                           onClick={() =>
                             void handlePermissionDecision(perm.toolCallID, perm.nonce, 'deny')
                           }
-                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px', color: 'var(--danger)' }}
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            padding: '3px 8px',
+                            color: 'var(--danger)',
+                          }}
                         >
                           Deny
                         </button>
@@ -1080,7 +1124,14 @@ export function ActivityPanel(props: {
               </Show>
 
               <Show when={evoApprovals().length > 0}>
-                <div style={{ 'font-size': 'var(--fs-2xs)', 'font-weight': '700', 'text-transform': 'uppercase', color: 'var(--accent)' }}>
+                <div
+                  style={{
+                    'font-size': 'var(--fs-2xs)',
+                    'font-weight': '700',
+                    'text-transform': 'uppercase',
+                    color: 'var(--accent)',
+                  }}
+                >
                   Pending Evolution Approvals ({evoApprovals().length})
                 </div>
                 <For each={evoApprovals()}>
@@ -1094,7 +1145,13 @@ export function ActivityPanel(props: {
                         gap: '6px',
                       }}
                     >
-                      <div style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600', color: 'var(--fg)' }}>
+                      <div
+                        style={{
+                          'font-size': 'var(--fs-xs)',
+                          'font-weight': '600',
+                          color: 'var(--fg)',
+                        }}
+                      >
                         {ap.title ?? ap.id}
                       </div>
                       <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--fg-muted)' }}>
@@ -1104,18 +1161,22 @@ export function ActivityPanel(props: {
                         <button
                           type="button"
                           class="btn btn-primary"
-                          disabled={evoBusyId() === ap.id}
-                          onClick={() => void handleEvoDecision(ap.id, 'approve')}
-                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px' }}
+                          onClick={() => props.onReviewApprovals?.()}
+                          disabled={!props.onReviewApprovals}
+                          style={{ 'font-size': 'var(--fs-2xs)', padding: '6px 10px' }}
                         >
-                          Approve
+                          Review &amp; decide
                         </button>
                         <button
                           type="button"
                           class="btn btn-ghost"
                           disabled={evoBusyId() === ap.id}
                           onClick={() => void handleEvoDecision(ap.id, 'deny')}
-                          style={{ 'font-size': 'var(--fs-2xs)', padding: '3px 8px', color: 'var(--danger)' }}
+                          style={{
+                            'font-size': 'var(--fs-2xs)',
+                            padding: '3px 8px',
+                            color: 'var(--danger)',
+                          }}
                         >
                           Deny
                         </button>
@@ -1126,7 +1187,13 @@ export function ActivityPanel(props: {
               </Show>
 
               <Show when={totalPendingApprovals() === 0 && filteredEntries().length === 0}>
-                <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)', padding: '6px 0' }}>
+                <div
+                  style={{
+                    'font-size': 'var(--fs-xs)',
+                    color: 'var(--fg-subtle)',
+                    padding: '6px 0',
+                  }}
+                >
                   No pending permissions or operator approvals right now.
                 </div>
               </Show>
