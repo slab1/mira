@@ -4781,6 +4781,13 @@
       "status": "in_progress",
       "priority": "high",
       "updatedAt": "2027-01-01T07:50:33.065Z"
+    },
+    {
+      "id": "ef133780-80cc-4e87-92f3-196724a85c52",
+      "task": "Search the web for latest best practices on…",
+      "status": "cancelled",
+      "priority": "high",
+      "updatedAt": "2027-01-01T11:14:16.041Z"
     }
   ],
   "artifacts": {
@@ -4963,7 +4970,7 @@
       "last_updated": "2026-12-08T21:13:16.330Z"
     }
   },
-  "last_updated": "2027-01-01T07:50:33.065Z",
+  "last_updated": "2027-01-01T11:14:16.041Z",
   "workflow_trace": [
     {
       "agent": "fixer",

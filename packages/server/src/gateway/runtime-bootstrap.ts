@@ -268,13 +268,18 @@ export async function startConfiguredLocalRunners(
   if (slmModel) {
     try {
       const micro = getMicroRunnerDefaults(slmModel, 'slm')
+      const totalRamGb = totalmem() / 1024 ** 3
+      const slmOptions =
+        totalRamGb <= 8
+          ? { ctxSize: 4096, kvCacheType: 'q8_0' as const, ...micro }
+          : micro
       slmStatus = await dualRunner.ensureRunning({
         slot: 'slm',
         runtime: 'llama-server',
         model: slmModel,
         extraDirs,
-        readyTimeoutMs: 12_000,
-        ...micro,
+        readyTimeoutMs: 30_000,
+        ...slmOptions,
       })
       if (slmStatus.healthy) {
         logFn(`llama-server [slm] ready on ${slmStatus.baseURL} (${slmModel})`)
