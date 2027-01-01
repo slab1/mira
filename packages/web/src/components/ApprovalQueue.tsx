@@ -13,6 +13,9 @@ import { req } from '../api/client'
 import { toast } from './Toast'
 import {
   ORIGIN_LABEL,
+  filterQueue,
+  paginate,
+  type QueueFilter,
   modelTierTag,
   sortQueue,
   type PendingApproval,
@@ -74,9 +77,54 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
   const [confirmingId, setConfirmingId] = createSignal<string | null>(null)
   const [announce, setAnnounce] = createSignal('')
   let confirmTimer: number | undefined
+  const [filter, setFilter] = createSignal<QueueFilter>({
+    risk: 'all',
+    reducedOnly: false,
+    text: '',
+  })
+  const [page, setPage] = createSignal(0)
+  const [selected, setSelected] = createSignal<Set<string>>(new Set<string>())
+  const [bulkConfirm, setBulkConfirm] = createSignal(false)
+  const paged = createMemo(() => paginate(filterQueue(pending(), filter()), page()))
+  const visible = createMemo(() => paged().items)
+  const patchFilter = (patch: Partial<QueueFilter>) => {
+    setFilter({ ...filter(), ...patch })
+    setPage(0)
+    setBulkConfirm(false)
+  }
+  const toggleSelected = (id: string) => {
+    const next = new Set(selected())
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelected(next)
+    setBulkConfirm(false)
+  }
+  /** Bulk DENY only. There is deliberately no bulk approve: each approval is reviewed one by one (D8). */
+  async function denySelected(): Promise<void> {
+    if (!bulkConfirm()) {
+      setBulkConfirm(true)
+      return
+    }
+    const ids = [...selected()]
+    setBulkConfirm(false)
+    let done = 0
+    for (const id of ids) {
+      try {
+        await req(`/evolution/deny/${encodeURIComponent(id)}`, { method: 'POST' })
+        done++
+      } catch {
+        /* keep going; the refresh below shows what is left */
+      }
+    }
+    setSelected(new Set<string>())
+    toast(`Denied ${done} of ${ids.length}`, done === ids.length ? 'warn' : 'error')
+    setAnnounce(`${done} proposals denied`)
+    await refresh(false)
+    props.onDecided?.()
+  }
 
   const clampedIndex = createMemo(() => {
-    const len = pending().length
+    const len = visible().length
     if (len === 0) return -1
     return Math.min(Math.max(activeIndex(), 0), len - 1)
   })
@@ -166,7 +214,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
       return
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    const items = pending()
+    const items = visible()
     if (items.length === 0) return
 
     const idx = clampedIndex()
@@ -296,7 +344,70 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
             </div>
           }
         >
-          <For each={pending()}>
+          <div
+            role="group"
+            aria-label="Filter and bulk actions"
+            style={{
+              display: 'flex',
+              'flex-wrap': 'wrap',
+              gap: '8px',
+              'align-items': 'center',
+              'margin-bottom': '8px',
+            }}
+          >
+            <select
+              aria-label="Filter by risk"
+              value={filter().risk}
+              onChange={(e) => patchFilter({ risk: e.currentTarget.value as QueueFilter['risk'] })}
+              style={{ 'min-height': '36px' }}
+            >
+              <option value="all">All risk</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <label
+              style={{
+                'font-size': 'var(--fs-xs)',
+                display: 'flex',
+                gap: '4px',
+                'align-items': 'center',
+              }}
+            >
+              <input
+                type="checkbox"
+                aria-label="Reduced-tier model only"
+                checked={filter().reducedOnly}
+                onChange={(e) => patchFilter({ reducedOnly: e.currentTarget.checked })}
+              />
+              Reduced-tier model only
+            </label>
+            <input
+              type="search"
+              aria-label="Search proposals"
+              placeholder="Search title, engine, file"
+              value={filter().text}
+              onInput={(e) => patchFilter({ text: e.currentTarget.value })}
+              style={{ 'min-height': '36px', flex: '1 1 140px' }}
+            />
+            <Show when={selected().size > 0}>
+              <button
+                type="button"
+                class="btn btn-ghost btn-touch"
+                onClick={() => void denySelected()}
+              >
+                {bulkConfirm()
+                  ? `Confirm deny ${selected().size}`
+                  : `Deny selected (${selected().size})`}
+              </button>
+            </Show>
+          </div>
+          <Show when={visible().length === 0}>
+            <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
+              No proposals match these filters.
+            </div>
+          </Show>
+          <For each={visible()}>
             {(p, i) => {
               const isFocused = () => clampedIndex() === i()
               return (
@@ -318,6 +429,13 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                       'flex-wrap': 'wrap',
                     }}
                   >
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.title ?? p.id} for bulk deny`}
+                      checked={selected().has(p.id)}
+                      onChange={() => toggleSelected(p.id)}
+                      style={{ width: '20px', height: '20px' }}
+                    />
                     <span
                       style={{
                         'font-size': 'var(--fs-sm)',
@@ -540,6 +658,36 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
               )
             }}
           </For>
+          <Show when={paged().pages > 1}>
+            <div
+              style={{
+                display: 'flex',
+                gap: '8px',
+                'align-items': 'center',
+                'justify-content': 'center',
+              }}
+            >
+              <button
+                type="button"
+                class="btn btn-ghost btn-touch"
+                disabled={paged().page === 0}
+                onClick={() => setPage(paged().page - 1)}
+              >
+                Previous
+              </button>
+              <span class="tabular-nums" style={{ 'font-size': 'var(--fs-xs)' }}>
+                Page {paged().page + 1} of {paged().pages}
+              </span>
+              <button
+                type="button"
+                class="btn btn-ghost btn-touch"
+                disabled={paged().page >= paged().pages - 1}
+                onClick={() => setPage(paged().page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </Show>
         </Show>
       </Show>
 
