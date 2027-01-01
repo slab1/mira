@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-opencode_improvement.track — verdict/strategy outcome tracker
+mira_improvement.track — verdict/strategy outcome tracker
 
 Usage:
-  python3 -m opencode_improvement.track critic APPROVE "path:line — reason" --duration 120 --sim-id sim_xxx
-  python3 -m opencode_improvement.track fixer success "fix simulation sandbox" --duration 45
-  python3 -m opencode_improvement.track <agent> <outcome> "<reason>" [--duration MS] [--sim-id ID] [--file path:line]
+  python3 -m mira_improvement.track critic APPROVE "path:line — reason" --duration 120 --sim-id sim_xxx
+  python3 -m mira_improvement.track fixer success "fix simulation sandbox" --duration 45
+  python3 -m mira_improvement.track <agent> <outcome> "<reason>" [--duration MS] [--sim-id ID] [--file path:line]
 
 Persists to shared/context.json → strategy_effectiveness + strategy_log
 Mirrors ledger.ts recordOutcome().

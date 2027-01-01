@@ -44,7 +44,7 @@ if [ "${MIRA_SKIP_DISK_CHECK:-0}" != "1" ]; then
   if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
     echo "install.sh: REFUSING — only ${FREE_GB}G free on $(df "$REPO_DIR" | tail -1 | awk '{print $1}'), need >= ${MIN_FREE_GB}G." >&2
     echo "Free space first (safe targets):" >&2
-    echo "  npm cache clean --force; rm -rf ~/.cache/pip /tmp/aether/.turbo" >&2
+    echo "  npm cache clean --force; rm -rf ~/.cache/pip /tmp/mira/.turbo" >&2
     echo "  rm -rf /tmp/*.tgz /tmp/bun.zip <stale test DBs/logs in /tmp>" >&2
     echo "  rm -rf <inactive-project>/node_modules   (regenerable via reinstall)" >&2
     echo "Keep: bun install cache (~/.bun/install/cache, needed offline), active node_modules, LLVM." >&2

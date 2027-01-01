@@ -120,12 +120,12 @@ Visual:
 
 ## File Paths
 
-- `/tmp/aether/packages/tui/src/App.tsx`
-- `/tmp/aether/packages/tui/src/stores/session.ts`
-- `/tmp/aether/packages/tui/src/components/CommandPalette.tsx` [new]
-- `/tmp/aether/packages/tui/src/components/HelpOverlay.tsx` [new]
-- `/tmp/aether/packages/tui/src/components/PermissionView.tsx`
-- `/tmp/aether/packages/tui/src/components/QuestionView.tsx`
+- `/tmp/mira/packages/tui/src/App.tsx`
+- `/tmp/mira/packages/tui/src/stores/session.ts`
+- `/tmp/mira/packages/tui/src/components/CommandPalette.tsx` [new]
+- `/tmp/mira/packages/tui/src/components/HelpOverlay.tsx` [new]
+- `/tmp/mira/packages/tui/src/components/PermissionView.tsx`
+- `/tmp/mira/packages/tui/src/components/QuestionView.tsx`
 
 ## Accessibility
 

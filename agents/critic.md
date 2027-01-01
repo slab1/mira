@@ -48,26 +48,26 @@ Before verdict, simulate:
 5. **Snapshot safety**: is the subsequent `storage/snapshots.ts:36` post-mutation snapshot still sufficient for revert?
 6. **Tests**: which suite (`packages/server/src/**/*.test.ts:line`) likely fails first?
 
-## Tracking (opencode_improvement/track)
+## Tracking (mira_improvement/track)
 
 Every verdict is tracked via the improvement ledger for RCSI audit:
 
 ```bash
-python3 -m opencode_improvement.track critic APPROVE "packages/server/src/tools/edit.ts:23 — safe rename" --duration 120 --sim-id sim_xxx
-python3 -m opencode_improvement.track critic REJECT "packages/server/src/storage/snapshots.ts:36 — would bypass snapshot" --duration 80
-python3 -m opencode_improvement.track critic REVISE "shared/simulation_sandbox.ts:15 — add bounds check at file:line" --duration 95
+python3 -m mira_improvement.track critic APPROVE "packages/server/src/tools/edit.ts:23 — safe rename" --duration 120 --sim-id sim_xxx
+python3 -m mira_improvement.track critic REJECT "packages/server/src/storage/snapshots.ts:36 — would bypass snapshot" --duration 80
+python3 -m mira_improvement.track critic REVISE "shared/simulation_sandbox.ts:15 — add bounds check at file:line" --duration 95
 ```
 
 JS/TS equivalent (when python not available):
 
 ```ts
-import { track } from 'opencode_improvement/track.js'
+import { track } from 'mira_improvement/track.js'
 await track('critic', verdict, reason, { sim_id, fileLine: 'path:line', durationMs })
 ```
 
 The track call appends to `shared/context.json` → `strategy_log` and
 `strategy_effectiveness` (ledger `recordOutcome("critic", success)`), so hourly
-`shared/aether_core.ts:pulse()` can surface failure trends and checkpoints.
+`shared/core_pulse.ts:pulse()` can surface failure trends and checkpoints.
 
 ## Integration
 
@@ -75,6 +75,6 @@ The track call appends to `shared/context.json` → `strategy_log` and
 2. Critic loads `simulations/<sim_id>.json`, runs Predictive Analysis, emits verdict JSON with `file:line` reason.
 3. On APPROVE: caller proceeds to real edit/write/patch (snapshot still taken at `storage/snapshots.ts:36` post-mutation).
 4. On REVISE/REJECT: caller revises and re-simulates (new `sim_id`), or aborts.
-5. Every verdict is tracked via `opencode_improvement/track` before returning.
+5. Every verdict is tracked via `mira_improvement/track` before returning.
 
 Never approve without a file:line reason. Never skip Predictive Analysis. Never bypass track.

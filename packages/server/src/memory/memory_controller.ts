@@ -7,7 +7,7 @@
  *   L3 Semantic   — facts/insights: what is true (triples S/P/O, distilled learnings, knowledge graph)
  *   L4 Procedural — skills/how-to: how to do it (verified skills, prompt improvements, capability registry)
  *
- * Ports ~/.config/opencode/shared/memory_controller.py:
+ * Provides:
  *   L1 generate_cognitive_packet() -> {episodic, semantic, procedural, timestamp}
  *   L2 store_experience / retrieve_similar_experiences (JSONL fsync + TF-IDF cosine)
  *   L3 store_fact / query_semantic (semantic_memory.json triples store S/P/O)
@@ -16,7 +16,7 @@
  * Storage:
  *   Episodic: <memoryDir>/episodic_memory.jsonl  (append-only, fsync per write — anti-data-loss)
  *   Semantic: <memoryDir>/semantic_memory.json   ({entities, relations})
- *   Resolves memoryDir as: MIRA_MEMORY_DIR > <cwd>/data/memory/aether > ~/.config/opencode/memory/aether
+ *   Resolves memoryDir as: MIRA_MEMORY_DIR > <cwd>/data/memory/mira > ~/.config/opencode/memory/mira
  */
 
 import { createHash } from 'node:crypto'
@@ -118,16 +118,41 @@ export interface CognitivePacket {
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
+/** Pre-rename directory leaf. Kept ONLY to migrate existing data to `mira` (see below). */
+const LEGACY_MEMORY_LEAF = 'aether'
+
+/**
+ * One-time migration: if `dir` (…/memory/mira) does not exist but the legacy sibling
+ * (…/memory/aether) does, move it so existing episodic/semantic memory is not lost.
+ * Best-effort: on any failure the legacy data is left untouched and `dir` is used as is.
+ */
+export function migrateLegacyMemoryDir(dir: string): void {
+  try {
+    const legacy = path.join(path.dirname(dir), LEGACY_MEMORY_LEAF)
+    if (path.basename(dir) !== 'mira' || fs.existsSync(dir) || !fs.existsSync(legacy)) return
+    try {
+      fs.renameSync(legacy, dir)
+    } catch {
+      fs.cpSync(legacy, dir, { recursive: true }) // cross-device or permission fallback; keep legacy
+    }
+  } catch {}
+}
+
 export function resolveMemoryDir(explicit?: string): string {
   if (explicit) return explicit
   if (process.env.MIRA_MEMORY_DIR) return process.env.MIRA_MEMORY_DIR
   // Prefer project-local data dir when it exists or can be created
-  const local = path.join(process.cwd(), 'data', 'memory', 'aether')
+  const local = path.join(process.cwd(), 'data', 'memory', 'mira')
   try {
     // Use local if we're inside mira repo (has package.json)
-    if (fs.existsSync(path.join(process.cwd(), 'package.json'))) return local
+    if (fs.existsSync(path.join(process.cwd(), 'package.json'))) {
+      migrateLegacyMemoryDir(local)
+      return local
+    }
   } catch {}
-  return path.join(os.homedir(), '.config', 'opencode', 'memory', 'aether')
+  const home = path.join(os.homedir(), '.config', 'opencode', 'memory', 'mira')
+  migrateLegacyMemoryDir(home)
+  return home
 }
 
 export interface MemoryStorageProbe {
@@ -931,7 +956,7 @@ export class MemoryController {
     return this.generate_cognitive_packet(query, scope)
   }
 
-  /** Build the COGNITIVE CONTEXT block injected into subagent prompts (port spawner.py packet_summary) */
+  /** Build the COGNITIVE CONTEXT block injected into subagent prompts */
   formatCognitivePacket(packet: CognitivePacket): string {
     const now = Date.now()
     // §4 (docs/PROVENANCE_DESIGN.md): provenance visible — level + effective
@@ -986,7 +1011,7 @@ export default MemoryController
 
 // ── HCM gap 1: standalone wrapper assembling from knowledge.ts (3 hits per tier) ──
 // Minimal: memory_controller.ts exports generate_cognitive_packet assembling from knowledge.ts.
-// Port of shared/memory_controller.py:270 + spawner.py packet_summary
+// Cognitive packet summary for subagent prompts
 export async function generate_cognitive_packet(
   query: string,
   scope: MemoryScope,

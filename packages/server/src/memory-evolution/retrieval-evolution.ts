@@ -4,7 +4,7 @@
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 6 (Memory Evolution: retrieveRelevant combines project + evolution memories),
  *       MIRA_SYSTEM_DOCUMENTATION.md:6 Memory Model (Failure Memory + Project/Team/Org/Procedural layers),
  *       MIRA_EVOLUTION_SPEC.md Phase 6 Remember (augments shared/memory_controller retrieval with evolution_memory: failed improvements, useful research, benchmark results),
- *       shared/memory_controller.py HCM L1-L4 (project memory via MemoryController / knowledge_entries).
+ *       memory/memory_controller.ts HCM L1-L4 (project memory via MemoryController / knowledge_entries).
  *
  * Keeps nvidia primary + colibri opportunistic — SQLite + file-backed memory_controller, no model/hardware. No local hardware. Respects MIRA_NO_AUTOPROVISION.
  *
