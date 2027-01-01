@@ -92,3 +92,26 @@ describe('createLlmCandidateSynthesizer', () => {
     expect(prompt).toBe('')
   })
 })
+
+describe('servingTier', () => {
+  const src = { [FILE]: 'const a = 1\nexport {}\n' }
+  const tiered = (extra: Record<string, string>) => ({
+    async complete() {
+      return { text: '```diff\n' + DIFF + '```', ...extra }
+    },
+  })
+  test('reports the tier of the model that wrote the patch', async () => {
+    const run = async (extra: Record<string, string>) =>
+      (
+        await createLlmCandidateSynthesizer({
+          gateway: tiered(extra),
+          model: 'auto',
+          readSource: reader(src),
+        })(ctx([FILE]))
+      )?.servingTier
+    expect(await run({ model: 'openai/gpt-4o' })).toBe('cloud')
+    expect(await run({ model: 'ollama/qwen', provider: 'ollama' })).toBe('local')
+    expect(await run({ model: 'offline/mira-local' })).toBe('offline')
+    expect(await run({})).toBe('unknown')
+  })
+})

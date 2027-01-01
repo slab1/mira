@@ -119,6 +119,8 @@ export interface SynthesizedCandidate {
   patch: string
   changedFiles: string[]
   rationale?: string
+  /** Tier of the model that wrote the patch; local/offline are flagged for reviewers. */
+  servingTier?: 'cloud' | 'local' | 'offline' | 'unknown'
 }
 
 export type CandidateSynthesizer = (
@@ -892,7 +894,9 @@ export class EvolutionCoordinator {
       createdBy: input.createdBy,
       rollbackPlan: {
         strategy: 'snapshot',
-        steps: [`Restore ${input.playbookId}@${result.parentVersion} via playbook revision restore`],
+        steps: [
+          `Restore ${input.playbookId}@${result.parentVersion} via playbook revision restore`,
+        ],
         lossless: true,
       },
       ...(input.sessionID ? { sessionID: input.sessionID } : {}),

@@ -388,7 +388,10 @@ export class BanditSearchEngine {
       passed: boolean
     },
   ): { arm: BanditArm; reward: number } {
-    const computeUpdated = (existing: BanditArm, allArms: BanditArm[]): { arm: BanditArm; reward: number } => {
+    const computeUpdated = (
+      existing: BanditArm,
+      allArms: BanditArm[],
+    ): { arm: BanditArm; reward: number } => {
       const heldOutDelta = outcome.heldOutScore - outcome.baseHeldOutScore
       let reward = 0
       if (outcome.rewardHackingBlocked) {
@@ -408,11 +411,12 @@ export class BanditSearchEngine {
       }
 
       const pulls = existing.pulls + 1
-      const successes = existing.successes + (outcome.passed && !outcome.rewardHackingBlocked ? 1 : 0)
+      const successes =
+        existing.successes + (outcome.passed && !outcome.rewardHackingBlocked ? 1 : 0)
       const totalReward = Number((existing.totalReward + reward).toFixed(4))
       const meanReward = Number((totalReward / pulls).toFixed(4))
       const avgHeldOutDelta = Number(
-        (((existing.avgHeldOutDelta * existing.pulls) + heldOutDelta) / pulls).toFixed(4),
+        ((existing.avgHeldOutDelta * existing.pulls + heldOutDelta) / pulls).toFixed(4),
       )
       const hackingBlockedCount =
         existing.hackingBlockedCount + (outcome.rewardHackingBlocked ? 1 : 0)
@@ -494,9 +498,9 @@ export class BanditSearchEngine {
       this.saveArm(updated)
 
       // Refresh UCB1 score for ALL arms atomically so persisted last_ucb_score never goes stale
-      const all = (
-        sqlite.prepare(`SELECT * FROM evolution_bandit_arms`).all() as RawArmRow[]
-      ).map(rowToArm)
+      const all = (sqlite.prepare(`SELECT * FROM evolution_bandit_arms`).all() as RawArmRow[]).map(
+        rowToArm,
+      )
       const totalPulls = all.reduce((sum, a) => sum + a.pulls, 0)
       const stmt = sqlite.prepare(
         `UPDATE evolution_bandit_arms SET last_ucb_score = ? WHERE arm_id = ?`,
@@ -616,10 +620,7 @@ export class BanditSearchEngine {
             ? report.reason
             : `${armId} candidate scored held-out ${report.heldOutScore.toFixed(2)}`),
         status: initialStatus,
-        rejectedReason:
-          initialStatus === 'rejected'
-            ? report.reason
-            : undefined,
+        rejectedReason: initialStatus === 'rejected' ? report.reason : undefined,
         trainScore: report.trainScore,
         heldOutScore: report.heldOutScore,
         generalizationGap: report.generalizationGap,
@@ -757,7 +758,12 @@ export class BanditSearchEngine {
       const customTarget = (() => {
         if (typeof opts.targetFile !== 'string') return ''
         const norm = opts.targetFile.trim().split('\\').join('/').replace(/^\.\//, '')
-        if (!norm || norm.startsWith('/') || norm.includes('\0') || norm.split('/').includes('..')) {
+        if (
+          !norm ||
+          norm.startsWith('/') ||
+          norm.includes('\0') ||
+          norm.split('/').includes('..')
+        ) {
           return ''
         }
         if (isProtectedControlPlanePath(norm)) return ''
@@ -800,8 +806,11 @@ export class BanditSearchEngine {
                 targetFile: synth.changedFiles[0] ?? targetFile,
                 patch: synth.patch,
                 summary:
-                  synth.rationale ??
-                  `${arm.description} (synthesized from ${activeBase.id} depth ${activeBase.depth})`,
+                  (synth.rationale ??
+                    `${arm.description} (synthesized from ${activeBase.id} depth ${activeBase.depth})`) +
+                  (synth.servingTier && synth.servingTier !== 'cloud'
+                    ? ` [model tier: ${synth.servingTier}]`
+                    : ''),
               }
             }
           } catch {}
@@ -909,7 +918,9 @@ export class BanditSearchEngine {
           if (vr.provenance === 'measured' && typeof vr.benchmark?.successRate === 'number') {
             const rate = Math.max(0, Math.min(1, vr.benchmark.successRate))
             measuredHeldOut = {
-              coding_repair: Number((0.5 + 0.36 * (vr.static.passed && vr.security.passed ? 1 : 0.4)).toFixed(4)),
+              coding_repair: Number(
+                (0.5 + 0.36 * (vr.static.passed && vr.security.passed ? 1 : 0.4)).toFixed(4),
+              ),
               algorithmic_efficiency: Number((0.5 + 0.32 * rate).toFixed(4)),
               reasoning_robustness: Number((0.5 + 0.34 * behavioralPassRate).toFixed(4)),
               ood_shift: Number((0.5 + 0.28 * (vr.verified ? rate : 0.3)).toFixed(4)),

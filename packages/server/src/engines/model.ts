@@ -27,6 +27,7 @@ import {
 } from './artifact-upgrade.js'
 import type { JsonValue } from '../types/index.js'
 import { InferenceEngine } from '@mira/inference'
+import { modelTierOf } from '../gateway/model-tier.js'
 
 export class ModelEngine implements MiraEngine {
   id = 'model'
@@ -91,7 +92,11 @@ export class ModelEngine implements MiraEngine {
     const fallback = this.resolveFallback()
     let details: JsonValue = null
     let status: HealthReport['status'] = 'healthy'
-    const message = `primary:${primary} fallback:${fallback} (opportunistic, no local hardware)`
+    const primaryTier = modelTierOf({ providerKey: primary })
+    const fallbackTier = modelTierOf({ providerKey: fallback })
+    const offlineFallback = process.env.MIRA_OFFLINE_FALLBACK === '1'
+    const fallbackOrder = process.env.MIRA_FALLBACK_ORDER?.trim() || 'cloud,local,offline'
+    const message = `primary:${primary}(${primaryTier}) fallback:${fallback}(${fallbackTier}) order:${fallbackOrder} offlineFallback:${offlineFallback ? 'on' : 'off'}`
     try {
       const keys = this.deps?.providerKeys ? this.deps.providerKeys() : []
       const hasKeyPrimary = this.deps?.hasKey ? this.deps.hasKey(primary) : null
@@ -142,6 +147,7 @@ export class ModelEngine implements MiraEngine {
         lanes: snap?.lanes ? Object.keys(snap.lanes) : null,
         providers: snap?.providers ? Object.keys(snap.providers) : null,
         colibri,
+        tiers: { primary: primaryTier, fallback: fallbackTier, fallbackOrder, offlineFallback },
         primaryReady: hasKeyPrimary !== false,
         nvidiaPrimary: primary === 'nvidia',
         note: 'colibri opportunistic 800ms, never fails health',
@@ -191,6 +197,7 @@ export class ModelEngine implements MiraEngine {
       timestamp: Date.now(),
       details: {
         primary,
+        tiers: details.tiers ?? null,
         status: h.status,
         measured: true,
         unavailable: false,

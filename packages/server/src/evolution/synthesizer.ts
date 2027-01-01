@@ -8,6 +8,7 @@
  *
  * Opt-in (MIRA_EVOLUTION_SYNTHESIZE=1) — see bootstrap/main.ts.
  */
+import { modelTierOf } from '../gateway/model-tier.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import type { CandidateSynthesisContext, SynthesizedCandidate } from './coordinator.js'
@@ -22,7 +23,7 @@ export interface SynthesizerGateway {
     system?: string
     prompt: string
     maxTokens?: number
-  }): Promise<{ text: string }>
+  }): Promise<{ text: string; model?: string; provider?: string; baseURL?: string }>
 }
 
 export interface SynthesizerOptions {
@@ -136,7 +137,7 @@ export function createLlmCandidateSynthesizer(opts: SynthesizerOptions) {
       .filter(Boolean)
       .join('\n\n')
 
-    let out: { text: string }
+    let out: { text: string; model?: string; provider?: string; baseURL?: string }
     try {
       out = await opts.gateway.complete({
         model: opts.model ?? 'auto',
@@ -152,6 +153,11 @@ export function createLlmCandidateSynthesizer(opts: SynthesizerOptions) {
     const parsed = parseModelDiff(out.text ?? '', allowed, maxPatch)
     if (!parsed) return null
     const rationale = out.text.match(/^RATIONALE:\s*(.+)$/m)?.[1]?.slice(0, 300)
-    return { patch: parsed.patch, changedFiles: parsed.files, rationale }
+    const servingTier = modelTierOf({
+      model: out.model ?? opts.model,
+      providerKey: out.provider,
+      baseURL: out.baseURL,
+    })
+    return { patch: parsed.patch, changedFiles: parsed.files, rationale, servingTier }
   }
 }
