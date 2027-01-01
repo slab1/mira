@@ -1,7 +1,7 @@
 /**
  * Memory Engine — Phase 3 per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 + MIRA_EVOLUTION_SPEC.md Phase 3 + MIRA_ENGINE_REGISTRY.md
  *
- * Status: Target→Implemented — wraps shared/memory_controller.py HCM via memory/ + episodic_memory.jsonl (MemoryController)
+ * Status: Target→Implemented — wraps the HCM memory controller (memory/memory_controller.ts) via memory/ + episodic_memory.jsonl (MemoryController)
  * Keeps nvidia primary + colibri opportunistic, respects MIRA_NO_AUTOPROVISION.
  *
  * Documentation Maintenance — 10 items:

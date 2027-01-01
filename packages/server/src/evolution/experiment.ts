@@ -1,12 +1,11 @@
 /**
- * Evolution Experiment — isolated sandbox via shared/simulation_sandbox.py Virtual Diff
+ * Evolution Experiment — isolated sandbox via shared/simulation_sandbox.ts Virtual Diff
  *
  * Docs: Status Target→Implemented per MIRA_WEAKNESSES_AND_OBSTACLES.md:23 Phase 1 (ExperimentRunner),
  *       MIRA_EVOLUTION_SPEC.md Experiment (Implemented shadow Virtual Diff → here),
  *       MIRA_SYSTEM_DOCUMENTATION.md:2.
  *
- * Uses shared/simulation_sandbox.ts (TS port of shared/simulation_sandbox.py) queue_change → Virtual Diff,
- * not Python directly — keeps nvidia primary + colibri opportunistic, no local hardware required.
+ * Uses shared/simulation_sandbox.ts queue_change → Virtual Diff, keeps nvidia primary + colibri opportunistic, no local hardware required.
  * No auto-promote, no shadow/canary.
  *
  * Documentation Maintenance — 10 items:
@@ -29,7 +28,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ImprovementProposal } from './proposal.js'
 
-// Local Virtual Diff helpers (mirrors shared/simulation_sandbox.py/.ts — no external hardware required)
+// Local Virtual Diff helpers (no external hardware required)
 // This keeps the experiment isolated without importing outside packages/server (tsc boundary).
 const HIGH_RISK_RE =
   /(^\s*import\s+)|(^\s*from\s+.+\s+import\s+)|(function\s+\w+)|(class\s+\w+)|(interface\s+\w+)|(struct\s+\w+)|(enum\s+\w+)|(type\s+\w+\s*=)/m

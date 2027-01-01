@@ -170,7 +170,7 @@ export function saveContext(ctx: LedgerContext, rootDir?: string): void {
   } catch {}
 }
 
-/** Port of LogicEvolver.record_outcome(strategy, success) */
+/** Record a strategy outcome (strategy, success) */
 export function recordOutcome(strategy: string, success: boolean, rootDir?: string): StrategyStats {
   const ctx = loadContext(rootDir)
   const se = (ctx.strategy_effectiveness ?? {}) as Record<string, StrategyStats>
@@ -202,7 +202,7 @@ export function recordOutcome(strategy: string, success: boolean, rootDir?: stri
   return stats
 }
 
-/** Port of LogicEvolver.analyze_failures() — success_rate <0.6 over >=3 */
+/** Analyze failures — success_rate <0.6 over >=3 */
 export function analyzeFailures(
   rootDir?: string,
 ): Array<{ strategy: string; success_rate: number; count: number; agent?: string }> {

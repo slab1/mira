@@ -679,7 +679,7 @@ bun run logs:knowledge
 sqlite3 data/mira.db "SELECT COUNT(*) FROM knowledge_entries"
 
 # 4. Check knowledge directory
-ls -la data/memory/aether/
+ls -la data/memory/mira/
 ```
 
 **Common Causes:**

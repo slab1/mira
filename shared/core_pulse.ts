@@ -4,12 +4,12 @@
  * Hourly cognitive pulse: L2 Episodic → L3 Semantic consolidation,
  * RCSI improvement cycle, and audit/checkpoint pruning.
  *
- * Runs in Bun/TS. Triggered via `oc-aether-pulse.sh` cron (hourly).
+ * Runs in Bun/TS. Triggered via `mira-pulse.sh` cron (hourly).
  *
  * Usage:
- *   bun run shared/aether_core.ts              # manual pulse
- *   bun run shared/aether_core.ts --once       # single pulse + exit
- *   import { pulse } from "./shared/aether_core.ts"; await pulse()
+ *   bun run shared/core_pulse.ts              # manual pulse
+ *   bun run shared/core_pulse.ts --once       # single pulse + exit
+ *   import { pulse } from "./shared/core_pulse.ts"; await pulse()
  */
 
 import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs'
@@ -46,16 +46,19 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
 }> {
   const start = Date.now()
   const rootDir = opts.rootDir ?? resolve(process.cwd())
-  console.log(`[aether_core] pulse start — ${new Date().toISOString()}`)
+  console.log(`[core_pulse] pulse start — ${new Date().toISOString()}`)
 
   // 1) L2 (Episodic) → L3 (Semantic) consolidation
-  // Episodic = recent trajectory memory (data/memory/aether/episodic_memory.jsonl)
-  // Semantic = distilled facts (data/memory/aether/semantic_memory.json)
+  // Episodic = recent trajectory memory (data/memory/mira/episodic_memory.jsonl)
+  // Semantic = distilled facts (data/memory/mira/semantic_memory.json)
   // We count lines/files and delegate actual consolidation to KnowledgeBase where available.
   let episodic = 0
   let consolidated = 0
   try {
-    const epiPath = join(rootDir, 'data', 'memory', 'aether', 'episodic_memory.jsonl')
+    const { migrateLegacyMemoryDir } =
+      await import('./../packages/server/src/memory/memory_controller.js')
+    migrateLegacyMemoryDir(join(rootDir, 'data', 'memory', 'mira'))
+    const epiPath = join(rootDir, 'data', 'memory', 'mira', 'episodic_memory.jsonl')
     if (existsSync(epiPath)) {
       const { readFileSync } = await import('node:fs')
       const raw = readFileSync(epiPath, 'utf-8')
@@ -77,9 +80,9 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
       } catch {}
     }
   } catch (e) {
-    console.warn('[aether_core] L2→L3 step failed:', String(e))
+    console.warn('[core_pulse] L2→L3 step failed:', String(e))
   }
-  console.log(`[aether_core] L2→L3: ${episodic} episodic → ${consolidated} semantic`)
+  console.log(`[core_pulse] L2→L3: ${episodic} episodic → ${consolidated} semantic`)
 
   // 2) RCSI: analyze failures → synthesize improvement (via ImprovementEngine if available)
   let rcsi: unknown = { skipped: true, reason: 'no deps' }
@@ -136,7 +139,7 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
   } catch (e) {
     rcsi = { error: String(e) }
   }
-  console.log(`[aether_core] RCSI:`, JSON.stringify(rcsi).slice(0, 400))
+  console.log(`[core_pulse] RCSI:`, JSON.stringify(rcsi).slice(0, 400))
 
   // 3) Audit + checkpoint retention (168h, keep 5)
   let checkpointsPruned = 0
@@ -176,7 +179,7 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
       }
     }
   } catch (e) {
-    console.warn('[aether_core] checkpoint prune failed:', String(e))
+    console.warn('[core_pulse] checkpoint prune failed:', String(e))
   }
   try {
     // Knowledge TTL prune (delegates to KnowledgeBase if available)
@@ -194,11 +197,11 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
     }
   } catch {}
   console.log(
-    `[aether_core] audit: checkpoints pruned=${checkpointsPruned} knowledge pruned=${knowledgePruned}`,
+    `[core_pulse] audit: checkpoints pruned=${checkpointsPruned} knowledge pruned=${knowledgePruned}`,
   )
 
   const durationMs = Date.now() - start
-  console.log(`[aether_core] pulse complete — ${durationMs}ms`)
+  console.log(`[core_pulse] pulse complete — ${durationMs}ms`)
   return {
     at: new Date().toISOString(),
     l2_to_l3: { episodic, consolidated },
@@ -208,7 +211,7 @@ export async function pulse(opts: { rootDir?: string; dryRun?: boolean } = {}): 
   }
 }
 
-// CLI entry: `bun run shared/aether_core.ts` triggers one pulse
+// CLI entry: `bun run shared/core_pulse.ts` triggers one pulse
 if (import.meta.main) {
   pulse()
     .then((r) => {
