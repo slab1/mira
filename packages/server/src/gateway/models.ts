@@ -6,6 +6,7 @@
 
 import { ProviderError } from './errors.js'
 import { isValidApiKey } from '../providers/auth.js'
+import { getModelContextWindow } from './local-context.js'
 
 export interface ModelInfo {
   id: string
@@ -239,10 +240,11 @@ export async function listModels(opts: {
           })
           .map((m) => {
             const rawId = m.name?.replace(/^models\//, '') ?? ''
+            const isPro = rawId.includes('pro')
             return {
               id: `google/${rawId}`,
               name: m.displayName ?? rawId,
-              context: m.inputTokenLimit ?? 1_000_000,
+              context: m.inputTokenLimit ?? (isPro ? 2_000_000 : 1_048_576),
             }
           })
         if (rawModels.length) {
@@ -261,9 +263,10 @@ export async function listModels(opts: {
       if (e instanceof ProviderError) throw e
     }
     const staticGemini = [
-      { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', context: 1_000_000 },
-      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', context: 1_000_000 },
-      { id: 'google/gemini-2.0-flash', name: 'Gemini 2.0 Flash', context: 1_000_000 },
+      { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', context: 1_048_576 },
+      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', context: 2_000_000 },
+      { id: 'google/gemini-2.0-flash', name: 'Gemini 2.0 Flash', context: 1_048_576 },
+      { id: 'google/gemini-2.0-flash-lite', name: 'Gemini 2.0 Flash Lite', context: 1_048_576 },
     ]
     cache.set(cacheKey, { models: staticGemini, expiresAt: Date.now() + TTL_MS })
     return staticGemini
@@ -301,11 +304,14 @@ export async function listModels(opts: {
             return {
               id,
               name: m.name ?? rawId,
-              context: (m.context_length ?? m.contextLength ?? 128_000) as number,
+              context: getModelContextWindow(
+                id,
+                (m.context_length ?? m.contextLength) as number | undefined,
+              ),
             }
           })
-          .filter((m) => m.id && m.id !== `${opts.providerKey}/` && !NON_CHAT_MODEL_RE.test(m.id))
-        const sorted = isNvidia ? sortByPreference(mapped, NVIDIA_PREFERRED_ORDER) : mapped
+        const filtered = mapped.filter((m) => m.id && m.id !== `${opts.providerKey}/` && !NON_CHAT_MODEL_RE.test(m.id))
+        const sorted = isNvidia ? sortByPreference(filtered, NVIDIA_PREFERRED_ORDER) : filtered
         const models = sorted.slice(0, 100)
         if (models.length) {
           cache.set(cacheKey, { models, expiresAt: Date.now() + TTL_MS })
@@ -344,7 +350,7 @@ export async function listModels(opts: {
             return {
               id,
               name: `${rawId}${suffix}`,
-              context: 128_000,
+              context: getModelContextWindow(id),
             }
           })
           .filter((m): m is ModelInfo => Boolean(m))
@@ -414,10 +420,11 @@ export async function discoverLocalProviders(opts?: {
               .map((m) => {
                 const raw = (m.name ?? m.model ?? '').trim()
                 if (!raw) return null
+                const id = `${rt.id}/${raw}`
                 return {
-                  id: `${rt.id}/${raw}`,
+                  id,
                   name: m.details?.parameter_size ? `${raw} (${m.details.parameter_size})` : raw,
-                  context: 128_000,
+                  context: getModelContextWindow(id),
                 }
               })
               .filter((m): m is ModelInfo => Boolean(m))
@@ -440,10 +447,11 @@ export async function discoverLocalProviders(opts?: {
             .map((m) => {
               const raw = (m.id ?? '').trim()
               if (!raw) return null
+              const id = raw.startsWith(`${rt.id}/`) ? raw : `${rt.id}/${raw}`
               return {
-                id: raw.startsWith(`${rt.id}/`) ? raw : `${rt.id}/${raw}`,
+                id,
                 name: m.name ?? raw,
-                context: m.context_length ?? m.contextLength ?? 128_000,
+                context: getModelContextWindow(id, (m.context_length ?? m.contextLength) as number | undefined),
               }
             })
             .filter((m): m is ModelInfo => Boolean(m))

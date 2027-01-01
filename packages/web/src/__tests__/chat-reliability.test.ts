@@ -325,6 +325,25 @@ describe('Chat Reliability & UX Spec regressions (REG-04..REG-11)', () => {
     expect(results[0]?.output).toBe('file body updated')
   })
 
+  test('reconcileLiveToolParts accumulates live reasoning_delta per step without duplicating persisted rows', () => {
+    const persisted = [
+      { type: 'reasoning' as const, tool: 'reasoning', toolCallID: 'reasoning-step-1', text: 'Persisted step 1.' },
+    ]
+    const live = [
+      { type: 'reasoning_delta', payload: { step: 1, delta: 'Should not duplicate.' }, timestamp: 1 },
+      { type: 'reasoning_delta', payload: { step: 2, delta: 'Thinking ' }, timestamp: 2 },
+      { type: 'reasoning_delta', payload: { step: 2, delta: 'live...' }, timestamp: 3 },
+    ]
+
+    const merged = reconcileLiveToolParts(persisted, live)
+    const reasoning = merged.filter((p) => p.type === 'reasoning')
+
+    expect(reasoning).toHaveLength(2)
+    expect(reasoning[0]?.text).toBe('Persisted step 1.')
+    expect(reasoning[1]?.toolCallID).toBe('reasoning-step-2')
+    expect(reasoning[1]?.text).toBe('Thinking live...')
+  })
+
   test('REG-12: transient 502 Bad Gateway on initial POST checks /stream/status and retries once with identical Idempotency-Key', async () => {
     const encoder = new TextEncoder()
     const seenKeys: string[] = []

@@ -78,6 +78,7 @@ import {
 import { getAgentTemplates, isKnownAgent } from '../agents/templates.js'
 import { buildRegistry } from '../gateway/provider.js'
 import { resolveCapability } from '../gateway/capabilities.js'
+import { resolveModelContextLimit } from '../gateway/local-context.js'
 import { isLocalBaseUrl, isLocalProviderId } from '../gateway/models.js'
 import { ProviderError } from '../providers/types.js'
 import { initLangfuse } from '../telemetry/langfuse.js'
@@ -2833,6 +2834,7 @@ export class SessionPrompt {
         playbookId: options?.playbookId,
         preflightAnswers: options?.preflightAnswers,
         hitlConfirmed: options?.hitlConfirmed,
+        reasoningEffort: options?.reasoningEffort,
         onStreamClosed: finishStream,
       }).catch(async (err) => {
         console.error(`[mira] loop error (session ${sessionID}):`, err?.stack ?? err)
@@ -3228,6 +3230,7 @@ export class SessionPrompt {
     playbookId?: string
     preflightAnswers?: Record<string, string>
     hitlConfirmed?: boolean
+    reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
     onStreamClosed?: (status?: StreamTerminalStatus) => Promise<void> | void
     signal?: AbortSignal
   }) {
@@ -3664,7 +3667,7 @@ export class SessionPrompt {
         // ── Compaction check ──
         // Measure the summarized view actually sent to the model so old tool traces
         // already compressed to 500 chars do not trigger unnecessary compaction passes.
-        const contextLimit = limits.contextLimit
+        const contextLimit = resolveModelContextLimit(model, limits.contextLimit)
         const threshold = opts.compactionThreshold ?? limits.compactionThreshold
         const prunedForEstimate = pruneReasoning(messages)
         const { needed, tokenEstimate, ratio } = await needsCompaction(
@@ -3847,9 +3850,11 @@ export class SessionPrompt {
             ? ('reasoning' as const)
             : ('chat' as const)
         const maxStreamAttempts = 5
+        const accumulatedReasoningBeforeStep = accumulatedReasoning
         let streamDone = false
         for (let attempt = 1; attempt <= maxStreamAttempts && !streamDone; attempt++) {
           stepReasoning = ''
+          accumulatedReasoning = accumulatedReasoningBeforeStep
           lastPersistedReasoningLen = 0
           deferredPromotedReasoning = ''
           try {
@@ -3861,6 +3866,7 @@ export class SessionPrompt {
               system: effectiveSystemPrompt,
               signal: loopSignal,
               sessionID,
+              ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
             })
 
             for await (const chunk of stream) {

@@ -1939,6 +1939,7 @@ export type OfflineCatalogModel = {
   sizeBytes: number
   minRamGb: number
   recommendedRamGb: number
+  contextWindow?: number
   fit: 'recommended' | 'fits' | 'too-large'
   fitReason: string
   installedInOllama: boolean

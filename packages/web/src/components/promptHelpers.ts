@@ -438,6 +438,8 @@ export function reconcileLiveToolParts(
   const out: Part[] = parts.map((p) => ({ ...p }))
   const callIndexById = new Map<string, number>()
   const resultIndexById = new Map<string, number>()
+  const reasoningIndexById = new Map<string, number>()
+  const persistedReasoningIds = new Set<string>()
 
   out.forEach((p, idx) => {
     const t = String(p.type)
@@ -447,11 +449,39 @@ export function reconcileLiveToolParts(
       if (!callIndexById.has(callId)) callIndexById.set(callId, idx)
     } else if (t === 'tool_result' || t === 'tool-result') {
       if (!resultIndexById.has(callId)) resultIndexById.set(callId, idx)
+    } else if (t === 'reasoning') {
+      if (!reasoningIndexById.has(callId)) reasoningIndexById.set(callId, idx)
+      persistedReasoningIds.add(callId)
     }
   })
 
   for (const ev of liveEvents ?? []) {
     const p = ev.payload ?? {}
+    if (ev.type === 'reasoning_delta') {
+      const stepKey = String(p.step ?? '0')
+      const reasoningId = `reasoning-step-${stepKey}`
+      const delta = typeof p.delta === 'string' ? p.delta : typeof p.text === 'string' ? p.text : ''
+      if (!delta) continue
+      if (persistedReasoningIds.has(reasoningId)) continue
+      const existingIdx = reasoningIndexById.get(reasoningId)
+      if (existingIdx !== undefined) {
+        const prev = out[existingIdx]!
+        out[existingIdx] = {
+          ...prev,
+          text: `${prev.text ?? ''}${delta}`,
+        }
+      } else {
+        reasoningIndexById.set(reasoningId, out.length)
+        out.push({
+          type: 'reasoning',
+          tool: 'reasoning',
+          toolCallID: reasoningId,
+          text: delta,
+        })
+      }
+      continue
+    }
+
     const rawId = p.toolCallID ?? p.id
     const callId = typeof rawId === 'string' && rawId ? rawId : ''
     const tool = typeof p.tool === 'string' ? p.tool : typeof p.name === 'string' ? p.name : 'tool'

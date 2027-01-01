@@ -1255,7 +1255,7 @@ export class Subgateway implements Gateway {
               usage?: { prompt_tokens?: number; completion_tokens?: number }
             }
             const rawText = data.choices?.[0]?.message?.content ?? ''
-            const text = stripExplicitReasoning(rawText) || rawText
+            const text = stripExplicitReasoning(rawText)
             this.statsCollector.record(
               resolved.modelID,
               data.usage?.prompt_tokens ?? 0,

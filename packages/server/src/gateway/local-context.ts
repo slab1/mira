@@ -30,15 +30,152 @@ export function estimateConservativeTokens(text: string): number {
 export function isBoundedLocalModel(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase()
   if (lower.endsWith('.gguf')) return true
+  if (lower.startsWith('offline/')) return true
   const slash = lower.indexOf('/')
-  if (slash <= 0) return false
-  const provider = lower.slice(0, slash).trim()
-  return (
-    provider === 'llama-server' ||
-    provider === 'mlx-lm' ||
-    provider === 'ollama' ||
-    provider === 'local'
+  if (slash > 0) {
+    const provider = lower.slice(0, slash).trim()
+    if (
+      provider === 'llama-server' ||
+      provider === 'mlx-lm' ||
+      provider === 'ollama' ||
+      provider === 'local' ||
+      provider === 'offline'
+    ) {
+      return true
+    }
+  }
+  const bare = slash >= 0 ? lower.slice(slash + 1) : lower
+  return /^(smollm|granite|lfm|qwen|deepseek-r1|bge|minilm|arctic-embed|gte|embeddinggemma|nomic-embed|llama3|phi|olmoe)/.test(
+    bare,
   )
+}
+
+/**
+ * Returns the verified native context window for any cloud, local, or offline model.
+ * If a provider endpoint reported a valid, realistic context size (not a dummy fallback),
+ * it is respected; otherwise, model family parameters are applied.
+ */
+export function getModelContextWindow(
+  modelId: string,
+  reportedContext?: number,
+): number {
+  const clean = modelId.trim().toLowerCase()
+  const bare = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean
+  const stem = bare.replace(/\.gguf$/i, '').replace(/:latest$/i, '')
+  const isLocalOrOffline = isBoundedLocalModel(clean)
+
+  if (
+    typeof reportedContext === 'number' &&
+    Number.isFinite(reportedContext) &&
+    reportedContext >= 512
+  ) {
+    // If a local/micro model is reporting a generic 128k cloud default, bypass it
+    // unless the model is actually a native 128k model like llama3.2/3.3.
+    const isGeneric128kOnMicro =
+      reportedContext === 128_000 &&
+      isLocalOrOffline &&
+      !/(?:llama-?3\.[123]|glm-?5)/.test(stem)
+    if (!isGeneric128kOnMicro) {
+      return Math.floor(reportedContext)
+    }
+  }
+
+  // ── 1. Google Gemini (Cloud) ──
+  if (clean.includes('gemini-2.5-pro') || clean.includes('gemini-1.5-pro')) return 2_000_000
+  if (clean.includes('gemini-2.5') || clean.includes('gemini-2.0') || clean.includes('gemini-1.5')) return 1_048_576
+  if (clean.startsWith('google/') || clean.includes('gemini')) return 1_048_576
+
+  // ── 2. Anthropic Claude (Cloud) ──
+  if (clean.startsWith('anthropic/') || clean.includes('claude')) return 200_000
+
+  // ── 3. OpenAI (Cloud) ──
+  if (clean.includes('o1') || clean.includes('o3-mini')) return 200_000
+  if (clean.includes('gpt-4o') || clean.includes('gpt-4-turbo')) return 128_000
+  if (clean.includes('gpt-4-32k')) return 32_768
+  if (clean.includes('gpt-4')) return 8_192
+  if (clean.includes('gpt-3.5')) return 16_385
+
+  // ── 4. DeepSeek (Cloud) ──
+  if (clean.includes('deepseek-chat') || clean.includes('deepseek-reasoner') || clean.includes('deepseek-v3')) return 64_000
+
+  // ── 5. NVIDIA NIM / Nemotron (Cloud) ──
+  if (clean.includes('nemotron')) return 128_000
+
+  // ── 6. Mistral (Cloud) ──
+  if (clean.includes('codestral')) return 256_000
+  if (clean.includes('mistral-large')) return 128_000
+  if (clean.includes('mixtral-8x22b')) return 64_000
+  if (clean.includes('mistral') || clean.includes('mixtral')) return 32_768
+
+  // ── 7. Offline & Local Models ──
+  // Embedding models: ultra-lean vectors (512 tokens)
+  if (
+    stem.includes('bge-micro') ||
+    stem.includes('minilm') ||
+    stem.includes('arctic-embed-xs') ||
+    stem.includes('gte-small') ||
+    stem.includes('bge-small')
+  ) {
+    return 512
+  }
+  if (stem.includes('embeddinggemma')) return 2_048
+  if (stem.includes('bge-m3') || stem.includes('nomic-embed')) return 8_192
+
+  // Micro SLMs: 135M - 360M
+  if (stem.includes('smollm2') || stem.includes('smollm')) return 8_192
+  if (stem.includes('granite') || stem.includes('lfm2') || stem.includes('lfm')) return 8_192
+
+  // Small & Medium Open Weights: 1B - 8B
+  if (
+    stem.includes('llama-3.2') ||
+    stem.includes('llama3.2') ||
+    stem.includes('llama-3.3') ||
+    stem.includes('llama3.3') ||
+    stem.includes('llama-3.1') ||
+    stem.includes('llama3.1')
+  ) {
+    return 131_072
+  }
+  if (
+    stem.includes('qwen2.5') ||
+    stem.includes('qwen-2.5') ||
+    stem.includes('qwen3') ||
+    stem.includes('qwen-3')
+  ) {
+    return 32_768
+  }
+  if (stem.includes('deepseek-r1')) return 32_768
+  if (stem.includes('phi-3') || stem.includes('phi-4')) return 14_336
+  if (stem.includes('gemma-2') || stem.includes('gemma2')) return 8_192
+  if (stem.includes('olmoe')) return 4_096
+  if (stem.includes('glm-5')) return 131_072
+
+  // Built-in rule-based fallback
+  if (clean === 'offline/mira-local' || clean.startsWith('offline/')) return 4_096
+
+  // Local loopback provider defaults (if no other model name matched)
+  if (isLocalOrOffline) {
+    return clean.startsWith('ollama/') ? 8_192 : 4_096
+  }
+
+  // Cloud general fallback
+  return 128_000
+}
+
+/**
+ * Resolves the effective context limit for session compaction and budget checks.
+ * Uses the model's actual context window, respecting any explicit user MIRA_CONTEXT_LIMIT cap.
+ */
+export function resolveModelContextLimit(model?: string, fallbackLimit = 128_000): number {
+  if (!model) return fallbackLimit
+  const modelLimit = getModelContextWindow(model)
+  if (process.env.MIRA_CONTEXT_LIMIT) {
+    const envLimit = Number(process.env.MIRA_CONTEXT_LIMIT)
+    if (Number.isFinite(envLimit) && envLimit > 0) {
+      return Math.min(modelLimit, envLimit)
+    }
+  }
+  return modelLimit
 }
 
 /** Detect `llama.cpp` / OpenAI-compatible context overflow errors and extract `n_ctx`. */
@@ -272,8 +409,9 @@ export function fitLocalStreamOptions(
   opts: StreamOptions,
   info: LocalContextInfo,
 ): StreamOptions {
-  const defaultCtx = info.modelId.toLowerCase().startsWith('ollama/') ? 8192 : 4096
-  const effectiveNCtx = info.nCtx && info.nCtx >= 512 ? info.nCtx : defaultCtx
+  const knownCtx = getModelContextWindow(info.modelId)
+  const fallbackCtx = Math.min(knownCtx, info.modelId.toLowerCase().startsWith('ollama/') ? 8192 : 4096)
+  const effectiveNCtx = info.nCtx && info.nCtx >= 512 ? info.nCtx : fallbackCtx
   const defaultMaxTokens = Math.min(768, Math.max(256, Math.floor(effectiveNCtx * 0.2)))
   const maxAllowedOut = Math.max(256, Math.floor(effectiveNCtx * 0.35))
   const maxTokens = Math.min(

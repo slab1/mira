@@ -66,7 +66,9 @@ export function isUnsupportedKwargs400(status: number, errText: string): boolean
   ) {
     return false
   }
-  return true
+  return /chat_template_kwargs|enable_thinking|(?:unknown|unrecognized|unsupported|invalid|unexpected)\s+(?:parameter|argument|field|keyword|property|input)|extra\s+inputs?\s+(?:are|is)\s+not\s+permitted/i.test(
+    errText,
+  )
 }
 
 /**

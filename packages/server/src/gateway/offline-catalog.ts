@@ -32,6 +32,7 @@ export interface OfflineCatalogEntry {
   sizeBytes: number
   minRamGb: number
   recommendedRamGb: number
+  contextWindow: number
   sha256?: string
 }
 
@@ -84,6 +85,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 19_577_088,
     minRamGb: 1,
     recommendedRamGb: 1,
+    contextWindow: 512,
     sha256: '4f11548f17846dd3c57e3359b30507354da986332abd3214148ee0da1f8f7cfb',
   },
   {
@@ -101,6 +103,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 25_008_064,
     minRamGb: 1,
     recommendedRamGb: 1,
+    contextWindow: 512,
     sha256: '263215c3cadd6e16740741a7624ab4cbb6c8e777688bd5331ecfbf5681c2f8ed',
   },
   {
@@ -118,6 +121,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 25_279_840,
     minRamGb: 1,
     recommendedRamGb: 1,
+    contextWindow: 512,
     sha256: 'a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582',
   },
   {
@@ -135,6 +139,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 36_685_056,
     minRamGb: 1,
     recommendedRamGb: 1,
+    contextWindow: 512,
     sha256: '945a2da32e7bfb2cdb3a3fde50bc40c5d103db84fedc078adf415f3bb10f2ed0',
   },
   {
@@ -152,6 +157,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 36_806_944,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 512,
     sha256: 'ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514',
   },
   {
@@ -169,6 +175,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 144_811_360,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 8192,
     sha256: '5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83',
   },
   {
@@ -186,6 +193,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 188_700_064,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 8192,
     sha256: 'e56b7272abb7e5374b15c4006d1cbb309abd58900891c6135d3aedfd336fc3da',
   },
   {
@@ -203,6 +211,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 193_149_664,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 8192,
     sha256: '2f596419ea04276ad85c92c21cdfe962312c3ff6b66b565d17ac7685e7ff5379',
   },
   {
@@ -220,6 +229,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 218_674_080,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 8192,
     sha256: '1f9887d42aba8663229628833f363ffa6d45d1c77c81640ef05700c0c54f85de',
   },
   {
@@ -237,6 +247,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 227_084_704,
     minRamGb: 1,
     recommendedRamGb: 2,
+    contextWindow: 2048,
     sha256: '8330ed7c4f5f89394c95ecc94992ac3aae6179198b10f50a5171d08a8a17fcf1',
   },
   {
@@ -254,6 +265,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 274 * 1024 * 1024,
     minRamGb: 2,
     recommendedRamGb: 4,
+    contextWindow: 8192,
   },
   {
     id: 'llama3.2-1b',
@@ -270,6 +282,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 808 * 1024 * 1024,
     minRamGb: 2,
     recommendedRamGb: 4,
+    contextWindow: 131072,
   },
   {
     id: 'qwen2.5-1.5b',
@@ -286,6 +299,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 1_120 * 1024 * 1024,
     minRamGb: 3,
     recommendedRamGb: 4,
+    contextWindow: 32768,
   },
   {
     id: 'qwen2.5-3b',
@@ -302,6 +316,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 2_100 * 1024 * 1024,
     minRamGb: 4,
     recommendedRamGb: 8,
+    contextWindow: 32768,
   },
   {
     id: 'qwen2.5-coder-7b',
@@ -318,6 +333,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 4_700 * 1024 * 1024,
     minRamGb: 8,
     recommendedRamGb: 16,
+    contextWindow: 32768,
   },
   {
     id: 'qwen3-8b',
@@ -333,6 +349,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 5_000 * 1024 * 1024,
     minRamGb: 8,
     recommendedRamGb: 16,
+    contextWindow: 32768,
   },
   {
     id: 'deepseek-r1-7b',
@@ -349,6 +366,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 4_700 * 1024 * 1024,
     minRamGb: 8,
     recommendedRamGb: 16,
+    contextWindow: 32768,
   },
   {
     id: 'qwen2.5-vl-3b',
@@ -365,6 +383,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 2_100 * 1024 * 1024,
     minRamGb: 4,
     recommendedRamGb: 8,
+    contextWindow: 32768,
   },
   {
     id: 'qwen2.5-coder-1.5b',
@@ -381,6 +400,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 1_120 * 1024 * 1024,
     minRamGb: 3,
     recommendedRamGb: 4,
+    contextWindow: 32768,
   },
   {
     id: 'bge-m3',
@@ -396,6 +416,7 @@ export const OFFLINE_MODEL_CATALOG: readonly OfflineCatalogEntry[] = [
     sizeBytes: 440 * 1024 * 1024,
     minRamGb: 2,
     recommendedRamGb: 4,
+    contextWindow: 8192,
   },
 ]
 
@@ -504,6 +525,10 @@ export function validateCustomCatalogEntries(raw: unknown): OfflineCatalogEntry[
     const sizeBytes = typeof rec.sizeBytes === 'number' ? rec.sizeBytes : NaN
     const minRamGb = typeof rec.minRamGb === 'number' ? rec.minRamGb : 4
     const recommendedRamGb = typeof rec.recommendedRamGb === 'number' ? rec.recommendedRamGb : Math.max(minRamGb, 8)
+    const contextWindow =
+      typeof rec.contextWindow === 'number' && Number.isFinite(rec.contextWindow) && rec.contextWindow > 0
+        ? Math.round(rec.contextWindow)
+        : 4096
     const sha256 = typeof rec.sha256 === 'string' && rec.sha256.trim() ? rec.sha256.trim().toLowerCase() : undefined
 
     if (!id || !CUSTOM_ID_RE.test(id)) continue
@@ -558,6 +583,7 @@ export function validateCustomCatalogEntries(raw: unknown): OfflineCatalogEntry[
       sizeBytes,
       minRamGb: Math.max(1, minRamGb),
       recommendedRamGb: Math.max(1, recommendedRamGb),
+      contextWindow,
       ...(sha256 ? { sha256 } : {}),
     })
   }

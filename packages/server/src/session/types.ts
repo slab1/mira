@@ -172,6 +172,8 @@ export interface LoopOptions {
   systemPrompt?: string
   /** agent to use for this session */
   agent?: string
+  /** optional reasoning effort override forwarded to gateway.stream */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
   /** disable tool execution (read-only mode) */
   readOnly?: boolean
   /** skip guardrails checks */

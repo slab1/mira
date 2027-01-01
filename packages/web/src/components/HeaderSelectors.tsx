@@ -84,9 +84,37 @@ function inferCapabilities(id: string): string[] {
 
 function inferContext(id: string): string {
   const lower = id.toLowerCase()
-  if (lower.includes('gemini-2')) return '1M+'
-  if (lower.includes('claude')) return '200k'
-  if (lower.includes('gpt-4') || lower.includes('o1') || lower.includes('deepseek')) return '128k'
+  if (lower.includes('gemini-2.5-pro') || lower.includes('gemini-1.5-pro')) return '2M'
+  if (lower.includes('gemini-2') || lower.includes('gemini-1.5') || lower.includes('gemini')) return '1M'
+  if (lower.includes('claude') || lower.includes('o1') || lower.includes('o3-mini')) return '200k'
+  if (lower.includes('codestral')) return '256k'
+  if (lower.includes('llama-3') || lower.includes('llama3') || lower.includes('glm-5')) return '128k'
+  if (lower.includes('gpt-4o') || lower.includes('nemotron') || lower.includes('mistral-large')) return '128k'
+  if (lower.includes('deepseek-chat') || lower.includes('deepseek-v3') || lower.includes('mixtral-8x22b')) return '64k'
+  if (lower.includes('deepseek-r1') || lower.includes('qwen') || lower.includes('mistral')) return '32k'
+  if (lower.includes('phi-3') || lower.includes('phi-4')) return '14k'
+  if (
+    lower.includes('smollm') ||
+    lower.includes('granite') ||
+    lower.includes('lfm') ||
+    lower.includes('nomic-embed') ||
+    lower.includes('bge-m3') ||
+    lower.includes('gemma-2')
+  ) {
+    return '8k'
+  }
+  if (lower.includes('olmoe')) return '4k'
+  if (lower.includes('embeddinggemma')) return '2k'
+  if (
+    lower.includes('bge-micro') ||
+    lower.includes('minilm') ||
+    lower.includes('arctic-embed') ||
+    lower.includes('gte-small') ||
+    lower.includes('bge-small')
+  ) {
+    return '512'
+  }
+  if (lower.includes('gpt-4')) return '128k'
   return '—'
 }
 

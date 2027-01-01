@@ -792,5 +792,18 @@ describe('inline <think>/<reasoning> extraction & disableThinking control', () =
       globalThis.fetch = prevFetch
     }
   })
-})
 
+  test('isUnsupportedKwargs400 only matches kwargs/unknown-parameter errors, not unrelated 400s', async () => {
+    const { isUnsupportedKwargs400, stripExplicitReasoning } = await import('./thinking.js')
+    expect(isUnsupportedKwargs400(400, 'Unknown parameter: chat_template_kwargs')).toBe(true)
+    expect(isUnsupportedKwargs400(400, 'Extra inputs are not permitted')).toBe(true)
+    expect(isUnsupportedKwargs400(400, 'Unrecognized request argument supplied: enable_thinking')).toBe(true)
+    expect(isUnsupportedKwargs400(400, 'Function call is missing a thought_signature')).toBe(false)
+    expect(isUnsupportedKwargs400(400, 'Invalid JSON in tool arguments')).toBe(false)
+    expect(isUnsupportedKwargs400(400, 'exceed_context_size_error')).toBe(false)
+    expect(isUnsupportedKwargs400(500, 'Unknown parameter: chat_template_kwargs')).toBe(false)
+
+    expect(stripExplicitReasoning('<think>internal only</think>')).toBe('')
+    expect(stripExplicitReasoning('<think>plan</think>Final answer')).toBe('Final answer')
+  })
+})

@@ -30,6 +30,7 @@ const TEST_UNPINNED_ENTRY: OfflineCatalogEntry = {
   sizeBytes: 36_806_944,
   minRamGb: 0.5,
   recommendedRamGb: 1,
+  contextWindow: 512,
 }
 
 async function waitForJob(downloader: OfflineModelDownloader, jobId: string) {

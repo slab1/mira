@@ -1171,6 +1171,7 @@ export const rpc = {
         purposes: string[]
         fit: 'recommended' | 'fits' | 'too-large'
         fitReason: string
+        contextWindow?: number
         installed: boolean
         assignedSlots: string[]
         recommendedModelId: string

@@ -4,8 +4,10 @@ import {
   compactLocalSystemPrompt,
   estimateConservativeTokens,
   fitLocalStreamOptions,
+  getModelContextWindow,
   isBoundedLocalModel,
   parseContextOverflowError,
+  resolveModelContextLimit,
 } from './local-context.js'
 import { stripAssistantErrorNotice } from './thinking.js'
 import type { GatewayMessage, StreamOptions } from './types.js'
@@ -431,6 +433,65 @@ describe('router exceed_context_size recovery and LocalModelRunner -np 1', () =>
     expect(out).not.toContain('⚠️')
     expect(out).not.toContain('exceed_context_size_error')
   })
+
+  test('getModelContextWindow returns accurate context windows for cloud, local, and offline models', () => {
+    // Cloud models
+    expect(getModelContextWindow('google/gemini-2.5-pro')).toBe(2_000_000)
+    expect(getModelContextWindow('google/gemini-2.5-flash')).toBe(1_048_576)
+    expect(getModelContextWindow('anthropic/claude-3-7-sonnet')).toBe(200_000)
+    expect(getModelContextWindow('openai/o3-mini')).toBe(200_000)
+    expect(getModelContextWindow('openai/gpt-4o')).toBe(128_000)
+    expect(getModelContextWindow('deepseek/deepseek-chat')).toBe(64_000)
+    expect(getModelContextWindow('mistral/codestral-latest')).toBe(256_000)
+    expect(getModelContextWindow('nvidia/nvidia/nemotron-3-ultra-550b-a55b')).toBe(128_000)
+
+    // Local / offline models
+    expect(getModelContextWindow('ollama/qwen2.5-coder:7b')).toBe(32_768)
+    expect(getModelContextWindow('ollama/llama3.2:1b')).toBe(131_072)
+    expect(getModelContextWindow('llama-server/SmolLM2-135M-Instruct-Q8_0.gguf')).toBe(8_192)
+    expect(getModelContextWindow('offline/mira-local')).toBe(4_096)
+    expect(getModelContextWindow('bge-micro-v2')).toBe(512)
+    expect(getModelContextWindow('embeddinggemma-300m')).toBe(2_048)
+    expect(getModelContextWindow('nomic-embed-text')).toBe(8_192)
+
+    // Bypasses generic 128k fallback reported for micro/local models, respects llama3.2 128k
+    expect(getModelContextWindow('ollama/qwen2.5:3b', 128_000)).toBe(32_768)
+    expect(getModelContextWindow('ollama/llama3.2:1b', 128_000)).toBe(128_000)
+    // Respects explicit valid reported context
+    expect(getModelContextWindow('ollama/qwen2.5:3b', 16_384)).toBe(16_384)
+  })
+
+  test('isBoundedLocalModel recognizes offline/ prefix and bare catalog names', () => {
+    expect(isBoundedLocalModel('offline/mira-local')).toBe(true)
+    expect(isBoundedLocalModel('offline/smollm2-135m')).toBe(true)
+    expect(isBoundedLocalModel('smollm2-135m')).toBe(true)
+    expect(isBoundedLocalModel('granite-4.0-h-350m')).toBe(true)
+    expect(isBoundedLocalModel('lfm2-350m')).toBe(true)
+    expect(isBoundedLocalModel('bge-micro-v2')).toBe(true)
+    expect(isBoundedLocalModel('anthropic/claude-3-5-sonnet')).toBe(false)
+  })
+
+  test('resolveModelContextLimit uses model window and respects MIRA_CONTEXT_LIMIT cap', () => {
+    const prev = process.env.MIRA_CONTEXT_LIMIT
+    delete process.env.MIRA_CONTEXT_LIMIT
+    try {
+      expect(resolveModelContextLimit(undefined, 64_000)).toBe(64_000)
+      expect(resolveModelContextLimit('offline/mira-local', 128_000)).toBe(4_096)
+      expect(resolveModelContextLimit('google/gemini-2.5-pro', 128_000)).toBe(2_000_000)
+      process.env.MIRA_CONTEXT_LIMIT = '16384'
+      expect(resolveModelContextLimit('google/gemini-2.5-pro', 128_000)).toBe(16_384)
+      expect(resolveModelContextLimit('offline/mira-local', 128_000)).toBe(4_096)
+    } finally {
+      if (prev === undefined) delete process.env.MIRA_CONTEXT_LIMIT
+      else process.env.MIRA_CONTEXT_LIMIT = prev
+    }
+  })
+
+  test('all OFFLINE_MODEL_CATALOG entries declare positive contextWindow', async () => {
+    const { OFFLINE_MODEL_CATALOG } = await import('./offline-catalog.js')
+    expect(OFFLINE_MODEL_CATALOG.length).toBeGreaterThan(0)
+    for (const entry of OFFLINE_MODEL_CATALOG) {
+      expect(entry.contextWindow).toBeGreaterThanOrEqual(512)
+    }
+  })
 })
-
-

@@ -398,7 +398,15 @@ export default function OfflineModelsTab() {
                       {item.name}
                     </div>
                     <div style={{ 'font-size': '11px', color: '#9ca3af' }}>
-                      {item.fitReason} · Purposes: {item.purposes.join(', ')}
+                      {item.fitReason}
+                      <Show when={item.contextWindow}>
+                        {' '}
+                        · Context:{' '}
+                        {item.contextWindow! >= 1024
+                          ? `${Math.round(item.contextWindow! / 1024)}k`
+                          : item.contextWindow}
+                      </Show>
+                      {' '}· Purposes: {item.purposes.join(', ')}
                       <Show when={item.assignedSlots.length > 0}>
                         {' '}
                         · Assigned:{' '}

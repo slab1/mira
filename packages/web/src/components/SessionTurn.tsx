@@ -1110,6 +1110,24 @@ export function SessionTurn(props: {
             m.parts?.filter(
               (p) => p.type === 'tool_call' || p.type === 'tool_result' || p.type === 'reasoning',
             ) ?? []
+          const displayToolParts = () =>
+            isLatestStreamingMessage()
+              ? reconcileLiveToolParts(msgToolParts(), props.liveStreamEvents)
+              : msgToolParts()
+          const traceMetaLabel = () => {
+            let calls = 0
+            let reasoningSteps = 0
+            for (const p of displayToolParts()) {
+              if (p.type === 'tool_call') calls++
+              else if (p.type === 'reasoning') reasoningSteps++
+            }
+            const segments: string[] = []
+            if (calls > 0) segments.push(`${calls} tool call${calls === 1 ? '' : 's'}`)
+            if (reasoningSteps > 0)
+              segments.push(`${reasoningSteps} reasoning step${reasoningSteps === 1 ? '' : 's'}`)
+            if (segments.length === 0) return ''
+            return `${segments.join(' · ')} → Activity`
+          }
           const msgText = () => contentOf(m)
           return (
             <div
@@ -1152,10 +1170,9 @@ export function SessionTurn(props: {
                   <Show when={isPinned()}>
                     <span class="msg-pinned-badge">📌 pinned</span>
                   </Show>
-                  <Show when={msgToolParts().length > 0}>
+                  <Show when={traceMetaLabel()}>
                     <span style={{ 'font-family': 'var(--font-mono)', color: 'var(--fg-subtle)' }}>
-                      {msgToolParts().length} tool call{msgToolParts().length === 1 ? '' : 's'} →
-                      Activity
+                      {traceMetaLabel()}
                     </span>
                   </Show>
                 </div>
@@ -1181,14 +1198,10 @@ export function SessionTurn(props: {
                   />
                 </Show>
 
-                {/* Tool parts inline (collapsible) */}
-                <Show when={msgToolParts().length > 0}>
+                {/* Tool & reasoning parts inline (collapsible) */}
+                <Show when={displayToolParts().length > 0}>
                   <CollapsibleTools
-                    parts={
-                      isLatestStreamingMessage()
-                        ? reconcileLiveToolParts(msgToolParts(), props.liveStreamEvents)
-                        : msgToolParts()
-                    }
+                    parts={displayToolParts()}
                     defaultOpen={false}
                   />
                 </Show>
