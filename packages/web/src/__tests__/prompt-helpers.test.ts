@@ -96,3 +96,16 @@ describe('pickFirstConfiguredModel', () => {
     expect(findMissingKeyProvider(OFFLINE_LOCAL_MODEL, providers)).toBeNull()
   })
 })
+
+describe('missing provider wording', () => {
+  test('local providers are "not running", not "no key"', async () => {
+    const { missingProviderBadge, missingProviderHint } =
+      await import('../components/promptHelpers')
+    const local = { id: 'instinct', name: 'Instinct', isLocal: true, hasKey: false } as never
+    const cloud = { id: 'openai', name: 'OpenAI', isLocal: false, hasKey: false } as never
+    expect(missingProviderBadge(local)).toBe('not running')
+    expect(missingProviderHint(local)).toContain('not running')
+    expect(missingProviderBadge(cloud)).toBe('no key')
+    expect(missingProviderHint(cloud)).toContain('No API key')
+  })
+})

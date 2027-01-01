@@ -23,11 +23,7 @@ export function extractFilePartMeta(p: Part): NormalizedFilePart {
     (typeof meta.mimeType === 'string' && meta.mimeType) ||
     'application/octet-stream'
   const size =
-    typeof p.size === 'number'
-      ? p.size
-      : typeof meta.size === 'number'
-        ? meta.size
-        : undefined
+    typeof p.size === 'number' ? p.size : typeof meta.size === 'number' ? meta.size : undefined
   const rawDataUrl =
     typeof p.dataUrl === 'string' && p.dataUrl.startsWith('data:image/')
       ? p.dataUrl
@@ -35,11 +31,7 @@ export function extractFilePartMeta(p: Part): NormalizedFilePart {
         ? p.text
         : undefined
   const rawKind =
-    typeof p.kind === 'string'
-      ? p.kind
-      : typeof meta.kind === 'string'
-        ? meta.kind
-        : undefined
+    typeof p.kind === 'string' ? p.kind : typeof meta.kind === 'string' ? meta.kind : undefined
   const kind: 'image' | 'text' | 'file' =
     rawKind === 'image' || rawDataUrl
       ? 'image'
@@ -178,11 +170,66 @@ const AUDIO_EXT_TO_MIME: Record<string, string> = {
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
 
 const TEXT_EXTS = new Set([
-  'txt', 'md', 'markdown', 'json', 'jsonc', 'jsonl', 'yaml', 'yml', 'toml', 'ini', 'conf', 'env',
-  'xml', 'html', 'htm', 'css', 'scss', 'less', 'svg', 'csv', 'tsv', 'log', 'sql', 'sh', 'bash',
-  'zsh', 'fish', 'ps1', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'rb', 'go', 'rs', 'java',
-  'kt', 'kts', 'swift', 'c', 'h', 'cpp', 'hpp', 'cc', 'cs', 'php', 'lua', 'r', 'dockerfile',
-  'makefile', 'gitignore', 'diff', 'patch', 'proto', 'graphql', 'gql', 'prisma',
+  'txt',
+  'md',
+  'markdown',
+  'json',
+  'jsonc',
+  'jsonl',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'conf',
+  'env',
+  'xml',
+  'html',
+  'htm',
+  'css',
+  'scss',
+  'less',
+  'svg',
+  'csv',
+  'tsv',
+  'log',
+  'sql',
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'ps1',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'py',
+  'rb',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'kts',
+  'swift',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'cc',
+  'cs',
+  'php',
+  'lua',
+  'r',
+  'dockerfile',
+  'makefile',
+  'gitignore',
+  'diff',
+  'patch',
+  'proto',
+  'graphql',
+  'gql',
+  'prisma',
 ])
 
 const TEXT_MIMES = new Set([
@@ -244,7 +291,9 @@ export function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export function attachmentEncodedSize(att: Pick<AttachmentPayload, 'dataUrl' | 'textContent'>): number {
+export function attachmentEncodedSize(
+  att: Pick<AttachmentPayload, 'dataUrl' | 'textContent'>,
+): number {
   return (att.dataUrl?.length ?? 0) + (att.textContent?.length ?? 0)
 }
 
@@ -351,7 +400,8 @@ export function findMissingKeyProvider(
   sessionProvider?: string,
 ): ProviderEntry | null {
   const clean = modelId.trim()
-  if (!clean || clean === 'auto' || clean.startsWith('offline/') || providers.length === 0) return null
+  if (!clean || clean === 'auto' || clean.startsWith('offline/') || providers.length === 0)
+    return null
 
   const matched = resolveModelProvider(clean, providers, sessionProvider)
   if (matched) {
@@ -368,10 +418,20 @@ export function findMissingKeyProvider(
   return null
 }
 
-export function pickFirstConfiguredModel(
-  providers: ProviderEntry[],
-  configModel?: string,
-): string {
+/** Tooltip for a selected model whose provider is unusable. Local providers are not "missing a key". */
+export function missingProviderHint(p: ProviderEntry): string {
+  const name = p.name || p.id
+  return p.isLocal
+    ? `Local provider "${name}" is not running or the model is not installed on this device`
+    : `No API key configured for provider "${name}"`
+}
+
+/** Short badge text for the same condition. */
+export function missingProviderBadge(p: ProviderEntry): string {
+  return p.isLocal ? 'not running' : 'no key'
+}
+
+export function pickFirstConfiguredModel(providers: ProviderEntry[], configModel?: string): string {
   const cfg = (configModel ?? '').trim()
   if (cfg && cfg !== 'auto' && !findMissingKeyProvider(cfg, providers)) {
     return cfg
@@ -379,10 +439,7 @@ export function pickFirstConfiguredModel(
   const eligible = providers.filter(
     (p) => isProviderConfigured(p) && p.id !== 'colibri' && p.id !== 'instinct',
   )
-  const ordered = [
-    ...eligible.filter((p) => !p.isLocal),
-    ...eligible.filter((p) => p.isLocal),
-  ]
+  const ordered = [...eligible.filter((p) => !p.isLocal), ...eligible.filter((p) => p.isLocal)]
   for (const p of ordered) {
     const first = (p.models ?? []).map(providerModelId).find(Boolean)
     if (first) return first
@@ -431,10 +488,7 @@ export type LiveStreamEvent = {
  * `toolCallID` so overlapping resync/reload frames update existing tool calls
  * in-place rather than rendering duplicate rows (`REG-11`).
  */
-export function reconcileLiveToolParts(
-  parts: Part[],
-  liveEvents?: LiveStreamEvent[],
-): Part[] {
+export function reconcileLiveToolParts(parts: Part[], liveEvents?: LiveStreamEvent[]): Part[] {
   const out: Part[] = parts.map((p) => ({ ...p }))
   const callIndexById = new Map<string, number>()
   const resultIndexById = new Map<string, number>()
@@ -578,11 +632,7 @@ export function deriveScopedPermissionPattern(tool: string, args: unknown): stri
     const bin = tokens[0]!
     if (tokens.length === 1) return bin
     const second = tokens[1]!
-    if (
-      MULTI_SUBCOMMAND_BINARIES.has(bin) &&
-      !second.startsWith('-') &&
-      !/[*?$`]/.test(second)
-    ) {
+    if (MULTI_SUBCOMMAND_BINARIES.has(bin) && !second.startsWith('-') && !/[*?$`]/.test(second)) {
       return tokens.length === 2 ? `${bin} ${second}` : `${bin} ${second} *`
     }
     return `${bin} *`
