@@ -132,7 +132,7 @@ export function mountOfflineModelRoutes(
 
   app.get('/models/offline/catalog', async (c: Context) => {
     const cfg = getConfig(cwd) as MiraConfig
-    const hardware = getMachineHardwareInfo()
+    const hardware = getMachineHardwareInfo({ extraDirs: cfg.routing?.modelDirs, cwd })
     const localProviders = opts?.getLocalProviders
       ? await opts.getLocalProviders()
       : await discoverLocalProviders({ timeoutMs: 500 })
@@ -795,6 +795,7 @@ export function mountOfflineModelRoutes(
     const slot: LocalRunnerSlot =
       body.slot === 'embed' || body.embeddingMode === true ? 'embed' : 'slm'
     const microDefaults = body.runtime === 'llama-server' ? getMicroRunnerDefaults(modelName, slot) : {}
+    const cfg = getConfig(cwd) as MiraConfig
     const startOpts = {
       slot,
       runtime: body.runtime as LocalRunnerRuntime,
@@ -810,6 +811,7 @@ export function mountOfflineModelRoutes(
           : microDefaults.kvCacheType,
       flashAttn: typeof body.flashAttn === 'boolean' ? body.flashAttn : undefined,
       embeddingMode: typeof body.embeddingMode === 'boolean' ? body.embeddingMode : microDefaults.embeddingMode,
+      extraDirs: cfg.routing?.modelDirs,
     }
     try {
       const runner = legacySingleRunner

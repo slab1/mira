@@ -18,10 +18,9 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, lstatSync } from 'node:fs'
 import { freemem, homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute } from 'node:path'
-import { ALLOWED_GGUF_FILENAME_RE, resolveModelsDownloadDir } from './offline-catalog.js'
+import { ALLOWED_GGUF_FILENAME_RE, resolveModelsSearchDirs } from './offline-catalog.js'
 import {
   assertNotSymlinkIfExists,
-  ensureSafeModelsDirectory,
   resolveConfinedPath,
 } from './offline-downloader.js'
 import { resolveLocalRuntimeExecutable } from './offline-models.js'
@@ -49,6 +48,8 @@ export interface LocalRunnerStartOptions {
   flashAttn?: boolean
   /** Start llama-server in embedding-only mode (`--embedding`). */
   embeddingMode?: boolean
+  /** Optional configured custom model scan directories (`routing.modelDirs`). */
+  extraDirs?: readonly string[]
 }
 
 export interface LocalRunnerStatus {
@@ -100,6 +101,8 @@ export interface LocalModelRunnerDeps {
   idleTimeoutMs?: number
   defaultPort?: number
   stopTimeoutMs?: number
+  cwd?: string
+  getExtraModelDirs?: () => readonly string[]
 }
 
 const RUNTIME_BIN: Record<LocalRunnerRuntime, string> = {
@@ -368,17 +371,37 @@ export class LocalModelRunner {
       if (!ALLOWED_GGUF_FILENAME_RE.test(model)) {
         throw new Error(`invalid GGUF filename: ${model}`)
       }
-      const { dir, label } = resolveModelsDownloadDir(this.env(), this.home())
-      const baseDir = ensureSafeModelsDirectory(dir)
-      const modelPath = resolveConfinedPath(baseDir, model)
-      assertNotSymlinkIfExists(modelPath)
-      if (!existsSync(modelPath)) {
-        throw new Error(`model file not found in ${label}: ${model}`)
+      const extraDirs = opts.extraDirs ?? this.deps.getExtraModelDirs?.() ?? []
+      const searchDirs = resolveModelsSearchDirs(
+        this.env(),
+        this.home(),
+        extraDirs,
+        this.deps.cwd,
+      )
+      let modelPath: string | null = null
+      for (const { dir } of searchDirs) {
+        if (!existsSync(dir)) continue
+        try {
+          const dirStat = lstatSync(dir)
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
+        } catch {
+          continue
+        }
+        const candidate = resolveConfinedPath(dir, model)
+        assertNotSymlinkIfExists(candidate)
+        if (!existsSync(candidate)) continue
+        const candidateStat = lstatSync(candidate)
+        if (!candidateStat.isFile() || candidateStat.isSymbolicLink()) {
+          throw new Error(`refusing non-regular model file: ${model}`)
+        }
+        modelPath = candidate
+        break
+      }
+      if (!modelPath) {
+        const searchedLabels = searchDirs.slice(0, 4).map((d) => d.label).join(', ')
+        throw new Error(`model file not found in ${searchedLabels || '~/models'}: ${model}`)
       }
       const st = lstatSync(modelPath)
-      if (!st.isFile() || st.isSymbolicLink()) {
-        throw new Error(`refusing non-regular model file: ${model}`)
-      }
 
       // Pre-flight free-RAM guard to avoid OOM-crashing the host when loading larger GGUFs.
       const freeMemBytes = (this.deps.freeMemFn ?? freemem)()

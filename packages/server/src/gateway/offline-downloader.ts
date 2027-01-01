@@ -37,6 +37,7 @@ import {
   getMachineHardwareInfo,
   isAllowedRemoteDownloadUrl,
   resolveModelsDownloadDir,
+  resolveModelsSearchDirs,
   type OfflineCatalogEntry,
 } from './offline-catalog.js'
 import { isLocalBaseUrl, clearModelsCache } from './models.js'
@@ -263,6 +264,42 @@ export class OfflineModelDownloader {
     return this.deps.homeDir ?? homedir()
   }
 
+  private configuredModelDirs(): readonly string[] {
+    try {
+      const dirs = this.deps.getConfig?.()?.routing?.modelDirs
+      return Array.isArray(dirs) ? dirs : []
+    } catch {
+      return []
+    }
+  }
+
+  private findExistingLocalGguf(
+    fileName: string,
+  ): { path: string; label: string; sizeBytes: number } | null {
+    if (!ALLOWED_GGUF_FILENAME_RE.test(fileName)) return null
+    const searchDirs = resolveModelsSearchDirs(
+      this.env(),
+      this.home(),
+      this.configuredModelDirs(),
+      this.deps.cwd,
+    )
+    for (const { dir, label } of searchDirs) {
+      if (!existsSync(dir)) continue
+      try {
+        const dirStat = lstatSync(dir)
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
+        const target = resolveConfinedPath(dir, fileName)
+        const st = lstatSync(target)
+        if (st.isFile() && !st.isSymbolicLink() && st.size > 0) {
+          return { path: target, label, sizeBytes: st.size }
+        }
+      } catch {
+        // missing or disallowed in this directory; continue searching
+      }
+    }
+    return null
+  }
+
   private fetchImpl(): typeof fetch {
     return this.deps.fetchFn ?? fetch
   }
@@ -350,11 +387,74 @@ export class OfflineModelDownloader {
       }
     }
 
-    const hw = getMachineHardwareInfo({ env: this.env(), homeDir: this.home() })
+    const extraDirs = this.configuredModelDirs()
+    if (method === 'gguf') {
+      const existingFile = this.findExistingLocalGguf(entry.ggufFilename)
+      if (existingFile) {
+        this.pruneJobs()
+        const modelId = `llama-server/${entry.ggufFilename}`
+        const jobId = `dl_${entry.id}_${Date.now().toString(36)}`
+        let assignWarning: string | undefined
+        if (assignSlots.length > 0 && this.deps.saveConfig) {
+          try {
+            const slotsPatch: Partial<Record<CapabilitySlot, string>> = {}
+            const policyPatch: Partial<Record<CapabilitySlot, CapabilitySlotPolicy>> = {}
+            for (const slot of assignSlots) {
+              slotsPatch[slot] = modelId
+              if (input.assignPolicy) policyPatch[slot] = input.assignPolicy
+            }
+            const merged = await this.deps.saveConfig({
+              routing: {
+                slots: slotsPatch,
+                ...(input.assignPolicy ? { slotPolicy: policyPatch } : {}),
+              },
+            })
+            resetCapabilitiesCache()
+            this.deps.onConfigUpdated?.(merged)
+          } catch (assignErr) {
+            assignWarning = assignErr instanceof Error ? assignErr.message : String(assignErr)
+          }
+        }
+        resetOfflineModelCache()
+        clearModelsCache()
+        resetCapabilitiesCache()
+        const job: OfflineDownloadJob = {
+          id: jobId,
+          catalogId: entry.id,
+          modelName: entry.name,
+          method: 'gguf',
+          status: 'ready',
+          detail: assignWarning
+            ? `Reused existing file in ${existingFile.label}, but slot assignment failed: ${assignWarning}`
+            : assignSlots.length > 0
+              ? `Reused existing file in ${existingFile.label} for ${assignSlots.join(', ')}`
+              : `Reused existing local file (${existingFile.label})`,
+          bytesDownloaded: existingFile.sizeBytes,
+          totalBytes: existingFile.sizeBytes,
+          progressPct: 100,
+          sha256: null,
+          assignedSlots: assignSlots,
+          assignedModelId: modelId,
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+          ...(assignWarning ? { error: `slot assignment failed: ${assignWarning}` } : {}),
+        }
+        this.jobs.set(jobId, job)
+        this.persistJob(job)
+        return { ...job }
+      }
+    }
+
+    const hw = getMachineHardwareInfo({
+      env: this.env(),
+      homeDir: this.home(),
+      extraDirs,
+      cwd: this.deps.cwd,
+    })
     let reusablePartBytes = 0
     if (method === 'gguf') {
       try {
-        const { dir } = resolveModelsDownloadDir(this.env(), this.home())
+        const { dir } = resolveModelsDownloadDir(this.env(), this.home(), extraDirs, this.deps.cwd)
         const partPath = resolveConfinedPath(dir, `${entry.ggufFilename}.part`)
         const st = lstatSync(partPath)
         if (st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size < entry.sizeBytes) {
@@ -640,7 +740,12 @@ export class OfflineModelDownloader {
     entry: OfflineCatalogEntry,
     signal: AbortSignal,
   ): Promise<void> {
-    const { dir } = resolveModelsDownloadDir(this.env(), this.home())
+    const { dir } = resolveModelsDownloadDir(
+      this.env(),
+      this.home(),
+      this.configuredModelDirs(),
+      this.deps.cwd,
+    )
     const baseDir = ensureSafeModelsDirectory(dir)
     const finalPath = resolveConfinedPath(baseDir, entry.ggufFilename)
     const partPath = resolveConfinedPath(baseDir, `${entry.ggufFilename}.part`)
@@ -831,9 +936,21 @@ export class OfflineModelDownloader {
     let usedSource: 'gguf' | 'ollama' = opts.source ?? 'gguf'
 
     if (usedSource !== 'ollama' && ALLOWED_GGUF_FILENAME_RE.test(ggufName)) {
-      const { dir } = resolveModelsDownloadDir(this.env(), this.home())
-      const resolvedBase = resolve(dir)
-      if (existsSync(resolvedBase)) {
+      const searchDirs = resolveModelsSearchDirs(
+        this.env(),
+        this.home(),
+        this.configuredModelDirs(),
+        this.deps.cwd,
+      )
+      for (const { dir } of searchDirs) {
+        const resolvedBase = resolve(dir)
+        if (!existsSync(resolvedBase)) continue
+        try {
+          const dirStat = lstatSync(resolvedBase)
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
+        } catch {
+          continue
+        }
         const target = resolveConfinedPath(resolvedBase, ggufName)
         assertNotSymlinkIfExists(target)
         if (existsSync(target)) {

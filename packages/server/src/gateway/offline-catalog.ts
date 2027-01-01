@@ -13,7 +13,7 @@
 
 import { existsSync, statfsSync } from 'node:fs'
 import { homedir, freemem, totalmem } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import type { CapabilitySlot } from './capabilities.js'
 import type { DiscoveredLocalProvider } from './models.js'
 import type { DetectedOfflineModel } from './offline-models.js'
@@ -613,15 +613,92 @@ export function findCatalogEntry(
   )
 }
 
+function expandConfiguredDir(raw: string, homeDir: string, cwd?: string): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^"(.*)"$/, '$1').trim()
+  if (!trimmed || trimmed.length > 500 || /[\0\r\n]/.test(trimmed)) return null
+  const expanded =
+    trimmed === '~'
+      ? homeDir
+      : trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+        ? join(homeDir, trimmed.slice(2))
+        : trimmed
+  if (!expanded) return null
+  return cwd ? resolve(cwd, expanded) : resolve(expanded)
+}
+
 export function resolveModelsDownloadDir(
   env: Record<string, string | undefined> = process.env,
   homeDir = homedir(),
+  extraDirs?: readonly string[],
+  cwd?: string,
 ): { dir: string; label: string } {
   const override = (env.MIRA_MODELS_DIR ?? '').trim()
   if (override) {
-    return { dir: resolve(override), label: 'MIRA_MODELS_DIR' }
+    const first = override.split(delimiter).map((p) => expandConfiguredDir(p, homeDir, cwd)).find(Boolean)
+    if (first) return { dir: first, label: 'MIRA_MODELS_DIR' }
+  }
+  if (extraDirs && extraDirs.length > 0) {
+    for (let i = 0; i < extraDirs.length; i++) {
+      const normalized = expandConfiguredDir(extraDirs[i]!, homeDir, cwd)
+      if (normalized) {
+        return { dir: normalized, label: `custom[${i + 1}]` }
+      }
+    }
   }
   return { dir: resolve(homeDir, 'models'), label: '~/models' }
+}
+
+/**
+ * Ordered, deduplicated list of directories to search when reusing or deleting
+ * local `.gguf` weights. Labels are redacted and never contain raw host paths.
+ */
+export function resolveModelsSearchDirs(
+  env: Record<string, string | undefined> = process.env,
+  homeDir = homedir(),
+  extraDirs?: readonly string[],
+  cwd?: string,
+): Array<{ dir: string; label: string }> {
+  const out: Array<{ dir: string; label: string }> = []
+  const seen = new Set<string>()
+  const add = (raw: string | undefined, label: string, base?: string) => {
+    if (!raw) return
+    const normalized = expandConfiguredDir(raw, homeDir, base)
+    if (!normalized || seen.has(normalized)) return
+    seen.add(normalized)
+    out.push({ dir: normalized, label })
+  }
+
+  const singleEnv = (env.MIRA_MODELS_DIR ?? '').trim()
+  if (singleEnv) {
+    const parts = singleEnv.split(delimiter).map((p) => p.trim()).filter(Boolean)
+    parts.forEach((p, idx) =>
+      add(p, parts.length === 1 ? 'MIRA_MODELS_DIR' : `MIRA_MODELS_DIR[${idx + 1}]`, cwd),
+    )
+  }
+
+  const multiEnv = (env.MIRA_MODELS_DIRS ?? '').trim()
+  if (multiEnv) {
+    const parts = multiEnv.split(delimiter).map((p) => p.trim()).filter(Boolean)
+    parts.forEach((p, idx) => add(p, `MIRA_MODELS_DIRS[${idx + 1}]`, cwd))
+  }
+
+  if (extraDirs && extraDirs.length > 0) {
+    extraDirs.slice(0, 20).forEach((p, idx) => add(p, `custom[${idx + 1}]`, cwd))
+  }
+
+  if (cwd) {
+    add(join(cwd, 'models'), './models')
+  }
+  add(join(homeDir, 'models'), '~/models')
+  add(join(homeDir, '.local', 'share', 'models'), '~/.local/share/models')
+  add(join(homeDir, '.cache', 'llama.cpp'), '~/.cache/llama.cpp')
+  const llamaCache = (env.LLAMA_CACHE ?? '').trim()
+  if (llamaCache) {
+    add(llamaCache, 'LLAMA_CACHE', cwd)
+  }
+
+  return out
 }
 
 function probeFreeDiskBytes(targetDir: string): number | null {
@@ -644,12 +721,19 @@ export function getMachineHardwareInfo(
   opts?: {
     env?: Record<string, string | undefined>
     homeDir?: string
+    extraDirs?: readonly string[]
+    cwd?: string
     totalRamBytes?: number
     freeRamBytes?: number
     freeDiskBytes?: number | null
   },
 ): MachineHardwareInfo {
-  const { dir, label } = resolveModelsDownloadDir(opts?.env, opts?.homeDir)
+  const { dir, label } = resolveModelsDownloadDir(
+    opts?.env,
+    opts?.homeDir,
+    opts?.extraDirs,
+    opts?.cwd,
+  )
   const totalBytes = opts?.totalRamBytes ?? totalmem()
   const freeBytes = opts?.freeRamBytes ?? freemem()
   const diskBytes =
