@@ -45,3 +45,11 @@ describe('ApprovalQueue UX safety', () => {
     expect(src).toContain('none are approved automatically')
   })
 })
+
+describe('one approval path', () => {
+  test('side panel cannot approve; it routes to the queue', () => {
+    const ap = readFileSync(join(__dirname, '..', 'components', 'ActivityPanel.tsx'), 'utf8')
+    expect(ap).not.toMatch(/handleEvoDecision\([^)]*'approve'/)
+    expect(ap).toContain('onReviewApprovals')
+  })
+})
