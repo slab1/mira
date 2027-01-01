@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue } from '../types/index.js'
 import type { Gateway } from '../gateway/index.js'
+import { modelTierOf } from '../gateway/model-tier.js'
 
 export type BenchmarkExecutionMode = 'auto' | 'live' | 'fixture'
 export type ResolvedExecutionMode = 'live' | 'custom' | 'fixture'
@@ -654,6 +655,8 @@ export interface BenchmarkEvidence {
   /** Set when running a non-default profile such as Stage 2 "lean-readonly". */
   profile?: EvalProfile
   model: string | null
+  /** Tier serving `model` (cloud/local/offline/unknown); null in fixture mode. Not part of configHash. */
+  modelTier?: string | null
   configHash: string
   /** which judge graded the runs; heuristic = word-overlap vs expected, NOT LLM-graded quality */
   judge: 'llm' | 'heuristic' | 'mixed'
@@ -890,6 +893,7 @@ export async function runBenchmarkEvidence(opts: EvidenceOptions = {}): Promise<
     executionMode: mode,
     ...(profile !== 'baseline' ? { profile } : {}),
     model,
+    modelTier: mode === 'live' ? modelTierOf({ model }) : null,
     configHash,
     judge: actualJudge,
     repetitions,
