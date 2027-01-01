@@ -4,7 +4,12 @@ import type { AgentEntry } from '../api/client'
 import { providerModelId, api } from '../api/client'
 import { toast } from './Toast'
 import { EvalBadge } from './EvalBadge'
-import { isProviderConfigured, findMissingKeyProvider } from './promptHelpers'
+import {
+  isProviderConfigured,
+  findMissingKeyProvider,
+  missingProviderBadge,
+  missingProviderHint,
+} from './promptHelpers'
 
 // ── Shared helpers ──────────────────────────────────────────────────
 // Live-only model catalog: no hardcoded fallback. Providers are the source
@@ -85,13 +90,22 @@ function inferCapabilities(id: string): string[] {
 function inferContext(id: string): string {
   const lower = id.toLowerCase()
   if (lower.includes('gemini-2.5-pro') || lower.includes('gemini-1.5-pro')) return '2M'
-  if (lower.includes('gemini-2') || lower.includes('gemini-1.5') || lower.includes('gemini')) return '1M'
+  if (lower.includes('gemini-2') || lower.includes('gemini-1.5') || lower.includes('gemini'))
+    return '1M'
   if (lower.includes('claude') || lower.includes('o1') || lower.includes('o3-mini')) return '200k'
   if (lower.includes('codestral')) return '256k'
-  if (lower.includes('llama-3') || lower.includes('llama3') || lower.includes('glm-5')) return '128k'
-  if (lower.includes('gpt-4o') || lower.includes('nemotron') || lower.includes('mistral-large')) return '128k'
-  if (lower.includes('deepseek-chat') || lower.includes('deepseek-v3') || lower.includes('mixtral-8x22b')) return '64k'
-  if (lower.includes('deepseek-r1') || lower.includes('qwen') || lower.includes('mistral')) return '32k'
+  if (lower.includes('llama-3') || lower.includes('llama3') || lower.includes('glm-5'))
+    return '128k'
+  if (lower.includes('gpt-4o') || lower.includes('nemotron') || lower.includes('mistral-large'))
+    return '128k'
+  if (
+    lower.includes('deepseek-chat') ||
+    lower.includes('deepseek-v3') ||
+    lower.includes('mixtral-8x22b')
+  )
+    return '64k'
+  if (lower.includes('deepseek-r1') || lower.includes('qwen') || lower.includes('mistral'))
+    return '32k'
   if (lower.includes('phi-3') || lower.includes('phi-4')) return '14k'
   if (
     lower.includes('smollm') ||
@@ -643,7 +657,7 @@ export function HeaderModelSelector(props: {
         aria-haspopup="listbox"
         title={
           currentMissingKey()
-            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
+            ? missingProviderHint(currentMissingKey()!)
             : currentModel()
               ? `Model: ${currentModel()} (Ctrl+M)`
               : 'Select model (Ctrl+M)'
@@ -714,7 +728,7 @@ export function HeaderModelSelector(props: {
               flex: 'none',
             }}
           >
-            no key
+            {missingProviderBadge(currentMissingKey()!)}
           </span>
         </Show>
         <span

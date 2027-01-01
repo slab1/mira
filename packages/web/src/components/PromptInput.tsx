@@ -20,6 +20,8 @@ import {
   computeSpeechTranscriptUpdate,
   isProviderConfigured,
   findMissingKeyProvider,
+  missingProviderBadge,
+  missingProviderHint,
   detectAtMention,
   filterAtFiles,
   normalizeCwdCacheKey,
@@ -331,11 +333,7 @@ function ModelSelector(props: {
         onClick={() => setOpen(!open())}
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="listbox"
-        title={
-          currentMissingKey()
-            ? `No API key configured for provider "${currentMissingKey()!.name || currentMissingKey()!.id}"`
-            : 'Select model'
-        }
+        title={currentMissingKey() ? missingProviderHint(currentMissingKey()!) : 'Select model'}
         style={{
           display: 'inline-flex',
           'align-items': 'center',
@@ -377,7 +375,7 @@ function ModelSelector(props: {
               flex: 'none',
             }}
           >
-            no key
+            {missingProviderBadge(currentMissingKey()!)}
           </span>
         </Show>
         <span
@@ -1870,8 +1868,7 @@ export function PromptInput(props: {
                         historySelIdx() === i()
                           ? '1px solid var(--accent-border)'
                           : '1px solid transparent',
-                      background:
-                        historySelIdx() === i() ? 'var(--accent-soft)' : 'transparent',
+                      background: historySelIdx() === i() ? 'var(--accent-soft)' : 'transparent',
                     }}
                   >
                     <button
