@@ -158,7 +158,7 @@
     },
     "@fastify/busboy": "^3.2.3",
     "@slack/socket-mode": {
-      "ws": "^7.5.16",
+      "ws": "^7.5.15",
     },
     "seroval": "^1.6.9",
     "seroval-plugins": "^1.6.9",
