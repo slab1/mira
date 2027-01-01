@@ -16,6 +16,10 @@ import { InvestigationQueue } from '../components/InvestigationQueue'
 import { RecursiveLineagePanel } from '../components/RecursiveLineagePanel'
 import { AutopilotPanel } from '../components/AutopilotPanel'
 import { EngineHealthPanel } from '../components/EngineHealthPanel'
+import { RollbackModal } from './evolution/RollbackModal'
+import { SafetyFooter } from './evolution/SafetyFooter'
+import { Dot } from './evolution/Dot'
+import { canAdvance, fmtProposalTime, severityTextColor, stateTextColor } from './evolution/helpers'
 
 type EngineHealth = {
   id: string
@@ -73,78 +77,6 @@ const PROPOSAL_STATE_ORDER: readonly ProposalState[] = [
   'REJECTED',
 ]
 
-/**
- * Advance is only meaningful while a proposal is still moving through the
- * pipeline (PROPOSED → benchmark → security → canary). Terminal states
- * (PROMOTED / REJECTED / ROLLED_BACK) and *_FAILED gates cannot advance.
- * Maps the spec's PROPOSED/BENCHMARKED/SECURITY_APPROVED/CANARY_PASSED onto
- * the committed server union (…_PENDING / …_PASSED).
- */
-const ADVANCEABLE_STATES: readonly ProposalState[] = [
-  'PROPOSED',
-  'BENCHMARK_PENDING',
-  'BENCHMARK_PASSED',
-  'SECURITY_PENDING',
-  'SECURITY_PASSED',
-  'CANARY_PENDING',
-  'CANARY_PASSED',
-]
-const canAdvance = (state: string | undefined) =>
-  ADVANCEABLE_STATES.includes((state ?? '') as ProposalState)
-
-/** Semantic color for proposal pipeline state — rendered as unboxed text. */
-function stateTextColor(state: string | undefined): string {
-  const s = state ?? ''
-  if (s === 'PROMOTED' || s.endsWith('_PASSED')) return 'var(--ok)'
-  if (s === 'ROLLED_BACK' || s.endsWith('_FAILED')) return 'var(--danger)'
-  if (s.endsWith('_PENDING')) return 'var(--warn)'
-  if (s === 'PROPOSED') return 'var(--accent)'
-  return 'var(--fg-subtle)'
-}
-
-/** Semantic color for proposal severity — rendered as unboxed text. */
-function severityTextColor(severity: string | undefined): string {
-  const s = (severity ?? '').toLowerCase()
-  if (s === 'high' || s === 'critical') return 'var(--danger)'
-  if (s === 'medium' || s === 'mid') return 'var(--warn)'
-  if (s === 'low') return 'var(--ok)'
-  return 'var(--fg-subtle)'
-}
-
-/** epoch ms (or s) → local timestamp; malformed values degrade to a dash. */
-function fmtProposalTime(ts: number | undefined): string {
-  if (!ts || !Number.isFinite(ts)) return '—'
-  const ms = ts < 1e12 ? ts * 1000 : ts
-  try {
-    return new Date(ms).toLocaleString()
-  } catch {
-    return String(ts)
-  }
-}
-
-function Dot(props: { healthy: boolean | null; label?: string }) {
-  const color = () =>
-    props.healthy === true
-      ? 'var(--ok)'
-      : props.healthy === false
-        ? 'var(--danger)'
-        : 'var(--fg-faint)'
-  return (
-    <span
-      style={{
-        display: 'inline-block',
-        width: '8px',
-        height: '8px',
-        'border-radius': '50%',
-        background: color(),
-        'box-shadow': props.healthy === true ? '0 0 0 4px var(--ok-soft)' : 'none',
-        flex: 'none',
-      }}
-      aria-hidden="true"
-    />
-  )
-}
-
 export default function EvolutionPage() {
   const [engines, setEngines] = createSignal<EngineHealth[]>([])
   const [engineHealthMap, setEngineHealthMap] = createSignal<
@@ -182,7 +114,9 @@ export default function EvolutionPage() {
     avgTimeToPromoteMs: number | null
   } | null>(null)
   const [pruningCount, setPruningCount] = createSignal(0)
-  const [driftStatus, setDriftStatus] = createSignal<{ total: number; regressed: number } | null>(null)
+  const [driftStatus, setDriftStatus] = createSignal<{ total: number; regressed: number } | null>(
+    null,
+  )
   const [opsNote, setOpsNote] = createSignal('')
   const [cycleFailure, setCycleFailure] = createSignal('')
   const [cycleTargetFile, setCycleTargetFile] = createSignal('')
@@ -998,8 +932,20 @@ export default function EvolutionPage() {
               <div style={{ 'font-size': 'var(--fs-sm)', 'font-weight': 600 }}>
                 ROI, Drift Replay &amp; Training Export
               </div>
-              <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ink-3)', 'font-family': 'var(--font-mono)' }}>
-                cycles:{roiSummary()?.totalCycles ?? 0} · promoted:{roiSummary()?.promoted ?? 0} · rollback:{roiSummary()?.rolledBack ?? 0} · success:{roiSummary()?.successRate != null ? `${Math.round(roiSummary()!.successRate! * 100)}%` : '—'} · drift:{driftStatus()?.total ?? 0} ({driftStatus()?.regressed ?? 0} regressed) · pruning:{pruningCount()}
+              <div
+                style={{
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--ink-3)',
+                  'font-family': 'var(--font-mono)',
+                }}
+              >
+                cycles:{roiSummary()?.totalCycles ?? 0} · promoted:{roiSummary()?.promoted ?? 0} ·
+                rollback:{roiSummary()?.rolledBack ?? 0} · success:
+                {roiSummary()?.successRate != null
+                  ? `${Math.round(roiSummary()!.successRate! * 100)}%`
+                  : '—'}{' '}
+                · drift:{driftStatus()?.total ?? 0} ({driftStatus()?.regressed ?? 0} regressed) ·
+                pruning:{pruningCount()}
               </div>
               <Show when={opsNote()}>
                 <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--ok)' }}>{opsNote()}</div>
@@ -2699,171 +2645,20 @@ export default function EvolutionPage() {
           />
 
           {/* Safety footer */}
-          <div
-            class="card"
-            style={{
-              padding: '10px 12px',
-              display: 'flex',
-              'align-items': 'center',
-              gap: '8px',
-              'flex-wrap': 'wrap',
-              background: 'var(--bg-app)',
-              border: '1px dashed var(--border-strong)',
-              'font-size': 'var(--fs-xs)',
-              color: 'var(--fg-subtle)',
-              'line-height': '1.5',
-            }}
-          >
-            <span style={{ 'font-weight': '700', color: 'var(--fg-muted)' }}>Safety:</span>{' '}
-            Proposals: Risk → Benchmark → Security → Canary → PR · Engine Canaries: Shadow (verdict
-            better required) → Canary (5%) → Promote. Rollback always available.
-            <span
-              style={{
-                'margin-left': 'auto',
-                'font-family': 'var(--font-mono)',
-                'font-size': 'var(--fs-2xs)',
-                color: 'var(--fg-faint)',
-              }}
-            >
-              autonomy L0–L5 by risk (low ≤ L5 · med ≤ L3 · high ≤ L1)
-            </span>
-          </div>
+          <SafetyFooter />
         </div>
       </div>
 
       {/* Rollback Reason Modal */}
       <Show when={rollbackTarget()}>
         {(target) => (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rollback-modal-title"
-            onClick={() => setRollbackTarget(null)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setRollbackTarget(null)
-            }}
-            style={{
-              position: 'fixed',
-              inset: '0',
-              background: 'rgba(7, 9, 14, 0.82)',
-              'backdrop-filter': 'blur(4px)',
-              display: 'grid',
-              'place-items': 'center',
-              padding: '16px',
-              'z-index': 'var(--z-modal)',
-            }}
-          >
-            <form
-              onSubmit={(e) => void confirmRollback(e)}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: 'min(440px, calc(100vw - 32px))',
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--danger-border)',
-                'border-radius': 'var(--r-lg)',
-                padding: '20px',
-                display: 'flex',
-                'flex-direction': 'column',
-                gap: '12px',
-                'box-shadow': 'var(--shadow-pop)',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  'justify-content': 'space-between',
-                }}
-              >
-                <div
-                  id="rollback-modal-title"
-                  style={{ 'font-size': 'var(--fs-md)', 'font-weight': '700', color: 'var(--fg)' }}
-                >
-                  Rollback Proposal{' '}
-                  <span style={{ color: 'var(--accent)', 'font-family': 'var(--font-mono)' }}>
-                    {target().id}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  aria-label="Close rollback dialog"
-                  onClick={() => setRollbackTarget(null)}
-                  style={{ width: '32px', height: '32px', padding: '0' }}
-                >
-                  ✕
-                </button>
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg-subtle)',
-                  'line-height': '1.5',
-                }}
-              >
-                Provide a recorded reason for rolling back this promoted proposal. This is written
-                to the evolution audit ledger.
-              </div>
-              <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
-                {['Benchmark regression', 'Elevated error rate', 'Operator precaution'].map(
-                  (preset) => (
-                    <button
-                      type="button"
-                      class="chip"
-                      onClick={() => setRollbackReason(preset)}
-                      style={{ 'font-size': 'var(--fs-2xs)' }}
-                    >
-                      {preset}
-                    </button>
-                  ),
-                )}
-              </div>
-              <input
-                type="text"
-                autofocus
-                required
-                value={rollbackReason()}
-                onInput={(e) => setRollbackReason(e.currentTarget.value)}
-                placeholder="Reason for rollback…"
-                aria-label="Rollback reason"
-                class="input"
-                style={{
-                  width: '100%',
-                  padding: '8px 10px',
-                  'border-radius': 'var(--r-md)',
-                  border: '1px solid var(--border-strong)',
-                  background: 'var(--bg-app)',
-                  color: 'var(--fg)',
-                  'font-size': 'var(--fs-sm)',
-                }}
-              />
-              <div
-                style={{
-                  display: 'flex',
-                  'justify-content': 'flex-end',
-                  gap: '8px',
-                  'margin-top': '4px',
-                }}
-              >
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => setRollbackTarget(null)}
-                  style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  class="btn btn-danger-ghost"
-                  disabled={!rollbackReason().trim()}
-                  style={{ padding: '7px 14px', 'font-size': 'var(--fs-xs)', 'font-weight': '700' }}
-                >
-                  Confirm Rollback
-                </button>
-              </div>
-            </form>
-          </div>
+          <RollbackModal
+            target={target()}
+            reason={rollbackReason()}
+            onReason={setRollbackReason}
+            onClose={() => setRollbackTarget(null)}
+            onConfirm={confirmRollback}
+          />
         )}
       </Show>
     </div>
