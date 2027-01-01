@@ -17,13 +17,14 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, lstatSync } from 'node:fs'
 import { freemem, homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute } from 'node:path'
 import { ALLOWED_GGUF_FILENAME_RE, resolveModelsSearchDirs } from './offline-catalog.js'
 import {
   assertNotSymlinkIfExists,
   resolveConfinedPath,
 } from './offline-downloader.js'
-import { resolveLocalRuntimeExecutable } from './offline-models.js'
+import { resolveLocalGgufPath, resolveLocalRuntimeExecutable } from './offline-models.js'
+import { defaultLocalModelRegistry, isOpaqueLocalModelId } from './local-model-registry.js'
 import { clearModelsCache } from './models.js'
 import { resetCapabilitiesCache } from './capabilities.js'
 
@@ -325,6 +326,9 @@ export class LocalModelRunner {
   }
 
   private async probeHealth(baseURL: string): Promise<boolean> {
+    if (this.env().MIRA_DISABLE_LOCAL_PROBE === '1' && !this.proc && !this.deps.fetchFn) {
+      return false
+    }
     const fetchFn = this.fetchImpl()
     for (const path of ['/health', '/v1/models']) {
       try {
@@ -368,7 +372,8 @@ export class LocalModelRunner {
 
     const args: string[] = []
     if (opts.runtime === 'llama-server') {
-      if (!ALLOWED_GGUF_FILENAME_RE.test(model)) {
+      const isOpaqueId = isOpaqueLocalModelId(model)
+      if (!isOpaqueId && !ALLOWED_GGUF_FILENAME_RE.test(model)) {
         throw new Error(`invalid GGUF filename: ${model}`)
       }
       const extraDirs = opts.extraDirs ?? this.deps.getExtraModelDirs?.() ?? []
@@ -379,29 +384,47 @@ export class LocalModelRunner {
         this.deps.cwd,
       )
       let modelPath: string | null = null
-      for (const { dir } of searchDirs) {
-        if (!existsSync(dir)) continue
-        try {
-          const dirStat = lstatSync(dir)
-          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
-        } catch {
-          continue
+      if (!isOpaqueId) {
+        for (const { dir } of searchDirs) {
+          if (!existsSync(dir)) continue
+          try {
+            const dirStat = lstatSync(dir)
+            if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
+          } catch {
+            continue
+          }
+          const candidate = resolveConfinedPath(dir, model)
+          assertNotSymlinkIfExists(candidate)
+          if (!existsSync(candidate)) continue
+          const candidateStat = lstatSync(candidate)
+          if (!candidateStat.isFile() || candidateStat.isSymbolicLink()) {
+            throw new Error(`refusing non-regular model file: ${model}`)
+          }
+          modelPath = candidate
+          break
         }
-        const candidate = resolveConfinedPath(dir, model)
-        assertNotSymlinkIfExists(candidate)
-        if (!existsSync(candidate)) continue
-        const candidateStat = lstatSync(candidate)
-        if (!candidateStat.isFile() || candidateStat.isSymbolicLink()) {
-          throw new Error(`refusing non-regular model file: ${model}`)
+      }
+      if (!modelPath) {
+        const nested = resolveLocalGgufPath(model, {
+          env: this.env(),
+          homeDir: this.home(),
+          extraDirs,
+          cwd: this.deps.cwd,
+        })
+        if (nested) {
+          assertNotSymlinkIfExists(nested.path)
+          modelPath = nested.path
         }
-        modelPath = candidate
-        break
       }
       if (!modelPath) {
         const searchedLabels = searchDirs.slice(0, 4).map((d) => d.label).join(', ')
         throw new Error(`model file not found in ${searchedLabels || '~/models'}: ${model}`)
       }
       const st = lstatSync(modelPath)
+      const aliasName = isOpaqueId ? basename(modelPath) : model
+      if (!ALLOWED_GGUF_FILENAME_RE.test(aliasName)) {
+        throw new Error(`invalid GGUF alias filename: ${aliasName}`)
+      }
 
       // Pre-flight free-RAM guard to avoid OOM-crashing the host when loading larger GGUFs.
       const freeMemBytes = (this.deps.freeMemFn ?? freemem)()
@@ -411,12 +434,17 @@ export class LocalModelRunner {
         const needMb = Math.ceil(requiredRamBytes / (1024 * 1024))
         const haveMb = Math.floor(freeMemBytes / (1024 * 1024))
         throw new Error(
-          `insufficient free memory to start "${model}" (need ~${needMb} MB free, have ~${haveMb} MB available)`,
+          `insufficient free memory to start "${aliasName}" (need ~${needMb} MB free, have ~${haveMb} MB available)`,
         )
       }
 
-      args.push('-m', modelPath, '--host', host, '--port', String(port), '-np', '1')
-      const ctxSize = validateIntOption('ctxSize', opts.ctxSize, 512, 131_072)
+      args.push('-m', modelPath, '--alias', aliasName, '--host', host, '--port', String(port), '-np', '1')
+      const headerCtx = defaultLocalModelRegistry.find(aliasName)?.contextLength
+      const defaultCtxFromHeader =
+        opts.ctxSize === undefined && typeof headerCtx === 'number' && headerCtx >= 512
+          ? Math.min(headerCtx, 8192)
+          : undefined
+      const ctxSize = validateIntOption('ctxSize', opts.ctxSize ?? defaultCtxFromHeader, 512, 131_072)
       const threads = validateIntOption('threads', opts.threads, 1, 128)
       const gpuLayers = validateIntOption('gpuLayers', opts.gpuLayers, 0, 256)
       if (opts.kvCacheType !== undefined && !VALID_KV_CACHE_TYPES.has(opts.kvCacheType)) {
@@ -458,7 +486,7 @@ export class LocalModelRunner {
         args,
         host,
         port,
-        resolvedModelLabel: model,
+        resolvedModelLabel: aliasName,
       }
     }
 
@@ -549,6 +577,9 @@ export class LocalModelRunner {
     this.host = host
     this.port = port
     this.startedAt = Date.now()
+    if (opts.runtime === 'llama-server') {
+      defaultLocalModelRegistry.touch(resolvedModelLabel)
+    }
     this.touch()
 
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -604,7 +635,7 @@ export class LocalModelRunner {
       }
     }
     await this.start(opts)
-    const deadline = Date.now() + Math.max(250, Math.min(opts.readyTimeoutMs ?? 3_000, 15_000))
+    const deadline = Date.now() + Math.max(250, Math.min(opts.readyTimeoutMs ?? 10_000, 20_000))
     const baseURL = this.buildBaseUrl()
     while (Date.now() < deadline) {
       if (!this.proc || this.proc.exitCode !== null || this.proc.killed) break
@@ -704,6 +735,20 @@ export class DualSlotLocalModelRunner {
     const micro = getMicroRunnerDefaults(opts.model, slot)
     const target = this.runnerFor(slot)
     return target.start({
+      ...opts,
+      ctxSize: opts.ctxSize ?? micro.ctxSize,
+      kvCacheType: opts.kvCacheType ?? micro.kvCacheType,
+      embeddingMode: opts.embeddingMode ?? (slot === 'embed' ? true : undefined),
+    })
+  }
+
+  async ensureRunning(
+    opts: LocalRunnerStartOptions & { slot?: LocalRunnerSlot; readyTimeoutMs?: number },
+  ): Promise<LocalRunnerStatus> {
+    const slot: LocalRunnerSlot = opts.slot ?? (opts.embeddingMode ? 'embed' : 'slm')
+    const micro = getMicroRunnerDefaults(opts.model, slot)
+    const target = this.runnerFor(slot)
+    return target.ensureRunning({
       ...opts,
       ctxSize: opts.ctxSize ?? micro.ctxSize,
       kvCacheType: opts.kvCacheType ?? micro.kvCacheType,

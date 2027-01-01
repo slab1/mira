@@ -548,6 +548,17 @@ export function mountConfigRoutes(
 
         for (const rt of localRuntimes) {
           if (!rt.reachable || rt.id === 'llama-embed') continue
+          if (rt.id === 'ollama') {
+            const instinctEntry = byId.get('instinct')
+            if (instinctEntry) {
+              const hasInstinct = rt.models.some((m) =>
+                m.id.toLowerCase().includes('mira-agent-instinct'),
+              )
+              if (hasInstinct) {
+                instinctEntry.hasKey = true
+              }
+            }
+          }
           const chatModels = rt.models.filter((m) => !/embed|bge-|minilm|e5-|nomic|mxbai|snowflake|gte-/i.test(m.id))
           if (chatModels.length === 0) continue
           const target = ensureLocalEntry(rt.id, rt.name, rt.baseURL)

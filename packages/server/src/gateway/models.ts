@@ -292,18 +292,23 @@ export async function listModels(opts: {
         const mapped = (rawList as Array<{ id?: string; name?: string; context_length?: number; contextLength?: number }>)
           .map((m) => {
             const rawId = m.id ?? ''
-            const id = !rawId
+            const isLlamaCpp = key === 'llama-server' || key === 'llama-embed'
+            const normalizedRaw = isLlamaCpp ? (rawId.replace(/\\/g, '/').split('/').pop() ?? rawId) : rawId
+            const id = !normalizedRaw
               ? ''
               : key === 'openrouter'
-                ? (rawId.startsWith('openrouter/') ? rawId : `openrouter/${rawId}`)
+                ? (normalizedRaw.startsWith('openrouter/') ? normalizedRaw : `openrouter/${normalizedRaw}`)
                 : isNvidia
-                  ? (rawId.startsWith(`${opts.providerKey}/${opts.providerKey}/`)
-                      ? rawId
-                      : `${opts.providerKey}/${rawId}`)
-                  : (rawId.startsWith(`${opts.providerKey}/`) ? rawId : `${opts.providerKey}/${rawId}`)
+                  ? (normalizedRaw.startsWith(`${opts.providerKey}/${opts.providerKey}/`)
+                      ? normalizedRaw
+                      : `${opts.providerKey}/${normalizedRaw}`)
+                  : (normalizedRaw.startsWith(`${opts.providerKey}/`) ? normalizedRaw : `${opts.providerKey}/${normalizedRaw}`)
+            const cleanName = isLlamaCpp
+              ? ((m.name ?? normalizedRaw).replace(/\\/g, '/').split('/').pop() ?? normalizedRaw)
+              : (m.name ?? normalizedRaw)
             return {
               id,
-              name: m.name ?? rawId,
+              name: cleanName,
               context: getModelContextWindow(
                 id,
                 (m.context_length ?? m.contextLength) as number | undefined,
@@ -406,6 +411,16 @@ const DEFAULT_LOCAL_RUNTIMES: Array<{ id: string; name: string; baseURL: string;
 export async function discoverLocalProviders(opts?: {
   timeoutMs?: number
 }): Promise<DiscoveredLocalProvider[]> {
+  if (process.env.MIRA_DISABLE_LOCAL_PROBE === '1') {
+    return DEFAULT_LOCAL_RUNTIMES.map((rt) => ({
+      id: rt.id,
+      name: rt.name,
+      baseURL: rt.baseURL,
+      status: 'local',
+      reachable: false,
+      models: [],
+    }))
+  }
   const timeoutMs = Math.max(250, Math.min(opts?.timeoutMs ?? 1200, 5000))
   const results = await Promise.all(
     DEFAULT_LOCAL_RUNTIMES.map(async (rt): Promise<DiscoveredLocalProvider> => {
@@ -447,10 +462,15 @@ export async function discoverLocalProviders(opts?: {
             .map((m) => {
               const raw = (m.id ?? '').trim()
               if (!raw) return null
-              const id = raw.startsWith(`${rt.id}/`) ? raw : `${rt.id}/${raw}`
+              const isLlamaCpp = rt.id === 'llama-server' || rt.id === 'llama-embed'
+              const cleanRaw = isLlamaCpp ? (raw.replace(/\\/g, '/').split('/').pop() ?? raw) : raw
+              const id = cleanRaw.startsWith(`${rt.id}/`) ? cleanRaw : `${rt.id}/${cleanRaw}`
+              const cleanName = isLlamaCpp
+                ? ((m.name ?? cleanRaw).replace(/\\/g, '/').split('/').pop() ?? cleanRaw)
+                : (m.name ?? cleanRaw)
               return {
                 id,
-                name: m.name ?? raw,
+                name: cleanName,
                 context: getModelContextWindow(id, (m.context_length ?? m.contextLength) as number | undefined),
               }
             })

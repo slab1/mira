@@ -51,6 +51,7 @@ import {
   createSqliteApprovalStore,
   originOf,
   setActiveApprovalGate,
+  type ApprovalResult,
 } from '../evolution/approval.js'
 import { WARNING_SIGNING_DISABLED, signingEnabled } from '../evolution/approval-signing.js'
 import { artifactHash } from '../evolution/artifact-hash.js'
@@ -568,6 +569,7 @@ export function mountEvolutionRoutes(
       researchGate,
       evolutionMemory,
       shadowMira: deps.shadowMira,
+      governance: deps.governance,
       workspaceManager: deps.workspaceManager,
       repoRoot: deps.repoRoot,
       candidateSynthesizer: deps.candidateSynthesizer,
@@ -984,18 +986,6 @@ export function mountEvolutionRoutes(
       effectiveLevel = AutonomyLevels.Suggest
     }
 
-    // Approval gate — emits evolution.approval (uses effectiveLevel, confidence-capped).
-    // The candidate diff is passed so the approval is bound to these exact
-    // bytes: promotion later asks "was an authoritative human approval
-    // recorded for exactly this change?", content-addressed, so an approval
-    // cannot be spent on a different diff.
-    const approval = approvalGate.requestApproval(
-      proposal,
-      effectiveLevel,
-      risk,
-      candidate ? { targetFile: candidate.targetFile, change: patch } : undefined,
-    )
-
     // Resource limits — per-task/per-agent/per-mission/daily (§13)
     // P1: pass stable idempotency key from proposal ID for durable reservation lifecycle
     const budget = resourceLimits.checkBudget(
@@ -1011,19 +1001,17 @@ export function mountEvolutionRoutes(
     )
 
     // Create rollback point before verifier (so we can revert even if verifier fails)
-    // Coarse safety point at observe time (patch is raw TEXT here — no id yet).
-    // The EXACT point (patchId-linked snapshots) is captured at promote time,
-    // after the applier records pre-images under the evolution marker session.
     const rollbackPoint = rollbackManager.createRollbackPoint(proposal.id)
     // §6 system rollback: capture system state BEFORE the candidate is applied
-    // — components/deps/config hashes drive diff + restore steps.
     let systemBefore: ReturnType<typeof systemRollback.capture> | null = null
     try {
       systemBefore = systemRollback.capture()
       systemRollback.recordCandidate(proposal.id, systemBefore)
     } catch {}
 
-    // Gate decisions — fail-closed: block verifier if any gate fails
+    // Gate decisions — fail-closed: block verifier if security, budget, or materialization fails.
+    // Real materialized candidates are verified in their isolated VariantWorkspace BEFORE
+    // requesting human approval so operators review real verification/shadow evidence.
     const gatedReason: string[] = []
     let blocked = false
     let blockedBy: string | null = null
@@ -1038,16 +1026,24 @@ export function mountEvolutionRoutes(
       blockedBy = blockedBy ?? 'budget'
       gatedReason.push(`budget blocked: ${budget.reason}`)
     }
-    if (!approval.approved && approval.pending) {
-      blocked = true
-      blockedBy = blockedBy ?? 'approval'
-      gatedReason.push(`approval pending: ${approval.reason} (level ${level}, risk ${risk.level})`)
-    }
-
     if (candidate && materializationError) {
       blocked = true
       blockedBy = blockedBy ?? 'materialization'
       gatedReason.push(materializationError)
+    }
+
+    let approval: ApprovalResult = {
+      approved: false,
+      pending: false,
+      reason: gatedReason.join('; ') || 'not evaluated',
+    }
+    if (!candidate || !variantDir) {
+      approval = approvalGate.requestApproval(proposal, effectiveLevel, risk, undefined)
+      if (!approval.approved && approval.pending) {
+        blocked = true
+        blockedBy = blockedBy ?? 'approval'
+        gatedReason.push(`approval pending: ${approval.reason} (level ${level}, risk ${risk.level})`)
+      }
     }
 
     let verification: Awaited<ReturnType<typeof verify>> | null = null
@@ -1325,34 +1321,44 @@ export function mountEvolutionRoutes(
 
       // ── Unified self-modification gate (P1.1) — final arm ──
       if (evaluation) {
-        const fullGate = checkSelfModificationGate(
-          {
-            confidence: diagnosis.confidence,
-            validationPassed: evaluation.decision === 'accept',
-            rollbackAvailable: !!rollbackPoint,
-            riskLevel: risk.level,
-            protectedControlPlane: Boolean(risk.protectedControlPlane),
-            humanAuthorized: Boolean(approval.approved && approval.authoritative),
-          },
-          DEFAULT_CONFIDENCE_THRESHOLD,
-        )
         if (evaluation.decision === 'blocked') {
           verdict = 'blocked'
-        } else if (fullGate.allowed) {
-          verdict = 'verified'
-        } else if (evaluation.decision === 'accept') {
-          verdict = 'gated'
-          evaluation = {
-            ...evaluation,
-            decision: 'reject',
-            reason: `unified gate denied: ${fullGate.reasons.join(' | ')}`,
-            details: {
-              ...(evaluation.details as object),
-              modificationGate: fullGate,
-            } as unknown as JsonValue,
-          }
-        } else {
+        } else if (evaluation.decision === 'reject') {
           verdict = 'rejected'
+        } else {
+          approval = approvalGate.requestApproval(proposal, effectiveLevel, risk, {
+            targetFile: candidate.targetFile,
+            change: patch,
+          })
+          const fullGate = checkSelfModificationGate(
+            {
+              confidence: diagnosis.confidence,
+              validationPassed: evaluation.decision === 'accept',
+              rollbackAvailable: !!rollbackPoint,
+              riskLevel: risk.level,
+              protectedControlPlane: Boolean(risk.protectedControlPlane),
+              humanAuthorized: Boolean(approval.approved && approval.authoritative),
+            },
+            DEFAULT_CONFIDENCE_THRESHOLD,
+          )
+          if (fullGate.allowed && !shadowErrored) {
+            verdict = 'verified'
+          } else if (approval.pending) {
+            verdict = 'pending_approval'
+          } else if (evaluation.decision === 'accept') {
+            verdict = 'gated'
+            evaluation = {
+              ...evaluation,
+              decision: 'reject',
+              reason: `unified gate denied: ${fullGate.reasons.join(' | ')}`,
+              details: {
+                ...(evaluation.details as object),
+                modificationGate: fullGate,
+              } as unknown as JsonValue,
+            }
+          } else {
+            verdict = 'gated'
+          }
         }
 
         if (shadowErrored && verdict === 'verified') {
@@ -1777,12 +1783,43 @@ export function mountEvolutionRoutes(
         ? approveBody.expectedHash.trim()
         : undefined
     const result = approvalGate.approve(id, identity, expectedHash ? { expectedHash } : undefined)
+    // Keep coordinator cycle state synchronized with gate progress (including partial 1-of-2 approvals)
+    let governanceProposalId: string | null = null
+    if (result.approved || result.pending) {
+      coordinator.recordApproval(id, {
+        approved: result.approved,
+        approver: result.approver ?? identity.owner,
+        artifactHash: result.artifactHash,
+        pending: result.pending,
+      })
+    }
     // P0 fix: only update ledger verdict when approval is confirmed AND authoritative
     // A denied, non-authoritative, or policy/mock approval must NOT be recorded as verified
     const isAuthoritativeApproval = result.approved === true && result.authoritative !== false
     if (isAuthoritativeApproval) {
       try {
         const ev = entry.evidence as Record<string, unknown> | null
+        const coordinatorCycle = coordinator.getCycle(id)
+        const storedVerification = ev?.verification as Awaited<ReturnType<typeof verify>> | undefined
+        if (
+          coordinatorCycle &&
+          !coordinatorCycle.governanceProposalId &&
+          coordinatorCycle.targetFile &&
+          coordinatorCycle.patch &&
+          storedVerification?.verified
+        ) {
+          try {
+            governanceProposalId = await coordinator.submitCandidateToGovernance({
+              cycleId: coordinatorCycle.cycleId,
+              proposal: entry.proposal,
+              targetFile: coordinatorCycle.targetFile,
+              patch: coordinatorCycle.patch,
+              verification: storedVerification,
+            })
+          } catch (err) {
+            warn(`[evolution:approve] governance submission failed for ${id}: ${String(err).slice(0, 200)}`)
+          }
+        }
         const currentVerdict = String(entry.verdict)
         if (currentVerdict.includes('pending')) {
           ledger.remember({
@@ -1794,6 +1831,7 @@ export function mountEvolutionRoutes(
               approval: result,
               approvedAt: Date.now(),
               approver: result.approver ?? identity.owner,
+              ...(governanceProposalId ? { governanceProposalId } : {}),
             } as unknown as JsonValue,
           })
         }
@@ -1812,9 +1850,13 @@ export function mountEvolutionRoutes(
       ok: true,
       id,
       approved: result.approved,
+      pending: Boolean(result.pending),
       approver: result.approver,
       approverKind: result.approverKind,
       authoritative: result.authoritative,
+      approvers: result.approvers,
+      requiredApprovals: result.requiredApprovals,
+      governanceProposalId,
       reason: result.reason,
     })
   })
@@ -1949,6 +1991,10 @@ export function mountEvolutionRoutes(
     const entry = ledger.get(id)
     if (!entry) return c.json({ error: 'not found', id }, 404)
     const result = approvalGate.deny(id, identity)
+    coordinator.recordApproval(id, {
+      approved: false,
+      approver: result.approver ?? identity.owner,
+    })
     // record the denial in the ledger (fail-closed verdict)
     try {
       const ev = entry.evidence as Record<string, unknown> | null
@@ -2216,18 +2262,30 @@ export function mountEvolutionRoutes(
       `lineage:${existing.strategyArm}`,
     )
     promoProp.id = existing.proposalId ?? `prop_gen_${existing.id}`
-    const artifact = { targetFile: existing.targetFile, change: existing.patch }
-    approvalGate.requestApproval(
-      promoProp,
-      AutonomyLevels.Suggest,
-      {
-        level: 'high',
-        score: 0.9,
-        reasons: ['recursive baseline promotion requires human approval'],
-      },
-      artifact,
+    const tierMatch = `${existing.summary ?? ''} ${existing.title ?? ''}`.match(
+      /\[model tier: (local|offline|unknown)\]/i,
     )
-    const expectedArtifactDigest = expectedHash ? artifactHash(artifact) : undefined
+    if (tierMatch && !/\[model tier:/i.test(promoProp.cause ?? '')) {
+      promoProp.cause = promoProp.cause ? `${promoProp.cause} ${tierMatch[0]}` : tierMatch[0]
+    }
+    const artifact = { targetFile: existing.targetFile, change: existing.patch }
+    const artifactDigest = artifactHash(artifact)
+    const pendingForPromo = approvalGate
+      .listPending()
+      .find((p) => p.id === promoProp.id && p.artifactHash === artifactDigest)
+    if (!pendingForPromo) {
+      approvalGate.requestApproval(
+        promoProp,
+        AutonomyLevels.Suggest,
+        {
+          level: 'high',
+          score: 0.9,
+          reasons: ['recursive baseline promotion requires human approval'],
+        },
+        artifact,
+      )
+    }
+    const expectedArtifactDigest = expectedHash ? artifactDigest : undefined
     const devUnauth = !deps.resolveOwner && !strictAuth && approver === 'operator'
     const gateDecision = approvalGate.approve(
       promoProp.id,
@@ -2239,6 +2297,21 @@ export function mountEvolutionRoutes(
       expectedArtifactDigest ? { expectedHash: expectedArtifactDigest } : undefined,
     )
     if (!gateDecision.approved) {
+      if (gateDecision.pending) {
+        return c.json(
+          {
+            ok: true,
+            pending: true,
+            approved: false,
+            id,
+            proposalId: promoProp.id,
+            approvers: gateDecision.approvers ?? [],
+            requiredApprovals: gateDecision.requiredApprovals ?? 2,
+            reason: gateDecision.reason ?? 'awaiting second distinct operator approval',
+          },
+          202,
+        )
+      }
       return c.json(
         { ok: false, error: gateDecision.reason ?? 'approval gate rejected promotion', id },
         403,

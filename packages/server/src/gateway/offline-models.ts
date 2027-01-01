@@ -25,6 +25,14 @@ import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:f
 import { homedir } from 'node:os'
 import { basename, delimiter, extname, join, resolve } from 'node:path'
 import { resolveManagedLlamaServerPath } from './runtime-installer.js'
+import {
+  computeGgufRegistryId,
+  defaultLocalModelRegistry,
+  isConfinedToRoots,
+  isOpaqueLocalModelId,
+  type ScannedGgufInput,
+} from './local-model-registry.js'
+import { ALLOWED_GGUF_FILENAME_RE } from './offline-catalog.js'
 
 export type OfflineModelFormat =
   | 'gguf'
@@ -57,6 +65,7 @@ export interface InstalledLocalRuntime {
 }
 
 export interface DetectedOfflineModel {
+  id?: string
   name: string
   format: OfflineModelFormat
   source: OfflineModelSource
@@ -64,6 +73,12 @@ export interface DetectedOfflineModel {
   status: 'on-disk'
   sizeBytes: number | null
   quant?: string
+  architecture?: string
+  contextLength?: number
+  embeddingLength?: number
+  isEmbedding?: boolean
+  hasChatTemplate?: boolean
+  dedupedFromCount?: number
   suggestedRuntime: string
 }
 
@@ -102,6 +117,8 @@ export interface OfflineDetectOptions {
   minSizeBytes?: number
   /** Bypass the short memoization cache (useful in tests or manual refreshes). */
   bypassCache?: boolean
+  /** Force syncing discovered GGUFs into the persistent local model registry. */
+  syncRegistry?: boolean
 }
 
 const RUNTIME_BINS: ReadonlyArray<{ id: string; bin: string }> = [
@@ -378,9 +395,12 @@ function isDirectory(dir: string): boolean {
 function scanModelRoot(
   rootDir: string,
   source: OfflineModelSource,
+  sourceLabel: string,
   out: DetectedOfflineModel[],
+  ggufInputs: ScannedGgufInput[],
   seen: Set<string>,
   minSizeOverride?: number,
+  useRegistryCache = true,
 ): { exists: boolean; modelCount: number } {
   if (!isDirectory(rootDir)) return { exists: false, modelCount: 0 }
   if (out.length >= MAX_MODELS) return { exists: true, modelCount: 0 }
@@ -464,8 +484,11 @@ function scanModelRoot(
       if (!format) continue
 
       let sizeBytes = 0
+      let mtimeMs = 0
       try {
-        sizeBytes = statSync(fullPath).size
+        const st = statSync(fullPath)
+        sizeBytes = st.size
+        mtimeMs = st.mtimeMs
       } catch {
         continue
       }
@@ -478,6 +501,29 @@ function scanModelRoot(
       if (sizeBytes < minBytes) continue
 
       const stem = basename(entry.name, ext)
+      if (format === 'gguf') {
+        const inspected = useRegistryCache
+          ? defaultLocalModelRegistry.inspectFile(fullPath, sizeBytes, mtimeMs, stem)
+          : { fingerprint: `${sizeBytes}:${entry.name.toLowerCase()}`, header: null }
+        const header = inspected.header
+        const family: OfflineModelFamily = header?.family ?? inferFamily(stem)
+        const quant = header?.quant ?? inferQuant(stem)
+        ggufInputs.push({
+          filename: entry.name,
+          stem,
+          resolvedPath: resolve(fullPath),
+          source,
+          sourceLabel,
+          format,
+          sizeBytes,
+          mtimeMs,
+          header,
+          family,
+          quant,
+        })
+        continue
+      }
+
       const key = `${source}:${format}:${stem.toLowerCase()}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -499,11 +545,32 @@ function scanModelRoot(
   return { exists: true, modelCount: out.length - before }
 }
 
-interface ScanRootSpec {
+export interface ScanRootSpec {
   dir: string
   source: OfflineModelSource
   label: string
   origin: 'default' | 'env' | 'config'
+}
+
+/**
+ * Single canonical list of local model scan roots shared by discovery,
+ * the SQLite registry, the downloader, and `LocalModelRunner`.
+ * Labels are always redacted and never expose raw host paths or usernames.
+ */
+export function resolveAllLocalScanRoots(
+  opts: OfflineDetectOptions & { includeOllamaManifests?: boolean } = {},
+): ScanRootSpec[] {
+  const roots = buildScanRoots(opts)
+  const seenDirs = new Set<string>()
+  const deduped: ScanRootSpec[] = []
+  for (const spec of roots) {
+    if (opts.includeOllamaManifests === false && spec.source === 'ollama') continue
+    const norm = resolve(spec.dir)
+    if (seenDirs.has(norm)) continue
+    seenDirs.add(norm)
+    deduped.push({ ...spec, dir: norm })
+  }
+  return deduped
 }
 
 function buildScanRoots(opts: OfflineDetectOptions): ScanRootSpec[] {
@@ -746,40 +813,256 @@ function buildScanRoots(opts: OfflineDetectOptions): ScanRootSpec[] {
   return roots
 }
 
-function scanWithSummary(opts: OfflineDetectOptions = {}): {
+const GGUF_SOURCE_PRIORITY: Record<string, number> = {
+  env: 100,
+  config: 90,
+  home: 80,
+  workspace: 70,
+  llamacpp: 60,
+  lmstudio: 50,
+  huggingface: 40,
+  jan: 30,
+  gpt4all: 20,
+  system: 10,
+}
+
+function scanWithSummary(opts: OfflineDetectOptions = {}, syncRegistry = false): {
   models: DetectedOfflineModel[]
   scanSources: OfflineScanSourceSummary[]
+  ggufInputs: ScannedGgufInput[]
 } {
-  const roots = buildScanRoots(opts)
+  const roots = resolveAllLocalScanRoots(opts)
   const models: DetectedOfflineModel[] = []
+  const ggufInputs: ScannedGgufInput[] = []
   const scanSources: OfflineScanSourceSummary[] = []
   const seen = new Set<string>()
-  const visitedDirs = new Set<string>()
+  const countBySourceLabel = new Map<string, number>()
 
   for (const spec of roots) {
-    if (visitedDirs.has(spec.dir)) continue
-    visitedDirs.add(spec.dir)
+    const beforeGguf = ggufInputs.length
     const { exists, modelCount } = scanModelRoot(
       spec.dir,
       spec.source,
+      spec.label,
       models,
+      ggufInputs,
       seen,
       opts.minSizeBytes,
+      true,
     )
+    const ggufAdded = ggufInputs.length - beforeGguf
+    countBySourceLabel.set(spec.label, modelCount + ggufAdded)
     scanSources.push({
       source: spec.source,
       label: spec.label,
       origin: spec.origin,
       exists,
-      modelCount,
+      modelCount: modelCount + ggufAdded,
     })
   }
-  return { models, scanSources }
+
+  if (syncRegistry) {
+    const synced = defaultLocalModelRegistry.syncFromScan(ggufInputs)
+    for (const entry of synced) {
+      models.push({
+        id: entry.id,
+        name: entry.stem,
+        format: 'gguf',
+        source: entry.source as OfflineModelSource,
+        family: entry.family,
+        status: 'on-disk',
+        sizeBytes: entry.sizeBytes,
+        ...(entry.quant ? { quant: entry.quant } : {}),
+        ...(entry.architecture ? { architecture: entry.architecture } : {}),
+        ...(entry.contextLength !== null ? { contextLength: entry.contextLength } : {}),
+        ...(entry.embeddingLength !== null ? { embeddingLength: entry.embeddingLength } : {}),
+        isEmbedding: entry.isEmbedding,
+        hasChatTemplate: entry.hasChatTemplate,
+        ...(entry.dedupedFromCount > 1 ? { dedupedFromCount: entry.dedupedFromCount } : {}),
+        suggestedRuntime: suggestRuntime('gguf', entry.source as OfflineModelSource),
+      })
+    }
+  } else {
+    // Deduplicate across roots using content fingerprint without mutating global registry
+    const dedupedGguf = new Map<string, { input: ScannedGgufInput; id: string; count: number }>()
+    for (const item of ggufInputs) {
+      const inspected = defaultLocalModelRegistry.inspectFile(
+        item.resolvedPath,
+        item.sizeBytes,
+        item.mtimeMs,
+        item.stem,
+      )
+      const id = computeGgufRegistryId(inspected.fingerprint, item.sizeBytes, item.stem)
+      const existing = dedupedGguf.get(id)
+      if (!existing) {
+        dedupedGguf.set(id, { input: item, id, count: 1 })
+      } else {
+        existing.count += 1
+        const newRank = GGUF_SOURCE_PRIORITY[item.source] ?? 0
+        const oldRank = GGUF_SOURCE_PRIORITY[existing.input.source] ?? 0
+        if (
+          newRank > oldRank ||
+          (newRank === oldRank && item.resolvedPath.length < existing.input.resolvedPath.length)
+        ) {
+          existing.input = item
+        }
+      }
+    }
+    for (const { input, id, count } of dedupedGguf.values()) {
+      const header = input.header
+      models.push({
+        id,
+        name: input.stem,
+        format: 'gguf',
+        source: input.source as OfflineModelSource,
+        family: header?.family ?? input.family,
+        status: 'on-disk',
+        sizeBytes: input.sizeBytes,
+        ...(input.quant ? { quant: input.quant } : {}),
+        ...(header?.architecture ? { architecture: header.architecture } : {}),
+        ...(header?.contextLength ? { contextLength: header.contextLength } : {}),
+        ...(header?.embeddingLength ? { embeddingLength: header.embeddingLength } : {}),
+        isEmbedding: Boolean(header?.isEmbedding || input.family === 'embed'),
+        hasChatTemplate: Boolean(header?.hasChatTemplate),
+        ...(count > 1 ? { dedupedFromCount: count } : {}),
+        suggestedRuntime: suggestRuntime('gguf', input.source as OfflineModelSource),
+      })
+    }
+  }
+
+  return { models: models.slice(0, MAX_MODELS), scanSources, ggufInputs }
+}
+
+/**
+ * Safely resolve a local `.gguf` model identifier (opaque `lm_...` ID,
+ * filename, bare stem, or `llama-server/<file>`) across all canonical scan
+ * roots, including nested subdirectories (LM Studio, Jan, HF, etc.).
+ * Enforces symlink rejection and strict root-prefix confinement.
+ */
+export function resolveLocalGgufPath(
+  identifier: string,
+  opts: OfflineDetectOptions = {},
+): { path: string; label: string; sizeBytes: number; id?: string } | null {
+  const raw = identifier.trim()
+  if (!raw) return null
+  const slash = raw.indexOf('/')
+  const bare =
+    slash > 0 && /^(llama-server|llama-embed|mlx-lm)$/i.test(raw.slice(0, slash).trim())
+      ? raw.slice(slash + 1).trim()
+      : raw
+
+  const isOpaque = isOpaqueLocalModelId(bare)
+  if (!isOpaque) {
+    const withExt = bare.toLowerCase().endsWith('.gguf') ? bare : `${bare}.gguf`
+    if (!ALLOWED_GGUF_FILENAME_RE.test(withExt)) return null
+  }
+
+  const roots = resolveAllLocalScanRoots({ ...opts, includeOllamaManifests: false })
+  const allowedDirs = roots.map((r) => r.dir)
+
+  // 1. Check persisted/in-memory registry first (confined to active scan roots)
+  const fromRegistry = defaultLocalModelRegistry.resolveConfinedPath(bare, allowedDirs)
+  if (fromRegistry) {
+    try {
+      const st = statSync(fromRegistry)
+      const matchedRoot = roots.find((r) => isConfinedToRoots(fromRegistry, [r.dir]))
+      const entry = defaultLocalModelRegistry.find(bare)
+      return {
+        path: fromRegistry,
+        label: matchedRoot?.label ?? entry?.sourceLabel ?? '~/models',
+        sizeBytes: st.size,
+        id: entry?.id,
+      }
+    } catch {
+      // Fall through to live scan if file disappeared
+    }
+  }
+
+  const targetLower = bare.toLowerCase()
+  const targetWithExtLower = targetLower.endsWith('.gguf') ? targetLower : `${targetLower}.gguf`
+  const targetStemLower = targetLower.replace(/\.gguf$/i, '')
+
+  // 2. Bounded safe recursive scan across all canonical roots
+  for (const spec of roots) {
+    if (!isDirectory(spec.dir)) continue
+    let visited = 0
+    const walk = (dir: string, depth: number): { path: string; sizeBytes: number } | null => {
+      if (depth > MAX_DEPTH || visited >= MAX_ENTRIES_PER_ROOT) return null
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return null
+      }
+      for (const entry of entries) {
+        if (visited >= MAX_ENTRIES_PER_ROOT) return null
+        visited++
+        if (entry.isSymbolicLink()) continue
+        const fullPath = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          const found = walk(fullPath, depth + 1)
+          if (found) return found
+          continue
+        }
+        if (!entry.isFile()) continue
+        if (extname(entry.name).toLowerCase() !== '.gguf') continue
+        const nameLower = entry.name.toLowerCase()
+        const stemLower = basename(entry.name, '.gguf').toLowerCase()
+        if (!isOpaque) {
+          if (nameLower !== targetWithExtLower && stemLower !== targetStemLower) continue
+        }
+        if (!isConfinedToRoots(fullPath, [spec.dir])) continue
+        try {
+          const st = statSync(fullPath)
+          if (st.size <= 0) continue
+          if (isOpaque) {
+            const inspected = defaultLocalModelRegistry.inspectFile(
+              fullPath,
+              st.size,
+              st.mtimeMs,
+              stemLower,
+            )
+            if (computeGgufRegistryId(inspected.fingerprint, st.size, stemLower).toLowerCase() !== targetLower) {
+              continue
+            }
+          }
+          return { path: resolve(fullPath), sizeBytes: st.size }
+        } catch {
+          continue
+        }
+      }
+      return null
+    }
+
+    const found = walk(spec.dir, 0)
+    if (found) {
+      const regEntry = defaultLocalModelRegistry.registerFile({
+        filename: basename(found.path),
+        stem: basename(found.path, '.gguf'),
+        resolvedPath: found.path,
+        source: spec.source,
+        sourceLabel: spec.label,
+        format: 'gguf',
+        sizeBytes: found.sizeBytes,
+        mtimeMs: statSync(found.path).mtimeMs,
+        family: inferFamily(basename(found.path, '.gguf')),
+        quant: inferQuant(basename(found.path, '.gguf')),
+      })
+      return {
+        path: found.path,
+        label: spec.label,
+        sizeBytes: found.sizeBytes,
+        id: regEntry?.id,
+      }
+    }
+  }
+
+  return null
 }
 
 /** Scan bounded local directories for offline model files without reading weight bytes. */
 export function scanOfflineModelFiles(opts: OfflineDetectOptions = {}): DetectedOfflineModel[] {
-  return scanWithSummary(opts).models
+  return scanWithSummary(opts, Boolean(opts.syncRegistry)).models
 }
 
 let cachedInventory: { value: OfflineInventory; expiresAt: number } | null = null
@@ -798,7 +1081,8 @@ export function detectOfflineModels(opts: OfflineDetectOptions = {}): OfflineInv
   if (!isCustomScan && !opts.bypassCache && cachedInventory && Date.now() < cachedInventory.expiresAt) {
     return cachedInventory.value
   }
-  const { models, scanSources } = scanWithSummary(opts)
+  const shouldSyncRegistry = opts.syncRegistry ?? !isCustomScan
+  const { models, scanSources } = scanWithSummary(opts, shouldSyncRegistry)
   const value: OfflineInventory = {
     installedRuntimes: detectLocalRuntimes(opts.env ?? process.env, {
       platform: opts.platform,

@@ -21,4 +21,12 @@ describe('model-tier gate', () => {
     g.requestApproval(P('c1', 'plain'), 0, LOW)
     expect(g.listPending().find((x) => x.id === 'c1')?.requiredApprovals ?? 1).toBe(1)
   })
+  it('avoids 2-person deadlock when explicit operators allowlist has a single operator', () => {
+    const g = new ApprovalGate({ operators: ['solo'] })
+    const r = g.requestApproval(P('s1', 'x [model tier: local]'), 0, LOW)
+    expect(r.pending).toBe(true)
+    expect(g.listPending().find((x) => x.id === 's1')?.requiredApprovals ?? 1).toBe(1)
+    const decided = g.approve('s1', { owner: 'solo', authenticated: true, role: 'operator' })
+    expect(decided.approved).toBe(true)
+  })
 })

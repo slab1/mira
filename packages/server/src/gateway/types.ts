@@ -97,7 +97,14 @@ export interface Gateway {
     maxTokens?: number
     sessionID?: string
     disableThinking?: boolean
-  }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }>
+  }): Promise<{
+    text: string
+    inputTokens?: number
+    outputTokens?: number
+    model?: string
+    provider?: string
+    baseURL?: string
+  }>
   summarize(
     messages: GatewayMessage[],
     smallModel?: string,

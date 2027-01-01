@@ -610,8 +610,10 @@ describe('HTTP routes expose bundles & coordinated offline task endpoint', () =>
 
     const prevRuntimeDir = process.env.MIRA_RUNTIME_DIR
     const prevPath = process.env.PATH
+    const prevDisableProbe = process.env.MIRA_DISABLE_LOCAL_PROBE
     process.env.MIRA_RUNTIME_DIR = join(tmpdir(), `mira-no-rt-${Date.now()}`)
     process.env.PATH = ''
+    process.env.MIRA_DISABLE_LOCAL_PROBE = '1'
     try {
       const cfg = { model: 'auto', permission: {}, mcp: {}, provider: {} }
       const providerReg = new ProviderRegistry({})
@@ -630,6 +632,8 @@ describe('HTTP routes expose bundles & coordinated offline task endpoint', () =>
       else process.env.MIRA_RUNTIME_DIR = prevRuntimeDir
       if (prevPath === undefined) delete process.env.PATH
       else process.env.PATH = prevPath
+      if (prevDisableProbe === undefined) delete process.env.MIRA_DISABLE_LOCAL_PROBE
+      else process.env.MIRA_DISABLE_LOCAL_PROBE = prevDisableProbe
     }
   })
 })

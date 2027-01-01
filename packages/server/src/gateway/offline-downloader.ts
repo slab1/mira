@@ -27,7 +27,7 @@ import {
   unlinkSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { resolve, sep } from 'node:path'
+import { basename, extname, resolve, sep } from 'node:path'
 import type { MiraDB } from '../storage/db.js'
 import type { MiraConfig } from '../types/index.js'
 import { CAPABILITY_SLOTS, type CapabilitySlot, type CapabilitySlotPolicy } from './capabilities.js'
@@ -41,7 +41,8 @@ import {
   type OfflineCatalogEntry,
 } from './offline-catalog.js'
 import { isLocalBaseUrl, clearModelsCache } from './models.js'
-import { resetOfflineModelCache } from './offline-models.js'
+import { resetOfflineModelCache, resolveLocalGgufPath } from './offline-models.js'
+import { defaultLocalModelRegistry } from './local-model-registry.js'
 import { resetCapabilitiesCache } from './capabilities.js'
 
 export type OfflineDownloadMethod = 'auto' | 'ollama' | 'gguf'
@@ -296,6 +297,15 @@ export class OfflineModelDownloader {
       } catch {
         // missing or disallowed in this directory; continue searching
       }
+    }
+    const nested = resolveLocalGgufPath(fileName, {
+      env: this.env(),
+      homeDir: this.home(),
+      extraDirs: this.configuredModelDirs(),
+      cwd: this.deps.cwd,
+    })
+    if (nested) {
+      return { path: nested.path, label: nested.label, sizeBytes: nested.sizeBytes }
     }
     return null
   }
@@ -900,6 +910,30 @@ export class OfflineModelDownloader {
 
     assertNotSymlinkIfExists(finalPath)
     renameSync(partPath, finalPath)
+    try {
+      const st = lstatSync(finalPath)
+      const registered = defaultLocalModelRegistry.registerFile({
+        filename: basename(finalPath),
+        stem: basename(finalPath, extname(finalPath)),
+        resolvedPath: finalPath,
+        source: 'home',
+        sourceLabel: resolveModelsDownloadDir(
+          this.env(),
+          this.home(),
+          this.configuredModelDirs(),
+          this.deps.cwd,
+        ).label,
+        format: 'gguf',
+        sizeBytes: st.size,
+        mtimeMs: st.mtimeMs,
+        family: entry.family === 'code' ? 'chat' : entry.family,
+        quant: entry.quant,
+        sha256: actualSha,
+      })
+      if (registered) {
+        defaultLocalModelRegistry.recordVerifiedSha256(finalPath, actualSha)
+      }
+    } catch {}
   }
 
   async deleteModel(opts: {

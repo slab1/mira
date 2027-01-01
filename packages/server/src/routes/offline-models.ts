@@ -28,6 +28,7 @@ import {
   normalizeModelDirPath,
   resetOfflineModelCache,
 } from '../gateway/offline-models.js'
+import { defaultLocalModelRegistry } from '../gateway/local-model-registry.js'
 import {
   buildCatalogStatusList,
   findCatalogEntry,
@@ -63,6 +64,7 @@ import {
   defaultRuntimeInstaller,
   type ManagedRuntimeInstaller,
 } from '../gateway/runtime-installer.js'
+import { startConfiguredLocalRunners } from '../gateway/runtime-bootstrap.js'
 
 export type OfflineModelRoutesOpts = AdminGateDeps & {
   db?: MiraDB
@@ -109,6 +111,7 @@ export function mountOfflineModelRoutes(
   if (!opts?.downloader && opts?.db?.sqlite) {
     try {
       jobStore = createSqliteOfflineDownloadJobStore(opts.db)
+      defaultLocalModelRegistry.attachDatabase(opts.db)
     } catch {
       jobStore = undefined
     }
@@ -158,6 +161,7 @@ export function mountOfflineModelRoutes(
       catalog,
       bundles: OFFLINE_MICRO_BUNDLES,
       onDiskModels: inventory.onDiskModels,
+      registeredModels: defaultLocalModelRegistry.listPublic(),
       installedRuntimes: inventory.installedRuntimes,
       scanSources: inventory.scanSources ?? [],
       runner: primaryRunner,
@@ -733,6 +737,17 @@ export function mountOfflineModelRoutes(
     if (denied) return denied
     try {
       const { status, job } = runtimeInstaller.startInstall()
+      if (!opts?.runtimeInstaller && process.env.MIRA_AUTO_START_LOCAL_RUNNER !== '0') {
+        void runtimeInstaller.waitForIdle().then(async () => {
+          if (runtimeInstaller.getStatus().installed) {
+            await startConfiguredLocalRunners({
+              config: getConfig(cwd) as MiraConfig,
+              cwd,
+              dualRunner,
+            }).catch(() => {})
+          }
+        })
+      }
       return c.json({ ok: true, runtime: status, job }, 202)
     } catch (err) {
       return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)

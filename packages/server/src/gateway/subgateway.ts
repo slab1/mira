@@ -657,6 +657,8 @@ export class Subgateway implements Gateway {
     }
 
     let lastError: ProviderError | Error | null = null
+    let lastErrorCand: (typeof candidates)[number] | undefined
+    let firstLocalConnError: { err: Error; cand: (typeof candidates)[number] } | null = null
     const recordedFailureProviders = new Set<string>()
     for (const cand of candidates) {
       // Charge the per-provider token bucket once per candidate we actually try.
@@ -670,6 +672,7 @@ export class Subgateway implements Gateway {
           status: 429,
           retryable: true,
         })
+        lastErrorCand = cand
         // fall through to the next candidate rather than failing outright
         continue
       }
@@ -692,6 +695,7 @@ export class Subgateway implements Gateway {
             provider: cand.providerKey,
             lane: this.lane,
           })
+          lastErrorCand = cand
           candidateFailed = true
           continue
         }
@@ -841,7 +845,9 @@ export class Subgateway implements Gateway {
               })()
             const isRotatable = KeyRing.isRotatableError(status, msg)
             const cls = classifyError(status ?? 0, msg)
-            const retryable = err.retryable ?? cls === 'retryable'
+            const isLocalConnRefused =
+              allowKeylessLocal && /ECONNREFUSED|connection refused/i.test(msg)
+            const retryable = isLocalConnRefused ? false : (err.retryable ?? cls === 'retryable')
 
             const hasNextKey = keysToTry.indexOf(key) < keysToTry.length - 1
             const isRateLimit = status === 429 || /\b429\b|rate.?limit/i.test(msg)
@@ -861,6 +867,7 @@ export class Subgateway implements Gateway {
                 lane: this.lane,
                 status,
               })
+              lastErrorCand = cand
               keyExhausted = true
               break
             }
@@ -876,6 +883,10 @@ export class Subgateway implements Gateway {
                       status,
                     })
                   : (e as Error)
+              lastErrorCand = cand
+              if (isLocalConnRefused && !firstLocalConnError) {
+                firstLocalConnError = { err: lastError, cand }
+              }
               keyExhausted = true
               break
             }
@@ -1031,10 +1042,57 @@ export class Subgateway implements Gateway {
       })
     }
     if (lastError) {
+      const lastIsLocalConnRefused =
+        lastErrorCand &&
+        isTrustedLocalProviderEndpoint(lastErrorCand.providerKey, lastErrorCand.baseURL, lastErrorCand.kind) &&
+        /ECONNREFUSED|connection refused/i.test(lastError.message)
+      const primaryCand = candidates[0]
+      const secondaryCand =
+        firstLocalConnError &&
+        lastIsLocalConnRefused &&
+        lastErrorCand &&
+        lastErrorCand.providerKey !== firstLocalConnError.cand.providerKey
+          ? lastErrorCand
+          : undefined
+      const failingCand =
+        firstLocalConnError && lastIsLocalConnRefused ? firstLocalConnError.cand : (lastErrorCand ?? primaryCand)
+      const effectiveError =
+        firstLocalConnError && lastIsLocalConnRefused ? firstLocalConnError.err : lastError
+      const isLocalConnRefused =
+        failingCand &&
+        isTrustedLocalProviderEndpoint(failingCand.providerKey, failingCand.baseURL, failingCand.kind) &&
+        /ECONNREFUSED|connection refused/i.test(effectiveError.message)
+      if (isLocalConnRefused && failingCand) {
+        const targetLabel =
+          failingCand.providerKey === 'instinct'
+            ? `Ollama for "${opts.model}"`
+            : failingCand.providerKey === 'colibri'
+              ? `Colibri`
+              : failingCand.providerKey
+        const fallbackNote = secondaryCand
+          ? ` (fallback "${secondaryCand.providerKey}/${secondaryCand.modelID}" at ${secondaryCand.baseURL} also unreachable)`
+          : primaryCand && primaryCand.providerKey !== failingCand.providerKey
+            ? ` (after "${primaryCand.providerKey}/${primaryCand.modelID}" at ${primaryCand.baseURL} also failed)`
+            : ''
+        const remediation =
+          failingCand.providerKey === 'instinct' || failingCand.baseURL.includes(':11434')
+            ? `Start Ollama on ${failingCand.baseURL} (and ensure "${failingCand.modelID}" is pulled), or switch to a configured cloud model or offline/mira-local.`
+            : failingCand.providerKey === 'colibri' || failingCand.baseURL.includes(':8088')
+              ? `Start Colibri on ${failingCand.baseURL}, or switch to a configured cloud model or offline/mira-local.`
+              : `Start the local server for "${failingCand.providerKey}" at ${failingCand.baseURL}, or switch to a configured cloud model or offline/mira-local.`
+        throw new SubgatewayError({
+          message: `Could not connect to local provider ${targetLabel} at ${failingCand.baseURL}${fallbackNote} (lane ${this.lane}): ${effectiveError.message}. ${remediation}`,
+          code: 'PROVIDER_ERROR',
+          provider: failingCand.providerKey,
+          lane: this.lane,
+          remediation,
+          retryable: false,
+        })
+      }
       throw new SubgatewayError({
         message: `Gateway stream failed for ${opts.model} lane ${this.lane}: ${lastError.message}`,
         code: 'PROVIDER_ERROR',
-        provider: candidates[0]?.providerKey,
+        provider: failingCand?.providerKey,
         lane: this.lane,
         remediation: lastError.message,
       })
@@ -1056,7 +1114,14 @@ export class Subgateway implements Gateway {
     /** Optional — enables per-session cost tracking, matching stream(). */
     sessionID?: string
     disableThinking?: boolean
-  }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }> {
+  }): Promise<{
+    text: string
+    inputTokens?: number
+    outputTokens?: number
+    model?: string
+    provider?: string
+    baseURL?: string
+  }> {
     this.checkCircuit()
     this.checkRateLimit()
     const t0 = Date.now()
@@ -1285,6 +1350,9 @@ export class Subgateway implements Gateway {
               text,
               inputTokens: data.usage?.prompt_tokens,
               outputTokens: data.usage?.completion_tokens,
+              model: `${resolved.providerKey}/${resolved.modelID}`,
+              provider: resolved.providerKey,
+              baseURL: resolved.baseURL,
             }
           } finally {
             clearTimeout(timer)

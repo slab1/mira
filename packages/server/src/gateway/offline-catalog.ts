@@ -16,7 +16,7 @@ import { homedir, freemem, totalmem } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import type { CapabilitySlot } from './capabilities.js'
 import type { DiscoveredLocalProvider } from './models.js'
-import type { DetectedOfflineModel } from './offline-models.js'
+import { resolveAllLocalScanRoots, type DetectedOfflineModel } from './offline-models.js'
 
 export interface OfflineCatalogEntry {
   id: string
@@ -659,46 +659,13 @@ export function resolveModelsSearchDirs(
   extraDirs?: readonly string[],
   cwd?: string,
 ): Array<{ dir: string; label: string }> {
-  const out: Array<{ dir: string; label: string }> = []
-  const seen = new Set<string>()
-  const add = (raw: string | undefined, label: string, base?: string) => {
-    if (!raw) return
-    const normalized = expandConfiguredDir(raw, homeDir, base)
-    if (!normalized || seen.has(normalized)) return
-    seen.add(normalized)
-    out.push({ dir: normalized, label })
-  }
-
-  const singleEnv = (env.MIRA_MODELS_DIR ?? '').trim()
-  if (singleEnv) {
-    const parts = singleEnv.split(delimiter).map((p) => p.trim()).filter(Boolean)
-    parts.forEach((p, idx) =>
-      add(p, parts.length === 1 ? 'MIRA_MODELS_DIR' : `MIRA_MODELS_DIR[${idx + 1}]`, cwd),
-    )
-  }
-
-  const multiEnv = (env.MIRA_MODELS_DIRS ?? '').trim()
-  if (multiEnv) {
-    const parts = multiEnv.split(delimiter).map((p) => p.trim()).filter(Boolean)
-    parts.forEach((p, idx) => add(p, `MIRA_MODELS_DIRS[${idx + 1}]`, cwd))
-  }
-
-  if (extraDirs && extraDirs.length > 0) {
-    extraDirs.slice(0, 20).forEach((p, idx) => add(p, `custom[${idx + 1}]`, cwd))
-  }
-
-  if (cwd) {
-    add(join(cwd, 'models'), './models')
-  }
-  add(join(homeDir, 'models'), '~/models')
-  add(join(homeDir, '.local', 'share', 'models'), '~/.local/share/models')
-  add(join(homeDir, '.cache', 'llama.cpp'), '~/.cache/llama.cpp')
-  const llamaCache = (env.LLAMA_CACHE ?? '').trim()
-  if (llamaCache) {
-    add(llamaCache, 'LLAMA_CACHE', cwd)
-  }
-
-  return out
+  return resolveAllLocalScanRoots({
+    env,
+    homeDir,
+    extraDirs,
+    cwd,
+    includeOllamaManifests: false,
+  }).map((spec) => ({ dir: spec.dir, label: spec.label }))
 }
 
 function probeFreeDiskBytes(targetDir: string): number | null {

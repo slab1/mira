@@ -2277,7 +2277,11 @@ export class SessionPrompt {
       }
       // Enforce local provider credential check for explicit model selection or synced session model
       const hasLiveGateway = Boolean(getRegistry(this.deps.gateway) || getRouter(this.deps.gateway))
-      const requestedOffline = isOfflineLocalModel(modelOverride) || isOfflineLocalModel(model)
+      const sessionIsOffline =
+        (session.provider ?? '').toLowerCase() === 'offline' &&
+        (!modelOverride || modelOverride === session.model)
+      const requestedOffline =
+        isOfflineLocalModel(modelOverride) || isOfflineLocalModel(model) || sessionIsOffline
       const streamSlot =
         effectiveAgent && /architect|plan|reason|security/i.test(effectiveAgent)
           ? ('reasoning' as const)
