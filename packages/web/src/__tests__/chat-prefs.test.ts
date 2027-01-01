@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -65,10 +64,9 @@ describe('chatPrefs store & helpers', () => {
     removePromptHistory('first prompt')
     expect(crossSessionPromptHistory()).toEqual(['second prompt'])
 
-    expect(mergePromptHistory(['session latest', 'second prompt'], crossSessionPromptHistory())).toEqual([
-      'session latest',
-      'second prompt',
-    ])
+    expect(
+      mergePromptHistory(['session latest', 'second prompt'], crossSessionPromptHistory()),
+    ).toEqual(['session latest', 'second prompt'])
   })
 
   test('fuzzyMatchHistory ranks exact substring, multi-token, and subsequence matches', () => {
@@ -104,9 +102,11 @@ describe('chatPrefs store & helpers', () => {
     expect(classifyModelThinking('deepseek/deepseek-r1', [])).toBe('native')
     expect(classifyModelThinking('custom/my-chat-model', [])).toBe('auto')
     expect(classifyModelThinking('openai/o3-mini', ['o3-mini'])).toBe('fallback')
-    expect(classifyModelThinking('provider/custom-cloud-model', ['https://api.test::custom-cloud-model'])).toBe(
-      'fallback',
-    )
+    expect(
+      classifyModelThinking('provider/custom-cloud-model', [
+        'https://api.test::custom-cloud-model',
+      ]),
+    ).toBe('fallback')
   })
 
   test('formatThinkingDuration formats sub-10s, seconds, and minutes cleanly', () => {
