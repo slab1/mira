@@ -19,7 +19,9 @@ import {
   createInlineReasoningSplitter,
   isUnsupportedKwargs400,
   markChatTemplateKwargsRejected,
+  markReasoningEffortRejected,
   shouldSendDisableThinking,
+  shouldSendReasoningEffort,
   type SplitReasoningPiece,
 } from './thinking.js'
 
@@ -238,7 +240,10 @@ export async function liveOpenAIStream(ctx: {
   })
   if (sendKwargs) {
     body.chat_template_kwargs = { enable_thinking: false }
-  } else if (opts.reasoningEffort && !allowKeylessLocal) {
+  } else if (
+    opts.reasoningEffort &&
+    shouldSendReasoningEffort({ baseURL, modelID, allowKeylessLocal })
+  ) {
     body.reasoning_effort = opts.reasoningEffort
   }
 
@@ -280,12 +285,26 @@ export async function liveOpenAIStream(ctx: {
   let preReadErrText: string | null = null
   try {
     res = await doFetch(body)
-    if (!res.ok && res.status === 400 && sendKwargs) {
+    if (!res.ok && res.status === 400 && (sendKwargs || body.reasoning_effort)) {
       preReadErrText = await res.text()
-      if (isUnsupportedKwargs400(res.status, preReadErrText)) {
+      if (sendKwargs && isUnsupportedKwargs400(res.status, preReadErrText)) {
         markChatTemplateKwargsRejected(baseURL, modelID)
         const retryBody: ChatCompletionRequest = { ...body }
         delete retryBody.chat_template_kwargs
+        preReadErrText = null
+        res = await doFetch(retryBody)
+      } else if (
+        body.reasoning_effort &&
+        !/exceed_context_size_error|exceeds the available context size|context length|maximum context/i.test(
+          preReadErrText,
+        ) &&
+        /reasoning_effort|(?:unknown|unrecognized|unsupported|invalid|unexpected)\s+(?:parameter|argument|field|keyword|property|input)|extra\s+inputs?\s+(?:are|is)\s+not\s+permitted/i.test(
+          preReadErrText,
+        )
+      ) {
+        markReasoningEffortRejected(baseURL, modelID)
+        const retryBody: ChatCompletionRequest = { ...body }
+        delete retryBody.reasoning_effort
         preReadErrText = null
         res = await doFetch(retryBody)
       }

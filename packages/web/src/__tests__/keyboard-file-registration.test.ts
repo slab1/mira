@@ -115,4 +115,19 @@ describe('Keyboard file & project registration', () => {
     const titleAttrs = modelBtnMatch?.[0].match(/\btitle=/g) ?? []
     expect(titleAttrs).toHaveLength(1)
   })
+
+  test('PromptInput submits on Cmd/Ctrl+Enter, keeps bare Enter as newline, supports promptHistory recall and Think selector', () => {
+    const promptSrc = readFileSync(join(COMP_DIR, 'PromptInput.tsx'), 'utf-8')
+    expect(promptSrc).toContain("(e.metaKey || e.ctrlKey) && e.key === 'Enter'")
+    expect(promptSrc).toContain('data-slot="prompt-thinking"')
+    expect(promptSrc).toContain('data-slot="prompt-last"')
+    expect(promptSrc).toContain('props.promptHistory')
+    expect(promptSrc).toContain('onReasoningEffortChange')
+    expect(promptSrc).toContain('Send ⌘↵')
+
+    const chatSrc = readFileSync(join(COMP_DIR, 'ChatView.tsx'), 'utf-8')
+    expect(chatSrc).toContain("mira.reasoningEffort")
+    expect(chatSrc).toContain('promptHistory={promptHistory()}')
+    expect(chatSrc).toContain('reasoningEffort: reasoningEffort()')
+  })
 })

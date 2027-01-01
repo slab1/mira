@@ -2477,6 +2477,13 @@ export const api = {
         models: Array<{ id: string; name: string; context: number }>
       }>
     }>('/providers/local'),
+  /** Models whose endpoint rejected reasoning_effort or chat_template_kwargs (cached server-side). */
+  getThinkingStatus: () =>
+    req<{
+      ok: boolean
+      rejectedReasoningEffort: string[]
+      rejectedChatTemplateKwargs: string[]
+    }>('/providers/thinking-status'),
   /** Lane + provider health: GET /gateway/health (canonical) + aliases /provider/health, /providers/health */
   getGatewayHealth: () =>
     req<{
@@ -3209,6 +3216,7 @@ export const api = {
       playbookId?: string
       preflightAnswers?: Record<string, string>
       hitlConfirmed?: boolean
+      reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
       onChunk: (chunk: string) => void
       onEvent?: (event: { type: string; payload: JsonValue }) => void
       onStreamId?: (streamId: string) => void
@@ -3232,6 +3240,7 @@ export const api = {
       ...(opts.playbookId ? { playbookId: opts.playbookId } : {}),
       ...(opts.preflightAnswers ? { preflightAnswers: opts.preflightAnswers } : {}),
       ...(opts.hitlConfirmed !== undefined ? { hitlConfirmed: opts.hitlConfirmed } : {}),
+      ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
     })
 
     const sendPromptPost = async () => {

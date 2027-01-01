@@ -12,6 +12,7 @@ import { toast } from './Toast'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { Icon } from './Icon'
 import type { IconName } from './iconNames'
+import { sendKeyMode, setSendKeyMode, type SendKeyMode } from '../stores/chatPrefs'
 
 // ── ModelSelector ────────────────────────────────────────────────────
 
@@ -2212,6 +2213,56 @@ export function SettingsPanel(props: {
                             prefers-color-scheme
                           </code>
                           . Stored in localStorage.
+                        </span>
+                      </div>
+                      <div class="settings-field" style={{ 'margin-top': '10px' }}>
+                        <span id="settings-send-key-label" class="settings-label">
+                          Chat composer send key
+                        </span>
+                        <div
+                          role="radiogroup"
+                          aria-labelledby="settings-send-key-label"
+                          data-slot="settings-send-key"
+                          style={{ display: 'flex', gap: '6px' }}
+                        >
+                          <For
+                            each={[
+                              { id: 'newline' as SendKeyMode, label: '↵ Enter = newline (⌘↵ sends)' },
+                              { id: 'send' as SendKeyMode, label: '↵ Enter = send (⇧↵ newline)' },
+                            ]}
+                          >
+                            {(choice) => (
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={sendKeyMode() === choice.id ? 'true' : 'false'}
+                                onClick={() => setSendKeyMode(choice.id)}
+                                style={{
+                                  flex: '1',
+                                  padding: '8px 10px',
+                                  'border-radius': 'var(--r-md)',
+                                  border:
+                                    sendKeyMode() === choice.id
+                                      ? '1px solid var(--accent-border)'
+                                      : '1px solid var(--border)',
+                                  background:
+                                    sendKeyMode() === choice.id
+                                      ? 'var(--accent-soft)'
+                                      : 'var(--bg-app)',
+                                  color:
+                                    sendKeyMode() === choice.id ? 'var(--fg)' : 'var(--fg-muted)',
+                                  'font-size': 'var(--fs-sm)',
+                                  'font-weight': sendKeyMode() === choice.id ? '600' : '500',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {choice.label}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                        <span class="settings-hint">
+                          Applies immediately across all chats and is stored in localStorage.
                         </span>
                       </div>
                     </div>

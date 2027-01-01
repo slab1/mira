@@ -1926,6 +1926,7 @@ export function createAppStore(
       playbookId?: string
       preflightAnswers?: Record<string, string>
       hitlConfirmed?: boolean
+      reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
       _recreatedSession?: boolean
     },
   ) {
@@ -2058,6 +2059,7 @@ export function createAppStore(
         ...(opts?.playbookId ? { playbookId: opts.playbookId } : {}),
         ...(opts?.preflightAnswers ? { preflightAnswers: opts.preflightAnswers } : {}),
         ...(opts?.hitlConfirmed !== undefined ? { hitlConfirmed: opts.hitlConfirmed } : {}),
+        ...(opts?.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
         signal: controller.signal,
         ...createStreamHandlers(sessionId, stream),
       })
@@ -2104,6 +2106,7 @@ export function createAppStore(
                 playbookId: opts?.playbookId,
                 preflightAnswers: opts?.preflightAnswers,
                 hitlConfirmed: opts?.hitlConfirmed,
+                reasoningEffort: opts?.reasoningEffort,
                 _recreatedSession: true,
               },
             )

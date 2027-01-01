@@ -219,6 +219,11 @@ export function mountSessionExtrasRoutes(
           ? (rawBody.preflightAnswers as Record<string, string>)
           : undefined
       const hitlConfirmed = typeof rawBody.hitlConfirmed === 'boolean' ? rawBody.hitlConfirmed : undefined
+      const rawEffort = typeof rawBody.reasoningEffort === 'string' ? rawBody.reasoningEffort.trim().toLowerCase() : ''
+      const reasoningEffort =
+        rawEffort === 'none' || rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high'
+          ? rawEffort
+          : undefined
       return await prompt.streamResponse(id, cleanText, model as string | undefined, {
         maxSteps: maxSteps as number | undefined,
         agent: (agent as string | undefined) ?? undefined,
@@ -230,6 +235,7 @@ export function mountSessionExtrasRoutes(
         playbookId,
         preflightAnswers,
         hitlConfirmed,
+        reasoningEffort,
       })
     } catch (err) {
       if (err instanceof IdempotencyConflictError) {

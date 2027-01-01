@@ -806,4 +806,82 @@ describe('inline <think>/<reasoning> extraction & disableThinking control', () =
     expect(stripExplicitReasoning('<think>internal only</think>')).toBe('')
     expect(stripExplicitReasoning('<think>plan</think>Final answer')).toBe('Final answer')
   })
+
+  test('forwards reasoning_effort on cloud endpoints and retries once without it on HTTP 400 rejection', async () => {
+    const prevFetch = globalThis.fetch
+    const capturedBodies: Array<Record<string, unknown>> = []
+    let attempt = 0
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      attempt++
+      capturedBodies.push(JSON.parse((init?.body as string) || '{}'))
+      if (attempt === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Unknown parameter: reasoning_effort' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        event({ choices: [{ delta: { content: 'thought ok' }, finish_reason: 'stop' }] }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch
+
+    try {
+      const chunks = await drain(
+        await liveOpenAIStream({
+          baseURL: BASE,
+          apiKey: 'sk-test',
+          modelID: 'custom-cloud-model',
+          opts: makeOpts({ reasoningEffort: 'medium' }),
+        }),
+      )
+      expect(textOf(chunks)).toBe('thought ok')
+      expect(capturedBodies).toHaveLength(2)
+      expect(capturedBodies[0]?.reasoning_effort).toBe('medium')
+      expect(capturedBodies[0]?.chat_template_kwargs).toBeUndefined()
+      expect(capturedBodies[1]?.reasoning_effort).toBeUndefined()
+
+      // Subsequent call skips reasoning_effort immediately using cached rejection.
+      const { getModelThinkingStatus } = await import('./thinking.js')
+      expect(getModelThinkingStatus().rejectedReasoningEffort).toContain('custom-cloud-model')
+      await drain(
+        await liveOpenAIStream({
+          baseURL: BASE,
+          apiKey: 'sk-test',
+          modelID: 'custom-cloud-model',
+          opts: makeOpts({ reasoningEffort: 'high' }),
+        }),
+      )
+      expect(capturedBodies).toHaveLength(3)
+      expect(capturedBodies[2]?.reasoning_effort).toBeUndefined()
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  test('does not retry without reasoning_effort on context-overflow HTTP 400', async () => {
+    const prevFetch = globalThis.fetch
+    let attempts = 0
+    globalThis.fetch = (async () => {
+      attempts++
+      return new Response(
+        JSON.stringify({ error: { message: 'maximum context length exceeded' } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    try {
+      await expect(
+        liveOpenAIStream({
+          baseURL: BASE,
+          apiKey: 'sk-test',
+          modelID: 'custom-cloud-model',
+          opts: makeOpts({ reasoningEffort: 'high' }),
+        }),
+      ).rejects.toThrow()
+      expect(attempts).toBe(1)
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
 })

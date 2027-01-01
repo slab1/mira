@@ -24,6 +24,11 @@ import {
   filterAtFiles,
   normalizeCwdCacheKey,
 } from './promptHelpers'
+import {
+  fuzzyMatchHistory,
+  type ModelThinkingCapability,
+  type SendKeyMode,
+} from '../stores/chatPrefs'
 
 // ── File pill ────────────────────────────────────────────────────────
 
@@ -761,6 +766,12 @@ export function PromptInput(props: {
   cwd?: string | null
   researchMode?: 'off' | 'quick-grounded' | 'deep-investigation'
   onResearchModeChange?: (mode: 'off' | 'quick-grounded' | 'deep-investigation') => void
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
+  onReasoningEffortChange?: (effort: 'none' | 'low' | 'medium' | 'high') => void
+  thinkingCapability?: ModelThinkingCapability
+  sendKeyMode?: SendKeyMode
+  promptHistory?: string[]
+  onRemoveHistoryItem?: (text: string) => void
   onTextareaRef?: (el: HTMLTextAreaElement) => void
 }) {
   let textareaRef: HTMLTextAreaElement | undefined
@@ -1380,6 +1391,32 @@ export function PromptInput(props: {
   const [atDismissed, setAtDismissed] = createSignal(false)
   const [researchMenuOpen, setResearchMenuOpen] = createSignal(false)
   let researchMenuRef: HTMLDivElement | undefined
+  const [thinkingMenuOpen, setThinkingMenuOpen] = createSignal(false)
+  let thinkingMenuRef: HTMLDivElement | undefined
+  const [historySearchOpen, setHistorySearchOpen] = createSignal(false)
+  const [historyQuery, setHistoryQuery] = createSignal('')
+  const [historySelIdx, setHistorySelIdx] = createSignal(0)
+  let historySearchRef: HTMLDivElement | undefined
+  let historySearchInputRef: HTMLInputElement | undefined
+  let historyIndex = -1
+  let historyDraft = ''
+  const effectiveSendKeyMode = (): SendKeyMode => props.sendKeyMode ?? 'newline'
+  const filteredHistory = createMemo(() =>
+    fuzzyMatchHistory(historyQuery(), props.promptHistory ?? [], 12),
+  )
+  const applyHistoryItem = (text: string) => {
+    historyIndex = -1
+    historyDraft = ''
+    setHistorySearchOpen(false)
+    setHistoryQuery('')
+    setHistorySelIdx(0)
+    props.onInput(text)
+    queueMicrotask(() => {
+      textareaRef?.focus()
+      autoGrow()
+      textareaRef?.setSelectionRange?.(text.length, text.length)
+    })
+  }
   // Empty initial state — real files are fetched from the server on focus/mount.
   // MOCK_FILES removed: showing placeholder paths to users is a UX bug.
   const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([])
@@ -1433,9 +1470,20 @@ export function PromptInput(props: {
       if (researchMenuOpen() && researchMenuRef && !researchMenuRef.contains(e.target as Node)) {
         setResearchMenuOpen(false)
       }
+      if (thinkingMenuOpen() && thinkingMenuRef && !thinkingMenuRef.contains(e.target as Node)) {
+        setThinkingMenuOpen(false)
+      }
+      if (historySearchOpen() && historySearchRef && !historySearchRef.contains(e.target as Node)) {
+        setHistorySearchOpen(false)
+      }
     }
     const onDocKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && researchMenuOpen()) setResearchMenuOpen(false)
+      if (e.key === 'Escape' && thinkingMenuOpen()) setThinkingMenuOpen(false)
+      if (e.key === 'Escape' && historySearchOpen()) {
+        setHistorySearchOpen(false)
+        textareaRef?.focus()
+      }
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('mira:workspace-tree-changed', onTreeChanged)
@@ -1477,6 +1525,7 @@ export function PromptInput(props: {
   const handleInput = (e: InputEvent & { currentTarget: HTMLTextAreaElement }) => {
     const val = e.currentTarget.value
     const cursor = e.currentTarget.selectionStart ?? val.length
+    historyIndex = -1
     props.onInput(val)
     const at = detectAtMention(val, cursor)
     if (at !== null && !atDismissed()) {
@@ -1552,17 +1601,96 @@ export function PromptInput(props: {
       }
     }
 
-    // Slash handling is done by parent; just handle submit
+    // Ctrl+R opens cross-session fuzzy history recall.
+    if (
+      e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === 'r' &&
+      (props.promptHistory?.length ?? 0) > 0
+    ) {
+      e.preventDefault()
+      setHistoryQuery('')
+      setHistorySelIdx(0)
+      setHistorySearchOpen(true)
+      queueMicrotask(() => historySearchInputRef?.focus())
+      return
+    }
+
+    // Cmd/Ctrl+Enter always sends. In 'send' mode bare Enter also sends (Shift+Enter = newline).
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault()
+      historyIndex = -1
+      historyDraft = ''
       props.onSubmit()
       return
     }
-    if (e.key === 'Enter' && !e.shiftKey && !(atVisible() && atFiltered().length > 0)) {
-      const v = props.value.trimStart()
-      if (!v.startsWith('/') || v.includes(' ')) {
-        e.preventDefault()
-        props.onSubmit()
+    if (
+      effectiveSendKeyMode() === 'send' &&
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
+      e.preventDefault()
+      historyIndex = -1
+      historyDraft = ''
+      props.onSubmit()
+      return
+    }
+
+    const history = props.promptHistory ?? []
+    if (history.length > 0 && textareaRef) {
+      const val = textareaRef.value
+      const start = textareaRef.selectionStart ?? 0
+      const end = textareaRef.selectionEnd ?? val.length
+      if (e.key === 'ArrowUp' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const onFirstLine = !val.slice(0, start).includes('\n')
+        if (onFirstLine && start === end) {
+          e.preventDefault()
+          if (historyIndex === -1) historyDraft = props.value
+          const nextIdx = Math.min(historyIndex + 1, history.length - 1)
+          historyIndex = nextIdx
+          const nextText = history[nextIdx] ?? ''
+          props.onInput(nextText)
+          queueMicrotask(() => {
+            autoGrow()
+            textareaRef?.setSelectionRange?.(nextText.length, nextText.length)
+          })
+          return
+        }
+      }
+      if (
+        e.key === 'ArrowDown' &&
+        historyIndex >= 0 &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const onLastLine = !val.slice(end).includes('\n')
+        if (onLastLine) {
+          e.preventDefault()
+          if (historyIndex === 0) {
+            historyIndex = -1
+            const restore = historyDraft
+            props.onInput(restore)
+            queueMicrotask(() => {
+              autoGrow()
+              textareaRef?.setSelectionRange?.(restore.length, restore.length)
+            })
+          } else {
+            historyIndex -= 1
+            const nextText = history[historyIndex] ?? ''
+            props.onInput(nextText)
+            queueMicrotask(() => {
+              autoGrow()
+              textareaRef?.setSelectionRange?.(nextText.length, nextText.length)
+            })
+          }
+          return
+        }
       }
     }
   }
@@ -1616,6 +1744,210 @@ export function PromptInput(props: {
         />
       </Show>
 
+      {/* Ctrl+R fuzzy history search popover */}
+      <Show when={historySearchOpen()}>
+        <div
+          ref={historySearchRef}
+          data-slot="history-search-popover"
+          role="dialog"
+          aria-label="Search prompt history"
+          style={{
+            position: 'absolute',
+            bottom: 'calc(100% + 8px)',
+            left: '0',
+            right: '0',
+            background: 'var(--bg-canvas)',
+            border: '1px solid var(--border-strong)',
+            'border-radius': 'var(--r-md)',
+            'box-shadow': 'var(--shadow-pop)',
+            overflow: 'hidden',
+            'z-index': 'var(--z-popover)',
+            display: 'flex',
+            'flex-direction': 'column',
+            'max-height': '260px',
+          }}
+        >
+          <div
+            style={{
+              padding: '6px 8px',
+              'border-bottom': '1px solid var(--border)',
+              display: 'flex',
+              'align-items': 'center',
+              gap: '8px',
+            }}
+          >
+            <span
+              style={{
+                'font-size': 'var(--fs-2xs)',
+                color: 'var(--fg-faint)',
+                'font-weight': '600',
+                'text-transform': 'uppercase',
+                'letter-spacing': '0.04em',
+                flex: 'none',
+              }}
+            >
+              History
+            </span>
+            <input
+              ref={historySearchInputRef}
+              type="search"
+              data-slot="history-search-input"
+              value={historyQuery()}
+              onInput={(e) => {
+                setHistoryQuery(e.currentTarget.value)
+                setHistorySelIdx(0)
+              }}
+              onKeyDown={(e) => {
+                const items = filteredHistory()
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setHistorySelIdx((i) => Math.min(i + 1, Math.max(0, items.length - 1)))
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setHistorySelIdx((i) => Math.max(i - 1, 0))
+                } else if (e.key === 'Enter' || e.key === 'Tab') {
+                  const pick = items[historySelIdx()]
+                  if (pick) {
+                    e.preventDefault()
+                    applyHistoryItem(pick)
+                  }
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setHistorySearchOpen(false)
+                  textareaRef?.focus()
+                }
+              }}
+              placeholder="Fuzzy search recent prompts…"
+              aria-label="Filter prompt history"
+              style={{
+                flex: '1',
+                padding: '4px 8px',
+                'font-size': 'var(--fs-xs)',
+                border: '1px solid var(--border)',
+                'border-radius': 'var(--r-sm)',
+                background: 'var(--bg-app)',
+                color: 'var(--fg)',
+                outline: 'none',
+              }}
+            />
+          </div>
+          <div
+            role="listbox"
+            style={{
+              overflow: 'auto',
+              padding: '4px',
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '2px',
+            }}
+          >
+            <Show
+              when={filteredHistory().length > 0}
+              fallback={
+                <div
+                  style={{
+                    padding: '10px',
+                    'text-align': 'center',
+                    'font-size': 'var(--fs-xs)',
+                    color: 'var(--fg-faint)',
+                  }}
+                >
+                  No matching prompts
+                </div>
+              }
+            >
+              <For each={filteredHistory()}>
+                {(item, i) => (
+                  <div
+                    role="option"
+                    aria-selected={historySelIdx() === i() ? 'true' : 'false'}
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      gap: '6px',
+                      'border-radius': 'var(--r-sm)',
+                      border:
+                        historySelIdx() === i()
+                          ? '1px solid var(--accent-border)'
+                          : '1px solid transparent',
+                      background:
+                        historySelIdx() === i() ? 'var(--accent-soft)' : 'transparent',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => applyHistoryItem(item)}
+                      onMouseEnter={() => setHistorySelIdx(i())}
+                      style={{
+                        flex: '1',
+                        'min-width': '0',
+                        padding: '6px 8px',
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--fg)',
+                        'font-size': 'var(--fs-xs)',
+                        'text-align': 'left',
+                        cursor: 'pointer',
+                        overflow: 'hidden',
+                        'text-overflow': 'ellipsis',
+                        'white-space': 'nowrap',
+                      }}
+                      title={item}
+                    >
+                      {item.replace(/\s+/g, ' ')}
+                    </button>
+                    <Show when={props.onRemoveHistoryItem}>
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation()
+                          props.onRemoveHistoryItem?.(item)
+                        }}
+                        aria-label="Remove prompt from history"
+                        title="Remove from history"
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--fg-faint)',
+                          cursor: 'pointer',
+                          padding: '4px 7px',
+                          'font-size': '11px',
+                          flex: 'none',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </div>
+          <div
+            style={{
+              padding: '5px 10px',
+              'border-top': '1px solid var(--border)',
+              'font-size': 'var(--fs-2xs)',
+              color: 'var(--fg-faint)',
+              display: 'flex',
+              gap: '6px',
+            }}
+          >
+            <span>
+              <span class="kbd">↑↓</span> nav
+            </span>
+            <span>·</span>
+            <span>
+              <span class="kbd">Enter</span> insert
+            </span>
+            <span>·</span>
+            <span>
+              <span class="kbd">Esc</span> close
+            </span>
+          </div>
+        </div>
+      </Show>
+
       {/* Textarea */}
       <textarea
         ref={(el) => {
@@ -1641,9 +1973,11 @@ export function PromptInput(props: {
         onFocus={() => fetchWorkspaceFiles()}
         placeholder={
           props.researchMode && props.researchMode !== 'off'
-            ? `Live Online Research (${props.researchMode === 'deep-investigation' ? 'Deep Plan' : 'Quick Grounded'}) — ask anything to search the web…`
+            ? `Live Online Research (${props.researchMode === 'deep-investigation' ? 'Deep Plan' : 'Quick Grounded'}) — ${effectiveSendKeyMode() === 'send' ? '↵' : '⌘↵'} to send…`
             : (props.placeholder ??
-              'Ask Mira anything…  ( / commands · @ files · paste screenshots · ⌘K )')
+              (effectiveSendKeyMode() === 'send'
+                ? 'Ask Mira anything…  ( Enter = send · ⇧↵ newline · ↑↓/Ctrl+R history · / commands · @ files )'
+                : 'Ask Mira anything…  ( Enter = newline · ⌘/Ctrl+↵ = send · ↑↓/Ctrl+R history · / commands · @ files )'))
         }
         aria-label="Message Mira"
         aria-autocomplete="list"
@@ -1764,6 +2098,169 @@ export function PromptInput(props: {
                         onClick={() => {
                           props.onResearchModeChange?.(opt.id)
                           setResearchMenuOpen(false)
+                        }}
+                        style={{
+                          display: 'flex',
+                          'flex-direction': 'column',
+                          'align-items': 'flex-start',
+                          gap: '2px',
+                          padding: '7px 9px',
+                          'border-radius': 'var(--r-sm)',
+                          border: active()
+                            ? '1px solid var(--accent-border)'
+                            : '1px solid transparent',
+                          background: active() ? 'var(--accent-soft)' : 'transparent',
+                          color: active() ? 'var(--accent)' : 'var(--fg)',
+                          cursor: 'pointer',
+                          'text-align': 'left',
+                          width: '100%',
+                        }}
+                      >
+                        <span style={{ 'font-size': 'var(--fs-xs)', 'font-weight': '600' }}>
+                          {opt.label} {active() ? '✓' : ''}
+                        </span>
+                        <span style={{ 'font-size': '10.5px', color: 'var(--fg-subtle)' }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </Show>
+            </div>
+          </Show>
+
+          {/* Thinking / Reasoning Effort Selector */}
+          <Show when={props.onReasoningEffortChange}>
+            <div ref={thinkingMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                data-slot="prompt-thinking"
+                onClick={() => setThinkingMenuOpen((v) => !v)}
+                title="Control Mira thinking / reasoning effort"
+                aria-label="Choose thinking effort"
+                aria-haspopup="menu"
+                aria-expanded={thinkingMenuOpen() ? 'true' : 'false'}
+                style={{
+                  display: 'inline-flex',
+                  'align-items': 'center',
+                  gap: '5px',
+                  padding: '4px 9px',
+                  'font-size': 'var(--fs-xs)',
+                  border:
+                    props.reasoningEffort && props.reasoningEffort !== 'none'
+                      ? '1px solid var(--accent-border)'
+                      : '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                  background:
+                    props.reasoningEffort && props.reasoningEffort !== 'none'
+                      ? 'var(--accent-soft)'
+                      : 'var(--bg-surface)',
+                  color:
+                    props.reasoningEffort && props.reasoningEffort !== 'none'
+                      ? 'var(--accent)'
+                      : 'var(--fg-muted)',
+                  'font-weight':
+                    props.reasoningEffort && props.reasoningEffort !== 'none' ? '600' : '500',
+                  cursor: 'pointer',
+                  'min-height': '32px',
+                }}
+              >
+                <span aria-hidden="true">💭</span>
+                <span>
+                  {props.reasoningEffort === 'none'
+                    ? 'Think: Off'
+                    : props.reasoningEffort === 'low'
+                      ? 'Think: Low'
+                      : props.reasoningEffort === 'high'
+                        ? 'Think: High'
+                        : 'Think: Med'}
+                </span>
+                <Show when={props.thinkingCapability === 'fallback'}>
+                  <span
+                    data-slot="thinking-capability-badge"
+                    title="Provider rejected reasoning_effort; retried automatically without it"
+                    style={{
+                      'font-size': '9px',
+                      padding: '1px 4px',
+                      'border-radius': 'var(--r-sm)',
+                      background: 'var(--warn-soft)',
+                      border: '1px solid var(--warn-border)',
+                      color: 'var(--warn)',
+                      'font-weight': '600',
+                    }}
+                  >
+                    fallback
+                  </span>
+                </Show>
+                <span aria-hidden="true" style={{ 'font-size': '9px', opacity: '0.75' }}>
+                  ▾
+                </span>
+              </button>
+              <Show when={thinkingMenuOpen()}>
+                <div
+                  role="menu"
+                  aria-label="Thinking effort"
+                  style={{
+                    position: 'absolute',
+                    bottom: 'calc(100% + 6px)',
+                    left: '0',
+                    width: '232px',
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-strong)',
+                    'border-radius': 'var(--r-md)',
+                    'box-shadow': 'var(--shadow-pop)',
+                    padding: '5px',
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '3px',
+                    'z-index': 'var(--z-menu)',
+                  }}
+                >
+                  <div
+                    data-slot="thinking-capability-note"
+                    style={{
+                      padding: '4px 8px 6px',
+                      'border-bottom': '1px solid var(--border)',
+                      'margin-bottom': '2px',
+                      display: 'flex',
+                      'align-items': 'center',
+                      'justify-content': 'space-between',
+                      gap: '6px',
+                      'font-size': '10px',
+                      color:
+                        props.thinkingCapability === 'fallback'
+                          ? 'var(--warn)'
+                          : props.thinkingCapability === 'native'
+                            ? 'var(--ok)'
+                            : 'var(--fg-faint)',
+                    }}
+                  >
+                    <span style={{ 'font-weight': '600' }}>
+                      {props.thinkingCapability === 'fallback'
+                        ? '⚠ Effort unsupported (fallback)'
+                        : props.thinkingCapability === 'native'
+                          ? '● Native reasoning model'
+                          : '○ Auto-detects thinking'}
+                    </span>
+                  </div>
+                  {(
+                    [
+                      { id: 'none', label: 'Off', desc: 'Fast direct replies, no thinking' },
+                      { id: 'low', label: 'Low', desc: 'Brief reasoning before answering' },
+                      { id: 'medium', label: 'Medium', desc: 'Balanced thinking for chat & code' },
+                      { id: 'high', label: 'High', desc: 'Deep step-by-step reasoning' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = () => (props.reasoningEffort ?? 'medium') === opt.id
+                    return (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active() ? 'true' : 'false'}
+                        onClick={() => {
+                          props.onReasoningEffortChange?.(opt.id)
+                          setThinkingMenuOpen(false)
                         }}
                         style={{
                           display: 'flex',
@@ -1952,22 +2449,64 @@ export function PromptInput(props: {
             </div>
           }
         >
-          <button
-            type="button"
-            data-slot="prompt-send"
-            class="btn btn-solid"
-            disabled={!hasContent() || props.disabled}
-            onClick={() => props.onSubmit()}
-            aria-label="Send message"
-            style={{
-              padding: '7px 16px',
-              'font-size': 'var(--fs-sm)',
-              flex: 'none',
-              'min-height': '36px',
-            }}
-          >
-            Send ↵
-          </button>
+          <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', flex: 'none' }}>
+            <Show when={(props.promptHistory?.length ?? 0) > 0 && !props.value.trim()}>
+              <button
+                type="button"
+                data-slot="prompt-last"
+                class="btn btn-ghost"
+                onClick={() => {
+                  const last = props.promptHistory?.[0]
+                  if (!last) return
+                  historyIndex = 0
+                  historyDraft = ''
+                  props.onInput(last)
+                  queueMicrotask(() => {
+                    textareaRef?.focus()
+                    autoGrow()
+                    textareaRef?.setSelectionRange?.(last.length, last.length)
+                  })
+                }}
+                title="Recall last prompt (↑)"
+                aria-label="Recall last prompt"
+                style={{
+                  padding: '6px 10px',
+                  'font-size': 'var(--fs-xs)',
+                  'border-radius': 'var(--r-md)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--fg-muted)',
+                  'min-height': '36px',
+                }}
+              >
+                ↺ Last
+              </button>
+            </Show>
+            <button
+              type="button"
+              data-slot="prompt-send"
+              class="btn btn-solid"
+              disabled={!hasContent() || props.disabled}
+              onClick={() => {
+                historyIndex = -1
+                historyDraft = ''
+                props.onSubmit()
+              }}
+              title={
+                effectiveSendKeyMode() === 'send'
+                  ? 'Send message (Enter · Shift+Enter inserts a newline)'
+                  : 'Send message (Ctrl/Cmd+Enter · Enter inserts a newline)'
+              }
+              aria-label="Send message"
+              style={{
+                padding: '7px 16px',
+                'font-size': 'var(--fs-sm)',
+                flex: 'none',
+                'min-height': '36px',
+              }}
+            >
+              {effectiveSendKeyMode() === 'send' ? 'Send ↵' : 'Send ⌘↵'}
+            </button>
+          </div>
         </Show>
       </div>
     </div>

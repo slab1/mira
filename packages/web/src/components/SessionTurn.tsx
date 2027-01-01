@@ -1,4 +1,4 @@
-import { For, Index, Show, createSignal, createMemo, onMount, onCleanup } from 'solid-js'
+import { For, Index, Show, createSignal, createMemo, createEffect, onMount, onCleanup } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView, DiffViewer } from './MessagePart'
 import {
@@ -19,6 +19,8 @@ import {
   reconcileLiveToolParts,
   type LiveStreamEvent,
 } from './promptHelpers'
+
+import { formatThinkingDuration } from '../stores/chatPrefs'
 
 export { reconcileLiveToolParts, type LiveStreamEvent }
 
@@ -304,8 +306,58 @@ function TurnError(props: { message: string; onDismiss?: () => void; onRetry?: (
   )
 }
 
-function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
+function CollapsibleTools(props: {
+  parts: Part[]
+  defaultOpen?: boolean
+  streaming?: boolean
+  hasAnswerText?: boolean
+}) {
   const [open, setOpen] = createSignal(props.defaultOpen ?? false)
+  let userToggled = false
+  let thinkingStartedAt: number | null = null
+  const [elapsedMs, setElapsedMs] = createSignal(0)
+  const [finalDurationMs, setFinalDurationMs] = createSignal<number | null>(null)
+  let timer: number | undefined
+
+  const stopTimer = () => {
+    if (timer !== undefined) {
+      window.clearInterval(timer)
+      timer = undefined
+    }
+  }
+
+  const hasReasoning = createMemo(() => props.parts.some((p) => p.type === 'reasoning'))
+  const isActivelyThinking = createMemo(
+    () => Boolean(props.streaming && hasReasoning() && !props.hasAnswerText),
+  )
+
+  createEffect(() => {
+    const active = isActivelyThinking()
+    if (active) {
+      if (thinkingStartedAt === null) thinkingStartedAt = Date.now()
+      setElapsedMs(Date.now() - thinkingStartedAt)
+      if (timer === undefined && typeof window !== 'undefined') {
+        timer = window.setInterval(() => {
+          if (thinkingStartedAt !== null) {
+            setElapsedMs(Date.now() - thinkingStartedAt)
+          }
+        }, 250)
+      }
+      if (!userToggled) setOpen(true)
+    } else {
+      stopTimer()
+      if (thinkingStartedAt !== null) {
+        const dur = Date.now() - thinkingStartedAt
+        if (dur >= 100) setFinalDurationMs(dur)
+        thinkingStartedAt = null
+      }
+      // Auto-collapse once final answer text begins or streaming completes (unless user clicked manually).
+      if (!userToggled) setOpen(false)
+    }
+  })
+
+  onCleanup(stopTimer)
+
   const summary = createMemo(() => {
     const toolNames: string[] = []
     let toolCount = 0
@@ -318,21 +370,37 @@ function CollapsibleTools(props: { parts: Part[]; defaultOpen?: boolean }) {
         reasoningCount++
       }
     }
+    if (isActivelyThinking()) {
+      return `Thinking · ${formatThinkingDuration(elapsedMs())}…`
+    }
+    const dur = finalDurationMs()
+    const durLabel = dur !== null ? ` for ${formatThinkingDuration(dur)}` : ''
     if (toolCount > 0) {
       const preview = toolNames.slice(0, 3).join(', ')
       const more = toolNames.length > 3 ? ` +${toolNames.length - 3}` : ''
-      return `Used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}${preview ? ` (${preview}${more})` : ''}`
+      const base = `Used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}${preview ? ` (${preview}${more})` : ''}`
+      return dur !== null && reasoningCount > 0 ? `${base} · thought${durLabel}` : base
     }
     const total = reasoningCount || props.parts.length
+    if (dur !== null) {
+      return `Thought${durLabel} · ${total} ${total === 1 ? 'step' : 'steps'}`
+    }
     return `Thought through ${total} ${total === 1 ? 'step' : 'steps'}`
   })
   return (
-    <div data-slot="turn-tools" class="ai-studio-thinking">
+    <div
+      data-slot="turn-tools"
+      class="ai-studio-thinking"
+      data-thinking-active={isActivelyThinking() ? 'true' : 'false'}
+    >
       <button
         type="button"
         data-slot="turn-tools-trigger"
         class="ai-studio-thinking-trigger"
-        onClick={() => setOpen(!open())}
+        onClick={() => {
+          userToggled = true
+          setOpen(!open())
+        }}
         aria-expanded={open() ? 'true' : 'false'}
       >
         <span
@@ -1198,11 +1266,13 @@ export function SessionTurn(props: {
                   />
                 </Show>
 
-                {/* Tool & reasoning parts inline (collapsible) */}
+                {/* Tool & reasoning parts inline (collapsible + live thinking timer) */}
                 <Show when={displayToolParts().length > 0}>
                   <CollapsibleTools
                     parts={displayToolParts()}
                     defaultOpen={false}
+                    streaming={isLatestStreamingMessage()}
+                    hasAnswerText={hasText()}
                   />
                 </Show>
 

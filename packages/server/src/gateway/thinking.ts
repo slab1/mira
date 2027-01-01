@@ -29,9 +29,16 @@ const UNSUPPORTED_HOST_RE =
 
 /** Remember (baseURL, modelID) pairs that returned HTTP 400 on `chat_template_kwargs`. */
 const rejectedChatTemplateKwargsEndpoints = new Set<string>()
+/** Remember (baseURL, modelID) pairs that returned HTTP 400 on `reasoning_effort`. */
+const rejectedReasoningEffortEndpoints = new Set<string>()
 
 function endpointKey(baseURL: string, modelID: string): string {
   return `${baseURL.replace(/\/+$/, '').toLowerCase()}::${modelID.toLowerCase()}`
+}
+
+function modelIdFromEndpointKey(key: string): string {
+  const idx = key.indexOf('::')
+  return idx >= 0 ? key.slice(idx + 2) : key
 }
 
 export function shouldSendDisableThinking(opts: {
@@ -54,6 +61,29 @@ export function shouldSendDisableThinking(opts: {
 
 export function markChatTemplateKwargsRejected(baseURL: string, modelID: string): void {
   rejectedChatTemplateKwargsEndpoints.add(endpointKey(baseURL, modelID))
+}
+
+export function shouldSendReasoningEffort(opts: {
+  baseURL: string
+  modelID: string
+  allowKeylessLocal?: boolean
+}): boolean {
+  if (opts.allowKeylessLocal) return false
+  return !rejectedReasoningEffortEndpoints.has(endpointKey(opts.baseURL, opts.modelID))
+}
+
+export function markReasoningEffortRejected(baseURL: string, modelID: string): void {
+  rejectedReasoningEffortEndpoints.add(endpointKey(baseURL, modelID))
+}
+
+export function getModelThinkingStatus(): {
+  rejectedReasoningEffort: string[]
+  rejectedChatTemplateKwargs: string[]
+} {
+  return {
+    rejectedReasoningEffort: [...new Set([...rejectedReasoningEffortEndpoints].map(modelIdFromEndpointKey))],
+    rejectedChatTemplateKwargs: [...new Set([...rejectedChatTemplateKwargsEndpoints].map(modelIdFromEndpointKey))],
+  }
 }
 
 export function isUnsupportedKwargs400(status: number, errText: string): boolean {

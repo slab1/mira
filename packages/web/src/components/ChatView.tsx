@@ -24,6 +24,17 @@ import { BranchExplorerDrawer } from './BranchExplorerDrawer'
 import { CheckpointDrawer } from './CheckpointDrawer'
 import { ResearchTimeline } from './ResearchTimeline'
 import type { WorkbenchTab } from './workspaceHelpers'
+import {
+  classifyModelThinking,
+  clearComposerDraft,
+  crossSessionPromptHistory,
+  mergePromptHistory,
+  pushPromptHistory,
+  readComposerDraft,
+  removePromptHistory,
+  saveComposerDraft,
+  sendKeyMode,
+} from '../stores/chatPrefs'
 
 const WORKSPACE_STARTER_PROMPTS = [
   "Explain this project's architecture",
@@ -1097,10 +1108,11 @@ export function ChatView(props: {
 
   // Model selector — sync only on explicit session switch so draft selection sticks
   const [selectedModel, setSelectedModel] = createSignal('')
-  let prevModelSid: string | null = null
+  let prevModelSid: string | null | undefined = undefined
   createEffect(() => {
     const id = s().currentId
     if (id !== prevModelSid) {
+      const isInitialMount = prevModelSid === undefined
       prevModelSid = id
       const sess = activeSession()
       if (sess?.model) setSelectedModel(sess.model)
@@ -1108,6 +1120,12 @@ export function ChatView(props: {
         // Keep user's draft selection when starting a fresh draft
       } else {
         setSelectedModel('')
+      }
+      // Restore saved unsent draft when switching sessions (skip clobbering on initial mount if already populated).
+      const restored = readComposerDraft(id)
+      if (!isInitialMount || !props.store.input()) {
+        props.store.setInput(restored)
+        queueMicrotask(autoGrow)
       }
     }
   })
@@ -1156,6 +1174,69 @@ export function ChatView(props: {
   const [branchesOpen, setBranchesOpen] = createSignal(false)
   const [checkpointsOpen, setCheckpointsOpen] = createSignal(false)
   const [researchMode, setResearchMode] = createSignal<'off' | ResearchMode>('off')
+  const [reasoningEffort, setReasoningEffort] = createSignal<'none' | 'low' | 'medium' | 'high'>(
+    (() => {
+      try {
+        const stored = localStorage.getItem('mira.reasoningEffort')
+        if (stored === 'none' || stored === 'low' || stored === 'medium' || stored === 'high') {
+          return stored
+        }
+      } catch {}
+      return 'medium'
+    })(),
+  )
+  const updateReasoningEffort = (next: 'none' | 'low' | 'medium' | 'high') => {
+    setReasoningEffort(next)
+    try {
+      localStorage.setItem('mira.reasoningEffort', next)
+    } catch {}
+  }
+  const [rejectedReasoningModels, setRejectedReasoningModels] = createSignal<string[]>([])
+  const refreshThinkingStatus = () => {
+    void api
+      .getThinkingStatus()
+      .then((res) => {
+        if (res && Array.isArray(res.rejectedReasoningEffort)) {
+          setRejectedReasoningModels(res.rejectedReasoningEffort)
+        }
+      })
+      .catch(() => {})
+  }
+  onMount(() => {
+    refreshThinkingStatus()
+  })
+  let wasStreamingForThinking = false
+  createEffect(() => {
+    const nowStreaming = s().streaming
+    if (wasStreamingForThinking && !nowStreaming) {
+      refreshThinkingStatus()
+    }
+    wasStreamingForThinking = nowStreaming
+  })
+  const thinkingCapability = createMemo(() =>
+    classifyModelThinking(activeEffectiveModel(), rejectedReasoningModels()),
+  )
+  const promptHistory = createMemo<string[]>(() => {
+    const sessionItems: string[] = []
+    const last = lastSubmittedPrompt()
+    if (last && (!last.sessionId || last.sessionId === s().currentId)) {
+      sessionItems.push(last.text)
+    }
+    const msgs = s().messages
+    for (let i = msgs.length - 1; i >= 0 && sessionItems.length < 30; i--) {
+      const m = msgs[i]
+      if (m?.role !== 'user') continue
+      const content =
+        typeof m.content === 'string' && m.content.trim()
+          ? m.content
+          : (m.parts ?? [])
+              .filter((p) => p.type === 'text')
+              .map((p) => p.text ?? '')
+              .join('\n')
+      if (content.trim()) sessionItems.push(content)
+    }
+    return mergePromptHistory(sessionItems, crossSessionPromptHistory())
+  })
   const [sessionResearchRuns, setSessionResearchRuns] = createSignal<ResearchRunDTO[]>([])
   const [activeResearchRun, setActiveResearchRun] = createSignal<ResearchRunDTO | null>(null)
   const [researchDismissed, setResearchDismissed] = createSignal(false)
@@ -1590,6 +1671,8 @@ export function ChatView(props: {
       if (!effectiveText && attachments.length === 0) return
       const idempotencyKey = createIdempotencyKey()
       setFilePills([])
+      clearComposerDraft(s().currentId)
+      pushPromptHistory(effectiveText)
       setLastSubmittedPrompt({
         sessionId: s().currentId ?? null,
         text: effectiveText,
@@ -1603,7 +1686,7 @@ export function ChatView(props: {
         selectedModel() || undefined,
         attachments.length > 0 ? attachments : undefined,
         undefined,
-        { idempotencyKey },
+        { idempotencyKey, reasoningEffort: reasoningEffort() },
       )
     }
     if (e.key === 'Escape' && s().streaming) {
@@ -1746,6 +1829,8 @@ export function ChatView(props: {
     }
     if (researchMode() !== 'off' && raw) {
       const mode = researchMode() as ResearchMode
+      clearComposerDraft(s().currentId)
+      pushPromptHistory(raw)
       props.store.setInput('')
       void launchSessionResearch(raw, mode)
       return
@@ -1756,6 +1841,8 @@ export function ChatView(props: {
     if (!effectiveText && attachments.length === 0) return
     const idempotencyKey = createIdempotencyKey()
     setFilePills([])
+    clearComposerDraft(s().currentId)
+    pushPromptHistory(effectiveText)
     setLastSubmittedPrompt({
       sessionId: s().currentId ?? null,
       text: effectiveText,
@@ -1769,7 +1856,7 @@ export function ChatView(props: {
       selectedModel() || undefined,
       attachments.length > 0 ? attachments : undefined,
       undefined,
-      { idempotencyKey },
+      { idempotencyKey, reasoningEffort: reasoningEffort() },
     )
   }
 
@@ -3434,6 +3521,7 @@ export function ChatView(props: {
             value={props.store.input()}
             onInput={(v) => {
               props.store.setInput(v)
+              saveComposerDraft(s().currentId, v)
               if (v === '/') void props.settings?.loadAll()
             }}
             onSubmit={() => {
@@ -3448,6 +3536,8 @@ export function ChatView(props: {
               if (!effectiveText && attachments.length === 0) return
               const idempotencyKey = createIdempotencyKey()
               setFilePills([])
+              clearComposerDraft(s().currentId)
+              pushPromptHistory(effectiveText)
               setLastSubmittedPrompt({
                 sessionId: s().currentId ?? null,
                 text: effectiveText,
@@ -3461,7 +3551,7 @@ export function ChatView(props: {
                 selectedModel() || undefined,
                 attachments.length > 0 ? attachments : undefined,
                 undefined,
-                { idempotencyKey },
+                { idempotencyKey, reasoningEffort: reasoningEffort() },
               )
             }}
             onStop={() => props.store.stopStream()}
@@ -3491,6 +3581,12 @@ export function ChatView(props: {
             cwd={currentCwd()}
             researchMode={researchMode()}
             onResearchModeChange={setResearchMode}
+            reasoningEffort={reasoningEffort()}
+            onReasoningEffortChange={updateReasoningEffort}
+            thinkingCapability={thinkingCapability()}
+            sendKeyMode={sendKeyMode()}
+            promptHistory={promptHistory()}
+            onRemoveHistoryItem={(text) => removePromptHistory(text)}
             onTextareaRef={(el) => {
               inputRef = el
             }}

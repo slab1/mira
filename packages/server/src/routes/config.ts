@@ -637,6 +637,12 @@ export function mountConfigRoutes(
     }
   })
 
+  // Expose models whose provider rejected reasoning_effort or chat_template_kwargs so UI badges stay accurate.
+  app.get('/providers/thinking-status', async (c: Context) => {
+    const { getModelThinkingStatus } = await import('../gateway/thinking.js')
+    return c.json({ ok: true, ...getModelThinkingStatus() })
+  })
+
   // Side-by-side Model Benchmark catalog: merges configured providers/models, PRICING_TABLE rates, and live gateway telemetry.
   app.get('/providers/benchmark/catalog', (c: Context) => {
     const resolved = resolveCwd(c)
