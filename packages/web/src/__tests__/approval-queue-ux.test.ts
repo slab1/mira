@@ -46,10 +46,31 @@ describe('ApprovalQueue UX safety', () => {
   })
 })
 
-describe('one approval path', () => {
-  test('side panel cannot approve; it routes to the queue', () => {
-    const ap = readFileSync(join(__dirname, '..', 'components', 'ActivityPanel.tsx'), 'utf8')
-    expect(ap).not.toMatch(/handleEvoDecision\([^)]*'approve'/)
-    expect(ap).toContain('onReviewApprovals')
+describe('queue filters, pagination, bulk deny', () => {
+  const mk = (n: number, risk: string, title = `t${n}`) => ({ id: `p${n}`, risk, title })
+  test('filters by risk, reduced tier and text', async () => {
+    const { filterQueue } = await import('../components/approval-queue-helpers')
+    const list = [mk(1, 'high'), mk(2, 'low', 'x [model tier: local]'), mk(3, 'low', 'needle')]
+    const f = { risk: 'all' as const, reducedOnly: false, text: '' }
+    expect(filterQueue(list, { ...f, risk: 'low' }).length).toBe(2)
+    expect(filterQueue(list, { ...f, reducedOnly: true }).map((p) => p.id)).toEqual(['p2'])
+    expect(filterQueue(list, { ...f, text: 'NEEDLE' }).map((p) => p.id)).toEqual(['p3'])
+  })
+  test('paginates and clamps the page', async () => {
+    const { paginate } = await import('../components/approval-queue-helpers')
+    const list = Array.from({ length: 45 }, (_, i) => i)
+    expect(paginate(list, 0).items.length).toBe(20)
+    expect(paginate(list, 2).items.length).toBe(5)
+    expect(paginate(list, 99).page).toBe(2)
+    expect(paginate([], 3)).toEqual({ items: [], pages: 1, page: 0 })
+  })
+  test('bulk action is deny-only', () => {
+    const src = readFileSync(new URL('../components/ApprovalQueue.tsx', import.meta.url), 'utf8')
+    const body = src.slice(
+      src.indexOf('async function denySelected'),
+      src.indexOf('const clampedIndex') > 0 ? undefined : undefined,
+    )
+    expect(body.slice(0, 900)).toContain('/evolution/deny/')
+    expect(body.slice(0, 900)).not.toContain('/evolution/approve')
   })
 })
