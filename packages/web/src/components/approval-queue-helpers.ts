@@ -42,3 +42,34 @@ export const ORIGIN_LABEL: Record<string, string> = {
   operator: 'from an operator',
   unknown: 'unknown origin',
 }
+
+export type QueueFilter = {
+  risk: 'all' | 'high' | 'medium' | 'low'
+  reducedOnly: boolean
+  text: string
+}
+export const PAGE_SIZE = 20
+
+export function filterQueue(list: PendingApproval[], f: QueueFilter): PendingApproval[] {
+  const q = f.text.trim().toLowerCase()
+  return list.filter((p) => {
+    if (f.risk !== 'all' && (p.risk ?? '').toLowerCase() !== f.risk) return false
+    if (f.reducedOnly && !modelTierTag(p)) return false
+    if (q) {
+      const hay = `${p.title ?? ''} ${p.affectedEngine ?? ''} ${p.targetFile ?? ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+
+/** Returns the page (clamped into range) and the total page count. */
+export function paginate<T>(
+  list: T[],
+  page: number,
+  size = PAGE_SIZE,
+): { items: T[]; pages: number; page: number } {
+  const pages = Math.max(1, Math.ceil(list.length / size))
+  const pg = Math.min(Math.max(page, 0), pages - 1)
+  return { items: list.slice(pg * size, pg * size + size), pages, page: pg }
+}
