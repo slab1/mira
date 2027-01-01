@@ -11,22 +11,12 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from 'solid-js'
 import { req } from '../api/client'
 import { toast } from './Toast'
-
-type PendingApproval = {
-  id: string
-  title?: string
-  affectedEngine?: string
-  targetFile?: string | null
-  change?: string
-  artifactHash?: string | null
-  risk?: string
-  riskScore?: number
-  riskReasons?: string[]
-  level?: number
-  requestedAt?: number
-  approvers?: string[]
-  requiredApprovals?: number
-}
+import {
+  ORIGIN_LABEL,
+  modelTierTag,
+  sortQueue,
+  type PendingApproval,
+} from './approval-queue-helpers'
 
 function riskColor(risk: string | undefined): string {
   const r = (risk ?? '').toLowerCase()
@@ -47,9 +37,19 @@ function diffLineStyle(line: string): Record<string, string> {
     return { color: 'var(--ok)', background: 'var(--ok-soft)', display: 'block', padding: '0 4px' }
   }
   if (line.startsWith('-') && !line.startsWith('---')) {
-    return { color: 'var(--danger)', background: 'var(--danger-soft)', display: 'block', padding: '0 4px' }
+    return {
+      color: 'var(--danger)',
+      background: 'var(--danger-soft)',
+      display: 'block',
+      padding: '0 4px',
+    }
   }
-  if (line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('+++') || line.startsWith('---')) {
+  if (
+    line.startsWith('@@') ||
+    line.startsWith('diff ') ||
+    line.startsWith('+++') ||
+    line.startsWith('---')
+  ) {
     return { color: 'var(--accent)', display: 'block', padding: '0 4px' }
   }
   return { color: 'var(--fg-muted)', display: 'block', padding: '0 4px' }
@@ -71,6 +71,9 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
   const [expanded, setExpanded] = createSignal<string | null>(null)
   const [busyId, setBusyId] = createSignal<string | null>(null)
   const [activeIndex, setActiveIndex] = createSignal(0)
+  const [confirmingId, setConfirmingId] = createSignal<string | null>(null)
+  const [announce, setAnnounce] = createSignal('')
+  let confirmTimer: number | undefined
 
   const clampedIndex = createMemo(() => {
     const len = pending().length
@@ -84,7 +87,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     try {
       const res = await req<{ ok: boolean; pending: PendingApproval[] }>('/evolution/approvals')
       const list = res.pending ?? []
-      setPending(list)
+      setPending(sortQueue(list))
       setActiveIndex((idx) => (list.length === 0 ? 0 : Math.min(idx, list.length - 1)))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -116,6 +119,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
         decision === 'approve' ? 'Approved by operator' : 'Denied by operator',
         decision === 'approve' ? 'success' : 'warn',
       )
+      setAnnounce(decision === 'approve' ? 'Proposal approved' : 'Proposal denied')
       await refresh(false)
       props.onDecided?.()
     } catch (e) {
@@ -126,6 +130,31 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     } finally {
       setBusyId(null)
     }
+  }
+
+  /**
+   * Approve is deliberate: the evidence must be open, the artifact hash must exist (so the
+   * decision is bound to exactly what was shown), and medium/high risk needs a second click.
+   */
+  function tryApprove(p: PendingApproval): void {
+    if (!p.artifactHash) {
+      toast('Cannot approve: this request has no artifact hash to bind your decision to', 'error')
+      return
+    }
+    if (expanded() !== p.id) {
+      setExpanded(p.id)
+      toast('Review the evidence below, then approve', 'warn')
+      return
+    }
+    const risk = (p.risk ?? '').toLowerCase()
+    if (risk !== 'low' && confirmingId() !== p.id) {
+      setConfirmingId(p.id)
+      window.clearTimeout(confirmTimer)
+      confirmTimer = window.setTimeout(() => setConfirmingId(null), 6000)
+      return
+    }
+    setConfirmingId(null)
+    void decide(p.id, 'approve', p.artifactHash)
   }
 
   function handleQueueKeyDown(e: KeyboardEvent): void {
@@ -155,7 +184,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
       setExpanded(expanded() === current.id ? null : current.id)
     } else if (e.key === 'a' && busyId() !== current.id) {
       e.preventDefault()
-      void decide(current.id, 'approve', current.artifactHash)
+      tryApprove(current)
     } else if (e.key === 'd' && busyId() !== current.id) {
       e.preventDefault()
       void decide(current.id, 'deny')
@@ -170,6 +199,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
     const onFocus = () => void refresh(true)
     window.addEventListener('focus', onFocus)
     onCleanup(() => {
+      window.clearTimeout(confirmTimer)
       window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
     })
@@ -212,7 +242,10 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
             Operator Approval Queue
           </div>
           <Show when={pending().length > 0}>
-            <span class="mira-tag pill-accent tabular-nums" style={{ 'font-size': 'var(--fs-2xs)' }}>
+            <span
+              class="mira-tag pill-accent tabular-nums"
+              style={{ 'font-size': 'var(--fs-2xs)' }}
+            >
               {pending().length} pending
             </span>
           </Show>
@@ -226,7 +259,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                 'font-family': 'var(--font-mono)',
               }}
             >
-              j/k move · a approve · d deny · e diff
+              j/k move · e evidence · a approve (after review) · d deny
             </span>
           </Show>
           <button
@@ -242,6 +275,10 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
         </div>
       </div>
 
+      <div role="status" aria-live="polite" class="sr-only">
+        {announce()}
+      </div>
+
       <Show
         when={!loading() || pending().length > 0}
         fallback={
@@ -254,8 +291,8 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
           when={pending().length > 0}
           fallback={
             <div style={{ 'font-size': 'var(--fs-xs)', color: 'var(--fg-subtle)' }}>
-              Nothing awaiting operator decision — the pipeline is fail-closed, so anything that
-              needs you will appear here.
+              Nothing waiting. Every change needs your approval — none are approved automatically —
+              so anything proposed will appear here.
             </div>
           }
         >
@@ -281,11 +318,21 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                       'flex-wrap': 'wrap',
                     }}
                   >
-                    <span style={{ 'font-size': 'var(--fs-sm)', 'font-weight': '600', flex: '1', color: 'var(--fg)' }}>
+                    <span
+                      style={{
+                        'font-size': 'var(--fs-sm)',
+                        'font-weight': '600',
+                        flex: '1',
+                        color: 'var(--fg)',
+                      }}
+                    >
                       {p.title ?? p.id}
                     </span>
                     <div class="meta-inline tabular-nums">
-                      <span class={riskTagClass(p.risk)} style={{ color: riskColor(p.risk), 'font-weight': '600' }}>
+                      <span
+                        class={riskTagClass(p.risk)}
+                        style={{ color: riskColor(p.risk), 'font-weight': '600' }}
+                      >
                         {p.risk ?? 'unknown'} risk
                       </span>
                       <Show when={p.level !== undefined}>
@@ -307,6 +354,23 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                     </div>
                   </div>
 
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '6px',
+                      'flex-wrap': 'wrap',
+                      'font-size': 'var(--fs-2xs)',
+                    }}
+                  >
+                    <span class="mira-tag" title={p.origin?.createdBy}>
+                      {ORIGIN_LABEL[p.origin?.kind ?? 'unknown']}
+                    </span>
+                    <Show when={modelTierTag(p)}>
+                      <span class="mira-tag pill-warn" style={{ 'font-weight': '600' }}>
+                        written by a {modelTierTag(p)} model
+                      </span>
+                    </Show>
+                  </div>
                   {/* Above-the-fold scope & risk context */}
                   <Show when={p.targetFile || (p.riskReasons && p.riskReasons.length > 0)}>
                     <div
@@ -332,7 +396,16 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                       </Show>
                       <Show when={p.riskReasons && p.riskReasons.length > 0}>
                         <span style={{ color: 'var(--fg-muted)' }}>
-                          {p.riskReasons![0]}
+                          {(p.risk ?? '').toLowerCase() === 'high'
+                            ? p.riskReasons!.join(' · ')
+                            : p.riskReasons![0]}
+                          <Show
+                            when={
+                              (p.risk ?? '').toLowerCase() !== 'high' && p.riskReasons!.length > 1
+                            }
+                          >
+                            {` (+${p.riskReasons!.length - 1} more in evidence)`}
+                          </Show>
                         </span>
                       </Show>
                     </div>
@@ -340,24 +413,49 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
 
                   {/* Two-person rule progress — one operator cannot approve twice */}
                   <Show when={(p.requiredApprovals ?? 1) > 1}>
-                    <div style={{ 'font-size': 'var(--fs-2xs)', color: 'var(--warn)', 'font-variant-numeric': 'tabular-nums' }}>
+                    <div
+                      style={{
+                        'font-size': 'var(--fs-2xs)',
+                        color: 'var(--warn)',
+                        'font-variant-numeric': 'tabular-nums',
+                      }}
+                    >
                       two-person rule: {p.approvers?.length ?? 0} of {p.requiredApprovals} operator
                       approvals
-                      <Show when={(p.approvers ?? []).length > 0}> ({p.approvers?.join(', ')})</Show>
+                      <Show when={(p.approvers ?? []).length > 0}>
+                        {' '}
+                        ({p.approvers?.join(', ')})
+                      </Show>
                     </div>
                   </Show>
 
                   {/* Evidence at decision time — the operator decides on THIS */}
-                  <div style={{ display: 'flex', gap: '8px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '8px',
+                      'align-items': 'center',
+                      'flex-wrap': 'wrap',
+                    }}
+                  >
                     <button
                       type="button"
                       class="btn btn-solid btn-touch"
-                      disabled={busyId() === p.id}
-                      onClick={() => void decide(p.id, 'approve', p.artifactHash)}
+                      disabled={busyId() === p.id || !p.artifactHash}
+                      title={
+                        p.artifactHash ? undefined : 'No artifact hash: approval cannot be bound'
+                      }
+                      onClick={() => tryApprove(p)}
                       aria-label={`Approve ${p.title ?? p.id}`}
-                      style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
+                      style={{ padding: '10px 16px', 'font-size': 'var(--fs-xs)' }}
                     >
-                      {busyId() === p.id ? '…' : 'Approve'}
+                      {busyId() === p.id
+                        ? '…'
+                        : confirmingId() === p.id
+                          ? `Confirm approve (${p.risk ?? 'unknown'} risk)`
+                          : expanded() === p.id
+                            ? 'Approve'
+                            : 'Review & approve'}
                     </button>
                     <button
                       type="button"
@@ -365,7 +463,7 @@ export function ApprovalQueue(props: { onDecided?: () => void }) {
                       disabled={busyId() === p.id}
                       onClick={() => void decide(p.id, 'deny')}
                       aria-label={`Deny ${p.title ?? p.id}`}
-                      style={{ padding: '6px 14px', 'font-size': 'var(--fs-xs)' }}
+                      style={{ padding: '10px 16px', 'font-size': 'var(--fs-xs)' }}
                     >
                       Deny
                     </button>
