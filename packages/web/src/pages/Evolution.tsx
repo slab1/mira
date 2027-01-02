@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount, Show, For, createMemo } from 'solid-js'
+import { createSignal, onCleanup, onMount, Show, createMemo } from 'solid-js'
 import {
   api,
   createSocket,
@@ -9,7 +9,6 @@ import {
   type ProposalState,
 } from '../api/client'
 import { toast } from '../components/Toast'
-import { DataStateBadge } from '../components/DataState'
 import { ApprovalQueue } from '../components/ApprovalQueue'
 import { InvestigationQueue } from '../components/InvestigationQueue'
 import { RecursiveLineagePanel } from '../components/RecursiveLineagePanel'
@@ -17,8 +16,12 @@ import { AutopilotPanel } from '../components/AutopilotPanel'
 import { EngineHealthPanel } from '../components/EngineHealthPanel'
 import { RollbackModal } from './evolution/RollbackModal'
 import { SafetyFooter } from './evolution/SafetyFooter'
-import { Dot } from './evolution/Dot'
 import { ImprovementCandidateSection } from './evolution/ImprovementCandidateSection'
+import { SystemHealthCard } from './evolution/SystemHealthCard'
+import { ActiveExperimentsCard } from './evolution/ActiveExperimentsCard'
+import { PendingApprovalCard } from './evolution/PendingApprovalCard'
+import { PlaybookGovernanceCard } from './evolution/PlaybookGovernanceCard'
+import { RecentImprovementsCard } from './evolution/RecentImprovementsCard'
 import { ProposalsSection } from './evolution/ProposalsSection'
 import { RunCycleSection } from './evolution/RunCycleSection'
 import { deriveCandidate } from './evolution/candidate'
@@ -26,14 +29,6 @@ import type { CycleResult, EngineHealth, HealthSummary, LedgerEntry } from './ev
 import { canAdvance } from './evolution/helpers'
 
 const ENGINE_IDS = ['agent', 'memory', 'planning', 'evaluation', 'learning'] as const
-const ENGINE_LABELS: Record<string, string> = {
-  agent: 'Agent Engine',
-  memory: 'Memory Engine',
-  planning: 'Planning Engine',
-  evaluation: 'Evaluation Engine',
-  learning: 'Learning Engine',
-}
-
 // ── Proposals (GET /evolution/proposals) ─────────────────────────────
 
 /** Pipeline order for the filter pills — mirrors server ProposalState. */
@@ -849,239 +844,25 @@ export default function EvolutionPage() {
             }}
           >
             {/* System Health */}
-            <section
-              class="card"
-              aria-labelledby="evolution-health-title"
-              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  'justify-content': 'space-between',
-                  gap: '8px',
-                }}
-              >
-                <div
-                  id="evolution-health-title"
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-muted)',
-                  }}
-                >
-                  System Health
-                </div>
-                <Show when={enginesSynthetic()}>
-                  <DataStateBadge state="demo" />
-                </Show>
-              </div>
-              <Show when={enginesLoading()}>
-                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
-                  <div class="skeleton" style={{ height: '14px', width: '80%' }} />
-                  <div class="skeleton" style={{ height: '14px', width: '70%' }} />
-                  <div class="skeleton" style={{ height: '14px', width: '60%' }} />
-                </div>
-              </Show>
-              <Show when={!enginesLoading()}>
-                <div
-                  style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}
-                  role="list"
-                  aria-label="Engine health"
-                >
-                  <For each={engines()}>
-                    {(e) => (
-                      <div
-                        role="listitem"
-                        style={{
-                          display: 'flex',
-                          'flex-direction': 'column',
-                          gap: '4px',
-                          padding: '6px 8px',
-                          'border-radius': 'var(--r-md)',
-                          background: e.healthy ? 'var(--ok-soft)' : 'var(--bg-app)',
-                          border: `1px solid ${e.healthy ? 'var(--ok-border)' : 'var(--border)'}`,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            'align-items': 'center',
-                            'justify-content': 'space-between',
-                            gap: '8px',
-                          }}
-                        >
-                          <span
-                            style={{
-                              'font-size': 'var(--fs-sm)',
-                              'font-weight': '600',
-                              color: 'var(--fg)',
-                            }}
-                          >
-                            {ENGINE_LABELS[e.id] ?? e.id}
-                          </span>
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              'align-items': 'center',
-                              gap: '6px',
-                              'font-size': 'var(--fs-xs)',
-                              'font-weight': '600',
-                              color: e.healthy ? 'var(--ok)' : 'var(--warn)',
-                              'font-family': 'var(--font-mono)',
-                            }}
-                          >
-                            <Dot healthy={e.healthy} /> {e.status}
-                          </span>
-                        </div>
-                        <Show when={!e.healthy && (e.failingChecks?.length ?? 0) > 0}>
-                          <div
-                            style={{
-                              'font-size': 'var(--fs-2xs)',
-                              color: 'var(--warn)',
-                              'line-height': '1.4',
-                            }}
-                          >
-                            {e.failingChecks![0].name}: {e.failingChecks![0].detail} — Fix:{' '}
-                            {e.failingChecks![0].remediation}
-                          </div>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <div
-                style={{
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                  'font-variant-numeric': 'tabular-nums',
-                }}
-              >
-                {summary().enginesHealthy}/{summary().enginesTotal} core healthy
-                <Show when={engineHealthMap()}>
-                  {(hm) => {
-                    const modEntries = () => Object.entries(hm()).filter(([k]) => k !== 'registry')
-                    const modOk = () =>
-                      modEntries().filter(([, v]) => v?.status === 'healthy').length
-                    return (
-                      <>
-                        {' '}
-                        · {modOk()}/{modEntries().length} modular
-                      </>
-                    )
-                  }}
-                </Show>{' '}
-                ·{' '}
-                <span style={{ color: 'var(--fg-subtle)' }}>
-                  {evolutionHealth()
-                    ? String((evolutionHealth() as { phase?: string }).phase ?? 'Phase 2 Safety')
-                    : 'nvidia primary'}
-                </span>
-              </div>
-            </section>
+            <SystemHealthCard
+              engines={engines}
+              engineHealthMap={engineHealthMap}
+              enginesLoading={enginesLoading}
+              enginesSynthetic={enginesSynthetic}
+              evolutionHealth={evolutionHealth}
+              summary={summary}
+            />
 
             {/* Active Experiments */}
-            <section
-              class="card"
-              aria-labelledby="evolution-active-title"
-              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
-            >
-              <div
-                id="evolution-active-title"
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  'letter-spacing': '0.04em',
-                  'text-transform': 'uppercase',
-                  color: 'var(--fg-muted)',
-                }}
-              >
-                Active Experiments
-              </div>
-              <div
-                style={{
-                  'font-size': '32px',
-                  'font-weight': '800',
-                  'letter-spacing': '-0.03em',
-                  color: 'var(--fg)',
-                  'line-height': '1',
-                  'font-variant-numeric': 'tabular-nums',
-                }}
-              >
-                {summary().activeExperiments}
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg-subtle)',
-                  'line-height': '1.5',
-                  'font-variant-numeric': 'tabular-nums',
-                }}
-              >
-                Shadow {shadowCount()} · Canary {canaryCount()}{' '}
-                {canaryRunning() ? `(${canaryRunning()} running)` : ''} · Experiments isolated — no
-                prod side-effects
-              </div>
-              <div class="meta-inline" style={{ 'margin-top': '2px' }}>
-                <span>Shadow isolated</span>
-                <span aria-hidden="true">·</span>
-                <span>Canary 5% traffic gate</span>
-              </div>
-            </section>
+            <ActiveExperimentsCard
+              canaryCount={canaryCount}
+              canaryRunning={canaryRunning}
+              shadowCount={shadowCount}
+              summary={summary}
+            />
 
             {/* Pending Approval */}
-            <section
-              class="card"
-              aria-labelledby="evolution-pending-title"
-              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
-            >
-              <div
-                id="evolution-pending-title"
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  'letter-spacing': '0.04em',
-                  'text-transform': 'uppercase',
-                  color: 'var(--fg-muted)',
-                }}
-              >
-                Pending Approval
-              </div>
-              <div
-                style={{
-                  'font-size': '32px',
-                  'font-weight': '800',
-                  'letter-spacing': '-0.03em',
-                  color: 'var(--warn)',
-                  'line-height': '1',
-                  'font-variant-numeric': 'tabular-nums',
-                }}
-              >
-                {summary().pendingApproval}
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg-subtle)',
-                  'line-height': '1.5',
-                }}
-              >
-                High-risk changes require human approval — autonomy L0–5, fail-closed guardrails
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                }}
-              >
-                MIRA_STRICT_AUTH gate for promote/canary · ledger verdicts pending_approval
-              </div>
-            </section>
+            <PendingApprovalCard summary={summary} />
 
             {/* Operator Approval Queue — §18: the surface for the human
                 approval authority. Renders the server's durable pending
@@ -1089,146 +870,22 @@ export default function EvolutionPage() {
             <ApprovalQueue />
 
             {/* Playbook Operational Governance & Revisions Card */}
-            <section
-              class="card"
-              aria-labelledby="evolution-playbook-governance-title"
-              style={{
-                padding: '16px',
-                display: 'flex',
-                'flex-direction': 'column',
-                gap: '12px',
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  'justify-content': 'space-between',
-                  gap: '10px',
-                  'flex-wrap': 'wrap',
-                }}
-              >
-                <div>
-                  <div
-                    id="evolution-playbook-governance-title"
-                    style={{
-                      'font-size': 'var(--fs-sm)',
-                      'font-weight': '700',
-                      'letter-spacing': '-0.01em',
-                      color: 'var(--fg)',
-                    }}
-                  >
-                    Playbook Governance & Evolution
-                  </div>
-                  <div
-                    style={{
-                      'font-size': 'var(--fs-xs)',
-                      color: 'var(--fg-subtle)',
-                      'margin-top': '2px',
-                    }}
-                  >
-                    Version-controlled YAML procedures, 2-person approval gates, and HMAC-SHA256
-                    audit receipts.
-                  </div>
-                </div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg-muted)',
-                    'font-family': 'var(--font-mono)',
-                    'font-variant-numeric': 'tabular-nums',
-                  }}
-                >
-                  <span>{playbookPendingCount()} pending review</span>
-                  <span style={{ margin: '0 6px', color: 'var(--fg-faint)' }}>·</span>
-                  <span>{playbookProposalCount()} proposals</span>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
-                <button
-                  type="button"
-                  class="btn btn-primary"
-                  onClick={() => navigateToPlaybooks('approvals')}
-                  style={{
-                    padding: '8px 14px',
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '600',
-                  }}
-                >
-                  Review Playbook Revisions →
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => navigateToPlaybooks('proposals')}
-                  style={{
-                    padding: '8px 14px',
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '600',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  Evolution Proposals →
-                </button>
-              </div>
-            </section>
+            <PlaybookGovernanceCard
+              navigateToPlaybooks={navigateToPlaybooks}
+              playbookPendingCount={playbookPendingCount}
+              playbookProposalCount={playbookProposalCount}
+            />
 
             {/* §24: open investigations — proposals with no honest fix yet,
                 surfaced with what is needed to act on them. */}
             <InvestigationQueue />
 
             {/* Recent Improvements */}
-            <section
-              class="card"
-              aria-labelledby="evolution-recent-title"
-              style={{ padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '8px' }}
-            >
-              <div
-                id="evolution-recent-title"
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  'letter-spacing': '0.04em',
-                  'text-transform': 'uppercase',
-                  color: 'var(--fg-muted)',
-                }}
-              >
-                Recent Improvements
-              </div>
-              <div
-                style={{
-                  'font-size': '32px',
-                  'font-weight': '800',
-                  'letter-spacing': '-0.03em',
-                  color: 'var(--accent)',
-                  'line-height': '1',
-                  'font-variant-numeric': 'tabular-nums',
-                }}
-              >
-                {summary().recentImprovements}
-              </div>
-              <div
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg-subtle)',
-                  'line-height': '1.5',
-                }}
-              >
-                Ledger entries · Verify → Shadow → Canary → Promote · Rollback visible
-              </div>
-              <div class="meta-inline" style={{ 'margin-top': '2px' }}>
-                <span>
-                  Ledger <strong style={{ color: 'var(--fg)' }}>{ledgerCount()}</strong>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Memory <strong style={{ color: 'var(--fg)' }}>{memoryEvolutionCount()}</strong>
-                </span>
-              </div>
-            </section>
+            <RecentImprovementsCard
+              ledgerCount={ledgerCount}
+              memoryEvolutionCount={memoryEvolutionCount}
+              summary={summary}
+            />
           </div>
 
           {/* Improvement Candidate */}
