@@ -27,3 +27,15 @@ export type HealthSummary = {
   pendingApproval: number
   recentImprovements: number
 }
+
+export type CycleResult = {
+  cycleId: string
+  state: string
+  verdict?: string
+  synthesized?: boolean
+  hasCandidate?: boolean
+  variantMaterialized?: boolean
+  governanceProposalId?: string
+  shadowId?: string
+  error?: string
+}
