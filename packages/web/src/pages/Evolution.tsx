@@ -10,7 +10,6 @@ import {
 } from '../api/client'
 import { toast } from '../components/Toast'
 import { DataStateBadge } from '../components/DataState'
-import { safeHttpHref } from '../components/researchHelpers'
 import { ApprovalQueue } from '../components/ApprovalQueue'
 import { InvestigationQueue } from '../components/InvestigationQueue'
 import { RecursiveLineagePanel } from '../components/RecursiveLineagePanel'
@@ -20,9 +19,11 @@ import { RollbackModal } from './evolution/RollbackModal'
 import { SafetyFooter } from './evolution/SafetyFooter'
 import { Dot } from './evolution/Dot'
 import { ImprovementCandidateSection } from './evolution/ImprovementCandidateSection'
+import { ProposalsSection } from './evolution/ProposalsSection'
+import { RunCycleSection } from './evolution/RunCycleSection'
 import { deriveCandidate } from './evolution/candidate'
-import type { EngineHealth, HealthSummary, LedgerEntry } from './evolution/types'
-import { canAdvance, fmtProposalTime, severityTextColor, stateTextColor } from './evolution/helpers'
+import type { CycleResult, EngineHealth, HealthSummary, LedgerEntry } from './evolution/types'
+import { canAdvance } from './evolution/helpers'
 
 const ENGINE_IDS = ['agent', 'memory', 'planning', 'evaluation', 'learning'] as const
 const ENGINE_LABELS: Record<string, string> = {
@@ -93,17 +94,7 @@ export default function EvolutionPage() {
   const [opsNote, setOpsNote] = createSignal('')
   const [cycleFailure, setCycleFailure] = createSignal('')
   const [cycleTargetFile, setCycleTargetFile] = createSignal('')
-  const [cycleResult, setCycleResult] = createSignal<{
-    cycleId: string
-    state: string
-    verdict?: string
-    synthesized?: boolean
-    hasCandidate?: boolean
-    variantMaterialized?: boolean
-    governanceProposalId?: string
-    shadowId?: string
-    error?: string
-  } | null>(null)
+  const [cycleResult, setCycleResult] = createSignal<CycleResult | null>(null)
 
   const summary = createMemo<HealthSummary>(() => {
     const healthy = engines().filter((e) => e.healthy).length
@@ -1253,499 +1244,34 @@ export default function EvolutionPage() {
           />
 
           {/* Run Evolution Cycle (Coordinator: Observe → Diagnose → Synthesize → Verify → Governance) */}
-          <section
-            class="card"
-            aria-labelledby="evolution-cycle-title"
-            style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                'justify-content': 'space-between',
-                'align-items': 'baseline',
-                gap: '8px',
-                'flex-wrap': 'wrap',
-              }}
-            >
-              <div
-                id="evolution-cycle-title"
-                style={{
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '700',
-                  'letter-spacing': '0.04em',
-                  'text-transform': 'uppercase',
-                  color: 'var(--fg-muted)',
-                }}
-              >
-                Run Evolution Cycle
-              </div>
-              <span
-                style={{
-                  'font-size': 'var(--fs-2xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                }}
-              >
-                Observe → Diagnose → Synthesize → Verify → Governance
-              </span>
-            </div>
-            <div
-              style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap', 'align-items': 'center' }}
-            >
-              <input
-                type="text"
-                aria-label="Failure or optimization goal"
-                placeholder="Describe failure or improvement target..."
-                value={cycleFailure()}
-                onInput={(e) => setCycleFailure(e.currentTarget.value)}
-                style={{
-                  flex: '2 1 240px',
-                  padding: '7px 10px',
-                  'font-size': 'var(--fs-xs)',
-                  background: 'var(--bg-app)',
-                  color: 'var(--fg)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  'min-height': '36px',
-                }}
-              />
-              <input
-                type="text"
-                aria-label="Suspected file path (optional)"
-                placeholder="Suspected file (optional, e.g. packages/server/src/...)"
-                value={cycleTargetFile()}
-                onInput={(e) => setCycleTargetFile(e.currentTarget.value)}
-                style={{
-                  flex: '1 1 200px',
-                  padding: '7px 10px',
-                  'font-size': 'var(--fs-xs)',
-                  'font-family': 'var(--font-mono)',
-                  background: 'var(--bg-app)',
-                  color: 'var(--fg)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  'min-height': '36px',
-                }}
-              />
-              <button
-                type="button"
-                class="btn btn-primary"
-                onClick={() => void runCycle()}
-                disabled={actionBusy() === 'cycle'}
-                aria-busy={actionBusy() === 'cycle' ? 'true' : 'false'}
-                style={{
-                  padding: '7px 14px',
-                  'font-size': 'var(--fs-xs)',
-                  'font-weight': '600',
-                  'min-height': '36px',
-                }}
-              >
-                {actionBusy() === 'cycle' ? 'Running Cycle…' : 'Run Cycle'}
-              </button>
-            </div>
-            <Show when={cycleResult()}>
-              {(cr) => (
-                <div
-                  role="status"
-                  style={{
-                    padding: '8px 10px',
-                    background: 'var(--bg-app)',
-                    border: '1px solid var(--border)',
-                    'border-radius': 'var(--r-sm)',
-                    'font-size': 'var(--fs-xs)',
-                    'font-family': 'var(--font-mono)',
-                    color: 'var(--fg-muted)',
-                    display: 'flex',
-                    'flex-wrap': 'wrap',
-                    gap: '8px',
-                  }}
-                >
-                  <strong style={{ color: 'var(--fg)' }}>{cr().cycleId}</strong>
-                  <span>state: {cr().state}</span>
-                  {cr().verdict ? <span>· verdict: {cr().verdict}</span> : null}
-                  {cr().synthesized ? <span>· synthesized</span> : null}
-                  {cr().governanceProposalId ? (
-                    <span>· proposal: {cr().governanceProposalId}</span>
-                  ) : null}
-                  {cr().shadowId ? <span>· shadow: {cr().shadowId}</span> : null}
-                  {cr().error ? <span style={{ color: 'var(--warn)' }}>· {cr().error}</span> : null}
-                </div>
-              )}
-            </Show>
-          </section>
+          <RunCycleSection
+            actionBusy={actionBusy}
+            cycleFailure={cycleFailure}
+            setCycleFailure={setCycleFailure}
+            cycleTargetFile={cycleTargetFile}
+            setCycleTargetFile={setCycleTargetFile}
+            cycleResult={cycleResult}
+            runCycle={runCycle}
+          />
 
           {/* AIDE² Recursive Self-Improvement Lineage Tree & Bandit Telemetry */}
           <RecursiveLineagePanel onMutated={() => void fetchAll()} />
 
           {/* Proposals — governance pipeline (GET /evolution/proposals) */}
-          <section
-            class="card"
-            aria-labelledby="proposals-title"
-            style={{ padding: '16px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                'align-items': 'flex-start',
-                'justify-content': 'space-between',
-                gap: '10px',
-                'flex-wrap': 'wrap',
-              }}
-            >
-              <div>
-                <div
-                  id="proposals-title"
-                  style={{
-                    'font-size': 'var(--fs-xs)',
-                    'font-weight': '700',
-                    'letter-spacing': '0.04em',
-                    'text-transform': 'uppercase',
-                    color: 'var(--fg-muted)',
-                  }}
-                >
-                  Proposals
-                </div>
-                <div
-                  style={{
-                    'font-size': 'var(--fs-2xs)',
-                    color: 'var(--fg-faint)',
-                    'line-height': '1.5',
-                    'margin-top': '2px',
-                  }}
-                >
-                  Code-patch PRs: Propose → Benchmark → Security → Canary → Promote (opens PR) ·
-                  rollback always available
-                </div>
-              </div>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={() => void loadProposals()}
-                disabled={proposalsLoading()}
-                aria-busy={proposalsLoading() ? 'true' : 'false'}
-                style={{
-                  padding: '6px 10px',
-                  'font-size': 'var(--fs-xs)',
-                  border: '1px solid var(--border)',
-                  'border-radius': 'var(--r-md)',
-                  'min-height': '32px',
-                }}
-              >
-                ↻ Refresh
-              </button>
-            </div>
-
-            <Show when={!proposalsUnavailable()}>
-              {/* State filter — pill tabs; only states present get a pill (no dead tabs) */}
-              <Show when={!proposalsLoading() || proposals().length > 0}>
-                <div
-                  role="group"
-                  aria-label="Filter proposals by state"
-                  style={{
-                    display: 'flex',
-                    gap: '6px',
-                    'flex-wrap': 'wrap',
-                    'align-items': 'center',
-                  }}
-                >
-                  <button
-                    type="button"
-                    class={`pill pill-btn ${stateFilter() === '' ? 'pill-accent' : ''}`}
-                    aria-pressed={stateFilter() === '' ? 'true' : 'false'}
-                    onClick={() => setStateFilter('')}
-                    style={{ 'font-size': 'var(--fs-2xs)' }}
-                  >
-                    All{' '}
-                    <span style={{ 'font-family': 'var(--font-mono)' }}>{proposals().length}</span>
-                  </button>
-                  <For each={proposalStates()}>
-                    {(s) => (
-                      <button
-                        type="button"
-                        class={`pill pill-btn ${stateFilter() === s ? 'pill-accent' : ''}`}
-                        aria-pressed={stateFilter() === s ? 'true' : 'false'}
-                        onClick={() => setStateFilter(stateFilter() === s ? '' : s)}
-                        style={{ 'font-size': 'var(--fs-2xs)' }}
-                      >
-                        {s}{' '}
-                        <span style={{ 'font-family': 'var(--font-mono)' }}>
-                          {proposals().filter((p) => p.state === s).length}
-                        </span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              {/* Loading — skeleton only before first data, rows stay put on refresh */}
-              <Show when={proposalsLoading() && proposals().length === 0}>
-                <div
-                  style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}
-                  aria-hidden="true"
-                >
-                  <div class="skeleton" style={{ height: '64px' }} />
-                  <div class="skeleton" style={{ height: '64px' }} />
-                </div>
-              </Show>
-
-              {/* Empty state */}
-              <Show when={!proposalsLoading() && visibleProposals().length === 0}>
-                <div
-                  style={{
-                    padding: '16px 12px',
-                    'text-align': 'center',
-                    'font-size': 'var(--fs-xs)',
-                    color: 'var(--fg-faint)',
-                    background: 'var(--bg-app)',
-                    border: '1px dashed var(--border)',
-                    'border-radius': 'var(--r-md)',
-                  }}
-                >
-                  {stateFilter() ? `No proposals in ${stateFilter()}` : 'No proposals yet'}
-                </div>
-              </Show>
-
-              <div
-                style={{
-                  display: 'flex',
-                  'flex-direction': 'column',
-                  'border-top': '1px solid var(--border)',
-                  'min-height': '48px',
-                }}
-                role="list"
-                aria-label="Patch proposals"
-              >
-                <For each={visibleProposals()}>
-                  {(p) => {
-                    const anyBusy = () => actionBusy() !== null
-                    const mine = (k: string) => actionBusy() === `${k}:${p.id}`
-                    return (
-                      <div
-                        role="listitem"
-                        class="flat-row"
-                        style={{
-                          padding: '10px 2px',
-                          display: 'flex',
-                          'flex-direction': 'column',
-                          gap: '6px',
-                          'min-height': '56px',
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            'align-items': 'center',
-                            gap: '8px',
-                            'flex-wrap': 'wrap',
-                            'justify-content': 'space-between',
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              'flex-direction': 'column',
-                              gap: '3px',
-                              'min-width': '0',
-                              flex: '1',
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: 'flex',
-                                'align-items': 'center',
-                                gap: '8px',
-                                'flex-wrap': 'wrap',
-                                'min-width': '0',
-                              }}
-                            >
-                              <span
-                                style={{
-                                  'font-family': 'var(--font-mono)',
-                                  'font-size': 'var(--fs-xs)',
-                                  'font-weight': '700',
-                                  color: 'var(--fg)',
-                                }}
-                              >
-                                {p.id}
-                              </span>
-                              <span
-                                title={p.targetFile ?? 'no target file'}
-                                style={{
-                                  'font-family': 'var(--font-mono)',
-                                  'font-size': 'var(--fs-2xs)',
-                                  color: 'var(--fg-subtle)',
-                                  'max-width': '300px',
-                                  overflow: 'hidden',
-                                  'text-overflow': 'ellipsis',
-                                  'white-space': 'nowrap',
-                                }}
-                              >
-                                {p.targetFile ?? '—'}
-                              </span>
-                            </div>
-                            <div class="meta-inline">
-                              <span
-                                style={{
-                                  color: severityTextColor(p.severity),
-                                  'font-weight': '600',
-                                }}
-                              >
-                                {p.severity || '—'}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>score {Number.isFinite(p.score) ? p.score : '—'}</span>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                style={{
-                                  color: stateTextColor(p.state),
-                                  'font-weight': '600',
-                                }}
-                                aria-label={`State ${p.state ?? 'unknown'}`}
-                              >
-                                {p.state ?? 'UNKNOWN'}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{fmtProposalTime(p.createdAt)}</span>
-                            </div>
-                          </div>
-                          <div
-                            role="group"
-                            aria-label={`Actions for proposal ${p.id}`}
-                            style={{
-                              display: 'flex',
-                              gap: '6px',
-                              'flex-wrap': 'wrap',
-                              'align-items': 'center',
-                            }}
-                          >
-                            <button
-                              type="button"
-                              class="btn btn-outline"
-                              onClick={() => void advanceOne(p)}
-                              disabled={anyBusy() || !canAdvance(p.state)}
-                              aria-busy={mine('advance') ? 'true' : 'false'}
-                              title={
-                                canAdvance(p.state)
-                                  ? `POST /evolution/proposals/${p.id}/advance`
-                                  : `Cannot advance from ${p.state}`
-                              }
-                              style={{
-                                padding: '7px 12px',
-                                'font-size': 'var(--fs-xs)',
-                                'min-height': '36px',
-                              }}
-                            >
-                              {mine('advance') ? 'Advancing…' : 'Advance'}
-                            </button>
-                            <Show when={p.state === 'CANARY_PASSED'}>
-                              <button
-                                type="button"
-                                class="btn btn-solid"
-                                onClick={() => void promoteOne(p)}
-                                disabled={anyBusy()}
-                                aria-busy={mine('promote') ? 'true' : 'false'}
-                                title={`POST /evolution/proposals/${p.id}/promote`}
-                                style={{
-                                  padding: '7px 12px',
-                                  'font-size': 'var(--fs-xs)',
-                                  'min-height': '36px',
-                                }}
-                              >
-                                {mine('promote') ? 'Promoting…' : 'Promote'}
-                              </button>
-                            </Show>
-                            <Show when={p.state === 'PROMOTED'}>
-                              <button
-                                type="button"
-                                class="btn btn-danger-ghost"
-                                onClick={() => void rollbackOne(p)}
-                                disabled={anyBusy()}
-                                aria-busy={mine('rollback') ? 'true' : 'false'}
-                                title={`POST /evolution/proposals/${p.id}/rollback — prompts for a reason`}
-                                style={{
-                                  padding: '7px 12px',
-                                  'font-size': 'var(--fs-xs)',
-                                  'min-height': '36px',
-                                }}
-                              >
-                                {mine('rollback') ? 'Rolling back…' : 'Rollback'}
-                              </button>
-                            </Show>
-                          </div>
-                        </div>
-                        <Show when={Boolean(p.reason)}>
-                          <div
-                            title={p.reason}
-                            style={{
-                              'font-size': 'var(--fs-2xs)',
-                              color: 'var(--fg-muted)',
-                              'line-height': '1.5',
-                              overflow: 'hidden',
-                              'text-overflow': 'ellipsis',
-                              'white-space': 'nowrap',
-                            }}
-                          >
-                            {p.reason}
-                          </div>
-                        </Show>
-                        <Show when={safeHttpHref(p.prUrl)}>
-                          {(href) => (
-                            <a
-                              href={href()}
-                              target="_blank"
-                              rel="noreferrer noopener"
-                              style={{
-                                'font-size': 'var(--fs-2xs)',
-                                color: 'var(--accent)',
-                                'font-family': 'var(--font-mono)',
-                              }}
-                            >
-                              {p.prUrl}
-                            </a>
-                          )}
-                        </Show>
-                      </div>
-                    )
-                  }}
-                </For>
-              </div>
-            </Show>
-
-            {/* Graceful degradation — server lane not deployed / 404 / SPA fallback */}
-            <Show when={proposalsUnavailable()}>
-              <div
-                role="status"
-                style={{
-                  display: 'flex',
-                  'align-items': 'center',
-                  gap: '8px',
-                  'flex-wrap': 'wrap',
-                  'font-size': 'var(--fs-xs)',
-                  color: 'var(--fg-faint)',
-                  'font-family': 'var(--font-mono)',
-                  'min-height': '32px',
-                }}
-              >
-                <span>Proposals unavailable</span>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onClick={() => void loadProposals()}
-                  disabled={proposalsLoading()}
-                  aria-busy={proposalsLoading() ? 'true' : 'false'}
-                  style={{
-                    padding: '4px 8px',
-                    'font-size': 'var(--fs-2xs)',
-                    'min-height': '28px',
-                    border: '1px solid var(--border)',
-                    'border-radius': 'var(--r-md)',
-                  }}
-                >
-                  ↻ Retry
-                </button>
-              </div>
-            </Show>
-          </section>
+          <ProposalsSection
+            actionBusy={actionBusy}
+            proposals={proposals}
+            proposalsLoading={proposalsLoading}
+            proposalsUnavailable={proposalsUnavailable}
+            stateFilter={stateFilter}
+            setStateFilter={setStateFilter}
+            proposalStates={proposalStates}
+            visibleProposals={visibleProposals}
+            loadProposals={loadProposals}
+            advanceOne={advanceOne}
+            promoteOne={promoteOne}
+            rollbackOne={rollbackOne}
+          />
 
           {/* Autopilot & Canary Control Loop */}
           <AutopilotPanel />

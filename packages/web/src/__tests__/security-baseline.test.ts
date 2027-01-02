@@ -78,7 +78,14 @@ describe('web security baseline', () => {
   })
 
   test('proposal PR links are protocol-validated before rendering', () => {
-    const evolution = read('packages/web/src/pages/Evolution.tsx')
+    // The page is split across Evolution.tsx and pages/evolution/*.tsx; the guarantee covers all of it.
+    const dir = join(WEB_ROOT, 'src', 'pages', 'evolution')
+    const evolution = [
+      read('packages/web/src/pages/Evolution.tsx'),
+      ...readdirSync(dir)
+        .filter((f) => f.endsWith('.tsx'))
+        .map((f) => readFileSync(join(dir, f), 'utf-8')),
+    ].join('\n')
     expect(evolution).toContain('safeHttpHref(p.prUrl)')
     expect(evolution).not.toContain('href={p.prUrl}')
   })
