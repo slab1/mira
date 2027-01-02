@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from 'bun:test'
 import { Hono } from 'hono'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -247,6 +247,81 @@ describe('AQ. Google keys', () => {
       try {
         server.stop(true)
       } catch {}
+    }
+  })
+
+  test('PATCH /config persists explicit Google AQ. key to mira.env and enables MIRA_ALLOW_AQ_KEYS', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mira-google-aq-save-'))
+    const miraDir = mkdtempSync(join(tmpdir(), 'mira-google-aq-env-'))
+    const prevMiraDir = process.env.MIRA_DIR
+    const prevGoogle = process.env.GOOGLE_API_KEY
+    const prevAq = process.env.MIRA_ALLOW_AQ_KEYS
+    process.env.MIRA_DIR = miraDir
+    delete process.env.GOOGLE_API_KEY
+    delete process.env.MIRA_ALLOW_AQ_KEYS
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountConfigRoutes(app)
+    const server = Bun.serve({ port: 0, fetch: app.fetch })
+    const base = `http://127.0.0.1:${server.port}`
+    try {
+      const saveRes = await fetch(`${base}/config?cwd=${encodeURIComponent(dir)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patch: {
+            provider: {
+              google: {
+                npm: '@ai-sdk/google',
+                name: 'Google',
+                options: {
+                  baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+                  apiKey: 'AQ.Ab8RN6UserSavedGoogleKey9876',
+                },
+                models: {},
+              },
+            },
+          },
+        }),
+      })
+      expect(saveRes.status).toBe(200)
+      const saveBody = (await saveRes.json()) as {
+        provider?: { google?: { options?: { apiKey?: string } } }
+      }
+      expect(saveBody.provider?.google?.options?.apiKey).toBe('***')
+
+      const envContent = readFileSync(join(miraDir, 'mira.env'), 'utf8')
+      expect(envContent).toContain('GOOGLE_API_KEY=AQ.Ab8RN6UserSavedGoogleKey9876')
+      expect(envContent).toContain('MIRA_ALLOW_AQ_KEYS=1')
+      expect(process.env.MIRA_ALLOW_AQ_KEYS).toBe('1')
+      expect(isValidApiKey('AQ.Ab8RN6UserSavedGoogleKey9876')).toBe(true)
+
+      const savedFile = JSON.parse(readFileSync(join(dir, 'mira.json'), 'utf8')) as {
+        provider?: { google?: { options?: { apiKey?: string } } }
+      }
+      expect(savedFile.provider?.google?.options?.apiKey).toBe('{env:GOOGLE_API_KEY}')
+
+      const provRes = await fetch(`${base}/providers?cwd=${encodeURIComponent(dir)}`)
+      const provList = (await provRes.json()) as Array<{
+        id: string
+        hasKey: boolean
+        status: string
+      }>
+      const google = provList.find((p) => p.id === 'google')
+      expect(google?.hasKey).toBe(true)
+      expect(google?.status).toBe('configured')
+    } finally {
+      try {
+        server.stop(true)
+      } catch {}
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(miraDir, { recursive: true, force: true })
+      if (prevMiraDir === undefined) delete process.env.MIRA_DIR
+      else process.env.MIRA_DIR = prevMiraDir
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY
+      else process.env.GOOGLE_API_KEY = prevGoogle
+      if (prevAq === undefined) delete process.env.MIRA_ALLOW_AQ_KEYS
+      else process.env.MIRA_ALLOW_AQ_KEYS = prevAq
     }
   })
 })

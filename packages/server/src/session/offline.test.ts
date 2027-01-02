@@ -86,4 +86,58 @@ describe('built-in Offline Mode (offline/mira-local)', () => {
     expect(rows.some((r) => r.role === 'user')).toBe(true)
     expect(rows.some((r) => r.role === 'assistant')).toBe(true)
   })
+
+  test('switching an offline session to a cloud model via PATCH /session/:id updates provider too', async () => {
+    const { Hono } = await import('hono')
+    const { mountSessionRoutes } = await import('../routes/session.js')
+    const dir = mkdtempSync(join(tmpdir(), 'mira-offline-switch-'))
+    dirs.push(dir)
+    const db = createDatabase(join(dir, 'test.db'))
+    await migrate(db)
+    dbs.push(db)
+
+    const cfg = await loadConfig(dir)
+    const subRegistry = new SubgatewayRegistry(cfg)
+    const router = new GatewayRouter(subRegistry, cfg)
+    const gateway = createRoutingGateway(subRegistry, router)
+    const bus = new Bus()
+    const permissions = new PermissionManager({ read: { '*': 'allow' } })
+    const tools = new ToolRegistry({ db, bus, permissions, gateway })
+    const sp = new SessionPrompt({ db, bus, gateway, registry: subRegistry, router, tools, permissions })
+
+    const s = await sp.createSession({ title: 'Offline session', model: OFFLINE_LOCAL_MODEL })
+    expect(s.provider).toBe('offline')
+
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountSessionRoutes(app, {
+      db,
+      bus,
+      prompt: sp,
+      authorizedSession: async (id) => sp.getSession(id),
+      resolveOwner: () => null,
+      ownershipEnabled: false,
+      sessionOwnerCache: new Map(),
+      getDefaultCwd: () => dir,
+    })
+
+    const patchRes = await app.request(`/session/${s.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'openai/gpt-4o' }),
+    })
+    expect(patchRes.status).toBe(200)
+    const updated = (await patchRes.json()) as { model: string; provider: string }
+    expect(updated.model).toBe('openai/gpt-4o')
+    expect(updated.provider).toBe('openai')
+
+    const autoRes = await app.request(`/session/${s.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'auto' }),
+    })
+    expect(autoRes.status).toBe(200)
+    const autoUpdated = (await autoRes.json()) as { model: string; provider: string }
+    expect(autoUpdated.model).toBe('auto')
+    expect(autoUpdated.provider).toBe('auto')
+  })
 })

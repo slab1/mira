@@ -31,6 +31,20 @@ import {
   type ModelThinkingCapability,
   type SendKeyMode,
 } from '../stores/chatPrefs'
+import {
+  availableMiraVoices,
+  canSpeakMira,
+  isMiraSpeaking,
+  isMiraSynthesizing,
+  resetServerTtsFailure,
+  setAvailableMiraVoices,
+  setServerTtsAvailable,
+  setVoiceAutoSpeak,
+  setVoiceName,
+  stopMiraSpeech,
+  voiceAutoSpeak,
+  voiceName,
+} from '../stores/voice'
 
 // ── File pill ────────────────────────────────────────────────────────
 
@@ -802,6 +816,10 @@ export function PromptInput(props: {
       if (disposed) return false
       const available = Boolean(res?.available)
       setVoiceAvailable(available)
+      const ttsReady = Boolean(res?.ttsAvailable)
+      setServerTtsAvailable(ttsReady)
+      if (ttsReady) resetServerTtsFailure()
+      setAvailableMiraVoices(res?.voices)
       return available
     } catch {
       return voiceAvailable()
@@ -2401,6 +2419,112 @@ export function PromptInput(props: {
             </svg>
             <span>{isTranscribing() ? 'Transcribing…' : isListening() ? 'Stop' : 'Voice'}</span>
           </button>
+
+          {/* Auto-speak reply toggle + voice selector */}
+          <Show when={canSpeakMira()}>
+            <button
+              type="button"
+              onClick={() => {
+                if (isMiraSpeaking() || isMiraSynthesizing()) {
+                  stopMiraSpeech()
+                  return
+                }
+                setVoiceAutoSpeak(!voiceAutoSpeak())
+              }}
+              title={
+                isMiraSpeaking() || isMiraSynthesizing()
+                  ? 'Stop Mira speaking'
+                  : voiceAutoSpeak()
+                    ? `Auto-speak replies enabled (${voiceName()}) — click to mute`
+                    : 'Auto-speak Mira replies aloud'
+              }
+              aria-label={
+                isMiraSpeaking() || isMiraSynthesizing()
+                  ? 'Stop Mira speaking'
+                  : voiceAutoSpeak()
+                    ? 'Disable auto-speak replies'
+                    : 'Enable auto-speak replies'
+              }
+              aria-pressed={voiceAutoSpeak() || isMiraSpeaking() || isMiraSynthesizing()}
+              style={{
+                display: 'inline-flex',
+                'align-items': 'center',
+                gap: '5px',
+                padding: '4px 9px',
+                'font-size': 'var(--fs-xs)',
+                border:
+                  isMiraSpeaking() || isMiraSynthesizing()
+                    ? '1px solid var(--accent)'
+                    : voiceAutoSpeak()
+                      ? '1px solid var(--accent-border)'
+                      : '1px solid var(--border)',
+                'border-radius': 'var(--r-md)',
+                background:
+                  voiceAutoSpeak() || isMiraSpeaking() || isMiraSynthesizing()
+                    ? 'var(--accent-soft)'
+                    : 'var(--bg-surface)',
+                color:
+                  voiceAutoSpeak() || isMiraSpeaking() || isMiraSynthesizing()
+                    ? 'var(--accent)'
+                    : 'var(--fg-muted)',
+                cursor: 'pointer',
+                'font-weight':
+                  voiceAutoSpeak() || isMiraSpeaking() || isMiraSynthesizing() ? '600' : '500',
+                'min-height': '32px',
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <Show
+                  when={voiceAutoSpeak() || isMiraSpeaking() || isMiraSynthesizing()}
+                  fallback={<path d="M15.54 8.46a5 5 0 0 1 0 7.07" />}
+                >
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                </Show>
+              </svg>
+              <span>
+                {isMiraSynthesizing()
+                  ? 'Speaking…'
+                  : isMiraSpeaking()
+                    ? 'Stop'
+                    : voiceAutoSpeak()
+                      ? 'Speak on'
+                      : 'Speak'}
+              </span>
+            </button>
+            <Show when={voiceAutoSpeak()}>
+              <select
+                aria-label="Mira voice"
+                value={voiceName()}
+                onChange={(e) => setVoiceName(e.currentTarget.value)}
+                style={{
+                  height: '32px',
+                  padding: '0 6px',
+                  'font-size': 'var(--fs-xs)',
+                  color: 'var(--fg)',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border)',
+                  'border-radius': 'var(--r-md)',
+                  cursor: 'pointer',
+                }}
+              >
+                <For each={availableMiraVoices()}>
+                  {(v) => <option value={v}>{v}</option>}
+                </For>
+              </select>
+            </Show>
+          </Show>
         </div>
         <Show
           when={!props.streaming}

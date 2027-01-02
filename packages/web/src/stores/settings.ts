@@ -704,19 +704,37 @@ export function createSettingsStore() {
         },
       },
     }
+    let selectedModelPatch: string | undefined
     if (opts.selectDefaultIfUnset && r.models.length > 0) {
       const curModel = (state.config?.model ?? '').trim()
-      const curProvider = curModel.includes('/') ? curModel.split('/')[0] : ''
-      const hasConfiguredCurProvider = state.providers.some(
-        (p) => p.id === curProvider && p.status === 'ok',
+      const curProvider = curModel.includes('/') ? curModel.split('/')[0]!.toLowerCase() : ''
+      const hasConfiguredCurProvider = Boolean(
+        curProvider &&
+          curProvider !== 'offline' &&
+          state.providers.some(
+            (p) =>
+              p.id.toLowerCase() === curProvider &&
+              (p.hasKey || p.status === 'configured' || p.status === 'ok'),
+          ),
       )
-      if (!curModel || NON_CHAT_MODEL_RE.test(curModel) || !hasConfiguredCurProvider) {
-        patch.model = formatFullModelId(id, r.models[0].id)
+      if (
+        !curModel ||
+        curProvider === 'offline' ||
+        NON_CHAT_MODEL_RE.test(curModel) ||
+        !hasConfiguredCurProvider
+      ) {
+        selectedModelPatch = formatFullModelId(id, r.models[0].id)
+        patch.model = selectedModelPatch
       }
     }
     const saved = await saveConfig(patch)
     if (!saved) {
       return { ok: false, models: r.models, error: state.error ?? 'Failed to save discovered models' }
+    }
+    if (selectedModelPatch && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('mira:model-selected', { detail: { model: selectedModelPatch } }),
+      )
     }
     await Promise.all([loadConfig(), loadProviders()])
     return { ok: true, models: r.models, warning: r.warning }
@@ -752,13 +770,28 @@ export function createSettingsStore() {
     if (!saved) {
       return { ok: false, modelCount: 0, error: state.error ?? 'Failed to save provider config' }
     }
+    const storedApiKey = saved.provider?.[id]?.options?.apiKey
+    const wasKeyStored =
+      typeof storedApiKey === 'string'
+        ? Boolean(storedApiKey.trim())
+        : Array.isArray(storedApiKey)
+          ? storedApiKey.some((k) => typeof k === 'string' && Boolean(k.trim()))
+          : false
+    if (!wasKeyStored) {
+      return {
+        ok: false,
+        modelCount: 0,
+        error: `The server could not store the API key for "${id}". Make sure you pasted a valid, full API key.`,
+      }
+    }
 
     let discoveredCount = 0
     let warning: string | undefined
+    const shouldSelectDefault = input.setDefaultModel ?? true
     try {
       const disc = await refreshProviderModels(id, {
         refresh: true,
-        selectDefaultIfUnset: input.setDefaultModel ?? true,
+        selectDefaultIfUnset: shouldSelectDefault,
       })
       if (disc.ok) {
         discoveredCount = disc.models.length
@@ -770,6 +803,34 @@ export function createSettingsStore() {
     } catch (e) {
       warning = (e as Error).message
       await Promise.all([loadConfig(), loadProviders()])
+    }
+    if (shouldSelectDefault && discoveredCount === 0) {
+      const curModel = (state.config?.model ?? '').trim()
+      const curProvider = curModel.includes('/') ? curModel.split('/')[0]!.toLowerCase() : ''
+      const curProviderConfigured = Boolean(
+        curProvider &&
+          curProvider !== 'offline' &&
+          state.providers.some(
+            (p) =>
+              p.id.toLowerCase() === curProvider &&
+              (p.hasKey || p.status === 'configured' || p.status === 'ok'),
+          ),
+      )
+      if (!curModel || curProvider === 'offline' || !curProviderConfigured) {
+        const provEntry = state.providers.find((p) => p.id.toLowerCase() === id)
+        const knownModels = provEntry?.models?.map((m) => (typeof m === 'string' ? m : m.id)) ?? []
+        const configModels = Object.keys(state.config?.provider?.[id]?.models ?? {})
+        const candidate = knownModels[0] ?? configModels[0]
+        if (candidate) {
+          const fullModel = formatFullModelId(id, candidate)
+          const updated = await saveConfig({ model: fullModel })
+          if (updated && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('mira:model-selected', { detail: { model: fullModel } }),
+            )
+          }
+        }
+      }
     }
     return { ok: true, modelCount: discoveredCount, warning }
   }

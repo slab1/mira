@@ -526,4 +526,106 @@ describe('Voice Routes & Audio MIME Normalization', () => {
     expect(body.model).toBe('gemini-4-hydrogen')
     expect(calledModels).toEqual(['gemini-3.5-transcribe', 'gemini-4-hydrogen'])
   })
+
+  test('GET /voice/status reports TTS availability and POST /voice/speak synthesizes audio via Gemini Interactions API', async () => {
+    process.env.GEMINI_API_KEY = 'mock-gemini-key-for-testing-12345'
+    let capturedReq: Record<string, unknown> | null = null
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountVoiceRoutes(app, {
+      createGeminiAudioClient: () => ({
+        interactions: {
+          create: async (params: unknown) => {
+            capturedReq = params as Record<string, unknown>
+            return {
+              output_audio: {
+                data: Buffer.from('RIFFfakewav').toString('base64'),
+                mime_type: 'audio/wav',
+              },
+            }
+          },
+        },
+      }),
+    })
+
+    const statusRes = await app.fetch(new Request('http://local/voice/status'))
+    expect(statusRes.status).toBe(200)
+    const statusBody = (await statusRes.json()) as {
+      available: boolean
+      ttsAvailable: boolean
+      ttsProvider: string
+      ttsModel: string
+      voices: string[]
+    }
+    expect(statusBody.available).toBe(true)
+    expect(statusBody.ttsAvailable).toBe(true)
+    expect(statusBody.ttsProvider).toBe('gemini')
+    expect(statusBody.ttsModel).toBe('gemini-3.8-flash-lite-tts')
+    expect(statusBody.voices).toContain('Kore')
+
+    const emptyRes = await app.fetch(
+      new Request('http://local/voice/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: '   ' }),
+      }),
+    )
+    expect(emptyRes.status).toBe(400)
+
+    const speakRes = await app.fetch(
+      new Request('http://local/voice/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'Hello from Mira', voice: 'InvalidVoice', language: 'en-US' }),
+      }),
+    )
+    expect(speakRes.status).toBe(200)
+    const speakBody = (await speakRes.json()) as {
+      ok: boolean
+      audioBase64: string
+      mimeType: string
+      provider: string
+      model: string
+      voice: string
+    }
+    expect(speakBody.ok).toBe(true)
+    expect(speakBody.mimeType).toBe('audio/wav')
+    expect(speakBody.provider).toBe('gemini')
+    expect(speakBody.model).toBe('gemini-3.8-flash-lite-tts')
+    expect(speakBody.voice).toBe('Kore')
+    expect(speakBody.audioBase64).toBe(Buffer.from('RIFFfakewav').toString('base64'))
+    expect(capturedReq?.model).toBe('gemini-3.8-flash-lite-tts')
+    expect(capturedReq?.store).toBe(false)
+    expect(capturedReq?.response_format).toEqual({ type: 'audio' })
+  })
+
+  test('POST /voice/speak returns 501 NO_TTS_PROVIDER when no key is configured', async () => {
+    delete process.env.GEMINI_API_KEY
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    delete process.env.GOOGLE_API_KEY
+    delete process.env.OPENAI_API_KEY
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountVoiceRoutes(app)
+    const res = await app.fetch(
+      new Request('http://local/voice/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'Hello' }),
+      }),
+    )
+    expect(res.status).toBe(501)
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('NO_TTS_PROVIDER')
+  })
+
+  test('GET /voice/status rejects placeholder GEMINI_API_KEY values', async () => {
+    process.env.GEMINI_API_KEY = 'YOUR_GEMINI_KEY'
+    const app = new Hono<{ Variables: { requestId: string } }>()
+    mountVoiceRoutes(app)
+    const res = await app.fetch(new Request('http://local/voice/status'))
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { available: boolean; ttsAvailable: boolean }
+    expect(body.available).toBe(false)
+    expect(body.ttsAvailable).toBe(false)
+  })
 })

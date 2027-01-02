@@ -1,13 +1,14 @@
 import { For, Index, Show, createSignal, createMemo, createEffect, onMount, onCleanup } from 'solid-js'
 import type { Message, Part } from '../api/client'
 import { MessagePartView, DiffViewer } from './MessagePart'
+import { MarkdownContent, textForSpeech } from './MarkdownContent'
 import {
-  MarkdownContent,
-  speakText,
-  speechSynthesisAvailable,
-  stopSpeaking,
-  textForSpeech,
-} from './MarkdownContent'
+  activeSpeechId,
+  activeSynthesizingId,
+  canSpeakMira,
+  speakMiraText,
+  stopMiraSpeech,
+} from '../stores/voice'
 import { ProvenancePanel } from './ProvenancePanel'
 import { uxMode } from '../stores/uxMode'
 import { createStableFlag } from '../hooks/stableFlag'
@@ -918,22 +919,23 @@ function FencedContent(props: { text: string; streaming?: boolean }) {
 }
 
 function SpeakButton(props: { text: string; disabled?: boolean }) {
-  const [speaking, setSpeaking] = createSignal(false)
-  let utterance: SpeechSynthesisUtterance | null = null
+  const speechId = `turn-${Math.random().toString(36).slice(2, 10)}`
+  const speaking = () => activeSpeechId() === speechId
+  const synthesizing = () => activeSynthesizingId() === speechId
+  const active = () => speaking() || synthesizing()
 
   const toggle = () => {
-    if (speaking()) {
-      stopSpeaking(setSpeaking, utterance)
-      utterance = null
+    if (active()) {
+      stopMiraSpeech(speechId)
       return
     }
     const text = textForSpeech(props.text)
-    if (!text || !speechSynthesisAvailable()) return
-    utterance = speakText(text, setSpeaking)
+    if (!text || !canSpeakMira()) return
+    void speakMiraText(speechId, props.text)
   }
 
   onCleanup(() => {
-    if (utterance) stopSpeaking(setSpeaking, utterance)
+    if (active()) stopMiraSpeech(speechId)
   })
 
   return (
@@ -941,18 +943,24 @@ function SpeakButton(props: { text: string; disabled?: boolean }) {
       type="button"
       class="msg-action-btn"
       onClick={toggle}
-      disabled={props.disabled || !speechSynthesisAvailable() || !textForSpeech(props.text)}
-      aria-label={speaking() ? 'Stop audio playback' : 'Listen to response'}
-      aria-pressed={speaking()}
+      disabled={props.disabled || !canSpeakMira() || !textForSpeech(props.text)}
+      aria-label={
+        synthesizing()
+          ? 'Generating voice audio'
+          : speaking()
+            ? 'Stop audio playback'
+            : 'Listen to response'
+      }
+      aria-pressed={active()}
       title={
-        !speechSynthesisAvailable()
-          ? 'Audio playback is not supported in this browser'
+        !canSpeakMira()
+          ? 'Audio playback is not available'
           : props.disabled
             ? 'Audio is available after the response finishes'
             : undefined
       }
     >
-      {speaking() ? '■ Stop audio' : '🔊 Listen'}
+      {synthesizing() ? '… Audio' : speaking() ? '■ Stop audio' : '🔊 Listen'}
     </button>
   )
 }

@@ -35,6 +35,7 @@ import {
   saveComposerDraft,
   sendKeyMode,
 } from '../stores/chatPrefs'
+import { speakMiraText, stopMiraSpeech, voiceAutoSpeak } from '../stores/voice'
 
 const WORKSPACE_STARTER_PROMPTS = [
   "Explain this project's architecture",
@@ -1209,10 +1210,30 @@ export function ChatView(props: {
     refreshThinkingStatus()
   })
   let wasStreamingForThinking = false
+  let lastAutoSpokenMsgId: string | null = null
+  let lastVoiceSessionId: string | null = null
   createEffect(() => {
+    const curSessionId = s().currentId ?? null
     const nowStreaming = s().streaming
+    const msgs = s().messages
+    if (curSessionId !== lastVoiceSessionId) {
+      stopMiraSpeech()
+      lastVoiceSessionId = curSessionId
+      const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant')
+      lastAutoSpokenMsgId = lastAssistant?.id ?? null
+    }
     if (wasStreamingForThinking && !nowStreaming) {
       refreshThinkingStatus()
+      if (voiceAutoSpeak()) {
+        const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant && lastAssistant.id !== lastAutoSpokenMsgId) {
+          const text = extractMessageDisplayText(lastAssistant)
+          if (text.trim()) {
+            lastAutoSpokenMsgId = lastAssistant.id
+            void speakMiraText(`auto-${lastAssistant.id}`, text)
+          }
+        }
+      }
     }
     wasStreamingForThinking = nowStreaming
   })
@@ -1731,7 +1752,20 @@ export function ChatView(props: {
     }
     const onModelSelected = (e: Event) => {
       const m = (e as CustomEvent<{ model?: string }>).detail?.model
-      if (typeof m === 'string') setSelectedModel(m)
+      if (typeof m === 'string') {
+        setSelectedModel(m)
+        const sid = s().currentId
+        const sess = activeSession()
+        if (
+          sid &&
+          m &&
+          sess &&
+          (sess.provider ?? '').toLowerCase() === 'offline' &&
+          m !== OFFLINE_LOCAL_MODEL
+        ) {
+          void props.store.updateSession(sid, { model: m })
+        }
+      }
     }
     window.addEventListener('keydown', onGlobalKey)
     window.addEventListener('mira:focus-composer', onFocusComposer)

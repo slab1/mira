@@ -6,7 +6,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { warn, log } from '../util/logger.js'
 import { parseEnvConfig } from '../../../shared/src/schemas/config.js'
 import { validateConfig as validateConfigEnhanced } from './validation.js'
-import { writeMiraEnvKey, isValidApiKey, isMaskedApiKey } from '../providers/auth.js'
+import {
+  writeMiraEnvKey,
+  isValidApiKey,
+  isMaskedApiKey,
+  isPlaceholderApiKey,
+} from '../providers/auth.js'
 
 const configCache = new Map<string, MiraConfig>()
 let cached: MiraConfig | null = null
@@ -522,9 +527,16 @@ export async function saveConfig(
 
       const defaultEnvVar = `${provId.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_API_KEY`
 
+      const isExplicitGoogleAq = (k: string): boolean =>
+        provId.toLowerCase() === 'google' &&
+        k.startsWith('AQ.') &&
+        !isMaskedApiKey(k) &&
+        !isPlaceholderApiKey(k)
+
       if (typeof opts.apiKey === 'string') {
         const key = opts.apiKey.trim()
-        if (key && !key.startsWith('{env:') && isValidApiKey(key)) {
+        if (key && !key.startsWith('{env:') && (isValidApiKey(key) || isExplicitGoogleAq(key))) {
+          if (isExplicitGoogleAq(key)) writeMiraEnvKey('MIRA_ALLOW_AQ_KEYS', '1')
           writeMiraEnvKey(defaultEnvVar, key)
           opts.apiKey = `{env:${defaultEnvVar}}`
         } else if (key && !key.startsWith('{env:') && !isValidApiKey(key)) {
@@ -535,8 +547,10 @@ export async function saveConfig(
           .map((item, idx) => {
             if (typeof item !== 'string') return item
             const k = item.trim()
-            if (!k || (!k.startsWith('{env:') && !isValidApiKey(k))) return null
-            if (!k.startsWith('{env:') && isValidApiKey(k)) {
+            const usable = isValidApiKey(k) || isExplicitGoogleAq(k)
+            if (!k || (!k.startsWith('{env:') && !usable)) return null
+            if (!k.startsWith('{env:') && usable) {
+              if (isExplicitGoogleAq(k)) writeMiraEnvKey('MIRA_ALLOW_AQ_KEYS', '1')
               const varName = idx === 0 ? defaultEnvVar : `${defaultEnvVar}_${idx + 1}`
               writeMiraEnvKey(varName, k)
               return `{env:${varName}}`

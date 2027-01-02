@@ -490,6 +490,21 @@ export type VoiceStatus = {
   available: boolean
   provider: 'gemini' | 'openai' | null
   model: string | null
+  ttsAvailable?: boolean
+  ttsProvider?: 'gemini' | 'openai' | null
+  ttsModel?: string | null
+  voices?: string[]
+}
+
+export type VoiceSpeakResponse = {
+  ok: boolean
+  audioBase64?: string
+  mimeType?: string
+  provider?: 'gemini' | 'openai'
+  model?: string
+  voice?: string
+  error?: string
+  code?: string
 }
 
 export type VoiceTranscribeResponse = {
@@ -2427,6 +2442,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  speakVoice: (body: {
+    text: string
+    voice?: string
+    language?: string
+    signal?: AbortSignal
+  }) => {
+    const { signal, ...payload } = body
+    return req<VoiceSpeakResponse>('/voice/speak', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
+    })
+  },
 
   checkGuardrails: (body: { tool: string; args?: Record<string, JsonValue>; sessionID?: string }) =>
     req<{ decision: 'allow' | 'deny' | 'warn'; reason?: string; tool: string; sessionID: string }>(

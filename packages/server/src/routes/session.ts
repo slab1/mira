@@ -412,7 +412,15 @@ export function mountSessionRoutes(
     }
     const patch: Record<string, unknown> = { updatedAt: Date.now() }
     if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim()
-    if (typeof body.model === 'string' && body.model.trim()) patch.model = body.model.trim()
+    if (typeof body.model === 'string' && body.model.trim()) {
+      const nextModel = body.model.trim()
+      patch.model = nextModel
+      patch.provider = nextModel.includes('/')
+        ? nextModel.split('/')[0]!.toLowerCase()
+        : nextModel.toLowerCase() === 'auto'
+          ? 'auto'
+          : (session.provider && session.provider !== 'offline' ? session.provider : 'openrouter')
+    }
     if (typeof body.agent === 'string') {
       if (body.agent && !isKnownAgent(body.agent))
         return c.json({ error: `unknown agent "${body.agent}"` }, 400)

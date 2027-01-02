@@ -1,6 +1,6 @@
 import type { Hono, Context } from 'hono'
 import { GoogleGenAI } from '@google/genai'
-import { isRejectedAqKey, readMiraEnv } from '../providers/auth.js'
+import { isRejectedAqKey, isValidApiKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 
 function isUsableGeminiApiKey(value: string | undefined | null): boolean {
@@ -8,6 +8,7 @@ function isUsableGeminiApiKey(value: string | undefined | null): boolean {
   const t = value.trim()
   return Boolean(
     t &&
+    isValidApiKey(t) &&
     t !== '***' &&
     !t.includes('{env:') &&
     !isRejectedAqKey(t) &&
@@ -151,12 +152,52 @@ export function extensionForMime(mimeType: string): string {
   return MIME_TO_EXT[base] || base.split('/')[1] || 'webm'
 }
 
+export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts'
+export const GEMINI_TTS_VOICES = ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'] as const
+export type GeminiTtsVoice = (typeof GEMINI_TTS_VOICES)[number]
+const GEMINI_TTS_VOICE_SET = new Set<string>(GEMINI_TTS_VOICES)
+const OPENAI_VOICE_MAP: Record<GeminiTtsVoice, string> = {
+  Kore: 'nova',
+  Zephyr: 'shimmer',
+  Puck: 'alloy',
+  Charon: 'onyx',
+  Fenrir: 'echo',
+}
+const MAX_TTS_CHARS = 4000
+
+let cachedAudioAiKey = ''
+let cachedAudioAi: GoogleGenAI | null = null
+
+function getGeminiAudioClient(apiKey: string): GoogleGenAI {
+  if (cachedAudioAi && cachedAudioAiKey === apiKey) return cachedAudioAi
+  cachedAudioAiKey = apiKey
+  cachedAudioAi = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  })
+  return cachedAudioAi
+}
+
+export function sanitizeTtsVoice(raw?: string): GeminiTtsVoice {
+  const candidate = (raw ?? '').trim()
+  if (GEMINI_TTS_VOICE_SET.has(candidate)) return candidate as GeminiTtsVoice
+  return 'Kore'
+}
+
 export interface VoiceRouteDeps {
   createGeminiClient?: (apiKey: string) => {
     models: {
       generateContent: (params: unknown) => Promise<{
         text?: string
         candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>
+      }>
+    }
+  }
+  createGeminiAudioClient?: (apiKey: string) => {
+    interactions: {
+      create: (params: unknown) => Promise<{
+        output_audio?: { data?: string; mime_type?: string }
       }>
     }
   }
@@ -169,13 +210,161 @@ export function mountVoiceRoutes(
   app.get('/voice/status', (c: Context) => {
     const geminiKey = resolveGeminiKey()
     if (geminiKey) {
-      return c.json({ available: true, provider: 'gemini', model: geminiVoiceModels()[0] })
+      return c.json({
+        available: true,
+        provider: 'gemini',
+        model: geminiVoiceModels()[0],
+        ttsAvailable: true,
+        ttsProvider: 'gemini',
+        ttsModel: GEMINI_TTS_MODEL,
+        voices: GEMINI_TTS_VOICES,
+      })
     }
     const openaiKey = resolveOpenAIKey()
     if (openaiKey) {
-      return c.json({ available: true, provider: 'openai', model: 'whisper-1' })
+      return c.json({
+        available: true,
+        provider: 'openai',
+        model: 'whisper-1',
+        ttsAvailable: true,
+        ttsProvider: 'openai',
+        ttsModel: 'tts-1',
+        voices: GEMINI_TTS_VOICES,
+      })
     }
-    return c.json({ available: false, provider: null, model: null })
+    return c.json({
+      available: false,
+      provider: null,
+      model: null,
+      ttsAvailable: false,
+      ttsProvider: null,
+      ttsModel: null,
+      voices: GEMINI_TTS_VOICES,
+    })
+  })
+
+  app.post('/voice/speak', async (c: Context) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      text?: unknown
+      voice?: unknown
+      language?: unknown
+    } | null
+
+    const rawText = typeof body?.text === 'string' ? body.text.trim() : ''
+    if (!rawText) {
+      return c.json({ ok: false, error: 'text is required' }, 400)
+    }
+    const text = rawText.length > MAX_TTS_CHARS ? rawText.slice(0, MAX_TTS_CHARS) : rawText
+    const voice = sanitizeTtsVoice(typeof body?.voice === 'string' ? body.voice : undefined)
+    const rawLang = typeof body?.language === 'string' ? body.language.trim() : ''
+    const language = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(rawLang) ? rawLang : 'en-US'
+
+    const geminiKey = resolveGeminiKey()
+    if (geminiKey) {
+      try {
+        const audioAi = deps?.createGeminiAudioClient
+          ? deps.createGeminiAudioClient(geminiKey)
+          : getGeminiAudioClient(geminiKey)
+        const interaction = await audioAi.interactions.create({
+          model: GEMINI_TTS_MODEL,
+          input: [
+            {
+              type: 'text',
+              text,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: 'Clear, warm, natural conversational assistant voice',
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language,
+                voice,
+              },
+            ],
+          },
+          store: false,
+        })
+        const audio = interaction.output_audio
+        if (!audio?.data) {
+          return c.json({ ok: false, error: 'Gemini TTS returned no audio data' }, 502)
+        }
+        return c.json({
+          ok: true,
+          audioBase64: audio.data,
+          mimeType: audio.mime_type || 'audio/wav',
+          provider: 'gemini',
+          model: GEMINI_TTS_MODEL,
+          voice,
+        })
+      } catch (err) {
+        return c.json(
+          {
+            ok: false,
+            error: `Gemini speech synthesis failed: ${err instanceof Error ? err.message : String(err)}`,
+          },
+          502,
+        )
+      }
+    }
+
+    const openaiKey = resolveOpenAIKey()
+    if (openaiKey) {
+      try {
+        const res = await fetch('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${openaiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'tts-1',
+            voice: OPENAI_VOICE_MAP[voice],
+            input: text,
+            response_format: 'mp3',
+          }),
+          signal: AbortSignal.timeout(30_000),
+        })
+        if (!res.ok) {
+          const detail = await res.text().catch(() => res.statusText)
+          return c.json(
+            { ok: false, error: `OpenAI speech synthesis failed (${res.status}): ${detail}` },
+            502,
+          )
+        }
+        const buf = await res.arrayBuffer()
+        return c.json({
+          ok: true,
+          audioBase64: Buffer.from(buf).toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'openai',
+          model: 'tts-1',
+          voice,
+        })
+      } catch (err) {
+        return c.json(
+          {
+            ok: false,
+            error: `OpenAI speech synthesis failed: ${err instanceof Error ? err.message : String(err)}`,
+          },
+          502,
+        )
+      }
+    }
+
+    return c.json(
+      {
+        ok: false,
+        code: 'NO_TTS_PROVIDER',
+        error: 'No Gemini or OpenAI API key configured for server-side speech synthesis',
+      },
+      501,
+    )
   })
 
   app.post('/voice/transcribe', async (c: Context) => {
