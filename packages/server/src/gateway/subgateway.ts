@@ -18,6 +18,7 @@ import {
   isValidApiKey,
 } from '../providers/auth.js'
 import { liveOpenAIStream } from './stream.js'
+import { observeStreamOutcome, peekFirstChunkOrFail } from './stream-failover.js'
 import { backoffWithJitter, parseRetryAfter } from './retry.js'
 import { summarizeWithFallback, extractiveFallback } from './summarize.js'
 import { listModels as listModelsWithCache, isTrustedLocalProviderEndpoint } from './models.js'
@@ -25,6 +26,7 @@ import { buildRegistry } from './provider.js'
 import { TokenBucket } from './rate-limiter.js'
 import { SubgatewayStatsCollector } from './stats.js'
 import { CircuitBreaker } from '../providers/circuit-breaker.js'
+import { getGlobalRateLimiter } from '../providers/distributed-rate-limiter.js'
 import { priceFor } from '../providers/pricing.js'
 import { GlobalBus } from '../bus/index.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
@@ -356,8 +358,12 @@ export class Subgateway implements Gateway {
       // Feed real latency so ProviderRegistry.getHealth() stops reporting 0 —
       // it feeds the `degraded` state and the health endpoints.
       const latency = typeof t0 === 'number' ? Date.now() - t0 : undefined
-      if (ok) this.registry.recordSuccess(providerKey, latency)
-      else this.registry.recordFailure(providerKey, latency)
+      if (ok) {
+        this.registry.recordSuccess(providerKey, latency)
+        void getGlobalRateLimiter().recordSuccess(`provider:${providerKey}`).catch(() => {})
+      } else {
+        this.registry.recordFailure(providerKey, latency)
+      }
     } catch {
       /* health bookkeeping must never break a request */
     }
@@ -712,7 +718,7 @@ export class Subgateway implements Gateway {
           }
           let timer: ReturnType<typeof setTimeout> | null = null
           try {
-            const iter = await liveOpenAIStream({
+            const rawIter = await liveOpenAIStream({
               baseURL: cand.baseURL,
               apiKey: key,
               headers: cand.headers,
@@ -721,8 +727,22 @@ export class Subgateway implements Gateway {
               allowKeylessLocal,
               opts,
             })
-            this.recordSuccess()
-            this.recordProviderOutcome(cand.providerKey, true, t0)
+            // Confirm the first chunk arrives before committing to this provider;
+            // pre-first-chunk errors (e.g. 200 OK followed by immediate 429/503/reset)
+            // fall through to breaker failure recording and the next fallback candidate.
+            const peeked = await peekFirstChunkOrFail(rawIter)
+            const iter = observeStreamOutcome(peeked.stream, {
+              onSuccess: () => {
+                this.recordSuccess()
+                this.recordProviderOutcome(cand.providerKey, true, t0)
+              },
+              onFailure: () => {
+                if (!opts.signal?.aborted) {
+                  this.recordFailure()
+                  this.recordProviderOutcome(cand.providerKey, false, t0)
+                }
+              },
+            })
             return trackedStream(
               iter,
               (usage) => {
@@ -893,6 +913,11 @@ export class Subgateway implements Gateway {
             const retryAfterHeader = err.retryAfter ?? err.headers?.get?.('retry-after') ?? null
             const parsed = parseRetryAfter(retryAfterHeader)
             const delay = parsed !== null ? parsed : backoffWithJitter(attempt, baseMs, maxMs)
+            if (isRateLimit) {
+              void getGlobalRateLimiter()
+                .recordRateLimitResponse(`provider:${cand.providerKey}`, delay)
+                .catch(() => {})
+            }
             await new Promise<void>((resolve, reject) => {
               timer = setTimeout(resolve, delay)
               if (opts.signal) {

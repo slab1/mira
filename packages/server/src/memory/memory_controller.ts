@@ -41,6 +41,13 @@ import {
   type EvidenceRef,
   type SourceKind,
 } from './provenance.js'
+import {
+  classifySourceNamespace,
+  filterMemoryByNamespace,
+  isTrustedNamespace,
+  sanitizeMemoryChunk,
+  type MemoryNamespace,
+} from './isolation.js'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -54,6 +61,9 @@ export interface MemoryProvenanceInput {
   userQuote?: string
   userUtterances?: string[]
   requireQuoteOrigin?: boolean
+  namespace?: MemoryNamespace
+  isExternalRepo?: boolean
+  isDependency?: boolean
 }
 
 export interface EpisodicEntry {
@@ -102,6 +112,8 @@ export interface SemanticRelation {
   /** Missing identity on legacy rows means quarantined; never infer scope. */
   scope?: MemoryScope
   visibility?: MemoryVisibility
+  /** Trust partition namespace (Gap 20). */
+  namespace?: MemoryNamespace
 }
 
 export interface SemanticStore {
@@ -649,25 +661,50 @@ export class MemoryController {
     const data = await this._load_semantic()
     // §6.4 chokepoint 4: semantic triples carry the same provenance defaults
     const prov = normalizeProvenance({ ...opts, evidence: extraEvidence }, { now })
+    // Gap 20: classify trust namespace & sanitize external repo/dependency chunks
+    const namespace = classifySourceNamespace(prov.sourceRef, {
+      explicitNamespace: opts?.namespace,
+      isExternalRepo: opts?.isExternalRepo,
+      isDependency: opts?.isDependency,
+    })
+    const safeSubject = sanitizeMemoryChunk({
+      content: subject,
+      sourceRef: prov.sourceRef,
+      namespace,
+      requestedProvenance: prov.provenance,
+      requestedConfidence: prov.confidence,
+    })
+    const safeObject = sanitizeMemoryChunk({
+      content: object_,
+      sourceRef: prov.sourceRef,
+      namespace,
+      requestedProvenance: prov.provenance,
+      requestedConfidence: prov.confidence,
+    })
+    const trustedNs = isTrustedNamespace(namespace)
+    const quarantinedAt =
+      !trustedNs && (safeSubject.quarantined || safeObject.quarantined) ? now : null
     const relation: SemanticRelation = {
       id: `sem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      s: subject,
+      s: safeSubject.content,
       p: predicate,
-      o: object_,
+      o: safeObject.content,
       timestamp: now / 1000,
       scope,
       visibility,
-      provenance: prov.provenance,
-      confidence: prov.confidence,
+      namespace,
+      provenance: trustedNs ? prov.provenance : safeObject.provenance,
+      confidence: trustedNs ? prov.confidence : Math.min(safeSubject.confidence, safeObject.confidence),
       sourceKind: prov.sourceKind,
       sourceRef: prov.sourceRef,
       createdBy: prov.createdBy,
       evidence: prov.evidence,
       lastVerifiedAt: prov.lastVerifiedAt,
       updatedAt: now,
+      ...(quarantinedAt ? { quarantinedAt } : {}),
     }
     data.relations.push(relation)
-    for (const entity of [subject, object_]) {
+    for (const entity of [relation.s, relation.o]) {
       if (!data.entities[entity]) data.entities[entity] = { mentions: 0 }
       data.entities[entity].mentions++
     }
@@ -690,11 +727,21 @@ export class MemoryController {
   async query_semantic(
     entity: string,
     scope: MemoryScope,
-    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+    opts?: {
+      minConfidence?: number
+      includeQuarantined?: boolean
+      includeUntrusted?: boolean
+      allowedNamespaces?: readonly MemoryNamespace[]
+    },
   ): Promise<SemanticRelation[]> {
     const now = Date.now()
     const data = await this._load_semantic()
-    const active = data.relations.filter((r) => {
+    const nsFiltered = filterMemoryByNamespace(data.relations, {
+      includeUntrusted: opts?.includeUntrusted,
+      allowedNamespaces: opts?.allowedNamespaces,
+      excludeQuarantined: !opts?.includeQuarantined,
+    })
+    const active = nsFiltered.filter((r) => {
       if (!canReadScopedRecord(r, scope)) return false
       if (r.tombstone) return false
       if (!opts?.includeQuarantined && r.quarantinedAt) return false
@@ -731,7 +778,12 @@ export class MemoryController {
   async querySemantic(
     entity: string,
     scope: MemoryScope,
-    opts?: { minConfidence?: number; includeQuarantined?: boolean },
+    opts?: {
+      minConfidence?: number
+      includeQuarantined?: boolean
+      includeUntrusted?: boolean
+      allowedNamespaces?: readonly MemoryNamespace[]
+    },
   ): Promise<SemanticRelation[]> {
     return this.query_semantic(entity, scope, opts)
   }

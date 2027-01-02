@@ -117,6 +117,8 @@ export async function migrate(db: MiraDB) {
       message_id TEXT,
       path TEXT NOT NULL,
       content TEXT,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      last_accessed_at INTEGER,
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS file_snapshots_session_idx ON file_snapshots(session_id);
@@ -356,6 +358,13 @@ export async function migrate(db: MiraDB) {
   addColumn('jobs', 'workspace_id', 'TEXT')
   addColumn('chat_streams', 'idempotency_key', 'TEXT')
   addColumn('chat_streams', 'request_hash', 'TEXT')
+  addColumn('file_snapshots', 'pinned', 'INTEGER NOT NULL DEFAULT 0')
+  addColumn('file_snapshots', 'last_accessed_at', 'INTEGER')
+  try {
+    sqlite.exec(
+      `CREATE INDEX IF NOT EXISTS file_snapshots_lru_idx ON file_snapshots(pinned, last_accessed_at, created_at);`,
+    )
+  } catch {}
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS sessions_project_id_idx ON sessions(project_id);`)
   } catch (e) {
@@ -724,4 +733,11 @@ export async function migrate(db: MiraDB) {
   // console.log("[storage] migrated")
 }
 
+export {
+  isSqliteBusyError,
+  withSqliteRetry,
+  withSqliteRetrySync,
+  withSqliteTransaction,
+  type SqliteRetryOptions,
+} from './retry.js'
 export { schema }

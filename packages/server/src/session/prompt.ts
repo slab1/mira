@@ -31,6 +31,10 @@ import { buildSystemPrompt, getLoopLimits, getConfig } from '../config/index.js'
 import { appendActiveWork, ensureMemoryBank } from '../memory/memory_controller.js'
 import { sessionScopeFromDb } from '../memory/scope.js'
 import { DoomLoopDetector } from './doom-loop-detector.js'
+import {
+  SessionCircuitBreakerRegistry,
+  type HitlReviewAlert,
+} from './circuit-breaker.js'
 import { needsCompaction, compactMessages } from './compaction.js'
 import { sharedKnowledge } from '../learning/knowledge.js'
 import { openFindingsForContext } from '../tools/findings.js'
@@ -354,6 +358,21 @@ export class SessionPrompt {
     }
     return d
   }
+  public readonly circuitBreakers = new SessionCircuitBreakerRegistry()
+  public getPendingCircuitAlert(sessionID: string): HitlReviewAlert | null {
+    return this.circuitBreakers.get(sessionID).getPendingAlert()
+  }
+  public approveCircuitBreakerResume(
+    sessionID: string,
+    opts?: {
+      grantTokens?: number
+      grantCostUSD?: number
+      grantIterations?: number
+      resetLoopHistory?: boolean
+    },
+  ) {
+    return this.circuitBreakers.get(sessionID).approveResume(opts)
+  }
   /** Knowledge entries currently resident in this session's prompt (for utility feedback). */
   private injectedMemories = new Map<string, Array<{ id: string; title: string }>>()
 
@@ -477,6 +496,9 @@ export class SessionPrompt {
     'compaction',
     'doom_loop',
     'doom_loop_adjusted',
+    'circuit_breaker',
+    'circuit_breaker_warning',
+    'hitl_review_required',
     'verification_state',
     'completion_report',
     'aborted',
@@ -3298,6 +3320,10 @@ export class SessionPrompt {
     let mutatingToolCallCount = 0
     let totalTokensIn = 0,
       totalTokensOut = 0
+    let lastBreakerTokensIn = 0,
+      lastBreakerTokensOut = 0,
+      lastBreakerCostUSD = 0
+    const sessionBreaker = this.circuitBreakers.get(sessionID)
 
     try {
       // Load conversation history (deferred until after playbook binding so verifiedOnly memory applies)
@@ -3633,6 +3659,63 @@ export class SessionPrompt {
               await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
               break loop
             }
+          }
+        } catch {}
+
+        // ── Hard token budget circuit breaker & HITL review gate (Gap 12) ──
+        try {
+          const curBreakerCost = estimateCostUSD(model, totalTokensIn, totalTokensOut)
+          const dIn = Math.max(0, totalTokensIn - lastBreakerTokensIn)
+          const dOut = Math.max(0, totalTokensOut - lastBreakerTokensOut)
+          const dCost = Math.max(0, curBreakerCost - lastBreakerCostUSD)
+          lastBreakerTokensIn = totalTokensIn
+          lastBreakerTokensOut = totalTokensOut
+          lastBreakerCostUSD = curBreakerCost
+
+          const preCheck = sessionBreaker.checkCanProceed()
+          const usageCheck =
+            preCheck.allowed && (dIn > 0 || dOut > 0 || dCost > 0)
+              ? sessionBreaker.recordUsage({ tokensIn: dIn, tokensOut: dOut, costUSD: dCost })
+              : preCheck
+          const iterCheck = usageCheck.allowed ? sessionBreaker.recordIteration() : usageCheck
+
+          if (iterCheck.warning && iterCheck.allowed) {
+            send('circuit_breaker_warning', {
+              step,
+              kind: iterCheck.warningKind,
+              warning: iterCheck.warning,
+              metrics: iterCheck.metrics as unknown as JsonValue,
+            })
+          }
+
+          if (!iterCheck.allowed && iterCheck.alert) {
+            const alert = iterCheck.alert
+            turnHadError = true
+            send('circuit_breaker', {
+              step,
+              alert: alert as unknown as JsonValue,
+            })
+            send('hitl_review_required', {
+              step,
+              alertId: alert.id,
+              kind: alert.kind,
+              reason: alert.reason,
+              suggestedActions: alert.suggestedActions as unknown as JsonValue,
+              metrics: alert.metrics as unknown as JsonValue,
+            })
+            this.deps.bus.publish({
+              type: 'server.error',
+              sessionID,
+              payload: {
+                error: alert.reason,
+                source: 'circuit-breaker',
+                alert: alert as unknown as JsonValue,
+              } as JsonValue,
+              timestamp: Date.now(),
+            })
+            accumulatedText += `\n\n[System — Human Review Required: ${alert.reason}]\n`
+            await this.upsertTextPart(assistantMessageID, sessionID, accumulatedText)
+            break loop
           }
         } catch {}
 

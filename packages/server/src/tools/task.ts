@@ -10,6 +10,7 @@
 import { z } from 'zod'
 import { and, desc, eq } from 'drizzle-orm'
 import { toolError, type ToolDef } from './registry.js'
+import { summarizeLargeToolOutput } from './output-summarizer.js'
 import type { MiraDB } from '../storage/db.js'
 import type { Bus } from '../bus/index.js'
 import { isKnownAgent } from '../agents/templates.js'
@@ -824,7 +825,10 @@ export const taskTool = {
         ...(resolvedProject ? { projectId: resolvedProject } : {}),
         ...(childWorkspace?.workspaceId ? { workspaceId: childWorkspace.workspaceId } : {}),
         ...(resolvedFolder ? { targetFolder: resolvedFolder } : {}),
-        result: text,
+        result: summarizeLargeToolOutput(text, {
+          maxTokens: 2000,
+          source: `subagent:${agent}`,
+        }).text,
         verification: verificationView(row),
       }
     } catch (err) {

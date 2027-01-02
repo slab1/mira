@@ -12,6 +12,7 @@ import { z } from 'zod'
 import type { ToolContext, ToolDef } from './registry.js'
 import type { JsonValue } from '../types/index.js'
 import { isBlockedFetchUrl } from '../guardrails/index.js'
+import { sanitizeWebContent, stripHiddenHtml } from '../guardrails/web-sanitizer.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
 import { resolveNetworkPolicy, validateOutboundAccess } from '../workspace/network-policy.js'
 
@@ -280,16 +281,33 @@ const browserSchema = z
 
 // ── Helper: strip HTML to readable text ────────────────────────────
 
-function stripHtml(html: string, maxChars: number): { text: string; truncated: boolean } {
-  const cleaned = html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+function stripHtml(
+  html: string,
+  maxChars: number,
+  source = 'browser',
+): {
+  text: string
+  truncated: boolean
+  firewall: { flagged: boolean; redactedCount: number; threatCategories: string[] }
+} {
+  const { cleaned: withoutHidden } = stripHiddenHtml(html)
+  const plain = withoutHidden
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+  const fw = sanitizeWebContent(plain, {
+    source,
+    maxChars,
+    wrapBoundary: true,
+  })
   return {
-    text: cleaned.slice(0, maxChars),
-    truncated: cleaned.length > maxChars,
+    text: fw.sanitized,
+    truncated: fw.truncated,
+    firewall: {
+      flagged: fw.flagged,
+      redactedCount: fw.redactedCount,
+      threatCategories: fw.threatCategories,
+    },
   }
 }
 
@@ -333,13 +351,15 @@ async function pwNavigate(
   try {
     const response = await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 })
     const html = await page.content()
-    const { text, truncated } = stripHtml(html, maxChars)
+    const { text, truncated, firewall } = stripHtml(html, maxChars, url)
     return {
       url,
       content: text,
       via: 'playwright',
       partition: partitionKey,
       truncated,
+      sanitized: true,
+      firewall,
       status: response?.status() ?? 0,
     } as JsonValue
   } catch (err) {
@@ -361,12 +381,14 @@ async function pwFetch(
   try {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 })
     const html = await page.content()
-    const { text, truncated } = stripHtml(html, maxChars)
+    const { text, truncated, firewall } = stripHtml(html, maxChars, url)
     return {
       url,
       content: text,
       via: 'playwright',
       truncated,
+      sanitized: true,
+      firewall,
       status: response?.status() ?? 0,
     } as JsonValue
   } catch {
@@ -406,8 +428,8 @@ async function nativeFetch(
   if (!res) throw new Error(`Browser fetch failed for ${url}`)
   if (!res.ok) throw new Error(`Browser fetch failed: ${res.status} ${res.statusText} for ${currentUrl}`)
   const html = await res.text()
-  const { text, truncated } = stripHtml(html, maxChars)
-  return { url, content: text, truncated, via: 'fetch' } as JsonValue
+  const { text, truncated, firewall } = stripHtml(html, maxChars, currentUrl)
+  return { url, content: text, truncated, sanitized: true, firewall, via: 'fetch' } as JsonValue
 }
 
 async function ensurePageAtUrl(page: Page, url?: string): Promise<void> {
@@ -682,16 +704,32 @@ async function pwSnapshot(
       .catch(() => [])) as Array<{ ref: string; role: string; label: string; selector: string }>
 
     const formatted = formatAriaSnapshotOutput(ariaTree, interactiveElements, maxChars)
+    const fw = sanitizeWebContent(formatted.snapshot, {
+      source: page.url(),
+      maxChars,
+      wrapBoundary: true,
+    })
+    const safeInteractive = interactiveElements.map((el) => ({
+      ...el,
+      label: sanitizeWebContent(el.label, { maxChars: 80, wrapBoundary: false }).sanitized,
+    }))
+    const safeTitle = sanitizeWebContent(title, { maxChars: 200, wrapBoundary: false }).sanitized
 
     return {
       success: true,
       action: 'snapshot',
       url: page.url(),
-      title,
+      title: safeTitle,
       partition: partitionKey,
-      snapshot: formatted.snapshot,
-      truncated: formatted.truncated,
-      interactiveElements: interactiveElements as unknown as JsonValue,
+      snapshot: fw.sanitized,
+      sanitized: true,
+      firewall: {
+        flagged: fw.flagged,
+        redactedCount: fw.redactedCount,
+        threatCategories: fw.threatCategories,
+      },
+      truncated: formatted.truncated || fw.truncated,
+      interactiveElements: safeInteractive as unknown as JsonValue,
       via: 'playwright',
     } as JsonValue
   } catch (err) {

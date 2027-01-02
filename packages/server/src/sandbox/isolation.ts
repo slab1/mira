@@ -9,6 +9,10 @@
 import { whichLive } from '../util/which.js'
 import { isProduction } from '../auth/dev-mode.js'
 import { realpathSync } from 'node:fs'
+import {
+  evaluateContainerHardening,
+  sanitizeSandboxEnvAllowlist,
+} from './ephemeral-policy.js'
 
 export type ExecutionProfile = 'trusted-local' | 'restricted' | 'isolated-experiment' | 'production'
 
@@ -258,7 +262,7 @@ export class ContainerSandbox {
         !prod && profile === 'isolated-experiment' ? config.allowFallback === true : false,
       timeoutMs: config.timeoutMs ?? this.policy.limits.timeoutMs,
       limits: { ...this.policy.limits, ...(config.limits ?? {}) },
-      envAllowlist: config.envAllowlist ?? [],
+      envAllowlist: sanitizeSandboxEnvAllowlist(config.envAllowlist ?? []).safe,
       user,
       requireDigestPin,
       verifyRuntime: config.verifyRuntime ?? (profile === 'production' || prod),
@@ -350,7 +354,7 @@ export class ContainerSandbox {
     }
 
     const workdir = opts.worktree ? '/scratch' : '/work'
-    return [
+    const args = [
       runtime,
       'run',
       '--rm',
@@ -362,6 +366,21 @@ export class ContainerSandbox {
       this.config.image,
       ...cmd,
     ]
+    if (this.profile === 'production' || this.profile === 'isolated-experiment') {
+      const hardening = evaluateContainerHardening(args, {
+        requireReadOnlyRoot: this.policy.readOnlyRoot,
+        requireNetworkNone: true,
+        requireDropCaps: this.policy.dropCapabilities,
+        requireResourceLimits: true,
+        requireNonRoot: this.profile === 'production',
+      })
+      if (!hardening.ok) {
+        throw new SandboxError(
+          `Container hardening check failed for profile "${this.profile}": ${hardening.violations.join('; ')}`,
+        )
+      }
+    }
+    return args
   }
 
   /** Run a command under this sandbox's profile. */

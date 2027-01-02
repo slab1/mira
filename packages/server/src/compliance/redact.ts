@@ -23,13 +23,20 @@
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /sk-(?:proj-)?[A-Za-z0-9]{20,}/g, // OpenAI
   /sk-ant-[A-Za-z0-9-]{20,}/g, // Anthropic
+  /AIza[0-9A-Za-z_-]{30,}/g, // Google API key
+  /AQ\.[A-Za-z0-9_-]{20,}/g, // Google OAuth/AQ key
   /ghp_[A-Za-z0-9]{36,}/g, // GitHub PAT
   /github_pat_[A-Za-z0-9_]{22,}/g, // GitHub fine-grained PAT
   /AKIA[0-9A-Z]{16}/g, // AWS access key id
   /xox[bpras]-[0-9A-Za-z-]{10,}/g, // Slack
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT
   /-----BEGIN (?:RSA|OPENSSH|EC|DSA)? ?PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g,
   /Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
 ]
+
+/** Database connection strings: mask only the password segment so host/db remain debuggable. */
+const DB_CONN_SECRET_RE =
+  /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^:\s/@]+:)([^@\s]+)(@)/gi
 
 /**
  * Key names whose VALUE is always a secret, whatever it looks like.
@@ -82,6 +89,7 @@ export function redactText(text: string, opts: RedactOptions = {}): string {
   // more than the value we are about to store.
   let out = text.length > SCAN_LIMIT ? text.slice(0, SCAN_LIMIT) : text
   for (const re of SECRET_VALUE_PATTERNS) out = out.replace(re, REDACTED)
+  out = out.replace(DB_CONN_SECRET_RE, `$1${REDACTED}$3`)
   if (opts.pii !== false) for (const p of PII_PATTERNS) out = out.replace(p.re, p.to)
   out = out.replace(ENV_ASSIGNMENT_RE, (match, key: string) =>
     isSecretKey(key) ? `${key}=${REDACTED}` : match,
@@ -188,4 +196,16 @@ export function redactAuditEntry<
   if (entry.error !== undefined)
     out.error = redactValue(entry.error, { maxChars: AUDIT_PAYLOAD_MAX_CHARS }) as T['error']
   return out
+}
+
+/**
+ * Inline secret scrubber for tool outputs returned to the LLM context.
+ * Redacts API keys, tokens, JWTs, DB connection passwords, private keys, and
+ * secret-named keys while leaving benign code emails/phone numbers intact.
+ * Opt out with `MIRA_SCRUB_TOOL_OUTPUT=0`.
+ */
+export function scrubToolOutput<T>(value: T): T {
+  if (process.env.MIRA_SCRUB_TOOL_OUTPUT === '0') return value
+  if (value === null || value === undefined) return value
+  return redactValue(value, { pii: false })
 }

@@ -9,7 +9,9 @@ import { isProduction } from '../auth/dev-mode.js'
 import { z } from 'zod'
 import type { ToolDef } from './registry.js'
 import { sanitizeCommand } from '../guardrails/index.js'
+import { redactSecretText, redactShellOutput } from '../guardrails/secret-redactor.js'
 import { createSandbox, SandboxError, type ContainerSandbox } from '../sandbox/isolation.js'
+import { checkCommandSafeForSandbox } from '../sandbox/ephemeral-policy.js'
 import { canExecuteShellAtAutonomy } from '../workspace/agent-capabilities.js'
 import { verifyL5LeaseActive } from '../workspace/credential-broker.js'
 import { ExecutionBoundary } from '../workspace/execution-boundary.js'
@@ -77,6 +79,20 @@ export const bashTool = {
       return {
         stdout: '',
         stderr: `Command rejected: ${sanitized.reason}`,
+        exitCode: 1,
+        command,
+        status: 'BLOCKED',
+        runtime: 'not-started',
+        durationMs: 0,
+        candidateHash: null,
+        baseHash: null,
+      }
+    }
+    const sandboxSafety = checkCommandSafeForSandbox(command)
+    if (!sandboxSafety.ok) {
+      return {
+        stdout: '',
+        stderr: `Command blocked (${sandboxSafety.code}): ${sandboxSafety.reason}`,
         exitCode: 1,
         command,
         status: 'BLOCKED',
@@ -173,12 +189,14 @@ export const bashTool = {
     ) {
       try {
         const result = await effectiveSandbox.run(['bash', '-c', command], { cwd })
+        const scrubbed = redactShellOutput({ stdout: result.out, stderr: '' })
         return {
-          stdout: result.out,
-          stderr: '',
+          stdout: scrubbed.stdout,
+          stderr: scrubbed.stderr,
           exitCode: result.code,
           command,
           isolated: result.isolated,
+          ...(scrubbed.redacted ? { secretsRedacted: scrubbed.redactionCount } : {}),
           runtime: result.runtime ?? 'sandbox',
           durationMs: Date.now() - commandStartedAt,
           candidateHash: fingerprint?.candidateHash ?? null,
@@ -218,13 +236,16 @@ export const bashTool = {
         allowHostBypassForMockSandboxTest: allowMockHostBypass,
       })
       const MAX = 30_000
+      const scrubbed = redactShellOutput({ stdout: outcome.stdout, stderr: outcome.stderr })
       const out =
-        outcome.stdout.length > MAX
-          ? outcome.stdout.slice(0, MAX) +
-            `\n…truncated (${outcome.stdout.length - MAX} more chars)`
-          : outcome.stdout
+        scrubbed.stdout.length > MAX
+          ? scrubbed.stdout.slice(0, MAX) +
+            `\n…truncated (${scrubbed.stdout.length - MAX} more chars)`
+          : scrubbed.stdout
       const err =
-        outcome.stderr.length > MAX ? outcome.stderr.slice(0, MAX) + `\n…truncated` : outcome.stderr
+        scrubbed.stderr.length > MAX
+          ? scrubbed.stderr.slice(0, MAX) + `\n…truncated`
+          : scrubbed.stderr
       return {
         stdout: out,
         stderr: err,
@@ -232,6 +253,7 @@ export const bashTool = {
         command,
         isolated: outcome.isolated,
         provider: outcome.provider,
+        ...(scrubbed.redacted ? { secretsRedacted: scrubbed.redactionCount } : {}),
         runtime: outcome.runtime ?? `host:bun-${Bun.version}+bash`,
         ...(outcome.sessionId ? { sandboxSessionId: outcome.sessionId } : {}),
         ...(outcome.reusedSession !== undefined ? { reusedSession: outcome.reusedSession } : {}),
@@ -241,7 +263,7 @@ export const bashTool = {
         baseHash: fingerprint?.baseHash ?? null,
       }
     } catch (e) {
-      const rawMsg = e instanceof Error ? e.message : String(e)
+      const rawMsg = redactSecretText(e instanceof Error ? e.message : String(e)).text
       const isIsolationErr =
         (e instanceof Error && e.name === 'SandboxIsolationError') ||
         /container|bwrap|isolation boundary/i.test(rawMsg)

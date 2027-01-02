@@ -7,6 +7,7 @@ import type { ToolDef } from "./registry.js"
 import { isAbsolute, join } from "node:path"
 
 import { confineToolPath } from "../workspace/permissions.js"
+import { enforceSourceContextBudget } from "../guardrails/context-budget.js"
 
 const readSchema = z.object({
   path: z.string().describe("Absolute or relative path to file"),
@@ -42,7 +43,22 @@ export const readTool = {
     const slice = lines.slice(offset - 1, offset - 1 + limit)
     const numbered = slice.map((l, i) => `${String(offset + i).padStart(4, " ")}│ ${l}`).join("\n")
     const truncated = lines.length > offset - 1 + limit ? `\n… ${lines.length - (offset - 1 + limit)} more lines` : ""
-    return { path, content: numbered + truncated, totalLines: lines.length }
+    const rawOutput = numbered + truncated
+    const budgeted = enforceSourceContextBudget(rawOutput, {
+      source: path,
+      maxTokens: 12_000,
+    })
+    if (budgeted.pruned) {
+      return {
+        path,
+        content: budgeted.content,
+        totalLines: lines.length,
+        contextPruned: true,
+        originalTokens: budgeted.originalTokens,
+        finalTokens: budgeted.finalTokens,
+      }
+    }
+    return { path, content: rawOutput, totalLines: lines.length }
   },
 } satisfies ToolDef<typeof readSchema>
 

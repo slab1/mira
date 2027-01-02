@@ -3,6 +3,7 @@
  */
 import { z } from "zod"
 import type { ToolDef } from "./registry.js"
+import { sideEffectJournalFor } from "./idempotency-journal.js"
 import type { SQL } from "drizzle-orm"
 
 const sessionListSchema = z.object({
@@ -60,6 +61,9 @@ export const sessionForkTool = {
   async execute({ messageID, title }, ctx) {
     if (!ctx.forkRunner) return { forked: false, error: "No forkRunner wired into ToolRegistry" }
     const result = await ctx.forkRunner({ sourceSessionID: ctx.sessionID, messageID, title })
+    if (ctx.db) {
+      sideEffectJournalFor(ctx.db).seedFork(ctx.sessionID, result.sessionID)
+    }
     return { forked: true, ...result }
   },
 } satisfies ToolDef<typeof sessionForkSchema>

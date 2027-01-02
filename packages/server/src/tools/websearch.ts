@@ -7,6 +7,8 @@ import { z } from 'zod'
 import { GoogleGenAI } from '@google/genai'
 import type { ToolDef } from './registry.js'
 import { sanitizeResearchContent } from '../evolution/research.js'
+import { sanitizeWebContent, stripHiddenHtml } from '../guardrails/web-sanitizer.js'
+import { sandboxUntrustedExternalData } from '../guardrails/untrusted-context.js'
 import { expandApiKey, isRejectedAqKey, readMiraEnv } from '../providers/auth.js'
 import { getConfig } from '../config/index.js'
 import { evaluateIsolationPolicy } from '../workspace/isolation-policy.js'
@@ -539,14 +541,9 @@ const webfetchSchema = z.object({
 })
 
 function htmlToReadableMarkdown(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
-    .replace(
-      /<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi,
-      (_, lvl, inner) => `\n${'#'.repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, '').trim()}\n`,
-    )
+  const { cleaned } = stripHiddenHtml(html)
+  return cleaned
+    .replace(/<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => `\n${'#'.repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, '').trim()}\n`)
     .replace(
       /<li[^>]*>([\s\S]*?)<\/li>/gi,
       (_, inner) => `\n- ${inner.replace(/<[^>]+>/g, '').trim()}`,
@@ -646,20 +643,52 @@ export const webfetchTool = {
       extract === 'html'
         ? html
         : extract === 'text'
-          ? html
-              .replace(/<script[\s\S]*?<\/script>/gi, '')
-              .replace(/<style[\s\S]*?<\/style>/gi, '')
-              .replace(/<[^>]+>/g, ' ')
+          ? stripHiddenHtml(html)
+              .cleaned.replace(/<[^>]+>/g, ' ')
               .replace(/\s+/g, ' ')
               .trim()
           : htmlToReadableMarkdown(html)
-    if (sanitize) extracted = sanitizeResearchContent(extracted)
+    let firewall: { flagged: boolean; redactedCount: number; threatCategories: string[] } | undefined
+    let sandbox:
+      | {
+          riskLevel: string
+          riskScore: number
+          anomalies: string[]
+          contentSha256: string
+        }
+      | undefined
+    if (sanitize) {
+      const fw = sanitizeWebContent(extracted, {
+        source: currentUrl,
+        maxChars,
+        wrapBoundary: false,
+      })
+      const boxed = sandboxUntrustedExternalData(fw.sanitized, {
+        source: currentUrl,
+        kind: 'web_page',
+        maxChars,
+      })
+      extracted = boxed.wrapped
+      firewall = {
+        flagged: fw.flagged || boxed.classification.anomalies.length > 0,
+        redactedCount: fw.redactedCount + boxed.redactedCount,
+        threatCategories: [...new Set([...fw.threatCategories, ...boxed.classification.categories])],
+      }
+      sandbox = {
+        riskLevel: boxed.classification.riskLevel,
+        riskScore: boxed.classification.riskScore,
+        anomalies: boxed.classification.anomalies,
+        contentSha256: boxed.contentSha256,
+      }
+    }
     return {
       url,
       status: res.status,
       length: extracted.length,
       sanitized: sanitize,
-      content: extracted.slice(0, maxChars),
+      content: sanitize ? extracted : extracted.slice(0, maxChars),
+      ...(firewall ? { firewall } : {}),
+      ...(sandbox ? { sandbox } : {}),
     }
   },
 } satisfies ToolDef<typeof webfetchSchema>

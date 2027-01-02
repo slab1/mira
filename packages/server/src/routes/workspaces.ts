@@ -6,6 +6,11 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { getSessionCost } from '../gateway/subgateway.js'
 import { createUnifiedDiff } from '../patching/diff.js'
 import { revertSnapshot } from '../storage/snapshots.js'
+import {
+  getSnapshotStorageStats,
+  pinSnapshot,
+  pruneSnapshots,
+} from '../storage/snapshot-gc.js'
 import { safeWorkspacePath } from '../storage/snapshot-paths.js'
 import { entryReadableBy } from '../learning/knowledge.js'
 import { createOwnerMemoryScope } from '../memory/scope.js'
@@ -640,6 +645,83 @@ export function mountWorkspacesRoutes(
         400,
       )
     }
+  })
+
+  // POST /changes/:id/pin — manually pin/unpin a snapshot to override automatic GC
+  app.post('/changes/:id/pin', async (c) => {
+    const token = deps.bearerOf?.(c.req.header('Authorization')) ?? ''
+    if (deps.resolveRole?.(token) === 'viewer') {
+      return c.json({ ok: false, error: 'Viewer role cannot modify snapshot pins' }, 403)
+    }
+
+    const id = c.req.param('id')?.trim()
+    if (!id) return c.json({ ok: false, error: 'change id required' }, 400)
+    const row = db.sqlite
+      .prepare(`SELECT id, session_id FROM file_snapshots WHERE id = ?`)
+      .get(id) as { id: string; session_id: string } | undefined
+    if (!row) return c.json({ ok: false, error: 'change not found' }, 404)
+
+    const sessions = await visibleSnapshotSessions(c)
+    if (sessions !== null && !sessions.includes(row.session_id)) {
+      return c.json({ ok: false, error: 'change not found' }, 404)
+    }
+
+    let pinned = true
+    try {
+      const body = (await c.req.json()) as { pinned?: unknown } | null
+      if (body && typeof body.pinned === 'boolean') pinned = body.pinned
+    } catch {
+      // Optional body defaults to pinning the snapshot.
+    }
+
+    const ok = pinSnapshot(db, id, pinned)
+    return c.json({ ok, id, sessionId: row.session_id, pinned })
+  })
+
+  // GET /snapshots/stats — live snapshot storage usage and pin counts
+  app.get('/snapshots/stats', async (c) => {
+    const token = deps.bearerOf?.(c.req.header('Authorization')) ?? ''
+    const role = deps.resolveRole?.(token)
+    if (deps.resolveRole && role !== 'admin' && role !== 'operator') {
+      return c.json({ error: 'Admin or operator role required' }, 403)
+    }
+    return c.json(getSnapshotStorageStats(db))
+  })
+
+  // POST /snapshots/gc — run snapshot retention & LRU garbage collection on demand
+  app.post('/snapshots/gc', async (c) => {
+    const token = deps.bearerOf?.(c.req.header('Authorization')) ?? ''
+    const role = deps.resolveRole?.(token)
+    if (deps.resolveRole && role !== 'admin' && role !== 'operator') {
+      return c.json({ ok: false, error: 'Admin or operator role required' }, 403)
+    }
+    let body: {
+      dryRun?: boolean
+      retentionDays?: number
+      perSessionCap?: number
+      maxTotalBytes?: number
+      vacuum?: boolean
+    } = {}
+    try {
+      const parsed = (await c.req.json()) as typeof body | null
+      if (parsed && typeof parsed === 'object') body = parsed
+    } catch {
+      // Optional JSON body
+    }
+    const report = pruneSnapshots(db, {
+      dryRun: body.dryRun === true,
+      ...(typeof body.retentionDays === 'number' && Number.isFinite(body.retentionDays) && body.retentionDays >= 0
+        ? { retentionMs: Math.floor(body.retentionDays * 24 * 60 * 60 * 1000) }
+        : {}),
+      ...(typeof body.perSessionCap === 'number' && Number.isFinite(body.perSessionCap) && body.perSessionCap >= 0
+        ? { perSessionCap: Math.floor(body.perSessionCap) }
+        : {}),
+      ...(typeof body.maxTotalBytes === 'number' && Number.isFinite(body.maxTotalBytes) && body.maxTotalBytes >= 0
+        ? { maxTotalBytes: Math.floor(body.maxTotalBytes) }
+        : {}),
+      vacuum: body.vacuum === true,
+    })
+    return c.json({ ok: true, report })
   })
 
   // GET /cost — aggregated persisted + live gateway spend and usage breakdown

@@ -88,6 +88,24 @@ export class CodeGraphStore {
     `)
   }
 
+  /** Delete all indexed symbols, imports, calls, and file rows for a single relative path. */
+  deleteFile(filePath: string): void {
+    const sqlite = this.sqlite
+    if (!sqlite) return
+    sqlite.prepare(`DELETE FROM codegraph_calls WHERE caller_file = ?`).run(filePath)
+    sqlite.prepare(`DELETE FROM codegraph_imports WHERE from_file = ? OR to_file = ?`).run(filePath, filePath)
+    sqlite.prepare(`DELETE FROM codegraph_symbols WHERE file = ?`).run(filePath)
+    sqlite.prepare(`DELETE FROM codegraph_files WHERE path = ?`).run(filePath)
+  }
+
+  /** Batch-delete multiple relative paths inside the caller's transaction. */
+  deleteFiles(paths: readonly string[]): void {
+    if (!this.sqlite || paths.length === 0) return
+    for (const p of paths) {
+      this.deleteFile(p)
+    }
+  }
+
   /** Run fn inside a transaction when SQLite is available (no-op wrapper otherwise). */
   transaction(fn: () => void): void {
     const sqlite = this.sqlite

@@ -30,8 +30,13 @@ sqlite.exec("PRAGMA foreign_keys = ON;")
 
 const now = Date.now()
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000
-const SNAPSHOT_TTL_MS = 14 * 24 * 3600 * 1000
+const SNAPSHOT_TTL_MS = 7 * 24 * 3600 * 1000
+const ACTIVE_SESSION_WINDOW_MS = 24 * 3600 * 1000
 const SNAPSHOT_CAP = 50
+
+// Ensure legacy DBs tolerate pinned check
+try { sqlite.exec("ALTER TABLE file_snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;") } catch {}
+try { sqlite.exec("ALTER TABLE file_snapshots ADD COLUMN last_accessed_at INTEGER;") } catch {}
 
 let totalDeleted = 0
 
@@ -48,23 +53,42 @@ try {
   console.warn("[gc] sessions prune:", String(e))
 }
 
-// 2) Old snapshots (by age)
+// 2) Old unpinned snapshots from inactive sessions (by age, 7d retention)
 try {
   const cutoff = now - SNAPSHOT_TTL_MS
-  const res = sqlite.prepare(`DELETE FROM file_snapshots WHERE created_at < ?`).run(cutoff)
+  const activeCutoff = now - ACTIVE_SESSION_WINDOW_MS
+  const res = sqlite
+    .prepare(
+      `DELETE FROM file_snapshots
+       WHERE COALESCE(pinned, 0) = 0
+         AND created_at < ?
+         AND session_id NOT IN (SELECT id FROM sessions WHERE updated_at >= ?)`,
+    )
+    .run(cutoff, activeCutoff)
   const n = (res as unknown as { changes: number }).changes ?? 0
   if (n) {
-    console.log(`[gc] deleted ${n} snapshots older than 14d`)
+    console.log(`[gc] deleted ${n} unpinned snapshots older than 7d`)
     totalDeleted += n
   }
 } catch {}
 
-// 3) Per-session cap (keep last 50)
+// 3) Per-session cap for inactive sessions (keep last 50 unpinned; pinned always spared)
 try {
-  const ids: { session_id: string }[] = sqlite.prepare(`SELECT DISTINCT session_id FROM file_snapshots`).all() as never as { session_id: string }[]
+  const activeCutoff = now - ACTIVE_SESSION_WINDOW_MS
+  const ids: { session_id: string }[] = sqlite
+    .prepare(
+      `SELECT DISTINCT session_id FROM file_snapshots
+       WHERE COALESCE(pinned, 0) = 0
+         AND session_id NOT IN (SELECT id FROM sessions WHERE updated_at >= ?)`,
+    )
+    .all(activeCutoff) as never as { session_id: string }[]
   for (const { session_id } of ids) {
     const rows: { id: string }[] = sqlite
-      .prepare(`SELECT id FROM file_snapshots WHERE session_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?`)
+      .prepare(
+        `SELECT id FROM file_snapshots
+         WHERE session_id = ? AND COALESCE(pinned, 0) = 0
+         ORDER BY created_at DESC LIMIT -1 OFFSET ?`,
+      )
       .all(session_id, SNAPSHOT_CAP) as never as { id: string }[]
     if (rows.length === 0) continue
     const toDelete = rows.map(r => r.id)
@@ -72,11 +96,13 @@ try {
     for (let i = 0; i < toDelete.length; i += 900) {
       const chunk = toDelete.slice(i, i + 900)
       const placeholders = chunk.map(() => "?").join(",")
-      const res = sqlite.prepare(`DELETE FROM file_snapshots WHERE id IN (${placeholders})`).run(...chunk)
+      const res = sqlite
+        .prepare(`DELETE FROM file_snapshots WHERE COALESCE(pinned, 0) = 0 AND id IN (${placeholders})`)
+        .run(...chunk)
       const n = (res as unknown as { changes: number }).changes ?? 0
       totalDeleted += n
     }
-    if (toDelete.length) console.log(`[gc] capped ${session_id.slice(0, 8)}: deleted ${toDelete.length} excess snapshots (keep ${SNAPSHOT_CAP})`)
+    if (toDelete.length) console.log(`[gc] capped ${session_id.slice(0, 8)}: deleted ${toDelete.length} excess unpinned snapshots (keep ${SNAPSHOT_CAP})`)
   }
 } catch (e) {
   console.warn("[gc] snapshot cap:", String(e))

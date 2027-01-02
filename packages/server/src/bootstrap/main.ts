@@ -66,6 +66,7 @@ import { createSandbox } from '../sandbox/isolation.js'
 import { canaryAttribution } from '../patching/governance/attribution.js'
 import { LatencyTracker } from '../patching/latency.js'
 import { evictStaleMemories } from '../memory/eviction.js'
+import { startSnapshotGcScheduler } from '../storage/snapshot-gc.js'
 import { setSharedKnowledge } from '../learning/knowledge.js'
 import {
   GuardrailsManager,
@@ -165,7 +166,11 @@ import { SelfHealingEngine } from '../engines/self-healing.js'
 import { mountMemoryEvolutionRoutes } from '../routes/memory-evolution.js'
 import { EvolutionMemory } from '../memory-evolution/evolution-memory.js'
 import { mountMiddleware } from '../middleware/index.js'
-import { boundSend, WS_CLOSE_TOO_SLOW } from '../ws-backpressure.js'
+import {
+  boundSend,
+  ReactiveBackpressureController,
+  WS_CLOSE_TOO_SLOW,
+} from '../ws-backpressure.js'
 import { autoImportSessions, exportAllSessions } from '../session/cross-device.js'
 import { ensureMemoryStorage } from '../memory/memory_controller.js'
 import { log, warn, error } from '../util/logger.js'
@@ -811,9 +816,23 @@ async function main() {
     }
   }
 
+  // Automated Snapshot Retention & LRU Garbage Collection (Gap 9)
+  // Runs on startup and weekly (unref'd timers) while sparing active sessions & pinned snapshots.
+  if (process.env.MIRA_SNAPSHOT_GC_DISABLE !== '1') {
+    startSnapshotGcScheduler(db, {
+      onReport: (report) => {
+        if (report.totalDeleted > 0) {
+          log(
+            `snapshot gc: deleted=${report.totalDeleted} (age=${report.deletedByAge}, cap=${report.deletedBySessionCap}, lru=${report.deletedByLruBudget}), reclaimed=${report.reclaimedBytes}B, skippedPinned=${report.skippedPinned}, skippedActive=${report.skippedActive}${report.dryRun ? ' (dry-run)' : ''}`,
+          )
+        }
+      },
+    })
+  }
+
   const tools = new ToolRegistry({ db, bus, permissions, gateway, guardrails })
   await tools.registerAll()
-  const mcp = new MCPManager({ bus, tools, config: config.mcp })
+  const mcp = new MCPManager({ bus, tools, config: config.mcp, guardrails })
   await mcp.connectAll()
   mcp.startHealthCheck(30_000)
   log(`tools: ${tools.count()} registered (${mcp.count()} from MCP)`)
@@ -1721,7 +1740,17 @@ async function main() {
     resolveOwner,
   })
 
+  const wsBackpressure = new WeakMap<MiraWS, ReactiveBackpressureController>()
+  function backpressureFor(ws: MiraWS): ReactiveBackpressureController {
+    let ctrl = wsBackpressure.get(ws)
+    if (!ctrl) {
+      ctrl = new ReactiveBackpressureController(ws)
+      wsBackpressure.set(ws, ctrl)
+    }
+    return ctrl
+  }
   function evictSlowSocket(ws: MiraWS, reason = 'client too slow') {
+    wsBackpressure.delete(ws)
     try {
       ws.__unsub?.()
     } catch {}
@@ -1735,8 +1764,16 @@ async function main() {
       ws.close(WS_CLOSE_TOO_SLOW, reason)
     } catch {}
   }
-  function sendToSocket(ws: MiraWS, data: string) {
-    if (!boundSend(ws, data)) evictSlowSocket(ws)
+  function sendToSocket(ws: MiraWS, data: string, eventType?: string) {
+    let inferredType = eventType
+    if (!inferredType && data.length < 4096 && data.startsWith('{')) {
+      const m = /"type"\s*:\s*"([^"]+)"/.exec(data)
+      if (m) inferredType = m[1]
+    }
+    const decision = backpressureFor(ws).publish(data, { eventType: inferredType })
+    if (decision.action === 'evict') {
+      evictSlowSocket(ws)
+    }
   }
 
   function revalidateSocketOrClose(ws: MiraWS): boolean {
@@ -1886,16 +1923,13 @@ async function main() {
     const decoder = new TextDecoder()
     const sendChunk = (streamName: string, text: string) => {
       if (!text || !ws.__active || !revalidateSocketOrClose(ws)) return
-      if (
-        !boundSend(
-          ws,
-          JSON.stringify({
-            type: 'terminal.output',
-            payload: { stream: streamName, data: text },
-            timestamp: Date.now(),
-          }),
-        )
-      ) {
+      const frame = JSON.stringify({
+        type: 'terminal.output',
+        payload: { stream: streamName, data: text },
+        timestamp: Date.now(),
+      })
+      const decision = backpressureFor(ws).publish(frame, { eventType: 'terminal.output' })
+      if (decision.action === 'evict') {
         evictSlowSocket(ws, 'terminal client too slow')
       }
     }

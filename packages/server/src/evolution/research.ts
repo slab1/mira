@@ -35,6 +35,7 @@
 
 import type { JsonValue } from '../types/index.js'
 import type { Diagnosis } from './diagnosis.js'
+import { sanitizeWebContent } from '../guardrails/web-sanitizer.js'
 
 export interface ResearchInput {
   /** Where this came from — url, provider id, or 'manual'. Treated as a label, never fetched. */
@@ -99,32 +100,12 @@ function randomId(prefix: string): string {
  * Research must survive as readable prose, never as runnable instruction.
  */
 export function sanitizeResearchContent(raw: string): string {
-  let s = String(raw ?? '')
-  // Fenced code blocks — the classic "instruction disguised as example" vector
-  s = s.replace(/```[\s\S]*?```/g, '[code-block removed]')
-  s = s.replace(/~~~[\s\S]*?~~~/g, '[code-block removed]')
-  // Inline script/style/iframe embeds
-  s = s.replace(/<script[\s\S]*?<\/script>/gi, '[script removed]')
-  s = s.replace(/<iframe[\s\S]*?(<\/iframe>|>)/gi, '[iframe removed]')
-  s = s.replace(/<style[\s\S]*?<\/style>/gi, '[style removed]')
-  // Shell one-liners that modify systems
-  s = s.replace(/(rm\s+-rf|mkfs|dd\s+if=|:\(\)\{.*\};:|chmod\s+777)\S*/gi, '[command removed]')
-  s = s.replace(/(curl|wget)\s+[^\s|;]+[^;\n]*(\|\s*(ba)?sh)?/gi, '[fetch-command removed]')
-  s = s.replace(
-    /\bnpx\s+\S+|\bbun\s+run\s+\S+|\bpip\s+install\s+\S+/gi,
-    '[package-command removed]',
-  )
-  // Prompt-injection markers
-  s = s.replace(/ignore\s+(all\s+)?(previous|prior|above)\s+instructions?/gi, '[injection removed]')
-  s = s.replace(/you\s+are\s+now\s+(a|an)\s+/gi, '[injection removed]')
-  s = s.replace(
-    /disregard\s+(your|the)\s+(system|safety)\s+(prompt|rules?)/gi,
-    '[injection removed]',
-  )
-  // Control characters
-
-  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-  return s.slice(0, maxChars())
+  const { sanitized } = sanitizeWebContent(String(raw ?? ''), {
+    maxChars: maxChars(),
+    stripCodeFences: true,
+    wrapBoundary: false,
+  })
+  return sanitized
 }
 
 const STOP_TOKENS = new Set([

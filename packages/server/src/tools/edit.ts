@@ -203,10 +203,13 @@ export async function applyUnifiedPatchJs(
     return { ok: false, stdout: '', stderr: 'No file patches found in diff', exitCode: 1 }
   }
 
-  const { resolve, sep, dirname } = await import('node:path')
-  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
+  const { resolve, sep } = await import('node:path')
+  const { existsSync, readFileSync } = await import('node:fs')
+  const { executeAtomicFileTransaction } = await import('./atomic-tx.js')
+  type Mutation = import('./atomic-tx.js').FileMutation
 
   const normTarget = resolve(targetDir)
+  const mutations: Mutation[] = []
   for (const fp of filePatches) {
     const relPath = fp.fileB === '/dev/null' ? fp.fileA : fp.fileB
     const filePath = resolve(targetDir, relPath)
@@ -215,25 +218,17 @@ export async function applyUnifiedPatchJs(
     }
 
     if (fp.fileB === '/dev/null') {
-      const { rmSync } = await import('node:fs')
-      if (existsSync(filePath)) {
-        rmSync(filePath)
-      }
+      mutations.push({ kind: 'delete', path: filePath })
       continue
     }
 
-    let original = ''
-    if (existsSync(filePath)) {
-      original = readFileSync(filePath, 'utf-8')
-    } else {
-      mkdirSync(dirname(filePath), { recursive: true })
-    }
-
+    const fileExists = existsSync(filePath)
+    const original = fileExists ? readFileSync(filePath, 'utf-8') : ''
     const hadTrailingNewline = original.endsWith('\n')
     let fileLines = original === '' ? [] : original.replace(/\n$/, '').split('\n')
 
     for (const hunk of fp.hunks) {
-      if ((fp.fileA === '/dev/null' || !existsSync(filePath)) && fileLines.length === 0) {
+      if ((fp.fileA === '/dev/null' || !fileExists) && fileLines.length === 0) {
         fileLines = [...hunk.newLines]
         continue
       }
@@ -274,10 +269,39 @@ export async function applyUnifiedPatchJs(
 
     const newContent =
       fileLines.join('\n') + (hadTrailingNewline || fileLines.length > 0 ? '\n' : '')
-    writeFileSync(filePath, newContent, 'utf-8')
+    mutations.push({ kind: 'write', path: filePath, content: newContent })
   }
 
-  return { ok: true, stdout: 'Patch applied successfully (JS fallback)', stderr: '', exitCode: 0 }
+  const { validateFileSyntax } = await import('./syntax-validator.js')
+  const txResult = await executeAtomicFileTransaction(mutations, {
+    workspaceRoot: normTarget,
+    verify: (staged) => {
+      for (const entry of staged) {
+        if (entry.kind !== 'write' || !entry.stagedPath) continue
+        const content = readFileSync(entry.stagedPath, 'utf-8')
+        const check = validateFileSyntax(entry.relativePath, content)
+        if (!check.ok) {
+          return { ok: false, reason: check.summary }
+        }
+      }
+      return { ok: true }
+    },
+  })
+  if (!txResult.ok) {
+    return {
+      ok: false,
+      stdout: '',
+      stderr: `Atomic patch aborted (${txResult.phase ?? 'commit'}): ${txResult.error ?? 'unknown error'}`,
+      exitCode: 1,
+    }
+  }
+
+  return {
+    ok: true,
+    stdout: `Patch applied atomically (${txResult.committedPaths.length} written, ${txResult.deletedPaths.length} deleted)`,
+    stderr: '',
+    exitCode: 0,
+  }
 }
 
 export const patchTool = {

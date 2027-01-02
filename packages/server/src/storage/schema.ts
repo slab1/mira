@@ -123,11 +123,14 @@ export const fileSnapshots = sqliteTable(
     messageID: text('message_id'),
     path: text('path').notNull(), // absolute path
     content: text('content'), // null = file did not exist (revert → delete)
+    pinned: integer('pinned').notNull().default(0),
+    lastAccessedAt: integer('last_accessed_at'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
     index('file_snapshots_session_idx').on(t.sessionID),
     index('file_snapshots_created_idx').on(t.createdAt),
+    index('file_snapshots_lru_idx').on(t.pinned, t.lastAccessedAt, t.createdAt),
   ],
 )
 

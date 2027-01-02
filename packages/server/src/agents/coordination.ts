@@ -14,6 +14,13 @@
 import { isProduction } from '../auth/dev-mode.js'
 import { createHash } from 'node:crypto'
 import type { MiraDB } from '../storage/db.js'
+import {
+  DeadlockCoordinator,
+  DeadlockPreemptionError,
+  type LockAcquisitionOptions,
+} from './deadlock-detector.js'
+
+export { DeadlockCoordinator, DeadlockPreemptionError, type LockAcquisitionOptions }
 
 export interface CoordinationStore {
   load(): Array<{
@@ -1120,6 +1127,7 @@ export class CoordinationHub {
   private readonly strictPersistence: boolean
   private readonly requireFencingOnWrites: boolean
   private store?: CoordinationStore
+  readonly deadlockDetector = new DeadlockCoordinator()
 
   constructor(opts: CoordinationHubOptions | CoordinationStore = {}) {
     const normalizedOpts: CoordinationHubOptions = isStoreLike(opts) ? { store: opts } : opts
@@ -1840,6 +1848,59 @@ export class CoordinationHub {
       locks: [...this.locks.values()],
       lastWrites: [...this.writes.values()].sort((a, b) => b.at - a.at).slice(0, 50),
       activeTransactions: this.transactions.size,
+    }
+  }
+
+  /**
+   * Acquire file locks with wait-for graph deadlock detection and priority
+   * preemption, then register fenced leases inside `CoordinationHub`.
+   */
+  async acquireDeadlockSafeLocks(
+    owner: string,
+    paths: string[],
+    opts: LockAcquisitionOptions = {},
+  ): Promise<{ locked: string[]; tokens: Record<string, number> }> {
+    const acquiredInDetector: string[] = []
+    try {
+      for (const path of paths) {
+        await this.deadlockDetector.acquireLock(owner, path, {
+          ...opts,
+          onPreempt: async () => {
+            this.unlockFiles(owner, acquiredInDetector)
+            await opts.onPreempt?.()
+          },
+        })
+        acquiredInDetector.push(path)
+      }
+      const res = this.lockFiles(owner, paths)
+      if (res.conflicts.length > 0) {
+        this.unlockFiles(owner, res.locked)
+        for (const p of acquiredInDetector) {
+          this.deadlockDetector.releaseLock(owner, p)
+        }
+        throw new DeadlockPreemptionError(
+          `Coordination lock conflict for ${owner}: ${res.conflicts[0]!.detail}`,
+          {
+            code: 'DEADLOCK_PREEMPTED',
+            victimId: owner,
+            blockedResource: res.conflicts[0]!.path ?? paths[0] ?? 'unknown',
+          },
+        )
+      }
+      return { locked: res.locked, tokens: res.tokens }
+    } catch (err) {
+      for (const p of acquiredInDetector) {
+        this.deadlockDetector.releaseLock(owner, p)
+      }
+      throw err
+    }
+  }
+
+  /** Release both hub leases and deadlock wait-for graph locks for `owner`. */
+  releaseDeadlockSafeLocks(owner: string, paths: string[]): void {
+    this.unlockFiles(owner, paths)
+    for (const p of paths) {
+      this.deadlockDetector.releaseLock(owner, p)
     }
   }
 

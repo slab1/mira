@@ -924,42 +924,72 @@ export class GuardrailsManager {
           return decision
         }
         if (args && typeof args === 'object') {
-          for (const [k, v] of Object.entries(args as Record<string, JsonValue>)) {
-            if (typeof v !== 'string' || !v) continue
-            // Secret exfil via env-style keys/values
-            if (
-              /process\.env|AWS_SECRET|AWS_SESSION|ANTHROPIC_API_KEY|OPENAI_API_KEY|PRIVATE_KEY/i.test(
-                v,
-              ) &&
-              /env|secret|token|key|credential/i.test(k)
-            ) {
-              decision.decision = enforce ? 'deny' : 'warn'
-              decision.reason = `mcp: sensitive env access in arg ${k}`
-              await this.logger.log(decision)
-              console.warn(`[guardrails] mcp blocked: ${decision.reason}`)
-              if (enforce) throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
-              return decision
-            }
-            // Path-like values: sanitize + root containment
-            if (/^[\/.~]/.test(v) || /^\.\//.test(v) || /path|file|dir|cwd|root/i.test(k)) {
-              const s = sanitizePath(v)
-              if (!s.ok) {
-                decision.decision = enforce ? 'deny' : 'warn'
-                decision.reason = `mcp arg ${k}: ${s.reason}`
-                await this.logger.log(decision)
-                console.warn(`[guardrails] mcp blocked: ${decision.reason}`)
-                if (enforce) throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
-                return decision
+          const checkMcpNode = (
+            val: JsonValue,
+            k: string,
+            depth: number,
+            state: { nodes: number },
+          ): string | null => {
+            if (depth > 8) return 'mcp: arg nesting too deep'
+            state.nodes += 1
+            if (state.nodes > 256) return 'mcp: arg payload too complex'
+            if (typeof val === 'string') {
+              if (!val) return null
+              if (val.includes('\0')) return `mcp arg ${k}: null byte detected`
+              if (
+                /process\.env|AWS_SECRET|AWS_SESSION|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|PRIVATE_KEY/i.test(
+                  val,
+                ) &&
+                (/env|secret|token|key|credential/i.test(k) || /process\.env/i.test(val))
+              ) {
+                return `mcp: sensitive env access in arg ${k}`
               }
-              if (!isPathAllowed(v, effectiveRoots, ctx.cwd)) {
-                decision.decision = enforce ? 'deny' : 'warn'
-                decision.reason = `mcp arg ${k} outside allowed roots`
-                await this.logger.log(decision)
-                console.warn(`[guardrails] mcp blocked: ${decision.reason}`)
-                if (enforce) throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
-                return decision
+              if (/^(?:https?|file|ftp|gopher):\/\//i.test(val)) {
+                if (val.toLowerCase().startsWith('file://')) {
+                  const filePath = val.slice('file://'.length)
+                  const s = sanitizePath(filePath)
+                  if (!s.ok) return `mcp arg ${k}: ${s.reason}`
+                  if (!isPathAllowed(filePath, effectiveRoots, ctx.cwd)) {
+                    return `mcp arg ${k} outside allowed roots`
+                  }
+                  return null
+                }
+                const blocked = isBlockedFetchUrl(val)
+                if (blocked) return `mcp arg ${k}: ${blocked}`
+                return null
+              }
+              if (/^[\/.~]/.test(val) || /^\.\.?\//.test(val) || /path|file|dir|cwd|root/i.test(k)) {
+                const s = sanitizePath(val)
+                if (!s.ok) return `mcp arg ${k}: ${s.reason}`
+                if (!isPathAllowed(val, effectiveRoots, ctx.cwd)) {
+                  return `mcp arg ${k} outside allowed roots`
+                }
+              }
+              return null
+            }
+            if (Array.isArray(val)) {
+              for (let i = 0; i < val.length; i++) {
+                const err = checkMcpNode(val[i]!, `${k}[${i}]`, depth + 1, state)
+                if (err) return err
+              }
+              return null
+            }
+            if (val && typeof val === 'object') {
+              for (const [ck, cv] of Object.entries(val as Record<string, JsonValue>)) {
+                const err = checkMcpNode(cv, k ? `${k}.${ck}` : ck, depth + 1, state)
+                if (err) return err
               }
             }
+            return null
+          }
+          const mcpErr = checkMcpNode(args, '', 0, { nodes: 0 })
+          if (mcpErr) {
+            decision.decision = enforce ? 'deny' : 'warn'
+            decision.reason = mcpErr
+            await this.logger.log(decision)
+            console.warn(`[guardrails] mcp blocked: ${decision.reason}`)
+            if (enforce) throw new Error(`Guardrail blocked ${tool}: ${decision.reason}`)
+            return decision
           }
         }
       }

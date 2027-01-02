@@ -27,6 +27,8 @@ import { McpStdioClient } from './stdio-client.js'
 import { McpHttpClient } from './http-client.js'
 import { confineToolPath } from '../workspace/permissions.js'
 import type { WorkspaceContext } from '../workspace/context.js'
+import type { GuardrailsManager } from '../guardrails/index.js'
+import { validateMcpToolDefinition, wrapMcpToolExecution } from './guardrail-proxy.js'
 import { z } from 'zod'
 
 const MCP_PATH_KEYS = new Set([
@@ -79,6 +81,7 @@ export interface MCPManagerDeps {
   bus: Bus
   tools: ToolRegistry
   config: Record<string, MCPServerConfig>
+  guardrails?: GuardrailsManager
 }
 
 interface ConnectedServer {
@@ -194,16 +197,19 @@ export class MCPManager {
     const discovered = await client.listTools()
     const registered: string[] = []
     for (const t of discovered) {
+      const defCheck = validateMcpToolDefinition(name, t.name, t.description)
+      if (!defCheck.ok) {
+        console.warn(`[mcp] skipping unsafe tool from ${sanitizeForLog(name)}: ${defCheck.reason}`)
+        continue
+      }
       const toolName = `mcp__${name}__${t.name}`
       const schema = t.inputSchema ? jsonSchemaToZod(t.inputSchema) : z.object({}).passthrough()
-      this.deps.tools.register({
-        name: toolName,
-        description: t.description ?? `MCP tool ${t.name} from ${name}`,
-        category: 'mcp',
-        needsPermission: true,
-        schema,
-        async execute(args, ctx) {
-          const typedArgs = (args as Record<string, JsonValue>) ?? {}
+      const wrappedExecute = wrapMcpToolExecution({
+        serverName: name,
+        toolName: t.name,
+        registeredName: toolName,
+        guardrails: this.deps.guardrails,
+        execute: async (typedArgs, ctx) => {
           enforceMcpWorkspaceConfinement(t.name, typedArgs, ctx.workspaceContext)
           const result = await client.callTool(
             t.name,
@@ -218,6 +224,14 @@ export class MCPManager {
           return { ok: !result.isError, text }
         },
       })
+      this.deps.tools.register({
+        name: toolName,
+        description: t.description ?? `MCP tool ${t.name} from ${name}`,
+        category: 'mcp',
+        needsPermission: true,
+        schema,
+        execute: (args, ctx) => wrappedExecute((args as Record<string, JsonValue>) ?? {}, ctx),
+      })
       registered.push(toolName)
     }
 
@@ -225,19 +239,27 @@ export class MCPManager {
     try {
       const resources = await client.listResources()
       for (const r of resources) {
-        const toolName = `mcp__${name}__resource__${sanitizeResourceName(r.uri)}`
+        const resName = `resource__${sanitizeResourceName(r.uri)}`
+        const toolName = `mcp__${name}__${resName}`
+        const wrappedResource = wrapMcpToolExecution({
+          serverName: name,
+          toolName: resName,
+          registeredName: toolName,
+          guardrails: this.deps.guardrails,
+          execute: async (_args, ctx) => {
+            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
+            const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
+            const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
+            return { ok: true, text, contents: result.contents }
+          },
+        })
         this.deps.tools.register({
           name: toolName,
           description: r.description ?? `MCP resource ${r.uri} from ${name}`,
           category: 'mcp',
           needsPermission: true,
           schema: z.object({}).passthrough(),
-          async execute(_args, ctx) {
-            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
-            const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
-            const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
-            return { ok: true, text, contents: result.contents }
-          },
+          execute: (_args, ctx) => wrappedResource({ uri: r.uri }, ctx),
         })
         registered.push(toolName)
       }
@@ -287,16 +309,19 @@ export class MCPManager {
     const discovered = await client.listTools()
     const registered: string[] = []
     for (const t of discovered) {
+      const defCheck = validateMcpToolDefinition(name, t.name, t.description)
+      if (!defCheck.ok) {
+        console.warn(`[mcp] skipping unsafe tool from ${sanitizeForLog(name)}: ${defCheck.reason}`)
+        continue
+      }
       const toolName = `mcp__${name}__${t.name}`
       const schema = t.inputSchema ? jsonSchemaToZod(t.inputSchema) : z.object({}).passthrough()
-      this.deps.tools.register({
-        name: toolName,
-        description: t.description ?? `MCP tool ${t.name} from ${name}`,
-        category: 'mcp',
-        needsPermission: true,
-        schema,
-        async execute(args, ctx) {
-          const typedArgs = (args as Record<string, JsonValue>) ?? {}
+      const wrappedExecute = wrapMcpToolExecution({
+        serverName: name,
+        toolName: t.name,
+        registeredName: toolName,
+        guardrails: this.deps.guardrails,
+        execute: async (typedArgs, ctx) => {
           enforceMcpWorkspaceConfinement(t.name, typedArgs, ctx.workspaceContext)
           const result = await client.callTool(
             t.name,
@@ -311,6 +336,14 @@ export class MCPManager {
           return { ok: !result.isError, text }
         },
       })
+      this.deps.tools.register({
+        name: toolName,
+        description: t.description ?? `MCP tool ${t.name} from ${name}`,
+        category: 'mcp',
+        needsPermission: true,
+        schema,
+        execute: (args, ctx) => wrappedExecute((args as Record<string, JsonValue>) ?? {}, ctx),
+      })
       registered.push(toolName)
     }
 
@@ -318,19 +351,27 @@ export class MCPManager {
     try {
       const resources = await client.listResources()
       for (const r of resources) {
-        const toolName = `mcp__${name}__resource__${sanitizeResourceName(r.uri)}`
+        const resName = `resource__${sanitizeResourceName(r.uri)}`
+        const toolName = `mcp__${name}__${resName}`
+        const wrappedResource = wrapMcpToolExecution({
+          serverName: name,
+          toolName: resName,
+          registeredName: toolName,
+          guardrails: this.deps.guardrails,
+          execute: async (_args, ctx) => {
+            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
+            const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
+            const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
+            return { ok: true, text, contents: result.contents }
+          },
+        })
         this.deps.tools.register({
           name: toolName,
           description: r.description ?? `MCP resource ${r.uri} from ${name}`,
           category: 'mcp',
           needsPermission: true,
           schema: z.object({}).passthrough(),
-          async execute(_args, ctx) {
-            enforceMcpResourceConfinement(r.uri, ctx.workspaceContext)
-            const result = await client.readResource(r.uri, timeoutMs, ctx.signal)
-            const text = (result.contents ?? []).map((c) => c.text ?? c.blob ?? '').join('\n')
-            return { ok: true, text, contents: result.contents }
-          },
+          execute: (_args, ctx) => wrappedResource({ uri: r.uri }, ctx),
         })
         registered.push(toolName)
       }

@@ -41,6 +41,9 @@ import {
   isTaintSourceTool,
   markSessionTainted,
 } from '../guardrails/taint.js'
+import { scrubToolOutput } from '../compliance/redact.js'
+import { adaptLegacyToolPayload } from '../middleware/protocol-version.js'
+import { sideEffectJournalFor } from './idempotency-journal.js'
 import { isDeferredName, rankTools, TOOL_SEARCH_NAME } from './tool-search.js'
 
 const WORKFLOW_TOOL_NAME = 'run_workflow'
@@ -231,6 +234,10 @@ export interface ToolContext {
   bus?: Bus
   db?: MiraDB
   signal?: AbortSignal
+  /** Optional idempotency token preventing duplicate side effects across retries/forks */
+  idempotencyKey?: string
+  /** When true, return cached journal result instead of re-executing mutating side effects */
+  replayMode?: boolean
   agent?: string | null
   workspaceId?: string
   projectId?: string
@@ -1175,7 +1182,9 @@ export class ToolRegistry {
 
     // Zod validation — iteratively coerce common LLM serialization quirks (e.g. a stringified
     // JSON array whose elements contain `null` optional fields) before failing fast.
-    let currentArgs: JsonValue = args
+    // Gap 18: adapt legacy client tool payloads (v1 renamed fields -> v2 canonical schema)
+    // before Zod validation runs so stale cached Tauri/Web UI clients stay compatible.
+    let currentArgs: JsonValue = adaptLegacyToolPayload(name, args).args
     let parsed = await tool.schema.safeParseAsync(currentArgs)
     for (let pass = 0; pass < 3 && !parsed.success; pass++) {
       const coerced = coerceToolArgs(currentArgs, parsed.error.issues)
@@ -1521,7 +1530,23 @@ export class ToolRegistry {
         : timeoutController.signal
       // Inject the combined signal into the execution context
       fullCtx.signal = timeoutSignal
-      const execPromise = tool.execute(parsedArgs, fullCtx)
+      const useJournal =
+        Boolean(fullCtx.idempotencyKey) ||
+        (Boolean(fullCtx.replayMode) && metadata?.isIdempotent === false)
+      const execPromise = useJournal
+        ? sideEffectJournalFor(fullCtx.db ?? this.deps.db)
+            .runIdempotent(
+              {
+                sessionID: fullCtx.sessionID,
+                tool: name,
+                args: parsedArgs,
+                explicitKey: fullCtx.idempotencyKey,
+                passthroughOnly: fullCtx.replayMode === true && !fullCtx.idempotencyKey,
+              },
+              () => tool.execute(parsedArgs, fullCtx),
+            )
+            .then((entry) => entry.result)
+        : tool.execute(parsedArgs, fullCtx)
       // Observe late rejections after timeout so they cannot trigger unhandledRejection
       void execPromise.catch(() => {})
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined
@@ -1648,7 +1673,7 @@ export class ToolRegistry {
         })
       }
     }
-    return result as JsonValue
+    return scrubToolOutput(result) as JsonValue
   }
 
   /**

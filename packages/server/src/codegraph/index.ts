@@ -17,8 +17,15 @@
 import { Glob } from 'bun'
 import { existsSync } from 'node:fs'
 import type { MiraDB } from '../storage/db.js'
-import { parseFile } from './parser.js'
+import { parseFile, type ParsedFile } from './parser.js'
+import { AstNodeCache, streamChunkedAstIndex } from './streaming-indexer.js'
 import { CodeGraphStore, type CodeGraphStats } from './graph.js'
+import {
+  GitIncrementalSync,
+  type GitChangeSet,
+  type IncrementalSyncResult,
+  type SemanticVectorStoreAdapter,
+} from './git-sync.js'
 import {
   analyzeBlastRadius,
   generateRepoMap,
@@ -45,6 +52,7 @@ const RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.json']
 
 export class CodeGraph {
   private store: CodeGraphStore
+  private astCache = new AstNodeCache()
   private inFlightBuild: { root: string; promise: Promise<BuildResult> } | null = null
   private builtRoots = new Set<string>()
 
@@ -91,35 +99,24 @@ export class CodeGraph {
     const started = performance.now()
     this.store.clear()
 
-    // Pass 1: parse every source file
-    const parsed: Array<{ rel: string; text: string }> = []
-    for (const pattern of SOURCE_GLOBS) {
-      const glob = new Glob(pattern)
-      for await (const file of glob.scan({ cwd: root, onlyFiles: true })) {
-        if (IGNORE_RE.test(file)) continue
-        const rel = file.replace(/\\/g, '/')
-        try {
-          const text = await Bun.file(`${root}/${file}`).text()
-          parsed.push({ rel, text })
-        } catch {
-          // unreadable file — skip
+    // Stream files in bounded chunks with heap watermarks & LRU AST caching so
+    // raw file contents are never accumulated concurrently for massive repositories.
+    const files: string[] = []
+    const parsedFiles: ParsedFile[] = []
+    await streamChunkedAstIndex({
+      rootDir: root,
+      globs: SOURCE_GLOBS,
+      ignorePattern: IGNORE_RE,
+      cache: this.astCache,
+      onChunk(chunk) {
+        for (const pf of chunk) {
+          files.push(pf.path)
+          parsedFiles.push(pf)
         }
-      }
-    }
+      },
+    })
 
     const now = Date.now()
-    const files = parsed.map((p) => p.rel)
-    const parsedFiles: ReturnType<typeof parseFile>[] = []
-    for (let i = 0; i < parsed.length; i += 30) {
-      const batchEnd = Math.min(i + 30, parsed.length)
-      for (let j = i; j < batchEnd; j++) {
-        const entry = parsed[j]!
-        parsedFiles.push(parseFile(entry.rel, entry.text))
-      }
-      if (batchEnd < parsed.length) {
-        await Bun.sleep(0)
-      }
-    }
 
     // Global symbol name set — call sites are only kept for names that are
     // declared somewhere in the project or imported by the calling file.
@@ -247,6 +244,35 @@ export class CodeGraph {
     return this.normalizePath(filePath)
   }
 
+  /** Incrementally sync modified/renamed/deleted files from git and prune orphaned vectors. */
+  async syncIncremental(opts?: {
+    cwd?: string
+    sinceCommit?: string
+    vectorStore?: SemanticVectorStoreAdapter
+    changes?: GitChangeSet
+  }): Promise<IncrementalSyncResult> {
+    const root = opts?.cwd ?? this.deps.rootDir ?? process.cwd()
+    const syncer = new GitIncrementalSync({
+      rootDir: root,
+      store: this.store,
+      cache: this.astCache,
+      vectorStore: opts?.vectorStore,
+    })
+    return opts?.changes ? syncer.applyChanges(opts.changes) : syncer.syncFromGit(opts?.sinceCommit)
+  }
+
+  /** Garbage-collect any graph or vector entries pointing to files removed from disk. */
+  async gcOrphanedNodes(opts?: { cwd?: string; vectorStore?: SemanticVectorStoreAdapter }) {
+    const root = opts?.cwd ?? this.deps.rootDir ?? process.cwd()
+    const syncer = new GitIncrementalSync({
+      rootDir: root,
+      store: this.store,
+      cache: this.astCache,
+      vectorStore: opts?.vectorStore,
+    })
+    return syncer.gcOrphanedNodes()
+  }
+
   stats(): CodeGraphStats {
     return this.store.stats()
   }
@@ -328,3 +354,13 @@ export type {
   ImpactedFileEntry,
   BlastRadiusResult,
 } from './repo-map.js'
+export { OffThreadWorkerPool, type WorkerPoolOptions, type WorkerPoolStats } from './worker-pool.js'
+export {
+  GitIncrementalSync,
+  detectGitChanges,
+  parseGitNameStatus,
+  type GitChangeSet,
+  type GitIncrementalSyncOptions,
+  type IncrementalSyncResult,
+  type SemanticVectorStoreAdapter,
+} from './git-sync.js'

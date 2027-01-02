@@ -18,6 +18,11 @@ import type { MiraDB } from '../storage/db.js'
 import type { JsonValue } from '../types/index.js'
 import { log, warn } from '../util/logger.js'
 import { remapImportedSnapshotPath } from '../storage/snapshot-paths.js'
+import {
+  getDefaultCheckpointSigner,
+  type CheckpointSignatureEnvelope,
+  type CheckpointSigner,
+} from './checkpoint-signing.js'
 
 /** Export directory — MIRA_EXPORT_DIR env or ~/.mira/exports/ */
 export function getExportDir(): string {
@@ -81,6 +86,7 @@ interface ExportEnvelope {
     content: string | null
     createdAt: number
   }>
+  signature?: CheckpointSignatureEnvelope
 }
 
 /**
@@ -182,9 +188,12 @@ export async function autoExportSession(
     })),
   }
 
-  await writeFile(filePath, JSON.stringify(envelope, null, 2), 'utf-8')
+  const signedEnvelope = getDefaultCheckpointSigner().sign(
+    envelope as unknown as Record<string, unknown>,
+  )
+  await writeFile(filePath, JSON.stringify(signedEnvelope, null, 2), 'utf-8')
   log(
-    `cross-device: exported session ${sessionID} (${messages.length} messages, ${todos.length} todos, ${snapshots.length} snapshots) → ${filePath}`,
+    `cross-device: exported signed session ${sessionID} (${messages.length} messages, ${todos.length} todos, ${snapshots.length} snapshots) → ${filePath}`,
   )
   return true
 }
@@ -196,9 +205,16 @@ export async function autoExportSession(
  * Uses the ORIGINAL session ID (true restore, not a copy).
  * @returns number of sessions imported
  */
-export async function autoImportSessions(db: MiraDB, exportDir?: string): Promise<number> {
+export async function autoImportSessions(
+  db: MiraDB,
+  exportDir?: string,
+  opts?: { requireSignature?: boolean; signer?: CheckpointSigner },
+): Promise<number> {
   const dir = exportDir ?? getExportDir()
   await ensureExportDir(dir)
+  const signer = opts?.signer ?? getDefaultCheckpointSigner()
+  const requireSignature =
+    opts?.requireSignature ?? process.env.MIRA_REQUIRE_SIGNED_CHECKPOINTS === '1'
 
   let files: string[]
   try {
@@ -218,6 +234,12 @@ export async function autoImportSessions(db: MiraDB, exportDir?: string): Promis
 
       // Validate envelope
       if (envelope.version !== 1 || !envelope.session?.id) continue
+
+      // Verify cryptographic checkpoint signature whenever present, and fail closed
+      // on unsigned checkpoints when signature enforcement is enabled.
+      if (envelope.signature || requireSignature) {
+        signer.verify(envelope as unknown as Record<string, unknown>)
+      }
 
       const sessionID = envelope.session.id
 

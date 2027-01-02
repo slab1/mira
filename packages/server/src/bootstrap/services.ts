@@ -127,7 +127,7 @@ export async function initializeServices(config: MiraConfig, db: MiraDB): Promis
   const tools = new ToolRegistry({ db, bus, permissions, gateway, guardrails })
   await tools.registerAll()
 
-  const mcp = new MCPManager({ bus, tools, config: config.mcp })
+  const mcp = new MCPManager({ bus, tools, config: config.mcp, guardrails })
   await mcp.connectAll()
 
   const prompt = new SessionPrompt({

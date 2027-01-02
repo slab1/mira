@@ -11,6 +11,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from '
 import type { JsonValue } from '../types/index.js'
 import { dirname } from 'node:path'
 import { safeWorkspacePath } from './snapshot-paths.js'
+import { ensureSnapshotGcSchema, touchSnapshotAccess } from './snapshot-gc.js'
 
 export interface Snapshot extends Record<string, JsonValue> {
   id: string
@@ -42,17 +43,7 @@ export function snapshotFile(
   if (!sqlite || !opts.path) return null
   const safePath = safeWorkspacePath(opts.path, sessionWorkspace(db, opts.sessionID))
   if (!safePath) return null
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS file_snapshots (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      message_id TEXT,
-      path TEXT NOT NULL,
-      content TEXT,
-      created_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS file_snapshots_session_idx ON file_snapshots(session_id);
-  `)
+  ensureSnapshotGcSchema(db)
   const existed = existsSync(safePath)
   let content: string | null = null
   if (existed) {
@@ -303,6 +294,7 @@ export function getSnapshotContent(
   if (!row) return null
   const workspace = sessionID ? sessionWorkspace(db, sessionID) : process.cwd()
   if (!safeWorkspacePath(row.path, workspace)) return null
+  touchSnapshotAccess(db, snapshotID)
   return { path: row.path, content: row.content, existedBefore: !!row.had_content }
 }
 

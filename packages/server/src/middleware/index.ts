@@ -9,6 +9,7 @@ import {
   isSSERoute,
 } from '../rate-limit.js'
 import { isProduction } from '../auth/dev-mode.js'
+import { createProtocolVersionMiddleware } from './protocol-version.js'
 
 export interface MiddlewareDeps {
   CORS_ORIGIN_LIST: string[]
@@ -38,6 +39,9 @@ export function mountMiddleware(
 
   // Metrics collector — bounded cardinality (LRU-evicted) + real per-route histograms.
   const metrics = new MetricsCollector()
+
+  // API schema versioning & backward-compatible client negotiation (Gap 18)
+  app.use('*', createProtocolVersionMiddleware())
 
   // Security: CORS origin allowlist
   // When the list is empty (dev/default), reflect any localhost/127.0.0.1 origin so
