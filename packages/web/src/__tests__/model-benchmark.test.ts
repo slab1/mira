@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   blendedPer1kUsd,
@@ -167,14 +167,18 @@ describe('benchmarkHelpers', () => {
 
 describe('SettingsPanel Benchmark wiring', () => {
   test('SettingsPanel includes Benchmarks tab, wide modal class, and ModelBenchmarkView', () => {
-    const settingsSrc = readFileSync(
-      join(__dirname, '..', 'components', 'SettingsPanel.tsx'),
-      'utf-8',
-    )
+    // SettingsPanel is split across SettingsPanel.tsx and components/settings/*.tsx.
+    const settingsDir = join(__dirname, '..', 'components', 'settings')
+    const settingsSrc = [
+      readFileSync(join(__dirname, '..', 'components', 'SettingsPanel.tsx'), 'utf-8'),
+      ...readdirSync(settingsDir)
+        .filter((f) => f.endsWith('.tsx'))
+        .map((f) => readFileSync(join(settingsDir, f), 'utf-8')),
+    ].join('\n')
     expect(settingsSrc).toContain("id: 'benchmark'")
     expect(settingsSrc).toContain("label: 'Benchmarks'")
     expect(settingsSrc).toContain('ModelBenchmarkView')
     expect(settingsSrc).toContain('Compare Speed &amp; Cost')
-    expect(settingsSrc).toContain("modal-wide")
+    expect(settingsSrc).toContain('modal-wide')
   })
 })
